@@ -14,18 +14,19 @@ public enum Measure { None, Benchmark, Profile, Allocations }
 
 public static class Driver
 {
-    public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log)
+    public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log, Func<string, IReadOnlyList<(string Row, string Entry)>, bool>? wanted = null)
     {
         var trees = files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), f)).ToList();
         var program = Analysis.Run(trees, o.Tests);
         if (o.KeepC && program.Dotnet is { } shown) File.WriteAllText(o.Output + ".dotnet.bs", shown.Tree.ToString());
         foreach (var d in program.Diagnostics) log.WriteLine(Render(d));
         if (program.HasErrors) return false;
-        return checkOnly || Emit(program, o, log);
+        return checkOnly || Emit(program, o, log, wanted);
     }
 
     /// <summary>Generates C for a checked program and compiles it.</summary>
-    public static bool Emit(Analysis program, BuildOptions o, TextWriter log)
+    /// <param name="wanted">Sees the generated tests before the C compiler runs, and may say it is not needed.</param>
+    public static bool Emit(Analysis program, BuildOptions o, TextWriter log, Func<string, IReadOnlyList<(string Row, string Entry)>, bool>? wanted = null)
     {
         if (o.Windows && !OperatingSystem.IsWindows() && program.Dotnet != null) { log.WriteLine("error: programs that use .NET libraries can be built for Windows only on Windows"); return false; }
         if (o.Wasm && program.Dotnet != null) { log.WriteLine("error: .NET libraries need the .NET runtime, which WebAssembly programs cannot host"); return false; }
@@ -40,6 +41,8 @@ public static class Driver
         foreach (var d in program.Late) log.WriteLine(Render(d));
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
+
+        if (wanted != null && !wanted(c, gen.TestEntries)) return true;
 
         if (o.DebugMap)
         {

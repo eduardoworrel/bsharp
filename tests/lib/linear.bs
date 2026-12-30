@@ -1,0 +1,67 @@
+using System.Testing;
+using System.Threading;
+using System.Threading.Tasks;
+
+enum CounterOp { Add(int N), Read }
+class CounterSpec : Sequential<int, CounterOp, int>
+{
+    public override int Start() => 0;
+    public override int Apply(mut int n, CounterOp op) => op switch { CounterOp.Add(var k) => AddTo(mut n, k), CounterOp.Read => n };
+    private static int AddTo(mut int n, int k) { int old = n; n += k; return old; }
+}
+static int SafeAdd(Atomic<int> n, int k) => n.Add(k);
+static int LossyAdd(Atomic<int> n, int k) { int old = n.Load(); n.Store(old + k); return old; }
+
+static Report Try(bool safe)
+{
+    var n = new Atomic<int>(0);
+    var h = new History<CounterOp, int>();
+    scope
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            int id = i;
+            fork { h.Record(id, CounterOp.Add(1), () => safe ? SafeAdd(n, 1) : LossyAdd(n, 1)); h.Record(id, CounterOp.Read, () => n.Load()); };
+        }
+    }
+    return Linear.Check(new CounterSpec(), h.Take());
+}
+test "an atomic counter is linearizable" { Try(true).AssertProved(); }
+test "a channel keeps its promises under any order" (mut Tape t)
+{
+    var ch = new Channel<int>();
+    var h = new History<QueueOp, int>();
+    int count = t.Int(1, 4);
+    scope
+    {
+        fork { for (int i = 1; i <= count; i++) { int v = i; h.Record(0, QueueOp.Send(v), () => { _ = ch.Send(v); return 0; }); } };
+        fork { for (int i = 0; i < count; i++) h.Record(1, QueueOp.Take, () => ch.TryReceive() ?? -1); };
+    }
+    Linear.Check(new QueueSpec(), h.Take()).AssertProved();
+}
+enum QueueOp { Send(int V), Take }
+class QueueSpec : Sequential<string, QueueOp, int>
+{
+    public override string Start() => "";
+    public override int Apply(mut string q, QueueOp op)
+    {
+        if (op is QueueOp.Send(var v)) { q = $"{q}{v}"; return 0; }
+        if (q.Length == 0) return -1;
+        int first = q[0] - 48;
+        q = q.Substring(1).Clone();
+        return first;
+    }
+}
+test "answers out of order are found by hand"
+{
+    var calls = new List<Call<CounterOp, int>>();
+    calls.Add(new Call<CounterOp, int>(0, CounterOp.Add(1), 0, 1L, 2L));
+    calls.Add(new Call<CounterOp, int>(1, CounterOp.Read, 0, 3L, 4L));
+    var r = Linear.Check(new CounterSpec(), calls);
+    r.AssertViolated("no order");
+    Assert.Equal(3, r.Steps.Count);
+    calls.Clear();
+    calls.Add(new Call<CounterOp, int>(0, CounterOp.Add(1), 0, 1L, 3L));
+    calls.Add(new Call<CounterOp, int>(1, CounterOp.Read, 0, 2L, 4L));
+    Linear.Check(new CounterSpec(), calls).AssertProved();
+}
