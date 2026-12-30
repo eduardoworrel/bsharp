@@ -58,6 +58,10 @@ A plain parameter is a read-only borrow. `mut` is an exclusive borrow, repeated 
 
 Each borrow is a loan on a place. Each local carries the loans its value may hold, split in *outer* (the borrow itself) and *inner* (borrows stored inside the value). A loan matters only while a live local holds it. Calls apply a summary computed by the same analysis on the callee: which parameters flow to the result and which are stored in other parameters. Virtual calls, closures and native code use a conservative summary based on types.
 
+## Refinements
+
+`Refinements.cs` walks each body that converts to a refined type (`SRefine` marks the place). The state has a range for each number, the length of each text, calls known to be true or false, and which variables are equal; both sides of a branch narrow it. In loops, ends that keep growing jump to the next constant of the function.
+
 ## Tasks
 
 `runtime/bstask.c` runs each task on a reused OS thread. In tests the same threads pass a baton: one runs at a time, every wait or lock is a scheduling point, and the next task comes from a seed or from the prefix being explored. C code that blocks must use `bs_wait_fd`, `bs_sleep` or `bs_block_enter`/`bs_block_exit`.
@@ -121,6 +125,8 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp run file.bs     build and run (debug builds count allocations and report leaks)
 ./bsharp test dir        run `test` blocks, one process per test
 ./bsharp corlib          check the base library
+eng/test.sh [SUITE]      every suite below, all at once, with a compiler built to machine code; CI runs it with the package
+eng/package.py           the package people install: out/bsharp-VERSION-SYSTEM-ARCH.tar.gz
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols

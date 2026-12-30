@@ -9,6 +9,17 @@ public sealed record Diag(string Id, Location Location, string Message, string? 
     public override string ToString() => $"{Id}: {Message}";
 }
 
+internal static class Places
+{
+    /// <summary>Where the text of a node is. Tokens that only the compiler sees may come first, before the spaces of the line.</summary>
+    public static Location Where(this SyntaxNode n)
+    {
+        var first = n.GetFirstToken();
+        while (first.Span.IsEmpty && first.SpanStart < n.Span.End) { var next = first.GetNextToken(); if (next == first || next.RawKind == 0) break; first = next; }
+        return first.SpanStart > n.SpanStart && first.SpanStart < n.Span.End ? Location.Create(n.SyntaxTree, Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(first.SpanStart, n.Span.End)) : n.GetLocation();
+    }
+}
+
 /// <summary>B#'s own diagnostics.</summary>
 public static class Msg
 {
@@ -18,8 +29,8 @@ public static class Msg
         ["BS1001"] = ("use of `{0}` after move", "assign a new value before using it, or move a `.Clone()`"),
         ["BS1002"] = ("cannot mutate `{0}`: it is a read-only borrow", "declare the parameter or method `mut`"),
         ["BS1003"] = ("cannot move out of `{0}`: it is borrowed here", "take it by `move`, or use `.Clone()`"),
-        ["BS1004"] = ("`{0}` cannot be changed while `{1}` borrows it", "finish using `{1}` first, or keep a `.Clone()`"),
-        ["BS1005"] = ("`{0}` cannot be read while `{1}` borrows it with `mut`", null),
+        ["BS1004"] = ("`{0}` cannot be changed while {1} borrows it", "finish using {1} first, or keep a `.Clone()`"),
+        ["BS1005"] = ("`{0}` cannot be read while {1} borrows it with `mut`", null),
         ["BS1006"] = ("this value borrows `{0}`, which does not live long enough", "use an owned value (`.Clone()`), or `move () => ...` in a stored function"),
         ["BS1007"] = ("an owned value is required here, but `{0}` is only borrowed", "write `move {0}` to transfer it or `{0}.Clone()` to duplicate it"),
         ["BS1008"] = ("arguments use `{0}` as `mut` and in another way at the same time", null),
@@ -36,6 +47,7 @@ public static class Msg
         ["BS3002"] = ("this result may be an error and is being ignored", "use `?` to propagate it or `??` to supply a value"),
         ["BS3003"] = ("`?` only works on Option and Result", null),
         ["BS4001"] = ("{0} does not satisfy refinement `{1}`", null),
+        ["BS4002"] = ("`{0}` may not satisfy refinement `{1}`{2}", "compare it or call `{1}.Check` first, or write `({1})...` to check it while the program runs"),
         ["BS5001"] = ("missing cases: {0}", null),
         ["BS6001"] = ("this task is not kept, so it needs a `scope` that waits for it", "put the `fork` inside a `scope`, or write `var task = fork ...`"),
         ["BS6002"] = ("`{0}` cannot be shared between tasks: {1}", "give each task its own value, or use `Mutex<T>`, `Atomic<T>` or `Channel<T>`"),

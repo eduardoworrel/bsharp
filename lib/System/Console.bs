@@ -24,10 +24,16 @@ public static class Math
 {
     public static int Min(int a, int b) => a < b ? a : b;
     public static int Max(int a, int b) => a > b ? a : b;
+    /// The nearest number to `value` between `min` and `max`.
+    public static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;
     public static long Min(long a, long b) => a < b ? a : b;
     public static long Max(long a, long b) => a > b ? a : b;
+    /// The nearest number to `value` between `min` and `max`.
+    public static long Clamp(long value, long min, long max) => value < min ? min : value > max ? max : value;
     public static double Min(double a, double b) => a < b ? a : b;
     public static double Max(double a, double b) => a > b ? a : b;
+    /// The nearest number to `value` between `min` and `max`.
+    public static double Clamp(double value, double min, double max) => value < min ? min : value > max ? max : value;
     public static int Abs(int v) => v < 0 ? -v : v;
     public static long Abs(long v) => v < 0 ? -v : v;
     public static double Abs(double v) => v < 0 ? -v : v;

@@ -1,1 +1,9 @@
 runtime/vendor/** linguist-vendored
+*.bs text eol=lf
+*.out text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.inc text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+bsharp text eol=lf

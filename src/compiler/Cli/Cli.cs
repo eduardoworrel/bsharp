@@ -84,6 +84,9 @@ public static partial class Cli
         new("benchmark", "benchmark [FILES] [-k TEXT]", "time the `[Benchmark]` functions", Benchmark, BenchmarkHelp),
         new("profile", "profile [FILES] [-- ARGS]", "show where a program spends time or memory", Profile, ProfileHelp),
         new("pkg", "pkg COMMAND", "manage dependencies", Pkg, PkgHelp),
+        new("rewrite", "rewrite [--to VERSION | --pass NAME | RULES.toml] [--apply]", "change code by rules, for example to move to a new version", Rewrite, RewriteHelp),
+        new("update", "update [--check]", "install the newest version of B#", Update, UpdateHelp),
+        new("toolchain", "toolchain COMMAND", "manage the installed versions of B#", Toolchain, ToolchainHelp),
         new("lsp", "lsp", "language server for editors, on standard input and output", BSharp.Tools.LanguageServer.Main),
         new("dap", "dap", "debug adapter for editors, on standard input and output", BSharp.Tools.DebugAdapter.Main),
         new("corlib", "corlib", "check the base library", _ => CheckLibrary()),
@@ -93,6 +96,7 @@ public static partial class Cli
     {
         try
         {
+            if (Toolchains.HandOver(args) is { } code) return code;
             if (args.Length == 0 || args[0] is "help" or "--help" or "-h") return args.Length > 1 ? Help(args[1]) : Help(null);
             if (args[0] is "--version" or "-V" or "version") { Console.WriteLine($"bsharp {VersionText}"); return 0; }
             var c = s_commands.FirstOrDefault(c => c.Name == args[0]) ?? throw new CliError($"unknown command `{args[0]}`{Suggest(args[0], s_commands.Select(c => c.Name))}; run `bsharp help`");

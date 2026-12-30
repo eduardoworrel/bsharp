@@ -1,4 +1,4 @@
-// Refinements: a type can carry a condition. Constants are checked when compiling, everything else once, on the way in.
+// Refinements: a type can carry a condition. The compiler proves it at each conversion, so nothing is checked twice.
 //   bsharp run examples/refinements.bs
 
 type Port = int where value > 0 && value < 65536;
@@ -17,7 +17,7 @@ foreach (var text in new[] { "443", "70000", "http" })
 {
     int number = int.Parse(text) ?? 0;
     if (!Port.Check(number)) { Console.WriteLine($"{text} is not a port"); continue; }
-    Port port = number;                       // checked here; a wrong value would end the program
+    Port port = number;                       // compiles because of the check above
     Console.WriteLine($"{port} is a port");
 }
 
