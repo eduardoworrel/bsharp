@@ -101,6 +101,7 @@ public static partial class Cli
 
     public static int Main(string[] args)
     {
+        if (OperatingSystem.IsWindows()) WriteUtf8();
         try
         {
             if (Toolchains.HandOver(args) is { } code) return code;
@@ -119,6 +120,16 @@ public static partial class Cli
             foreach (var d in broken) Console.Error.WriteLine(d);
             return 1;
         }
+    }
+
+    /// <summary>Windows would take the code page of the system, which has no `…` or no accents. In a window, UTF-16 leaves that setting of the window alone.</summary>
+    private static void WriteUtf8()
+    {
+        if (!Console.IsOutputRedirected || !Console.IsErrorRedirected)
+            try { Console.OutputEncoding = System.Text.Encoding.Unicode; } catch (IOException) { }
+        if (Console.IsOutputRedirected) Console.SetOut(Writer(Console.OpenStandardOutput()));
+        if (Console.IsErrorRedirected) Console.SetError(Writer(Console.OpenStandardError()));
+        static TextWriter Writer(Stream s) => TextWriter.Synchronized(new StreamWriter(s, new System.Text.UTF8Encoding(false)) { AutoFlush = true });
     }
 
     private static List<Diagnostic> LibraryErrors() => Frontend.Library.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
