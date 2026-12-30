@@ -1,4 +1,6 @@
 // A C# library with one of each shape the bridge has to carry. Used by tests/dotnet/library.bs.
+using System.Globalization;
+
 namespace Sample;
 
 public enum Level : byte { Low = 1, High = 200 }
@@ -47,7 +49,7 @@ public static class Shapes
     public static readonly double Ratio = 1.5;
     public static int Shared = 3;
 
-    public static string Numbers(sbyte a, byte b, short c, ushort d, int e, uint f, long g, ulong h, float i, double j, bool k, char l, nint m) => $"{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m}";
+    public static string Numbers(sbyte a, byte b, short c, ushort d, int e, uint f, long g, ulong h, float i, double j, bool k, char l, nint m) => string.Create(CultureInfo.InvariantCulture, $"{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m}");
     public static char Next(char c) => (char)(c + 1);
     public static bool Not(bool b) => !b;
     public static long Big() => long.MinValue;
@@ -62,7 +64,7 @@ public static class Shapes
     public static void Double(ref int n) => n *= 2;
     public static bool Split(string s, out string head, out int size, out Dog? dog) { head = s[..1]; size = s.Length; dog = s.Length > 3 ? new Dog(s) : null; return size > 1; }
     public static int Total(in int a, params int[] rest) => a + rest.Sum();
-    public static string All(params object?[] items) => string.Join("|", items);
+    public static string All(params object?[] items) => string.Join("|", items.Select(i => Convert.ToString(i, CultureInfo.InvariantCulture)));
 
     public static void Reverse(byte[] data) => Array.Reverse(data);
     public static void Fill(Span<int> data, int value) => data.Fill(value);

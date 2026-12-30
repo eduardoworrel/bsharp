@@ -66,6 +66,7 @@ Static members and constructors need the service `DotnetRuntime`, which `DotnetH
 
 - Numbers, `bool`, `char`, enums and `T?` of them are copied. A `char` above U+FFFF is an error, since a .NET `char` has 16 bits.
 - `string` is converted between UTF-8 and UTF-16, so text is copied in both directions.
+- .NET code formats and reads numbers and dates as the language of the system does, so `1.5` may become `1,5` there. B# itself never does. For the same text everywhere, call `CultureInfo.SetCurrentCulture(CultureInfo.InvariantCulture()?)?` from `Dotnet.System.Globalization` first.
 - Arrays are copied. Pass `mut` to get back what .NET wrote. `Span<T>` parameters use the B# array directly, without a copy.
 - A B# array goes where .NET takes `IEnumerable<T>`, `IList<T>` and similar.
 - Every other type, structs included, is a B# class holding a reference. Dropping it releases the reference at once; the .NET collector frees the object after the last one. `Share()` makes a second reference. `Dispose()` is explicit, or `using var`.
