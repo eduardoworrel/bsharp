@@ -143,6 +143,8 @@ public static unsafe class DotnetBridge
     [Native("bsdn_next")] public static extern long Next(long reference, void* result, mut bool more);
     [Native("bsdn_dispose")] public static extern long Dispose(long reference);
     [Native("bsdn_callback")] public static extern long Callback(move DotnetCallback callback);
+    /// Moves the bits of a value to another address and leaves it empty.
+    [Native("bsdn_give")] public static extern void Give(long to, long from, long size);
     /// Tells the bridge which B# type stands for a .NET type.
     [Native("bsdn_know")] public static extern void Know(void* type);
     [Native("bsdn_type_id")] public static extern void TypeId(void* sink, int id);

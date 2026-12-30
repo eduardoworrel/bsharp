@@ -307,6 +307,7 @@ int64_t bsdn_box(const void* t, void* v, int64_t* out) { started(); return api.b
 int64_t bsdn_next(int64_t r, void* out, bool* more) { return api.next(r, out, more); }
 int64_t bsdn_dispose(int64_t r) { return r ? api.dispose(r) : 0; }
 int64_t bsdn_callback(bs_fn* f) { started(); return api.callback(f); }
+void bsdn_give(int64_t to, int64_t from, int64_t size) { memcpy((void*)(intptr_t)to, (void*)(intptr_t)from, (size_t)size); memset((void*)(intptr_t)from, 0, (size_t)size); }
 void bsdn_know(const void* t) { started(); api.know(t); }
 void bsdn_type_id(void* sink, int32_t id) { api.type_id(sink, id); }
 void bsdn_type_arg(void* sink, const void* t) { api.type_arg(sink, t); }

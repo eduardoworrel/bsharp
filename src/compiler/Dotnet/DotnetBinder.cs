@@ -41,6 +41,7 @@ public sealed class DotnetBindings
     /// <summary>Explains a C# error about a member of a .NET type that was left out.</summary>
     public Diag Explain(Diag d)
     {
+        if (d.Id == "CS0104" && d.Message.Contains("'Dotnet.")) return d with { Hint = "B# and .NET both have this type; open the .NET namespace with an alias, as in `using Net = Dotnet.System;`, and write `Net.` before its types" };
         if (d.Id is not ("CS1061" or "CS0117" or "CS1501" or "CS1503" or "CS1729" or "CS7036" or "CS1929" or "CS0426" or "CS0234") || !d.Location.IsInSource) return d;
         var text = d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan);
         var name = text.Split('.', '(', '<')[^1];
@@ -122,26 +123,23 @@ internal sealed partial class DotnetBinder
 
     // ---- which types ----
 
-    /// <summary>Binds the types named after `Dotnet.` and those of the namespaces opened with `using Dotnet.…`.</summary>
+    /// <summary>Binds the types named after `Dotnet.`, or after an alias of a .NET namespace, and those of the namespaces opened with `using Dotnet.…`.</summary>
     private void Seed(SyntaxTree tree)
     {
+        var aliases = tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>().Where(u => u.Alias != null && u.NamespaceOrType is NameSyntax).ToDictionarySafe(u => u.Alias!.Name.Identifier.ValueText, u => Chain(u.NamespaceOrType));
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
             if (node is not (QualifiedNameSyntax or MemberAccessExpressionSyntax) || node.Parent is QualifiedNameSyntax q && q.Left == node || node.Parent is MemberAccessExpressionSyntax m && m.Expression == node) continue;
             var chain = Chain(node);
+            if (chain.Count > 0 && aliases.TryGetValue(chain[0], out var full)) chain = [.. full, .. chain.Skip(1)];
             int at = chain.Count > 0 && chain[0] is "global" ? 1 : 0;
             if (chain.Count <= at || chain[at] != "Dotnet") continue;
             INamespaceSymbol ns = _net.GlobalNamespace;
             for (int i = at + 1; i <= chain.Count; i++)
             {
-                if (i < chain.Count && ns.GetNamespaceMembers().FirstOrDefault(x => x.Name == chain[i]) is { } inner)
-                {
-                    foreach (var t in ns.GetTypeMembers(chain[i])) NeedNamed(t);
-                    ns = inner;
-                    continue;
-                }
                 if (i < chain.Count) foreach (var t in ns.GetTypeMembers(chain[i])) NeedNamed(t);
-                else if (!ns.IsGlobalNamespace) Open(ns);
+                if (i < chain.Count && ns.GetNamespaceMembers().FirstOrDefault(x => x.Name == chain[i]) is { } inner) { ns = inner; continue; }
+                if (i == chain.Count && !ns.IsGlobalNamespace && node.Parent is UsingDirectiveSyntax { Alias: null }) Open(ns);
                 break;
             }
         }
@@ -162,10 +160,13 @@ internal sealed partial class DotnetBinder
         foreach (var t in ns.GetTypeMembers())
         {
             if (t.DeclaredAccessibility != Accessibility.Public) continue;
-            if (_words.Contains(t.Name)) NeedNamed(t);
+            // What B# has under the same name keeps the short name; the .NET one is written in full or through an alias.
+            if (_words.Contains(t.Name) && !IsInBSharp(t)) NeedNamed(t);
             else if (t is { IsStatic: true, MightContainExtensionMethods: true } && t.GetMembers().Any(m => m is IMethodSymbol { IsExtensionMethod: true, DeclaredAccessibility: Accessibility.Public } && _words.Contains(m.Name))) Need(t);
         }
     }
+
+    private static bool IsInBSharp(INamedTypeSymbol t) => Frontend.Core.GetTypeByMetadataName($"{t.ContainingNamespace.ToDisplayString()}.{t.MetadataName}") is { DeclaredAccessibility: Accessibility.Public };
 
     private void NeedNamed(INamedTypeSymbol t)
     {
@@ -269,5 +270,15 @@ internal sealed partial class DotnetBinder
             sb.Append($"int64_t bsdn_{op.Id}({string.Join(", ", op.CTypes.Select((c, k) => $"{c} a{k}").DefaultIfEmpty("void"))}) {{ {(op.Console ? "bsdn_flush(); " : "")}return ((int64_t(*)({string.Join(", ", op.CTypes.DefaultIfEmpty("void"))}))bsdn_entry({i}))({string.Join(", ", op.CTypes.Select((_, k) => "a" + k))}); }}\n");
         }
         return sb.ToString();
+    }
+}
+
+file static class Extensions
+{
+    public static Dictionary<K, V> ToDictionarySafe<T, K, V>(this IEnumerable<T> source, Func<T, K> key, Func<T, V> value) where K : notnull
+    {
+        var r = new Dictionary<K, V>();
+        foreach (var x in source) r[key(x)] = value(x);
+        return r;
     }
 }

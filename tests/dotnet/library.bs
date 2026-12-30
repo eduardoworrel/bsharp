@@ -1,0 +1,139 @@
+#:project library/Library.csproj
+using Dotnet.Sample;
+
+static void Plain() needs DotnetRuntime fails DotnetException
+{
+    Console.WriteLine(Shapes.Numbers(-1, 255, -300, 60000, -7, 4000000000, -5000000000, 18446744073709551615, 1.5f, 2.25, true, 'ç', 12)?);
+    Console.WriteLine($"{Shapes.Next('a')?} {Shapes.Not(true)?} {Shapes.Big()?} {Shapes.Limit} {Shapes.Motto.Length} {Shapes.Ratio()?}");
+    try { Shapes.Next('😀')?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+    Shapes.SetShared(8)?;
+    Console.WriteLine(Shapes.Shared()?);
+    Console.WriteLine($"{Shapes.Raise(Level.Low)?} {(int)Level.High} {Shapes.Mix(Marks.Bold, Marks.Wide)? == (Marks.Bold | Marks.Wide)}");
+    Console.WriteLine($"{Shapes.Maybe(null)? ?? "null"} {Shapes.Maybe("x")? ?? "null"}");
+    Console.WriteLine($"{Shapes.Half(8)? ?? -1} {Shapes.Half(7)? ?? -1} {Shapes.Half(null)? ?? -1}");
+    Console.WriteLine($"{Shapes.Parse("High")?} {Shapes.Parse("Nope")? == null}");
+    var some = Shapes.Some(true)?;
+    if (some != null) Console.WriteLine(some.Value()?);
+    Console.WriteLine(Shapes.Some(false)? == null);
+}
+
+static void References() needs DotnetRuntime fails DotnetException
+{
+    string a = "left" + 1;
+    string b = "right" + 2;
+    Shapes.Swap(mut a, mut b)?;
+    int n = 21;
+    Shapes.Double(mut n)?;
+    Console.WriteLine($"{a} {b} {n}");
+    string? head = null;
+    int size = 0;
+    Dog? dog = null;
+    Console.WriteLine(Shapes.Split("hello", mut head, mut size, mut dog)?);
+    Console.WriteLine($"{head ?? ""} {size}");
+    if (dog != null) Console.WriteLine(dog.Name()?);
+    Shapes.Split("abc", mut head, mut size, mut dog)?;
+    Console.WriteLine(dog == null);
+    Console.WriteLine($"{Shapes.Total(1)?} {Shapes.Total(1, 2, 3)?} {Shapes.All("a", 1, true, 2.5)?}");
+}
+
+static void Arrays() needs DotnetRuntime fails DotnetException
+{
+    byte[] data = [1, 2, 3];
+    Shapes.Reverse(mut data)?;
+    int[] xs = new int[3];
+    Shapes.Fill(mut xs, 4)?;
+    Console.WriteLine($"{data} {xs} {Shapes.Sum(xs)?} {Shapes.Tail("xyz")?} {Shapes.Words("a b c")?} {Shapes.Flags()?} {Shapes.Letters()?}");
+    var dogs = Shapes.Pack("rex", "bit")?;
+    Console.WriteLine($"{dogs.Length} {dogs[1].Name()?} {Shapes.Count(dogs)?} {Shapes.Average(xs)?}");
+    var pair = Shapes.Pair()?;
+    Console.WriteLine($"{pair.Item1()?} {pair.Item2()?}");
+    foreach (var e in Shapes.Nested()?)
+    {
+        Console.Write($"{e.Key()?}:");
+        foreach (var v in e.Value()?) Console.Write($" {v}");
+        Console.WriteLine();
+    }
+}
+
+static void Objects() needs DotnetRuntime fails DotnetException
+{
+    var rex = Dog.New("rex")?;
+    rex.SetName("max")?;
+    rex.SetTricks(3)?;
+    rex.SetFriend(Dog.New("bit")?)?;
+    Console.WriteLine($"{rex.Describe()?} {rex.Tricks()?} {(rex.MakeCollar()?).Text()?}");
+    var friend = rex.Friend()?;
+    if (friend != null)
+    {
+        Console.WriteLine($"{friend.Describe()?} {friend.Is<Dog>()} {friend.Is<Button>()}");
+        var again = friend.To<Dog>()?;
+        Console.WriteLine($"{again.SameObject(friend)} {again.SameObject(rex)}");
+    }
+    INamed named = rex;
+    Console.WriteLine($"{named.Greet("eve")?} {named.Shout()?} {rex.Shout(2)?}");
+    var c = Counter.New()?;
+    c.Add()?;
+    c.Add(4)?;
+    int total = c + c;
+    Console.WriteLine($"{c.Value()?} {total}");
+}
+
+static void Generics() needs DotnetRuntime fails DotnetException
+{
+    var b = Box<int>.New(20)?;
+    b.SetValue(21)?;
+    var text = b.Map(move x => $"<{x * 2}>")?;
+    Console.WriteLine($"{b.Value()?} {b.Twice()?} {text.Value()?} {text.Twice()?} {(b.MakeLid()?).Text()?} {text.Other()? == null}");
+    var nested = Box<Box<string>>.New(text)?;
+    Console.WriteLine((nested.Value()?).Value()?);
+    var dogs = Box<Dog>.New(Dog.New("ace")?)?;
+    Console.WriteLine($"{(dogs.Value()?).Name()?} {(dogs.Twice()?).Length}");
+    Console.WriteLine($"{Shapes.Pick(false, 1, 2)?} {Shapes.Pick(true, "a", "b")?} {Shapes.TypeName<Dog>()?} {Shapes.TypeName<int[]>()?}");
+    Console.WriteLine((Shapes.Create<Counter>()?).Value()?);
+    try { Shapes.TypeName<StringBuilder>()?; } catch (DotnetException e) { Console.WriteLine(e.Message()); }
+    try { Shapes.Create<Dog>()?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+}
+
+static void Callbacks() needs DotnetRuntime fails DotnetException
+{
+    Console.WriteLine(Shapes.Apply(move (a, b, c, d) => a * 1000 + b * 100 + c * 10 + d)?);
+    string suffix = "!" + 1;
+    string[] words = ["a", "b"];
+    Console.WriteLine(Shapes.Each(words, move s => s + suffix)?);
+    Console.WriteLine((Shapes.Rename(Dog.New("old")?, move d => d.Share())?).Name()?);
+    Console.WriteLine($"{Shapes.Try(move x => x + 1)? ?? -1} {Shapes.Try(move x => null)? ?? -1}");
+    var button = Button.New()?;
+    var clicks = button.AddClicked(move (who, n) => Console.WriteLine($"click {who} {n}"))?;
+    button.AddClosed(move (sender, e) => Console.WriteLine($"closed {sender != null}"))?;
+    button.Click("ana")?;
+    clicks.Dispose();
+    button.Click("bob")?;
+    button.Close()?;
+    int calls = 0;
+    // Calls from several .NET threads run one at a time, so the captured value needs no lock.
+    Console.WriteLine(Shapes.Parallel(1000, move x => { calls++; return calls > 0 ? 1 : 0; })?);
+    string kept = "kept" + 1;
+    Shapes.Keep(move () => Console.WriteLine(kept))?;
+    Shapes.RunKept()?;
+}
+
+static void Async() needs DotnetRuntime fails DotnetException
+{
+    Console.WriteLine(((Shapes.Later("zed")?).Await()?).Name()?);
+    Console.WriteLine((Shapes.Quick()?).Await()?);
+    try { (Shapes.Broken()?).Await()?; } catch (DotnetException e) { Console.WriteLine(e); }
+    try { Shapes.Fail("bad")?; } catch (DotnetException e) { Console.WriteLine(e.Message()); }
+}
+
+provide (DotnetHost.Start()?)
+{
+    Plain()?;
+    References()?;
+    Arrays()?;
+    Objects()?;
+    Generics()?;
+    Callbacks()?;
+    Async()?;
+}
+// The closure .NET kept belongs to the host that has just ended.
+provide (DotnetHost.Start()?) { try { Shapes.RunKept()?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); } }

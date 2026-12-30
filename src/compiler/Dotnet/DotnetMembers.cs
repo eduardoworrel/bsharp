@@ -308,7 +308,8 @@ internal sealed partial class DotnetBinder
         else
         {
             var ret = Bs(m.ReturnType)!;
-            sb.Append($"{ret} __q = {call}; {RawName}.Put(({ret}*)__z, move __q); ".Replace($"({ret}*)", $"({Plain(ret, m.ReturnType)}*)"));
+// Through numbers: the checker cannot know that a type parameter never stands for a borrow here (Types.Resolve refuses those).
+            sb.Append($"{ret} __q = {call}; {Bridge}.Give((long)__z, (long){RawName}.AddressOf(mut __q), {RawName}.SizeOf<{Plain(ret, m.ReturnType)}>()); ");
         }
         return sb.Append($"}};\n            long __c{i} = {Bridge}.Callback(move __f{i});\n").ToString();
     }
