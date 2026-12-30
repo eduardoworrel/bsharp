@@ -109,7 +109,7 @@ public static class NativeToolchain
 
         IEnumerable<string> Libraries()
         {
-            if (o.ForWindows) foreach (var l in new[] { "ws2_32", "bcrypt", "userenv", "shell32", "advapi32", "user32", "gdi32" }) yield return "-l" + l;
+            if (o.ForWindows) foreach (var l in new[] { "ws2_32", "bcrypt", "userenv", "shell32", "advapi32", "user32", "gdi32", "ole32", "oleaut32" }) yield return "-l" + l;
             if (more != null && OperatingSystem.IsLinux()) yield return "-ldl";
             if (o.Wasm || o.ForWindows || !c.Contains("bs_win_")) yield break;
             if (OperatingSystem.IsMacOS()) { yield return "-framework"; yield return "Cocoa"; }
