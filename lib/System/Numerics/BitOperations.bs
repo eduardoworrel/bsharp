@@ -1,0 +1,58 @@
+namespace System.Numerics;
+
+/// Work on the bits of whole numbers.
+public static class BitOperations
+{
+    /// How many bits are 1.
+    public static int PopCount(uint v) { int n = 0; for (uint left = v; left != 0U; left &= left - 1U) n++; return n; }
+    /// Zeros above the highest 1; 32 for zero.
+    public static int LeadingZeroCount(uint v)
+    {
+        if (v == 0U) return 32;
+        int n = 0;
+        uint left = v;
+        for (int half = 16; half > 0; half /= 2) if (left >> (32 - half) == 0U) { n += half; left <<= half; }
+        return n;
+    }
+    /// Zeros below the lowest 1; 32 for zero.
+    public static int TrailingZeroCount(uint v) => v == 0U ? 32 : PopCount((v & unchecked(0U - v)) - 1U);
+    /// Position of the highest 1; 0 for zero.
+    public static int Log2(uint v) => v == 0U ? 0 : 31 - LeadingZeroCount(v);
+    public static bool IsPow2(uint v) => v != 0U && (v & (v - 1U)) == 0U;
+    /// 0 when the power does not fit.
+    public static uint RoundUpToPowerOf2(uint v)
+    {
+        if (v <= 1U) return v;
+        int bits = 32 - LeadingZeroCount(v - 1U);
+        return bits == 32 ? 0U : 1U << bits;
+    }
+    public static uint RotateLeft(uint v, int by) => v << (by & 31) | v >> (32 - (by & 31) & 31);
+    public static uint RotateRight(uint v, int by) => RotateLeft(v, 32 - (by & 31));
+    /// How many bits are 1.
+    public static int PopCount(ulong v) { int n = 0; for (ulong left = v; left != 0UL; left &= left - 1UL) n++; return n; }
+    /// Zeros above the highest 1; 64 for zero.
+    public static int LeadingZeroCount(ulong v)
+    {
+        if (v == 0UL) return 64;
+        int n = 0;
+        ulong left = v;
+        for (int half = 32; half > 0; half /= 2) if (left >> (64 - half) == 0UL) { n += half; left <<= half; }
+        return n;
+    }
+    /// Zeros below the lowest 1; 64 for zero.
+    public static int TrailingZeroCount(ulong v) => v == 0UL ? 64 : PopCount((v & unchecked(0UL - v)) - 1UL);
+    /// Position of the highest 1; 0 for zero.
+    public static int Log2(ulong v) => v == 0UL ? 0 : 63 - LeadingZeroCount(v);
+    public static bool IsPow2(ulong v) => v != 0UL && (v & (v - 1UL)) == 0UL;
+    /// 0 when the power does not fit.
+    public static ulong RoundUpToPowerOf2(ulong v)
+    {
+        if (v <= 1UL) return v;
+        int bits = 64 - LeadingZeroCount(v - 1UL);
+        return bits == 64 ? 0UL : 1UL << bits;
+    }
+    public static ulong RotateLeft(ulong v, int by) => v << (by & 63) | v >> (64 - (by & 63) & 63);
+    public static ulong RotateRight(ulong v, int by) => RotateLeft(v, 64 - (by & 63));
+    public static bool IsPow2(int v) => v > 0 && IsPow2((uint)v);
+    public static bool IsPow2(long v) => v > 0L && IsPow2((ulong)v);
+}

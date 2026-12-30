@@ -67,6 +67,8 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
 
     /// Characters, one by one. `Length` counts bytes; `CharCount` counts characters.
     public Seq<char> Chars() => new CharSeq(this);
+    /// Characters as people see them: `é` is one even when written with a separate accent, and so is a family emoji.
+    public Seq<view string> Graphemes() => new GraphemeSeq(this);
     public int CharCount => StringOps.CharCount(this);
     public int IndexOf(char value) => StringOps.IndexOf(this, value.ToString(), 0);
     public bool Contains(char value) => IndexOf(value) >= 0;
@@ -74,6 +76,11 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
     public bool EndsWith(char value) => EndsWith(value.ToString());
     public int LastIndexOf(string value) => StringOps.LastIndexOf(this, value);
     public int LastIndexOf(char value) => StringOps.LastIndexOf(this, value.ToString());
+
+    /// The same text with each character written in one way, so that equal-looking texts are equal.
+    /// The K forms also replace variants, such as `ﬁ` by `fi` and `²` by `2`.
+    public string Normalize(System.Text.NormalizationForm form = System.Text.NormalizationForm.FormC) => StringOps.Normalize(this, (int)form);
+    public bool IsNormalized(System.Text.NormalizationForm form = System.Text.NormalizationForm.FormC) => Normalize(form) == this;
 
     // ---- trimming: the result is a view of this text ----
 
@@ -91,6 +98,20 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
         return StringOps.Slice(this, from, to - from);
     }
     /// What follows `prefix`, or the whole text if it does not start with it.
+    public view string TrimStart(char c)
+    {
+        view string edge = c.ToString();
+        int from = 0;
+        while (from < Length && StringOps.Slice(this, from, Length - from).StartsWith(edge)) from += edge.Length;
+        return StringOps.Slice(this, from, Length - from);
+    }
+    public view string TrimEnd(char c)
+    {
+        view string edge = c.ToString();
+        int to = Length;
+        while (to > 0 && StringOps.Slice(this, 0, to).EndsWith(edge)) to -= edge.Length;
+        return StringOps.Slice(this, 0, to);
+    }
     public view string TrimPrefix(string prefix) { int n = StartsWith(prefix) ? prefix.Length : 0; return StringOps.Slice(this, n, Length - n); }
     public view string TrimSuffix(string suffix) => StringOps.Slice(this, 0, EndsWith(suffix) ? Length - suffix.Length : Length);
 
@@ -283,6 +304,20 @@ internal sealed unsafe class CharSeq(view string text) : Seq<char>
     }
 }
 
+internal sealed unsafe class GraphemeSeq(view string text) : Seq<view string>
+{
+    private int _at;
+    internal override mut bool Advance(View<string>* slot)
+    {
+        if (_at >= text.Length) return false;
+        int width = 0;
+        int next = StringOps.Grapheme(text, _at, mut width);
+        Raw.Put(slot, StringOps.Slice(text, _at, next - _at));
+        _at = next;
+        return true;
+    }
+}
+
 internal sealed unsafe class LineSeq(view string text) : Seq<view string>
 {
     private int _at;
@@ -346,16 +381,10 @@ internal static class FormatOps
     {
         if (value == null) return "";
         if (spec.Length == 0) return value.ToString();
-        return value switch
-        {
-            int n => FormatInt((long)n, spec), long n => FormatInt(n, spec), uint n => FormatInt((long)n, spec), short n => FormatInt((long)n, spec),
-            ushort n => FormatInt((long)n, spec), byte n => FormatInt((long)n, spec), sbyte n => FormatInt((long)n, spec),
-            double n => FormatDouble(n, spec), float n => FormatDouble((double)n, spec),
-            _ => value.ToString(),
-        };
+        if (value is IFormattable f) return f.ToString(spec);
+        Rt.Panic($"`{spec}`: {Rt.TypeName(value)} has no formats");
+        return "";
     }
-    [Native("bs_format_int")] private static extern string FormatInt(long value, string format);
-    [Native("bs_format_double")] private static extern string FormatDouble(double value, string format);
 }
 
 internal static unsafe class StringOps
@@ -378,5 +407,7 @@ internal static unsafe class StringOps
     [Native("bs_string_concat")] internal static extern string Concat(string? a, string? b);
     [Native("bs_string_slice")] internal static extern view string Slice(string s, int start, int length);
     [Native("bs_string_index_of")] internal static extern int IndexOf(string s, string value, int start);
+    [Native("bs_text_cluster")] internal static extern int Grapheme(string s, int at, mut int width);
+    [Native("bs_normalize_text")] internal static extern string Normalize(string s, int form);
     [Native("bs_string_decode")] internal static extern int DecodeChar(string s, int at, mut char value);
 }

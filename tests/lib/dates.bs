@@ -1,0 +1,55 @@
+// Dates and lengths of time in chosen formats. The expected texts are what .NET 10 writes in its invariant culture.
+test "dates in standard formats"
+{
+    var d = new DateTime(2026, 3, 5, 14, 7, 9);
+    Assert.Equal("03/05/2026|Thursday, 05 March 2026|14:07|14:07:09", $"{d.ToString("d")}|{d.ToString("D")}|{d.ToString("t")}|{d.ToString("T")}");
+    Assert.Equal("2026-03-05T14:07:09|2026-03-05 14:07:09Z|March 05|2026 March", $"{d.ToString("s")}|{d.ToString("u")}|{d.ToString("m")}|{d.ToString("y")}");
+    Assert.Equal(d.ToHttpDate(), d.ToString("r"));
+}
+
+test "dates in patterns"
+{
+    var d = new DateTime(2026, 3, 5, 14, 7, 9) + TimeSpan.FromMilliseconds(120);
+    Assert.Equal("05/03/26 2:07 PM", d.ToString("dd/MM/yy h:mm tt"));
+    Assert.Equal("Thu 5 Mar 14h07 09.120 09.12", d.ToString("ddd d MMM HH'h'mm ss.fff ss.FFF"));
+    Assert.Equal("5 d", d.ToString("%d \\d"));
+    Assert.Equal("09 120000000", d.ToString("ss fffffffff"));
+    Assert.Equal("00:00:00 12 AM", new DateTime(2026, 1, 1).ToString("HH:mm:ss.FFF hh tt"));
+}
+
+test "reading dates by format"
+{
+    Assert.Equal(new DateTime(2026, 3, 5, 14, 7, 0), DateTime.Parse("05/03/2026 2:07 pm", "dd/MM/yyyy h:mm tt")?);
+    Assert.Equal(new DateTime(1999, 12, 31), DateTime.Parse("Friday, 31 December 1999", "D")?);
+    Assert.Equal(new DateTime(2026, 3, 5, 12, 0, 0), DateTime.Parse("2026-03-05 14:00 +02:00", "yyyy-MM-dd HH:mm zzz")?);
+    // What the format leaves out does not come from today, as in .NET, but from 0001-01-01.
+    Assert.Equal(new DateTime(1, 1, 1, 7, 30, 0), DateTime.Parse("07:30", "HH:mm")?);
+    foreach (var (text, format) in new List<(string, string)> { ("31/02/2026", "dd/MM/yyyy"), ("Monday, 31 December 1999", "D"), ("7:30x", "H:mm"), ("7", "HH"), ("13:00 AM", "HH:mm tt"), ("", "d") })
+    {
+        bool wrong = false;
+        try { DateTime.Parse(text, format)?; } catch (FormatError e) { wrong = true; }
+        Assert.Equal($"{text}: true", $"{text}: {wrong}");
+    }
+}
+
+test "every format reads what it writes"
+{
+    var random = 12345L;
+    foreach (var format in new List<string> { "s", "u", "r", "F", "G", "yyyyMMddHHmmss", "d MMMM yyyy h:m:s tt", "ddd, d-MMM-yyyy HH.mm.ss" })
+        for (int i = 0; i < 50; i++)
+        {
+            random = unchecked(random * 6364136223846793005L + 1442695040888963407L);
+            var d = DateTime.FromUnixTimeSeconds((random >> 1 & 0x3fffffffffL) - 60000000000L);
+            Assert.Equal(d, DateTime.Parse(d.ToString(format), format)?);
+        }
+}
+
+test "lengths of time"
+{
+    var t = new TimeSpan(93784005000000L);
+    Assert.Equal("1 2 3 4 5", $"{t.Days} {t.Hours} {t.Minutes} {t.Seconds} {t.Milliseconds}");
+    Assert.Equal("1.02:03:04.005|1:2:03:04.005|02:03|1d", $"{t.ToString("c")}|{t.ToString("g")}|{t.ToString("hh:mm")}|{t.ToString("d'd'")}");
+    Assert.Equal("-00:00:01.5|00:00:00", $"{TimeSpan.FromMilliseconds(-1500).ToString("c")}|{TimeSpan.Zero.ToString("c")}");
+    Assert.Equal(2.0, TimeSpan.FromHours(1.0) / TimeSpan.FromMinutes(30.0));
+    Assert.Equal(TimeSpan.FromMinutes(1.5), (-TimeSpan.FromSeconds(180.0)).Duration() / 2);
+}

@@ -6,7 +6,7 @@ public enum DayOfWeek { Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Sa
 
 /// A moment in UTC, from year 1 to year 9999, with nanoseconds. For the current one, use the `Clock` service.
 [Shape(ShapeKind.Text)]
-public readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashable, IShaped<DateTime>
+public readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashable, IFormattable, IShaped<DateTime>
 {
     void IShaped<DateTime>.WriteShape<W>(mut W writer) => writer.Text(ToString());
     static DateTime IShaped<DateTime>.ReadShape<R, E>(mut R reader) fails E
@@ -44,6 +44,8 @@ public readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, I
         return new DateTime(year, month, day, hour, minute, second);
     }
 
+    public static DateTime MinValue => new DateTime(MinSeconds, 0L);
+    public static DateTime MaxValue => new DateTime(MaxSeconds, 999999999L);
     public static DateTime UnixEpoch => new DateTime(0L, 0L);
     public static DateTime FromUnixTimeSeconds(long seconds) => new DateTime(seconds, 0L);
     public static DateTime FromUnixTimeMilliseconds(long ms) => new DateTime(ms / 1000, ms % 1000 * 1000000);
@@ -111,6 +113,10 @@ public readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, I
         return $"{text}.{_nanos:D9}Z";
     }
 
+    /// A standard format, such as `d` or `s`, or a pattern such as `yyyy-MM-dd HH:mm`. Names are in English.
+    /// `f` and `F` give up to nine digits of the second.
+    public string ToString(string format) => DateFormat.Write(this, format);
+
     /// The date format of HTTP headers: `Wed, 30 Dec 2026 16:12:47 GMT`.
     public string ToHttpDate()
     {
@@ -124,6 +130,13 @@ public readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, I
         var r = Read(text);
         if (r is DateTime d) return d;
         fail new FormatError(text.Clone(), "date");
+    }
+
+    /// Reads text written in a format of `ToString(format)`. Parts that the format leaves out are those of 0001-01-01 00:00.
+    public static DateTime Parse(string text, string format) fails FormatError
+    {
+        if (DateFormat.Read(text, format) is DateTime d) return d;
+        fail new FormatError(text.Clone(), $"date in the format `{format}`");
     }
 
     private static DateTime? Read(string s)
