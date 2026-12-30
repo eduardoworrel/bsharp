@@ -1,0 +1,5 @@
+int Double(int x) => x * 2;
+test "file-level functions are visible" { Assert.Equal(4, Double(2)); }
+test "insert and remove" { var l = new List<string>(); l.Add("a"); l.Insert(0, "b"); Assert.Equal("b", l.RemoveAt(0)); Assert.Equal(1, l.Count); }
+test "pop" { var l = new List<int>(); Assert.True(l.Pop().IsNone); l.Add(3); Assert.True(l.Pop() == Option<int>.Some(3)); }
+test "parse errors are values" { Assert.Equal(-1, int.Parse("x1") ?? -1); Assert.Equal(12, int.Parse("12")?); }

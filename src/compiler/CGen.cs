@@ -498,7 +498,7 @@ public sealed partial class CGen
                 case "$concat": return $"bs_concat({n.Args.Length}, (bs_str[]){{ {string.Join(", ", n.Args.Select(Op))} }})";
                 case "$strlen": return $"({Op(n.Args[0])}.len)";
                 case "$strat": var s = Lvalue(n.Args[0]); return $"((uint8_t){s}.p[bs_index({Op(n.Args[1])}, {s}.len)])";
-                case "$eq": return g.Equal(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
+                case "$eq" or "$same": return g.Equal(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
                 case "$hash": return ty == Ty.I32 ? $"((int32_t){g.Hash(A(0), Lvalue(n.Args[0]))})" : g.Hash(A(0), Lvalue(n.Args[0]));
                 case "$getHashCode": return $"((int32_t){g.Hash(A(0), Lvalue(n.Args[0]))})";
                 case "$show": return g.Show(A(0), Lvalue(n.Args[0]));

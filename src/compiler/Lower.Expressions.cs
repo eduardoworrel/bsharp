@@ -128,7 +128,7 @@ public sealed partial class Lowering
     private Operand Borrow(Place p)
     {
         p = Strip(p);
-        return Operand.Of(p.Ty.IsCopy && !p.Ty.HasParams ? Use.Copy : Use.Share, p);
+        return Operand.Of(p.Ty.IsCopy ? Use.Copy : Use.Share, p);
     }
 
     /// <summary>Borrowed value, with the same bits. Rvalues become temporaries of the current scope.</summary>
@@ -136,7 +136,10 @@ public sealed partial class Lowering
     {
         var saved = _wantMut;
         _wantMut = false;
+        var at = _at;
+        _at = op.Syntax;
         var r = BorrowedCore(op, ty);
+        _at = at;
         _wantMut = saved;
         return r;
     }
@@ -148,7 +151,7 @@ public sealed partial class Lowering
         switch (op)
         {
             case IParenthesizedOperation p: return Borrowed(p.Operand, ty);
-            case IConditionalOperation { WhenFalse: not null } or ICoalesceOperation or ISwitchExpressionOperation or IConditionalAccessOperation when !ty.IsCopy || ty.HasParams:
+            case IConditionalOperation { WhenFalse: not null } or ICoalesceOperation or ISwitchExpressionOperation or IConditionalAccessOperation when !ty.IsCopy:
                 var t = Temp(Category(op) == Cat.Place ? Ty.ViewOf(ty) : ty);
                 Into(op, t, ty);
                 return Borrow(t);
@@ -166,7 +169,10 @@ public sealed partial class Lowering
     {
         var saved = _wantMut;
         _wantMut = false;
+        var at = _at;
+        _at = op.Syntax;
         var r = EvalCore(op, ty, implicitMove);
+        _at = at;
         _wantMut = saved;
         return r;
     }
@@ -210,7 +216,7 @@ public sealed partial class Lowering
 
     private static bool IsWholeLocal(Place p) => p.IsLocal && p.Static is null;
 
-    private static Operand Take(Place t) => Operand.Of(t.Ty.IsCopy && !t.Ty.HasParams ? Use.Copy : Use.Move, t);
+    private static Operand Take(Place t) => Operand.Of(t.Ty.IsCopy ? Use.Copy : Use.Move, t);
 
     private static string Describe(IOperation op)
     {
@@ -398,7 +404,7 @@ public sealed partial class Lowering
         {
             _vars.Remove(l);
             bool take = owned && p.Ty.Kind != TyKind.View && guard is null;
-            int i = DeclareLocal(l, take || p.Ty.IsCopy && !p.Ty.HasParams ? p.Ty : Ty.ViewOf(p.Ty));
+            int i = DeclareLocal(l, take || p.Ty.IsCopy ? p.Ty : Ty.ViewOf(p.Ty));
             Assign(LocalPlace(i), take ? Take(p) : Borrow(p), true);
         }
         if (guard != null) Condition(guard, yes, no); else Goto(yes);

@@ -1,0 +1,22 @@
+service Clock { long Now(); }
+class Oops { }
+class Other { }
+enum Shape { Circle(double R), Rect(double W, double H), Empty }
+type Port = int where value > 0 && value < 65536;
+static long Declared() needs Clock => Clock.Now();
+static long Missing() => Clock.Now(); //! BS2001
+static long Indirect() => Declared(); //! BS2001
+static void NotLayer() { provide (new Oops()) { } } //! BS2002
+static int Fails(int n) fails Oops { if (n > 1) fail new Oops(); return n; }
+static int Undeclared(int n) { if (n > 1) fail new Oops(); return n; } //! BS3001
+static int Propagates(int n) => Fails(n)?; //! BS3001
+static int Wrong(int n) fails Other => Fails(n)?; //! BS3001
+static void Ignored() { Fails(1); } //! BS3002
+static int Handled(int n) => Fails(n) ?? 0;
+static void Cases(Shape s) { switch (s) { case Circle(var r): break; case Empty: break; } } //! BS5001
+static int CasesExpr(Shape s) => s switch { Circle(var r) => 1, Rect(_, _) => 2 }; //! BS5001
+static int AllCases(Shape s) => s switch { Circle(_) => 1, Rect(_, _) => 2, Empty => 3 };
+static void Refined() { Port p = 70000; } //! BS4001
+static void RefinedOk() { Port p = 443; }
+static int Nulls(string? s) => s.Length; //! CS8602
+static int NullsOk(string? s) => s == null ? 0 : s.Length;

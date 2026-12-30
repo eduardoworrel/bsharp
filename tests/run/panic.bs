@@ -1,0 +1,4 @@
+int[] xs = [1, 2];
+int i = xs.Length;
+Console.WriteLine("before");
+Console.WriteLine(xs[i]);

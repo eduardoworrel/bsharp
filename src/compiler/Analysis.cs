@@ -26,12 +26,15 @@ public sealed class Analysis
         Models.Register(compilation);
         foreach (var d in compilation.GetDiagnostics())
         {
-            if (d.Severity != DiagnosticSeverity.Error || tests && d.Id == "CS5001") continue;
-            a.Diagnostics.Add(new Diag(d.Id, d.Location, d.GetMessage()));
+            if (d.Severity != DiagnosticSeverity.Error || d.Id == "CS5001") continue;
+            if (d.Id is "CS8509" or "CS8524" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
+            a.Diagnostics.Add(new Diag(d.Id, d.Location, d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
         }
-        if (a.HasErrors) return a;
 
         var methods = Methods(compilation).ToList();
+        // A function C# already rejected has an incomplete tree; the others still get every B# check.
+        var broken = a.Diagnostics.Where(d => d.Id.StartsWith("CS")).Select(d => d.Location).ToList();
+        methods.RemoveAll(m => SymbolFacts.Syntax(m) is { } s && broken.Any(l => l.SourceTree == s.SyntaxTree && l.SourceSpan.IntersectsWith(s.Span)));
         var results = new (MirBody? Body, List<Diag> Diags)[methods.Count];
         for (int i = 0; i < methods.Count; i++)
         {
@@ -40,11 +43,33 @@ public sealed class Analysis
             a._bodies[methods[i]] = results[i].Body;
         }
         foreach (var r in results) a.Diagnostics.AddRange(r.Diags);
+        var summaries = new Checker.Summaries(a.Body);
+        for (int i = 0; i < results.Length; i++)
+            if (results[i].Body is { } b && results[i].Diags.Count == 0) Checker.Check(b, summaries, a.Diagnostics);
 
         a.Main = ((Compilation)compilation).GetEntryPoint(default);
         foreach (var m in methods)
             if (m.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Name == "testAttribute") is { } t) a.Tests.Add(((string)t.ConstructorArguments[0].Value!, m));
         return a;
+    }
+
+    private static string MissingPattern(Diagnostic d)
+    {
+        var m = d.GetMessage(System.Globalization.CultureInfo.InvariantCulture);
+        int i = m.IndexOf('\''), j = m.IndexOf("' is not covered", StringComparison.Ordinal);
+        return i >= 0 && j > i ? m[(i + 1)..j] : m;
+    }
+
+    /// <summary>Runs the checker over the base library itself.</summary>
+    public static List<Diag> CheckLibrary()
+    {
+        Models.Register(Frontend.Core);
+        var a = new Analysis();
+        var summaries = new Checker.Summaries(a.Body);
+        var diags = new List<Diag>();
+        foreach (var m in Methods(Frontend.Core))
+            if (a.Body(m) is { } b) Checker.Check(b, summaries, diags);
+        return [.. a.Late, .. diags];
     }
 
     /// <summary>Every method with a body, in source order.</summary>

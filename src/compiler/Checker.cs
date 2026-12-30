@@ -1,0 +1,621 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+
+namespace BSharp;
+
+/// <summary>
+/// Ownership and borrow checker. Lifetimes are never written: every borrow is a loan, every variable carries the
+/// loans its value may hold at each point, and a loan counts only while some live variable holds it.
+/// Between functions the same analysis yields a summary: which parameters reach the result and which are stored in others.
+/// </summary>
+public sealed class Checker
+{
+    // ---- summaries ----
+
+    /// <summary>Outer: the borrow itself. Inner: borrows kept inside the value.</summary>
+    public readonly record struct Flow(int From, bool FromInner, bool ToInner);
+    public sealed record Summary(ImmutableHashSet<Flow> Returns, ImmutableHashSet<(int From, bool FromInner, int To)> Stores);
+
+    public sealed class Summaries(Func<IMethodSymbol, MirBody?> bodies)
+    {
+        private readonly ConcurrentDictionary<IMethodSymbol, Summary> _done = new(SymbolEqualityComparer.Default);
+        [ThreadStatic] private static HashSet<IMethodSymbol>? s_active;
+
+        public Summary Of(IMethodSymbol m, ImmutableArray<Ty> args, Ty ret)
+        {
+            if (_done.TryGetValue(m, out var s)) return s;
+            var active = s_active ??= new(SymbolEqualityComparer.Default);
+            if (!active.Add(m)) return ByTypes(args, ret); // recursion
+            try
+            {
+                var body = bodies(m);
+                s = body is null ? ByTypes(args, ret) : new Checker(body, this, null).Run();
+                // A result that depended on an unfinished caller is right but coarse: keep it only at the root.
+                if (active.Count == 1) _done[m] = s;
+                return s;
+            }
+            finally { active.Remove(m); }
+        }
+    }
+
+    /// <summary>What a call may do when only its types are known: virtual calls, closures and native code.</summary>
+    private static Summary ByTypes(ImmutableArray<Ty> args, Ty ret)
+    {
+        var r = ImmutableHashSet.CreateBuilder<Flow>();
+        var s = ImmutableHashSet.CreateBuilder<(int, bool, int)>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (ret.HoldsViews)
+            {
+                if (args[i].IsBorrow && !IsPlainNumber(args[i].Bare)) r.Add(new(i, false, !ret.IsBorrow));
+                if (args[i].Bare.HoldsViews) { r.Add(new(i, true, !ret.IsBorrow)); r.Add(new(i, true, true)); }
+            }
+            for (int j = 0; j < args.Length; j++)
+                if (i != j && args[j] is { IsBorrow: true, Mut: true } && args[j].Bare.HoldsViews && args[j].Bare.Kind != TyKind.Delegate)
+                {
+                    if (args[i].IsBorrow) s.Add((i, false, j));
+                    if (args[i].Bare.HoldsViews) s.Add((i, true, j));
+                }
+        }
+        return new(r.ToImmutable(), s.ToImmutable());
+    }
+
+    private static bool IsPlainNumber(Ty t) => t.IsNumeric || t.Kind == TyKind.Bool;
+
+    // ---- state ----
+
+    private sealed record Loan(int Id, string Path, Place? Place, bool Mut, SyntaxNode? At, int Param, bool Inner);
+
+    private struct Held
+    {
+        public ImmutableHashSet<int> Outer, Inner;
+        public static readonly Held None = new() { Outer = [], Inner = [] };
+        public readonly Held Union(Held o) => new() { Outer = Outer.Union(o.Outer), Inner = Inner.Union(o.Inner) };
+        public readonly ImmutableHashSet<int> All => Outer.Union(Inner);
+        public readonly Held Sunk => new() { Outer = [], Inner = All };
+        public readonly bool Same(Held o) => Outer.SetEquals(o.Outer) && Inner.SetEquals(o.Inner);
+    }
+
+    private sealed class State(int locals)
+    {
+        public Held[] Held = Enumerable.Repeat(Checker.Held.None, locals).ToArray();
+        public ImmutableDictionary<string, SyntaxNode?> Moved = ImmutableDictionary<string, SyntaxNode?>.Empty;
+        public State Copy() => new(0) { Held = (Held[])Held.Clone(), Moved = Moved };
+        public bool Join(State o)
+        {
+            bool changed = false;
+            for (int i = 0; i < Held.Length; i++)
+            {
+                var u = Held[i].Union(o.Held[i]);
+                if (!u.Same(Held[i])) { Held[i] = u; changed = true; }
+            }
+            foreach (var (k, v) in o.Moved) if (!Moved.ContainsKey(k)) { Moved = Moved.Add(k, v); changed = true; }
+            return changed;
+        }
+    }
+
+    private readonly MirBody _b;
+    private readonly Summaries _summaries;
+    private readonly List<Diag>? _diags;
+    private readonly HashSet<(string, int, string)> _reported = [];
+    private readonly List<Loan> _loans = [];
+    private readonly Dictionary<(object, int), int> _loanIds = [];
+    private readonly HashSet<(int, bool, int)> _stores = [];
+    private readonly HashSet<Flow> _returns = [];
+    private HashSet<int>[] _liveOut = [];
+    private HashSet<int> _live = [];
+    private State _s = null!;
+    private Stmt? _stmt;
+    private int _operand;
+    private bool _reporting;
+
+    private Checker(MirBody b, Summaries s, List<Diag>? diags) { _b = b; _summaries = s; _diags = diags; }
+
+    public static void Check(MirBody body, Summaries summaries, List<Diag> diags)
+    {
+        new Checker(body, summaries, diags).Run();
+        foreach (var c in body.Closures) Check(c, summaries, diags);
+    }
+
+    // ---- driver ----
+
+    private Summary Run()
+    {
+        Liveness();
+        var entry = new State(_b.Locals.Count);
+        for (int i = 1; i <= _b.ParamCount; i++)
+        {
+            var t = _b.Locals[i].Ty;
+            var h = Held.None;
+            if (t.IsBorrow) h.Outer = [ParamLoan(i, false)];
+            if (t.Bare.HoldsViews) h.Inner = [ParamLoan(i, true)];
+            entry.Held[i] = h;
+        }
+        var input = new State?[_b.Blocks.Count];
+        input[0] = entry;
+        var work = new SortedSet<int> { 0 };
+        while (work.Count > 0)
+        {
+            int id = work.Min;
+            work.Remove(id);
+            _s = input[id]!.Copy();
+            Walk(_b.Blocks[id]);
+            foreach (var n in _b.Blocks[id].Successors)
+            {
+                if (input[n.Id] is not { } old) { input[n.Id] = _s.Copy(); work.Add(n.Id); }
+                else if (old.Join(_s)) work.Add(n.Id);
+            }
+        }
+        if (_diags != null)
+        {
+            _reporting = true;
+            foreach (var b in _b.Blocks)
+                if (input[b.Id] is { } s) { _s = s.Copy(); Walk(b); }
+        }
+        return new([.. _returns], [.. _stores]);
+    }
+
+    private int ParamLoan(int param, bool inner)
+    {
+        if (_loanIds.TryGetValue((_b, param * 2 + (inner ? 1 : 0)), out int id)) return id;
+        _loans.Add(new Loan(_loans.Count, "", null, false, null, param - 1, inner));
+        return _loanIds[(_b, param * 2 + (inner ? 1 : 0))] = _loans.Count - 1;
+    }
+
+    private static IEnumerable<Operand> Operands(Rvalue v) => v switch
+    {
+        RUse u => [u.Value], RBin b => [b.A, b.B], RUn u => [u.A], RCast c => [c.A], RCall c => c.Args.Concat(c.Services), RInvoke i => i.Args.Prepend(i.Fn),
+        RNative n => n.Args, RRaw r => r.Args, RSum s => [s.Payload], RArray a => [a.Length], RClosure c => c.Captures, RMethodGroup m => m.Receiver, RBox b => [b.A], RIsType t => [t.A],
+        _ => [],
+    };
+
+    private static IEnumerable<Place> Reads(Rvalue v) => v switch { RTag t => [t.Place], RArrayLength a => [a.Array], _ => [] };
+
+    /// <summary>Which locals are read later, per block.</summary>
+    private void Liveness()
+    {
+        var preds = _b.Blocks.ToDictionary(b => b.Id, _ => new List<Block>());
+        foreach (var b in _b.Blocks) foreach (var s in b.Successors) preds[s.Id].Add(b);
+        _liveOut = _b.Blocks.Select(_ => new HashSet<int>()).ToArray();
+        var work = new Stack<Block>(_b.Blocks);
+        while (work.TryPop(out var b))
+        {
+            var live = new HashSet<int>(_liveOut[b.Id]);
+            Terminator(b.Term, live);
+            for (int i = b.Stmts.Count - 1; i >= 0; i--) Back(b.Stmts[i], live);
+            foreach (var p in preds[b.Id])
+            {
+                int n = _liveOut[p.Id].Count;
+                _liveOut[p.Id].UnionWith(live);
+                if (_liveOut[p.Id].Count != n) work.Push(p);
+            }
+        }
+    }
+
+    private void Terminator(Term? t, HashSet<int> live)
+    {
+        if (t is TBranch { Cond.Place: { } p }) MarkUse(p, live);
+        if (t is TReturn) live.Add(0);
+    }
+
+    private static void MarkUse(Place p, HashSet<int> live)
+    {
+        if (p.Static is null) live.Add(p.Local);
+        foreach (var x in p.Projs) if (x.Kind == ProjKind.Index) live.Add(x.Index);
+    }
+
+    private void Back(Stmt s, HashSet<int> live)
+    {
+        switch (s)
+        {
+            case SAssign a:
+                if (a.To != null) { if (a.To.IsLocal) live.Remove(a.To.Local); else MarkUse(a.To, live); }
+                foreach (var o in Operands(a.Value)) if (o.Place != null) MarkUse(o.Place, live);
+                foreach (var p in Reads(a.Value)) MarkUse(p, live);
+                break;
+            case SDrop d when RunsUserCode(d.Place.Ty): MarkUse(d.Place, live); break;
+        }
+    }
+
+    private static readonly ConcurrentDictionary<Ty, bool> s_userDrop = new();
+    /// <summary>Dropping the value runs a destructor written outside the base library that can see its borrows.</summary>
+    private static bool RunsUserCode(Ty t, int depth = 0)
+    {
+        if (!t.NeedsDrop || !t.HoldsViews || depth > 6) return false;
+        if (s_userDrop.TryGetValue(t, out var known)) return known;
+        bool r = t.Kind switch
+        {
+            TyKind.Class or TyKind.Struct or TyKind.Case => t.Def!.ContainingAssembly.Name != "bsharp.core" && t.Def.GetMembers().OfType<IMethodSymbol>().Any(m => m.MethodKind == MethodKind.Destructor)
+                || t.Args.Any(a => RunsUserCode(a, depth + 1)) || t.OwnFields.Any(f => RunsUserCode(f.Type, depth + 1)),
+            TyKind.Sum => t.Cases.Any(c => RunsUserCode(c, depth + 1)),
+            TyKind.Array => RunsUserCode(t.Elem!, depth + 1),
+            _ => false,
+        };
+        if (depth == 0) s_userDrop[t] = r;
+        return r;
+    }
+
+    // ---- statements ----
+
+    private void Walk(Block b)
+    {
+        // Live sets before each statement, computed backwards once.
+        var live = new HashSet<int>(_liveOut[b.Id]);
+        Terminator(b.Term, live);
+        var after = new HashSet<int>[b.Stmts.Count + 1];
+        after[b.Stmts.Count] = live;
+        for (int i = b.Stmts.Count - 1; i >= 0; i--) { live = new HashSet<int>(live); Back(b.Stmts[i], live); after[i] = live; }
+
+        for (int i = 0; i < b.Stmts.Count; i++)
+        {
+            _stmt = b.Stmts[i];
+            _operand = 0;
+            _live = after[i + 1];
+            switch (_stmt)
+            {
+                case SAssign a: _live = [.. after[i + 1], .. LocalsOf(a.Value)]; Assign(a, after[i + 1]); break;
+                case SDrop d: Drop(d); break;
+                case SDead d: Dead(d.Local); break;
+            }
+        }
+        if (b.Term is TReturn) Return();
+    }
+
+    private static IEnumerable<int> LocalsOf(Rvalue v) => Operands(v).Where(o => o.Place is { Static: null }).Select(o => o.Place!.Local);
+
+    private void Assign(SAssign a, HashSet<int> liveAfter)
+    {
+        foreach (var p in Reads(a.Value)) Read(p);
+        var ops = Operands(a.Value).ToList();
+        var held = new Held[ops.Count];
+        bool isReturnRef = a.To is { IsLocal: true, Local: 0 } && _b.ReturnTy.Kind == TyKind.Ref;
+        for (int i = 0; i < ops.Count; i++) held[i] = Operand(ops[i], isReturnRef);
+        if (a.Value is RCall or RInvoke or RNative) Exclusive(ops);
+
+        var result = Held.None;
+        switch (a.Value)
+        {
+            case RCall or RInvoke or RNative or RRaw: result = Call(a.Value, ops, held); break;
+            case RClosure or RMethodGroup or RSum or RBox: foreach (var h in held) result = result.Union(h.Sunk); break;
+            case RUse or RCast: result = held[0]; break;
+        }
+        if (a.To is null) return;
+        var ty = a.To.Ty;
+        if (!ty.HoldsViews && a.Value is not RBox && !(ty.IsObject && result.All.Count > 0)) result = Held.None;
+        else if (!ty.IsBorrow) result = result.Sunk;
+
+        _live = liveAfter;
+        if (a.To.IsLocal)
+        {
+            int l = a.To.Local;
+            if (!a.Init) Write(a.To);
+            else KillLoans(l);
+            _s.Held[l] = result;
+            _s.Moved = _s.Moved.RemoveRange(_s.Moved.Keys.Where(k => Overlap(k, Path(a.To))));
+            return;
+        }
+        if (!a.Init || a.To.Projs.Any(p => p.Kind == ProjKind.Deref)) { Mutable(a.To, false); Write(a.To); }
+        if (a.To.Projs.Any(p => p.Kind is ProjKind.Deref or ProjKind.Field) && !a.Init) ParentInitialised(a.To);
+        _s.Moved = _s.Moved.RemoveRange(_s.Moved.Keys.Where(k => IsPrefix(Path(a.To), k)));
+        if (a.To.Static is null && result.All.Count > 0) Store(a.To, result.All);
+    }
+
+    private void ParentInitialised(Place p)
+    {
+        var parent = new Place(p.Local, p.Projs.RemoveAt(p.Projs.Length - 1), p.Ty, p.Static);
+        var path = Path(parent);
+        foreach (var (k, at) in _s.Moved) if (IsPrefix(k, path)) { ReportMoved(parent, at); return; }
+    }
+
+    /// <summary>Puts loans inside the value a place belongs to, following references to the variable they point at.</summary>
+    private void Store(Place to, ImmutableHashSet<int> loans, int depth = 0)
+    {
+        if (to.Static != null) return;
+        int l = to.Local;
+        var before = _s.Held[l];
+        _s.Held[l] = before with { Inner = before.Inner.Union(loans) };
+        if (!_b.Locals[l].Ty.IsBorrow || depth > 8) return;
+        foreach (int id in before.Outer)
+        {
+            var loan = _loans[id];
+            if (loan.Param >= 0) { foreach (int x in loans) if (_loans[x].Param >= 0 && _loans[x].Param != loan.Param) _stores.Add((_loans[x].Param, _loans[x].Inner, loan.Param)); else if (_loans[x].Param < 0) Escapes(_loans[x]); }
+            else if (loan.Place != null && loan.Place.Local != l) Store(loan.Place, loans, depth + 1);
+        }
+    }
+
+    /// <summary>A borrow of something local is being stored where the caller can see it.</summary>
+    private void Escapes(Loan loan)
+    {
+        if (loan.Place is { } p && !ThroughBorrow(p)) Report("BS1006", _stmt?.At, null, Name(p));
+    }
+
+    private Held Call(Rvalue v, List<Operand> ops, Held[] held)
+    {
+        var args = ops.Select(o => o.Ty).ToImmutableArray();
+        Summary s;
+        switch (v)
+        {
+            case RCall { Kind: CallKind.Direct } c:
+                args = args[..c.Args.Length];
+                s = _summaries.Of(c.Method.Def, args, c.Ty);
+                // `T x` receiving a `view U`: for the callee the whole value is content, for us it is a borrow.
+                var formals = new List<Ty>();
+                if (Signature.ThisTy(c.Method.Def) is { } self) formals.Add(self);
+                formals.AddRange(c.Method.Def.Parameters.Select(Signature.ParamTy));
+                for (int i = 0; i < formals.Count && i < held.Length; i++)
+                    if (!formals[i].IsBorrow || formals[i].Bare.Kind == TyKind.Param) held[i].Inner = held[i].All;
+                break;
+            case RRaw r:
+                // Raw memory belongs to the value whose method is running.
+                if (r.Name is "Put" or "Move")
+                    for (int i = 1; i <= _b.ParamCount; i++)
+                        if (_b.Locals[i].Ty is { IsBorrow: true, Mut: true })
+                            foreach (var h in held) Store(new Place(i, [], _b.Locals[i].Ty), h.All);
+                s = ByTypes(args, v.Ty);
+                break;
+            default: s = ByTypes(args, v.Ty); break;
+        }
+        foreach (var (from, inner, to) in s.Stores)
+            if (from < held.Length && to < held.Length && ops[to].Place is { } p)
+            {
+                var loans = inner ? held[from].Inner : held[from].Outer;
+                if (loans.Count > 0) Store(p, loans);
+            }
+        var r2 = Held.None;
+        if (!v.Ty.HoldsViews) return r2;
+        foreach (var f in s.Returns)
+        {
+            if (f.From >= held.Length) continue;
+            var x = f.FromInner ? held[f.From].Inner : held[f.From].Outer;
+            // A value passed by move has no outer borrow; what it holds is all there is.
+            if (f.ToInner || !v.Ty.IsBorrow) r2.Inner = r2.Inner.Union(x); else r2.Outer = r2.Outer.Union(x);
+        }
+        return r2;
+    }
+
+    private void Drop(SDrop d)
+    {
+        var path = Path(d.Place);
+        if (_s.Moved.ContainsKey(path)) return;
+        Ends(d.Place);
+        if (RunsUserCode(d.Place.Ty)) Read(d.Place);
+    }
+
+    private void Dead(int l)
+    {
+        Ends(new Place(l, [], _b.Locals[l].Ty));
+        KillLoans(l);
+        _s.Held[l] = Held.None;
+        _s.Moved = _s.Moved.RemoveRange(_s.Moved.Keys.Where(k => Overlap(k, l.ToString())));
+    }
+
+    /// <summary>The storage goes away: nobody alive may still borrow it.</summary>
+    private void Ends(Place p)
+    {
+        if (!_reporting) return;
+        var path = Path(p);
+        foreach (var (loan, holder) in Active(p.Local))
+            if (IsPrefix(path, loan.Path) && !ThroughBorrow(loan.Place!))
+            {
+                Report("BS1006", loan.At, null, Name(loan.Place!));
+                return;
+            }
+    }
+
+    private void KillLoans(int l)
+    {
+        bool Rooted(int id) => _loans[id].Place is { } p && p.Local == l && !ThroughBorrow(p);
+        for (int i = 0; i < _s.Held.Length; i++)
+        {
+            var h = _s.Held[i];
+            if (h.Outer.Any(Rooted) || h.Inner.Any(Rooted)) _s.Held[i] = new Held { Outer = [.. h.Outer.Where(x => !Rooted(x))], Inner = [.. h.Inner.Where(x => !Rooted(x))] };
+        }
+    }
+
+    private void Return()
+    {
+        foreach (int id in _s.Held[0].Outer) Leaves(_loans[id], false);
+        foreach (int id in _s.Held[0].Inner) Leaves(_loans[id], true);
+        void Leaves(Loan l, bool toInner)
+        {
+            if (l.Param >= 0) _returns.Add(new(l.Param, l.Inner, toInner));
+            else if (l.Place is { Static: null } p && !ThroughBorrow(p)) Report("BS1006", l.At, null, Name(p));
+        }
+    }
+
+    // ---- operands ----
+
+    private Held Operand(Operand o, bool returnRef)
+    {
+        if (o.Place is not { } p) return Held.None;
+        int index = _operand++;
+        var root = p.Static is null ? _s.Held[p.Local] : Held.None;
+        switch (o.Use)
+        {
+            case Use.Copy:
+                Read(p);
+                return !p.Ty.HoldsViews ? Held.None : p.IsLocal ? root : Inside(p, root);
+            case Use.Move:
+                Movable(p);
+                Read(p);
+                foreach (var (loan, holder) in Active(p.Static is null ? p.Local : -1))
+                    if (Overlap(loan.Path, Path(p)) && holder != 0) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder)); break; }
+                if (p.Static is null && p.Projs.All(x => x.Kind is ProjKind.Field or ProjKind.Case)) _s.Moved = _s.Moved.SetItem(Path(p), _stmt?.At);
+                return !p.Ty.HoldsViews ? Held.None : p.IsLocal ? root : Inside(p, root);
+            case Use.Share or Use.RefShare:
+                Read(p);
+                return Borrow(p, false, index, root, o.Use == Use.Share && p.Ty.Kind == TyKind.View);
+            case Use.Mut or Use.RefMut:
+                if (!returnRef) Mutable(p, o.Use == Use.Mut);
+                Read(p, writing: true);
+                return Borrow(p, !returnRef, index, root, false);
+        }
+        return Held.None;
+    }
+
+    /// <summary>Loans of a borrowing value copied out of a bigger one.</summary>
+    private static Held Inside(Place p, Held root) => p.Ty.IsBorrow ? new Held { Outer = root.Inner, Inner = root.Inner } : new Held { Outer = [], Inner = root.Inner };
+
+    private Held Borrow(Place p, bool mut, int index, Held root, bool copyOfView)
+    {
+        if (p.Static != null) return Held.None;
+        if (copyOfView) return p.IsLocal ? root : Inside(p, root);
+        int id = LoanId(p, mut, index);
+        if (!ThroughBorrow(p)) return new Held { Outer = [id], Inner = root.Inner };
+        // Reborrow: also bounded by whatever the reference we came through is bounded by.
+        bool crossesField = false;
+        var t = _b.Locals[p.Local].Ty;
+        bool first = true;
+        foreach (var x in p.Projs)
+        {
+            if (!first && t.IsBorrow) crossesField = true;
+            if (!t.IsBorrow || x.Kind != ProjKind.Deref) first = false;
+            t = x.Ty;
+        }
+        var through = crossesField ? root.Inner : root.Outer;
+        return new Held { Outer = mut ? through.Add(id) : through, Inner = root.Inner };
+    }
+
+    private int LoanId(Place p, bool mut, int index)
+    {
+        if (_loanIds.TryGetValue((_stmt!, index), out int id)) return id;
+        _loans.Add(new Loan(_loans.Count, Path(p), p, mut, _stmt!.At, -1, false));
+        return _loanIds[(_stmt!, index)] = _loans.Count - 1;
+    }
+
+    /// <summary>The place lies behind a reference, a view or a raw pointer, so it is not this function's storage.</summary>
+    private bool ThroughBorrow(Place p)
+    {
+        if (p.Static != null) return true;
+        var t = _b.Locals[p.Local].Ty;
+        foreach (var x in p.Projs)
+        {
+            if (t.IsBorrow || t.Kind == TyKind.Pointer) return true;
+            t = x.Ty;
+        }
+        return false;
+    }
+
+    // ---- rules ----
+
+    /// <summary>Live loans rooted at a local, with who holds them.</summary>
+    private IEnumerable<(Loan Loan, int Holder)> Active(int local)
+    {
+        foreach (int l in _live)
+        {
+            var h = _s.Held[l];
+            foreach (int id in h.Outer) if (_loans[id].Place?.Local == local && _loans[id].Place!.Static is null) yield return (_loans[id], l);
+            foreach (int id in h.Inner) if (_loans[id].Place?.Local == local && _loans[id].Place!.Static is null) yield return (_loans[id], l);
+        }
+    }
+
+    private void Read(Place p, bool writing = false)
+    {
+        if (!_reporting || p.Static != null) return;
+        var path = Path(p);
+        foreach (var (k, at) in _s.Moved)
+            if (Overlap(k, path)) { ReportMoved(p, at); return; }
+        foreach (var (loan, holder) in Active(p.Local))
+        {
+            if (holder == p.Local || !(writing || loan.Mut) || !Overlap(loan.Path, path)) continue;
+            Report(writing ? "BS1004" : "BS1005", _stmt?.At, loan, Name(p), HolderName(holder));
+            return;
+        }
+    }
+
+    private void Write(Place p)
+    {
+        if (!_reporting || p.Static != null) return;
+        var path = Path(p);
+        foreach (var (loan, holder) in Active(p.Local))
+            if (holder != p.Local && Overlap(loan.Path, path)) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder)); return; }
+    }
+
+    /// <summary>Two arguments of one call may not alias when one of them is `mut`.</summary>
+    private void Exclusive(List<Operand> ops)
+    {
+        if (!_reporting) return;
+        for (int i = 0; i < ops.Count; i++)
+        {
+            if (ops[i] is not { Use: Use.Mut or Use.RefMut, Place: { Static: null } p }) continue;
+            for (int j = 0; j < ops.Count; j++)
+            {
+                if (i == j || ops[j].Place is not { Static: null } q || ops[j].Use is Use.Const or Use.Copy) continue;
+                if (j < i && ops[j].Use is Use.Mut or Use.RefMut) continue;
+                if (Overlap(Path(p), Path(q))) { Report("BS1008", _stmt?.At, null, Name(p)); return; }
+            }
+        }
+    }
+
+    private void Mutable(Place p, bool asObject)
+    {
+        if (!_reporting || p.Static != null) return;
+        var t = _b.Locals[p.Local].Ty;
+        bool ok = true;
+        foreach (var x in p.Projs)
+        {
+            if (t.Kind == TyKind.Pointer) ok = true;
+            else if (t.IsBorrow && x.Kind != ProjKind.Capture) ok &= t.Mut;
+            t = x.Ty;
+        }
+        if (asObject && t.Kind == TyKind.View) ok &= t.Mut;
+        if (!ok) Report("BS1002", _stmt?.At, null, Name(p));
+    }
+
+    private void Movable(Place p)
+    {
+        if (!_reporting) return;
+        if (p.Static != null) { Report("BS1003", _stmt?.At, null, Name(p)); return; }
+        var t = _b.Locals[p.Local].Ty;
+        foreach (var x in p.Projs)
+        {
+            if (t.IsBorrow) { Report("BS1003", _stmt?.At, null, Name(p)); return; }
+            if (t.Kind == TyKind.Pointer) return;
+            if (x.Kind == ProjKind.Index) { Report("BS1010", _stmt?.At, null, Name(new Place(p.Local, p.Projs[..p.Projs.IndexOf(x)], t))); return; }
+            t = x.Ty;
+        }
+    }
+
+    // ---- names and messages ----
+
+    private static string Path(Place p)
+    {
+        var sb = new System.Text.StringBuilder(p.Static is null ? p.Local.ToString() : "s");
+        foreach (var x in p.Projs)
+            sb.Append(x.Kind switch { ProjKind.Field => "." + x.Name, ProjKind.Deref => ".*", ProjKind.Index => ".[]", ProjKind.Case => ".#" + x.Index, _ => ".^" + x.Index });
+        return sb.ToString();
+    }
+
+    private static bool IsPrefix(string a, string b) => b.StartsWith(a, StringComparison.Ordinal) && (b.Length == a.Length || b[a.Length] == '.');
+    private static bool Overlap(string a, string b) => IsPrefix(a, b) || IsPrefix(b, a);
+
+    private string Name(Place p)
+    {
+        if (p.Static != null) return p.Static.Name;
+        var l = _b.Locals[p.Local];
+        var s = l.Kind == LocalKind.Temp ? "" : l.Name;
+        foreach (var x in p.Projs)
+            switch (x.Kind)
+            {
+                case ProjKind.Field: var f = x.Name[2..]; if (x.Name.StartsWith("p_")) { f = f[..f.LastIndexOf('_')]; if (s == "this") s = ""; } s += (s == "" ? "" : ".") + f; break;
+                case ProjKind.Index: s += "[...]"; break;
+                case ProjKind.Capture: s = _b.Captures[x.Index].Symbol is INamedTypeSymbol ? "this" : _b.Captures[x.Index].Symbol.Name; break;
+            }
+        return s == "" ? "this temporary value" : s;
+    }
+
+    private string HolderName(int l) => _b.Locals[l] is { Kind: LocalKind.Var or LocalKind.Param } x ? x.Name : l == 0 ? "the return value" : "a later use";
+
+    private void ReportMoved(Place p, SyntaxNode? at)
+        => Report("BS1001", _stmt?.At, null, Name(p), at is null ? null : (at.GetLocation(), "moved here"));
+
+    private void Report(string id, SyntaxNode? at, Loan? loan, params object?[] args)
+    {
+        if (!_reporting || at is null) return;
+        var notes = new List<(Location, string)>();
+        if (loan?.At != null) notes.Add((loan.At.GetLocation(), "borrowed here"));
+        if (args is [_, (Location where, string text)]) { notes.Add((where, text)); args = args[..1]; }
+        if (_reported.Add((id, at.SpanStart, args.FirstOrDefault()?.ToString() ?? ""))) _diags!.Add(Diag.Create(id, at.GetLocation(), args) with { Notes = notes });
+    }
+}

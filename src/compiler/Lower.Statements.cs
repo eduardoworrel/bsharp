@@ -327,7 +327,7 @@ public sealed partial class Lowering
     private Operand ConvertPlace(Place p, Ty ty)
     {
         var o = Borrow(p);
-        if (o.Ty.Bare == ty.Bare || ty.Bare.IsObject || ty.HasParams) return o;
+        if (o.Ty.Bare == ty.Bare || ty.Bare.IsObject) return o;
         return Operand.Of(Use.Copy, Hold(new RCast(o, false, ty)));
     }
 

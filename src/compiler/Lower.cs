@@ -373,7 +373,7 @@ public sealed partial class Lowering
         bool mutated = _mutated.Contains(s);
         if (outer.Ty.IsBorrow) ty = outer.Ty is { Kind: TyKind.View, Mut: true } && !mutated && s is not INamedTypeSymbol ? Ty.ViewOf(outer.Ty.Elem!) : outer.Ty;
         else if (_owned) ty = outer.Ty;
-        else if (outer.Ty.IsCopy && !mutated && !outer.Ty.HasParams) ty = outer.Ty;
+        else if (outer.Ty.IsCopy && !mutated) ty = outer.Ty;
         else ty = Ty.RefTo(outer.Ty, mutated);
         _body.Captures.Add((s, ty));
         _captures[s] = _body.Captures.Count - 1;

@@ -14,7 +14,10 @@ public static class Driver
         {
             var errs = Frontend.Library.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
             foreach (var d in errs) Console.WriteLine(d);
-            return errs.Count == 0 ? 0 : 1;
+            if (errs.Count > 0) return 1;
+            var own = Analysis.CheckLibrary();
+            foreach (var d in own) Console.WriteLine(Render(d));
+            return own.Count == 0 ? 0 : 1;
         }
         if (args.Length < 2) { Console.Error.WriteLine("usage: bsharp <check|build|run|test> <files> [-o out] [--release] [--wasm] [--keep-c]"); return 2; }
         var files = new List<string>();

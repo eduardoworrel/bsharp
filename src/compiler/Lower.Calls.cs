@@ -252,7 +252,7 @@ public sealed partial class Lowering
                 ops.Add(Operand.Of(cty.Mut ? Use.RefMut : Use.RefShare, Strip(o)));
             }
             else if (o.Ty.Kind == TyKind.View) ops.Add(cty.Mut ? Operand.Of(Use.Mut, o) : Operand.Of(Use.Copy, o));
-            else if (o.Ty.IsCopy && !o.Ty.HasParams)
+            else if (o.Ty.IsCopy)
             {
                 if (owned && !moves && c._mutated.Contains(s)) Report("BS1011", at, s.Name);
                 ops.Add(Operand.Of(Use.Copy, o));

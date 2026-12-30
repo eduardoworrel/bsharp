@@ -1,0 +1,15 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+/// Checks for `test` blocks. A failed check ends the test with a message.
+public static class Assert
+{
+    public static void True(bool condition) { if (!condition) Rt.Panic("expected true"); }
+    public static void False(bool condition) { if (condition) Rt.Panic("expected false"); }
+    public static void Equal<T>(T expected, T actual) { if (!Ops.Same(expected, actual)) Rt.Panic($"expected {expected}, got {actual}"); }
+    public static void NotEqual<T>(T unexpected, T actual) { if (Ops.Same(unexpected, actual)) Rt.Panic($"did not expect {actual}"); }
+    public static void Fail(string message) => Rt.Panic(message);
+
+    private static class Ops { internal static extern bool Same<T>(T a, T b); }
+}

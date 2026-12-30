@@ -16,9 +16,11 @@ public static class Frontend
             .Concat(NullErrors.Select(id => KeyValuePair.Create(id, ReportDiagnostic.Error))));
 
     // C# warnings that make no sense in B# (generic pointer copy, extern without DllImport, code after an inserted `return`...).
-    private static IEnumerable<string> Suppressed => ["CS8500", "CS0626", "CS0162", "CS0649", "CS0169", "CS0660", "CS0661", "CS8981", "CS0465", "CS0414", "CS0824", "CS8019", "CS0436", "CS0108", "CS0114", "CS1701", "CS8509"];
+    private static IEnumerable<string> Suppressed => ["CS8500", "CS0626", "CS0162", "CS0649", "CS0169", "CS0660", "CS0661", "CS8981", "CS0465", "CS0414", "CS0824", "CS8019", "CS0436", "CS0108", "CS0114", "CS1701"];
     // Null is checked: dereferencing T? without a test does not compile.
-    private static IEnumerable<string> NullErrors => ["CS8600", "CS8601", "CS8602", "CS8603", "CS8604", "CS8625", "CS8629", "CS8618"];
+    private static IEnumerable<string> NullErrors => ["CS8600", "CS8601", "CS8602", "CS8603", "CS8604", "CS8625", "CS8629", "CS8618", "CS8655", "CS8847",
+        // A switch expression covers every case.
+        "CS8509", "CS8524", "CS8846"];
 
     public static SyntaxTree Parse(string text, string path) => CSharpSyntaxTree.ParseText(SourceText.From(text, System.Text.Encoding.UTF8), ParseOptions, path);
 

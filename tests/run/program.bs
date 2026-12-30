@@ -1,0 +1,99 @@
+// A bigger program: tokenizer, parser, evaluator, inventory; exercises borrows across functions.
+enum Token { Num(long Value), Op(char C), Open, Close }
+enum Node { Leaf(long Value), Bin(char Op, Node L, Node R) }
+class SyntaxError(string message) { public override string ToString() => message.Clone(); }
+
+static List<Token> Lex(string text) fails SyntaxError
+{
+    var r = new List<Token>();
+    int i = 0;
+    while (i < text.Length)
+    {
+        char c = (char)text[i];
+        if (c == ' ') { i++; continue; }
+        if (char.IsDigit(c))
+        {
+            long n = 0;
+            while (i < text.Length && char.IsDigit((char)text[i])) { n = n * 10 + (text[i] - '0'); i++; }
+            r.Add(Token.Num(n));
+            continue;
+        }
+        r.Add(c switch { '(' => Token.Open, ')' => Token.Close, '+' or '-' or '*' or '/' => Token.Op(c), _ => fail new SyntaxError($"unexpected '{c}' at {i}") });
+        i++;
+    }
+    return r;
+}
+
+class Parser(move List<Token> tokens)
+{
+    private int _at;
+    private bool Done => _at >= tokens.Count;
+    public mut Node Parse() fails SyntaxError
+    {
+        var e = Sum()?;
+        if (!Done) fail new SyntaxError("trailing input");
+        return e;
+    }
+    private mut Node Sum() fails SyntaxError
+    {
+        var left = Product()?;
+        while (!Done && tokens[_at] is Op(var c) && (c == '+' || c == '-')) { _at++; var right = Product()?; left = Node.Bin(c, move left, move right); }
+        return left;
+    }
+    private mut Node Product() fails SyntaxError
+    {
+        var left = Atom()?;
+        while (!Done && tokens[_at] is Op(var c) && (c == '*' || c == '/')) { _at++; var right = Atom()?; left = Node.Bin(c, move left, move right); }
+        return left;
+    }
+    private mut Node Atom() fails SyntaxError
+    {
+        if (Done) fail new SyntaxError("unexpected end");
+        switch (tokens[_at++])
+        {
+            case Num(var n): return Node.Leaf(n);
+            case Open:
+                var e = Sum()?;
+                if (Done || tokens[_at] is not Close) fail new SyntaxError("missing )");
+                _at++;
+                return e;
+            default: fail new SyntaxError("unexpected token");
+        }
+    }
+}
+static long Eval(Node n) fails SyntaxError => n switch
+{
+    Leaf(var v) => v,
+    Bin('+', var l, var r) => Eval(l)? + Eval(r)?,
+    Bin('-', var l, var r) => Eval(l)? - Eval(r)?,
+    Bin('*', var l, var r) => Eval(l)? * Eval(r)?,
+    Bin(_, var l, var r) => Eval(r)? is var d && d != 0 ? Eval(l)? / d : fail new SyntaxError("division by zero"),
+};
+static long Calc(string text) fails SyntaxError
+{
+    var p = new Parser(Lex(text)?);
+    var n = p.Parse()?;
+    return Eval(n)?;
+}
+foreach (var src in new[] { "1 + 2 * 3", "(1 + 2) * 3", "10 / (5 - 5)", "2 * (3", "7 $ 2", "100 / 7 - 4" })
+{
+    try { Console.WriteLine($"{src} = {Calc(src)?}"); }
+    catch (SyntaxError e) { Console.WriteLine($"{src}: {e}"); }
+}
+
+record struct Item(string Name, int Count);
+class Inventory
+{
+    private List<Item> _items = new();
+    public mut void Put(string name, int n)
+    {
+        for (int i = 0; i < _items.Count; i++)
+            if (_items[i].Name == name) { _items[i].Count += n; return; }
+        _items.Add(new Item(name.Clone(), n));
+    }
+    public int Total() { int t = 0; foreach (var i in _items) t += i.Count; return t; }
+    public view Item Biggest() { int best = 0; for (int i = 1; i < _items.Count; i++) if (_items[i].Count > _items[best].Count) best = i; return _items[best]; }
+}
+var inv = new Inventory();
+inv.Put("nail", 5); inv.Put("bolt", 7); inv.Put("nail", 4);
+Console.WriteLine($"{inv.Total()} {inv.Biggest()}");

@@ -981,6 +981,11 @@ namespace Microsoft.CodeAnalysis.CSharp
             BindingDiagnosticBag diagnostics,
             out bool hasUnionMatching)
         {
+            if (inputType.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, inputType)))
+            {
+                return new SumTypePatternBinder((NamedTypeSymbol)inputType, this).BindConstantPatternWithFallbackToTypePattern(node, expression, ref unionType, inputType, hasErrors, diagnostics, out hasUnionMatching);
+            }
+
             NamedTypeSymbol? unionTypeOnEntry = unionType;
             NamedTypeSymbol? unionMatchingInputType = PrepareForUnionMatchingIfAppropriateAndReturnUnionMatchingInputType(node, ref inputType, ref unionType, diagnostics);
             hasUnionMatching = unionMatchingInputType is not null;

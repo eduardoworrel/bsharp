@@ -24,13 +24,13 @@ public struct Nullable<T> where T : struct
 {
     private readonly bool hasValue;
     internal T value;
-    public Nullable(T value) { this.value = value; this.hasValue = true; }
+    public Nullable(move T value) { this.value = move value; this.hasValue = true; }
     public bool HasValue => hasValue;
     public T Value { get { if (!hasValue) Rt.Panic("T? has no value"); return value; } }
-    public T GetValueOrDefault() => value;
-    public T GetValueOrDefault(T other) => hasValue ? value : other;
-    public static implicit operator Nullable<T>(T value) => new Nullable<T>(value);
-    public static explicit operator T(Nullable<T> value) => value!.Value;
+    public view T GetValueOrDefault() => value;
+    public view T GetValueOrDefault(T other) => hasValue ? value : other;
+    public static implicit operator Nullable<T>(move T value) => new Nullable<T>(move value);
+    public static extern explicit operator T(Nullable<T> value);
 }
 
 public abstract class Array

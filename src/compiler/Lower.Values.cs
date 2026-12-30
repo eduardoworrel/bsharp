@@ -28,7 +28,7 @@ public sealed partial class Lowering
     private Operand Snapshot(Operand o, bool effectsAfter)
         => effectsAfter && o is { Use: Use.Copy or Use.Share, Place: { } p } && !(p.IsLocal && _body.Locals[p.Local].Kind == LocalKind.Temp) ? Borrowish(Hold(new RUse(o))) : o;
 
-    private static Operand Borrowish(Place p) => Operand.Of(p.Ty.IsCopy && !p.Ty.HasParams || p.Ty.Kind == TyKind.View ? Use.Copy : Use.Share, p);
+    private static Operand Borrowish(Place p) => Operand.Of(p.Ty.IsCopy || p.Ty.Kind == TyKind.View ? Use.Copy : Use.Share, p);
 
     // ---- rvalues ----
 
@@ -606,8 +606,17 @@ public sealed partial class Lowering
             var p = Strip(PlaceOf(c.Operand));
             return new RUse(Borrow(p.Field("f_Value", ty)));
         }
-        var v = Hold(new RUse(Eval(c.Operand, from, IsMoved(c))));
         var check = m.ContainingType.GetMembers("Check").OfType<IMethodSymbol>().First();
+        bool? known = c.Operand.ConstantValue is { HasValue: true, Value: { } k } ? ConstantPredicate.Holds(check, k) : null;
+        if (known == false) { Report("BS4001", c.Operand, c.Operand.Syntax, ty); return new RDefault(ty); }
+        var v = Hold(new RUse(Eval(c.Operand, from, IsMoved(c))));
+        if (known == true)
+        {
+            var r = Temp(ty);
+            Emit(r, new RDefault(ty));
+            Assign(r.Field("f_Value", from), Take(v), true);
+            return new RUse(Take(r));
+        }
         var ok = Hold(new RCall(MethodRef.Of(check), CallKind.Direct, [Borrow(v)], null, [], Ty.Bool));
         Block good = NewBlock(), bad = NewBlock();
         Branch(Operand.Of(Use.Copy, ok), good, bad);
