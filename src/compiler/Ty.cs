@@ -69,6 +69,16 @@ public sealed class Ty
     public static Ty Named(TyKind kind, INamedTypeSymbol def, ImmutableArray<Ty> args)
         => Intern($"{kind}#{SymbolId(def)}<{string.Join(",", args.Select(a => a.Id))}>", () => new Ty { Kind = kind, Def = def, Args = args, HasParams = args.Any(a => a.HasParams) });
 
+    /// <summary>
+    /// The arguments of a service method as one value, for shapes. Its fields are the parameters: as the method takes them,
+    /// or each one owned, which is what a reader builds.
+    /// </summary>
+    public static Ty ArgumentsOf(MethodRef m, bool owned)
+        => Intern($"args{(owned ? "!" : "")}#{SymbolId(m.Def)}<{string.Join(",", m.Args.Select(a => a.Id))}>", () => new Ty { Kind = TyKind.Struct, Def = Frontend.Library.GetTypeByMetadataName("System.Runtime.CompilerServices.MethodArguments"), Method = m, Owned = owned });
+    /// <summary>Set only by <see cref="ArgumentsOf"/>.</summary>
+    public MethodRef? Method { get; private init; }
+    public bool Owned { get; private init; }
+
     public static Ty ParamOf(ITypeParameterSymbol p)
     {
         // Parameter of a partial/override method: the original definition identifies it.
@@ -180,7 +190,8 @@ public sealed class Ty
         {
             if (!_fields.IsDefault) return _fields;
             var b = ImmutableArray.CreateBuilder<(string, Ty, IFieldSymbol?)>();
-            if (Def != null && Kind is TyKind.Struct or TyKind.Class or TyKind.Case)
+            if (Method is { } m) foreach (var p in m.Def.Parameters) { var t = Signature.ParamTy(p).Subst(m.Map); b.Add(("a_" + Names.Safe(p.Name), Owned ? t.Bare : t, null)); }
+            else if (Def != null && Kind is TyKind.Struct or TyKind.Class or TyKind.Case)
             {
                 foreach (var f in Def.GetMembers().OfType<IFieldSymbol>())
                     if (!f.IsStatic && !f.IsConst) b.Add((FieldName(f), Of(f.Type).Subst(Map), f));
@@ -343,6 +354,7 @@ public sealed class Ty
         TyKind.Float => Bits == 32 ? "float" : "double",
         TyKind.Array => Elem + "[]", TyKind.Pointer => Elem + "*", TyKind.View => "view " + Elem, TyKind.Ref => (Mut ? "mut " : "ref ") + Elem,
         TyKind.Param => Param!.Name,
+        _ when Method != null => Method.Def.Name,
         TyKind.Case => (Def!.ContainingType?.Name) + "." + Def.Name,
         _ when Def!.IsTupleType || Def.Name == "ValueTuple" => "(" + string.Join(", ", Args) + ")",
         _ when Def.Name == "Nullable" && Args.Length == 1 => Args[0] + "?",

@@ -30,3 +30,15 @@ Good(new Plain()); //! BS7002
 Good(new Box<int> { Value = 1 });
 }
 static bool Less() => new Plain() < new Plain(); //! CS0019
+
+[ShapeTrait] static class Api { }
+class Opaque { }
+@derive(Api)
+service Bad
+{
+    void Generic<T>(T x);          //! BS7001
+    int Count { get; }             //! BS7001
+    void Changes(mut int x);       //! BS7001
+    void Hides(Opaque x);          //! BS7001
+    Opaque Gives();                //! BS7001
+}

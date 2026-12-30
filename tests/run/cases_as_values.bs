@@ -1,0 +1,7 @@
+enum Shape { Rect(double Width, double Height), Empty; public double Area() => 1.0; public int N => 3; }
+static void P<T>(T v) => Console.WriteLine($"{v}");
+Console.WriteLine(Shape.Empty.Area());
+Console.WriteLine(Shape.Rect(2.0, 3.5).N);
+Console.WriteLine(Shape.Rect(2.0, 3.5).Area().ToString());
+P(Shape.Rect(2.0, 3.5));
+Console.WriteLine(Shape.Empty);

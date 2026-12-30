@@ -38,6 +38,8 @@ public sealed class deriveAttribute : global::System.Attribute { public deriveAt
 
 namespace System.Runtime.CompilerServices
 {
+    /// Stands for the arguments of a service method in the code of a `Shape.Proxy`. The compiler gives it its members.
+    public struct MethodArguments { }
     public sealed class IsReadOnlyAttribute : Attribute { }
     public sealed class IsExternalInit { }
     public sealed class TupleElementNamesAttribute : Attribute { public TupleElementNamesAttribute(string?[] names) { } }

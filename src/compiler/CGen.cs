@@ -568,6 +568,8 @@ public sealed partial class CGen
                 case "WriteShape": return $"{g.ShapeWriter(e, T(r.Args[1].Ty).Bare)}(&{Lvalue(r.Args[0])}, {Op(r.Args[1])})";
                 case "ReadShape": return $"{g.ShapeReader(e, T(r.Args[0].Ty).Bare, T(r.Ty).Args[1])}({Op(r.Args[0])})";
             }
+            if (r.Name == "InvokeShape") return $"{g.Invoker(e, T(r.Args[2].Ty).Bare, T(r.Args[3].Ty).Bare, T(r.Ty).Args[1])}({string.Join(", ", r.Args.Select(Op))})";
+            if (r.Name == "ProxyShape") return $"{g.Proxy(e, T(r.Args[0].Ty).Bare)}({Op(r.Args[0])})";
             var c = g.C(e);
             string A(int i) => Op(r.Args[i]);
             switch (r.Name)
