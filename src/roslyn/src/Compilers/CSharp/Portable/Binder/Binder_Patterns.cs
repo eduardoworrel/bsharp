@@ -701,6 +701,8 @@ namespace Microsoft.CodeAnalysis.CSharp
             bool underIsPattern = false)
         {
             hasUnionMatching = false;
+            // B#: a part that borrows matches like the value it borrows.
+            if (inputType.IsView()) inputType = ((NamedTypeSymbol)inputType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type;
             if (inputType.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, inputType)))
             {
                 // B#: inside the pattern, enum cases are visible without qualification.

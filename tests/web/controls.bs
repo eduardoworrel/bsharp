@@ -1,0 +1,83 @@
+// Driven by eng/run-web.mjs in a real browser.
+using System.UI;
+
+enum Ev { Name(string Text), Note(string Text), Volume(double Value), Flip, Send, Tick, Shuffle, Pick(int Index), Load(string Address), Loaded(Response Response), Work, Worked(int Sum), Crash, Later, Key, Bye, Toggle, Focus }
+
+class Controls : App<Ev>
+{
+    private string _name = "";
+    private string _note = "";
+    private double _volume = 0.5;
+    private bool _on;
+    private int _sent;
+    private int _ticks;
+    private int _keys;
+    private uint _seed = 7;
+    private List<int> _order = new();
+    private string _status = "idle";
+    private int _picked = -1;
+    private bool _extra;
+
+    public mut void Start(mut Commands<Ev> commands)
+    {
+        commands.SetTitle("Controls");
+        for (int i = 0; i < 8; i++) _order.Add(i);
+    }
+    public void View(mut Ui<Ev> ui)
+    {
+        ui.Text($"{_status} sent={_sent} ticks={_ticks} keys={_keys} volume={_volume:F1} picked={_picked}");
+        // Only digits are accepted: the page must show what the app keeps.
+        ui.Input("name", _name, t => Ev.Name(move t), "digits", focus: true);
+        ui.OnEnter(Ev.Send);
+        ui.TextArea("note", _note, t => Ev.Note(move t));
+        ui.Slider("volume", _volume, 0.0, 1.0, v => Ev.Volume(v), 0.1);
+        ui.Switch("sound", _on, Ev.Flip);
+        ui.Row((mut ui) =>
+        {
+            ui.Button("Shuffle", Ev.Shuffle);
+            ui.Button("Load", Ev.Load("data.txt"));
+            ui.Button("Missing", Ev.Load("missing.txt"));
+            ui.Button("Work", Ev.Work);
+            ui.Button("Later", Ev.Later);
+            ui.Button("Focus", Ev.Focus);
+            ui.Button("Extra", Ev.Toggle);
+            ui.Button("Crash", Ev.Crash);
+        }, new Style { Gap = 1 });
+        if (_extra) ui.Panel("Extra", (mut ui) => { ui.Text("<b>not markup</b> & é世"); ui.Link("bad", "javascript:alert(1)"); });
+        ui.Row((mut ui) => { foreach (var i in _order) ui.Column((mut ui) => ui.Text($"r{i}"), new Style { Padding = 1 }, $"k{i}"); }, default, "rows");
+        ui.Canvas(10.0, 10.0, (mut p) => { p.Box(0.0, 0.0, 5.0, 10.0, Color.Hex(0xff0000)); p.Text(5.0, 0.0, "100% ok", Color.Text); }, new Style { Width = 20, Height = 5 });
+        ui.VirtualList("list", 100000, (mut ui, i) => ui.Item($"row {i}", i == _picked, Ev.Pick(i)), 0, new Style { Height = 20 });
+        if (_on) ui.Every("tick", 20, Ev.Tick);
+        ui.Shortcut(Key.Ctrl('k'), Ev.Key);
+        ui.Shortcut(Key.Escape, Ev.Bye);
+    }
+    public mut void On(move Ev e, mut Commands<Ev> commands)
+    {
+        switch (move e)
+        {
+            case Name(var t): { var kept = new StringBuilder(); foreach (var c in t) if (char.IsDigit(c)) kept.Append(c); _name = kept.ToString(); break; }
+            case Note(var t): _note = move t; break;
+            case Volume(var v): _volume = v; break;
+            case Flip: _on = !_on; break;
+            case Send: _sent++; break;
+            case Tick: _ticks++; break;
+            case Key: _keys++; break;
+            case Pick(var i): _picked = i; break;
+            case Toggle: _extra = !_extra; break;
+            case Focus: commands.Focus("note"); break;
+            case Shuffle:
+                for (int i = _order.Count - 1; i > 0; i--) { _seed = unchecked(_seed * 1103515245u + 12345u); _order.Swap(i, (int)((_seed >> 16) % (uint)(i + 1))); }
+                if (_order.Count > 5 && _seed % 3u == 0u) _order.Pop(); else _order.Insert(0, _order.Count < 100 ? 100 + _sent + (int)(_seed % 100000u) : 0);
+                break;
+            case Load(var address): _status = "loading"; commands.Fetch(address, r => Ev.Loaded(move r)); break;
+            case Loaded(var r): _status = r.IsOk ? $"got {r.Body}" : $"failed {r.Status}"; break;
+            case Work: commands.Run(() => { int sum = 0; for (int i = 0; i < 1000; i++) sum += i; return Ev.Worked(sum); }); break;
+            case Worked(var sum): _status = $"sum {sum}"; break;
+            case Later: commands.After(100, Ev.Send); break;
+            case Crash: Console.WriteLine(_order[1000]); break;
+            case Bye: commands.Quit(); break;
+        }
+    }
+}
+
+WebApp.Run(new Controls());

@@ -1,0 +1,17 @@
+#:package Newtonsoft.Json@13.0.3
+using Dotnet.Newtonsoft.Json;
+using Dotnet.Newtonsoft.Json.Linq;
+
+provide (DotnetHost.Start()?)
+{
+    var o = JObject.Parse("{\"name\":\"B#\",\"tags\":[\"a\",\"b\"],\"n\":3}")?;
+    var name = o.Item("name")?;
+    if (name != null) Console.WriteLine($"{name} {name.Type()?} {name.Type()? == JTokenType.String}");
+    o.SetItem("year", 2026)?;
+    foreach (var p in o.Properties()?) Console.WriteLine($"{p.Name()?} = {p.Value()?.ToString(Formatting.None)?}");
+    var tags = o.SelectToken("$.tags")?;
+    if (tags != null) foreach (var t in tags.Children()?) Console.Write($"<{t}>");
+    Console.WriteLine();
+    try { JObject.Parse("{")?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+    Console.WriteLine(JsonConvert.SerializeObject("a\"b")?);
+}

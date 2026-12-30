@@ -328,7 +328,7 @@ public sealed class Ty
     }
 
     /// <summary>Declared with `@derive(trait)`.</summary>
-    public bool Derives(string trait) => Def?.GetAttributes().Any(a => a.AttributeClass?.Name == "deriveAttribute"
+    public bool Derives(string trait) => Kind == TyKind.Case ? Of(Def!.ContainingType).Derives(trait) : Def?.GetAttributes().Any(a => a.AttributeClass?.Name == "deriveAttribute"
         && a.ConstructorArguments is [{ Kind: TypedConstantKind.Array } args] && args.Values.Any(v => (v.Value as ITypeSymbol)?.Name == trait)) == true;
 
     private bool? _recursive;

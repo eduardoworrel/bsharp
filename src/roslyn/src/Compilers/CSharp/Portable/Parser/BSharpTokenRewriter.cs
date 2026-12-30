@@ -460,7 +460,10 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             while (K(name - 1) == SyntaxKind.DotToken)
             {
                 name -= 2;
-                if (K(name) == SyntaxKind.GreaterThanToken) { while (name > 0 && K(name) != SyntaxKind.LessThanToken) name--; name--; }
+                if (K(name) != SyntaxKind.GreaterThanToken) continue;
+                int depth = 0;
+                for (; name > 0; name--) { if (K(name) == SyntaxKind.GreaterThanToken) depth++; else if (K(name) == SyntaxKind.LessThanToken && --depth == 0) break; }
+                name--;
             }
             int start = ItemStart(i);
             while (start < name)
@@ -473,7 +476,9 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             if (start >= name) return; // constructor: the binder reports it
 
             bool isVoid = K(start) == SyntaxKind.VoidKeyword;
-            Before(start, Qualified("Result").Append(Syn(SyntaxKind.LessThanToken)).ToArray());
+            // `view T` already inserted its own qualifier here, and the result goes around it.
+            var before = _before[start] ??= new();
+            before.InsertRange(T(start) == "view" && before.Count >= 4 ? before.Count - 4 : before.Count, Qualified("Result").Append(Syn(SyntaxKind.LessThanToken)));
             if (isVoid)
             {
                 Before(start, Qualified("Unit").Take(4).ToArray());
@@ -673,7 +678,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         {
             int close = _match[i + 1];
             Before(i, Syn(SyntaxKind.OpenBracketToken));
-            _replace[i] = AsId(_src[i], "derive");
+            _replace[i] = AsId(_src[i], "deriveAttribute"); // the `@` in the text makes C# look for the exact name
             for (int j = i + 2; j < close; j++)
             {
                 int e = ExpressionEnd(j);

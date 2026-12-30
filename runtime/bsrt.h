@@ -31,6 +31,30 @@ typedef struct bs_fn { void* code; void (*drop)(struct bs_fn*); } bs_fn;
 
 typedef struct { const char* name; void (*run)(void); } bs_test;
 
+// Static description of a type, read through System.Shape. Kinds follow System.ShapeKind.
+typedef struct bs_shape bs_shape;
+typedef struct { bs_str name, argument, value; } bs_shape_attr;
+typedef struct { bs_str name; const bs_shape* shape; bool required; int64_t value; int32_t attr_count; const bs_shape_attr* attrs; bs_str doc; } bs_shape_member;
+struct bs_shape {
+    int32_t kind, bits;
+    bs_str name;
+    int32_t count;
+    const bs_shape_member* members;
+    const bs_shape *element, *key;
+    int32_t attr_count;
+    const bs_shape_attr* attrs;
+    bs_str doc;
+};
+bs_str bs_shape_attribute(const bs_shape* s, int32_t member, bs_str name, bs_str argument); // null when absent; member < 0 is the type
+int32_t bs_shape_find(const bs_shape* s, bs_str name);
+static inline int32_t bs_shape_kind(void* s) { return ((const bs_shape*)s)->kind; }
+static inline int32_t bs_shape_bits(void* s) { return ((const bs_shape*)s)->bits; }
+static inline int32_t bs_shape_count(void* s) { return ((const bs_shape*)s)->count; }
+static inline bs_str bs_shape_name(void* s) { return ((const bs_shape*)s)->name; }
+static inline bs_str bs_shape_doc(void* s) { return ((const bs_shape*)s)->doc; }
+static inline void* bs_shape_element(void* s) { return (void*)((const bs_shape*)s)->element; }
+static inline void* bs_shape_key(void* s) { return (void*)((const bs_shape*)s)->key; }
+
 // ---- failure ----
 
 _Noreturn void bs_panic(bs_str message);
@@ -68,6 +92,13 @@ static inline void bs_fn_drop(bs_fn** p) {
     if (f && f->drop) { f->drop(f); bs_free(f); }
 }
 static inline void bs_fn_plain(bs_fn* f) { (void)f; }
+
+const bs_shape_member* bs_shape_at(void* s, int32_t i);
+static inline bs_str bs_shape_member_name(void* s, int32_t i) { return bs_shape_at(s, i)->name; }
+static inline bs_str bs_shape_member_doc(void* s, int32_t i) { return bs_shape_at(s, i)->doc; }
+static inline void* bs_shape_member_shape(void* s, int32_t i) { return (void*)bs_shape_at(s, i)->shape; }
+static inline bool bs_shape_member_required(void* s, int32_t i) { return bs_shape_at(s, i)->required; }
+static inline int64_t bs_shape_member_value(void* s, int32_t i) { return bs_shape_at(s, i)->value; }
 
 // ---- arithmetic ----
 
@@ -170,6 +201,20 @@ bool bs_tty_enter(bs_str on, bs_str off);
 void bs_tty_leave(void);
 int32_t bs_tty_read(bs_str* into, int32_t timeout);
 int32_t bs_tty_colors(void);
+
+bool bs_web_available(void);
+void bs_web_loop(bs_fn* handler);
+void bs_web_create(int32_t id, bs_str tag);
+void bs_web_insert(int32_t parent, int32_t id, int32_t before);
+void bs_web_remove(int32_t id);
+void bs_web_set(int32_t id, bs_str name, bs_str value);
+void bs_web_unset(int32_t id, bs_str name);
+void bs_web_text(int32_t id, bs_str text);
+void bs_web_value(int32_t id, bs_str text);
+void bs_web_draw(int32_t id, bs_str commands);
+void bs_web_focus(int32_t id, bool inside);
+void bs_web_ask(int32_t what, int32_t number, bs_str a, bs_str b);
+int32_t bs_web_size(bool height);
 
 // ---- tasks (bstask.c) ----
 

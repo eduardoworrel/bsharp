@@ -40,11 +40,15 @@ namespace Microsoft.CodeAnalysis.CSharp
 
         /// <summary>The type carries `@derive(trait)`.</summary>
         internal static bool Derives(this NamedTypeSymbol type, string trait) => type.OriginalDefinition.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is MemberDeclarationSyntax m
-            && m.AttributeLists.Any(l => l.Attributes.Any(a => a.Name is IdentifierNameSyntax { Identifier.ValueText: "derive" }
+            && m.AttributeLists.Any(l => l.Attributes.Any(a => a.Name is IdentifierNameSyntax { Identifier.ValueText: "deriveAttribute" }
                 && a.ArgumentList?.Arguments.Any(x => x.Expression is TypeOfExpressionSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: var n } } && n == trait) == true)));
 
         internal static bool IsResultOrOption(this TypeSymbol? type) => IsSystemType(type, "Result", 2) || IsSystemType(type, "Option", 1);
         internal static bool IsView(this TypeSymbol? type) => IsSystemType(type, "View", 1);
+
+        /// <summary>`view T` adds nothing to these types: they already borrow, or copying them costs the same.</summary>
+        internal static bool IsPlainView(this TypeSymbol type) => type.IsView() || type.TypeKind == TypeKind.Enum
+            || type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_Double and not SpecialType.System_Decimal;
 
         /// <summary>T of Option&lt;T&gt; and Result&lt;T, E&gt;, the types that `??` unwraps.</summary>
         internal static TypeSymbol? CarrierValueType(this TypeSymbol? type) => IsSystemType(type, "Option", 1) || IsSystemType(type, "Result", 2)

@@ -334,7 +334,7 @@ public sealed partial class Lowering
         {
             ty = Ty.Of(l.Type);
             if (l.IsRef) ty = Ty.RefTo(ty, l.RefKind != RefKind.RefReadOnly);
-            else if (_cats.GetValueOrDefault(l) == Cat.Place) ty = Ty.ViewOf(ty);
+            else if (_cats.GetValueOrDefault(l) == Cat.Place && !ty.IsCopy) ty = Ty.ViewOf(ty);
         }
         int i = NewLocal(l.Name, ty, LocalKind.Var, l);
         _vars[l] = i;

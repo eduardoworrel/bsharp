@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using BSharp.Dotnet;
 
 namespace BSharp.Tools;
 
@@ -14,6 +15,9 @@ public sealed class Document(string path, SourceText text, int? version, bool op
     /// <summary>The editor's version, or null when the text came from disk.</summary>
     public int? Version { get; } = version;
     public bool IsOpen { get; } = open;
+    private static long s_clock;
+    /// <summary>Grows with every opening and edit.</summary>
+    public long Touched { get; } = Interlocked.Increment(ref s_clock);
     private SyntaxTree? _tree;
     /// <summary>The same file with a tree that a compilation already holds.</summary>
     public Document(Document d, SyntaxTree tree) : this(d.Path, d.Text, d.Version, d.IsOpen) => _tree = tree;
@@ -34,15 +38,60 @@ public sealed class Document(string path, SourceText text, int? version, bool op
 }
 
 /// <summary>Files compiled together, bound on demand.</summary>
-public sealed class CodeProgram(ImmutableArray<Document> documents, CSharpCompilation? library = null)
+/// <param name="older">What these files were before the last edit. Its view of .NET serves until the new one is ready.</param>
+public sealed class CodeProgram(ImmutableArray<Document> documents, CSharpCompilation? library = null, CodeProgram? older = null)
 {
     public ImmutableArray<Document> Documents { get; } = documents;
     public bool IsLibrary => library != null;
-    private readonly Lazy<CSharpCompilation> _compilation = new(() => library ?? Frontend.Create("program", documents.Select(d => d.Tree),
-        documents.Any(d => d.HasStatements) ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
-    public CSharpCompilation Compilation => _compilation.Value;
 
+    private readonly Lock _lock = new();
+    private CSharpCompilation? _compilation;
+    private DotnetBindings? _dotnet, _known = older?._known;
+    private (CSharpCompilation Compilation, DotnetBindings? Dotnet, IReadOnlyList<Diag> Problems)? _exact;
     private readonly Dictionary<SyntaxTree, SemanticModel> _models = [];
+
+    /// <summary>What requests of the editor use. For a program that uses .NET, members named for the first time appear once <see cref="Exact"/> has run.</summary>
+    public CSharpCompilation Compilation
+    {
+        get
+        {
+            lock (_lock) if (_compilation != null) return _compilation;
+            if (library is null && _known is { } stale && Documents.Any(d => DotnetBinder.IsUsed(d.Tree)) && !DotnetCache.Has(Documents)) lock (_lock) { _dotnet = stale; return _compilation ??= Create(stale); }
+            var (c, net, _) = Exact();
+            lock (_lock) { _dotnet = net; return _compilation ??= c; }
+        }
+    }
+
+    /// <summary>The .NET libraries behind <see cref="Compilation"/>.</summary>
+    public DotnetBindings? Dotnet { get { _ = Compilation; return _dotnet; } }
+
+    /// <summary>The program as the compiler would see it. It may take a while: the .NET members it names have to be found.</summary>
+    public (CSharpCompilation Compilation, DotnetBindings? Dotnet, IReadOnlyList<Diag> Problems) Exact()
+    {
+        lock (_lock) if (_exact is { } known) return known;
+        if (library != null) return (library, null, []);
+        var (net, problems) = DotnetCache.Bind(Documents);
+        lock (_lock)
+        {
+            if (net != null) _known = net;
+            return _exact ??= (Create(net), net, problems);
+        }
+    }
+
+    /// <summary>Between two requests: leaves the older view of .NET once the exact one is ready.</summary>
+    public void Settle()
+    {
+        lock (_lock)
+        {
+            if (_exact is not { } e || _compilation is null || ReferenceEquals(e.Compilation, _compilation)) return;
+            (_compilation, _dotnet) = (e.Compilation, e.Dotnet);
+            _models.Clear();
+        }
+    }
+
+    private CSharpCompilation Create(DotnetBindings? net) => Frontend.Create("program", net is null ? Documents.Select(d => d.Tree) : Documents.Select(d => d.Tree).Append(net.Tree),
+        Documents.Any(d => d.HasStatements) ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary);
+
     public SemanticModel Model(SyntaxTree tree)
     {
         if (_models.TryGetValue(tree, out var m)) return m;
@@ -67,7 +116,8 @@ public sealed class Workspace
     private static readonly string s_library = Path.Combine(Frontend.Root, "lib") + Path.DirectorySeparatorChar;
     public static bool IsLibraryFile(string path) => path.StartsWith(s_library, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 
-    public IEnumerable<Document> OpenDocuments => _documents.Values.Where(d => d.IsOpen);
+    /// <summary>Open documents, the last one touched first.</summary>
+    public IEnumerable<Document> OpenDocuments => _documents.Values.Where(d => d.IsOpen).OrderByDescending(d => d.Touched);
 
     public void Open(string path, string text, int? version) => _documents[path] = new(path, SourceText.From(text, System.Text.Encoding.UTF8), version, true);
 
@@ -107,7 +157,7 @@ public sealed class Workspace
         var docs = FilesOf(doc).Select(Get).OfType<Document>().ToImmutableArray();
         var key = docs[0].Path + "|" + docs.Length;
         if (_programs.TryGetValue(key, out var p) && p.Matches(docs)) return p;
-        return _programs[key] = new CodeProgram(docs);
+        return _programs[key] = new CodeProgram(docs, older: p);
     }
 
     /// <summary>

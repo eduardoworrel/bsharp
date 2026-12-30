@@ -43,7 +43,7 @@ struct thr {
     int pipe[2];
     bs_node* node;            // innermost node of the running task
     int state;                // deterministic mode
-    int64_t wake;
+    int64_t wake, out_real, out_clock;
     thr *next, *prev;
     int id;
     struct bs_task* job;
@@ -176,6 +176,7 @@ void bs_block_enter(void) {
     thr* me = self();
     LOCK(sched);
     me->state = OUTSIDE; s_outside++;
+    me->out_real = real_now(); me->out_clock = s_clock;
     pick_next(me);
     UNLOCK(sched);
 #endif
@@ -187,6 +188,10 @@ void bs_block_exit(void) {
     int e = errno;
     LOCK(sched);
     me->state = RUNNABLE; s_outside--;
+    // Real waiting moves the virtual clock too, or time limits on sockets and processes would never pass.
+    int64_t now = me->out_clock + (real_now() - me->out_real);
+    if (now > s_clock) s_clock = now;
+    for (thr* t = s_all; t; t = t->next) if (t->state == BLOCKED && t->wake <= s_clock) t->state = RUNNABLE;
     if (!s_current) pick_next(0);
     while (s_current != me) pthread_cond_wait(&me->c, &sched);
     UNLOCK(sched);
@@ -267,6 +272,8 @@ int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
             p[1] = (struct pollfd){ me->pipe[0], POLLIN, 0 }; n = 2;
             // A look without waiting first: under the deterministic scheduler, leaving it costs the fixed order.
             int got = poll(p, 1, 0);
+            // In turns there, so that the sleep of another task can end meanwhile.
+            if (s_det && (ms < 0 || ms > 5)) ms = 5;
             if (got == 0 && ms != 0) { bs_block_enter(); got = poll(p, (nfds_t)n, ms); bs_block_exit(); }
 #else
             int got = poll(p, (nfds_t)n, ms);

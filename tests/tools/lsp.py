@@ -500,6 +500,7 @@ def formatting_the_library_is_a_no_op(s):
                 text = open(os.path.join(d, f)).read()
                 uri, _ = s.open("^" + text)
                 once = apply(text, s.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {}}))
+                s.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
                 if once != text:
                     a, b = text.split("\n"), once.split("\n")
                     i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), len(b))
@@ -539,6 +540,43 @@ def unsaved_files_and_the_files_of_a_program(s):
     main, _ = s.open("Console.WriteLine(Two());\n", "both/main.bs")
     files = s.request("bsharp/files", {"textDocument": {"uri": main}})
     assert [os.path.basename(f) for f in files] == ["main.bs", "two.bs"], files
+
+
+@test
+def dotnet_libraries(s):
+    head = "using Dotnet.System.IO;\nusing Dotnet.System.Linq;\nusing Net = Dotnet.System.Collections.Generic;\nstatic void F() needs DotnetRuntime fails DotnetException\n{\n    var xs = Net.List<int>.New()?;\n    "
+    labels = lambda text: {i["label"]: i for i in s.at("completion", head + text + "\n}\n")["items"]}
+    names = labels("Dotnet.System.^")
+    assert "IO" in names and "Uri" in names and "Text" in names, list(names)[:20]
+    names = labels("File.^")
+    assert names["ReadAllText"]["insertText"] == "ReadAllText($0)?" and "string path" in names["ReadAllText"]["detail"], names["ReadAllText"]
+    names = labels("Net.List<int>.^")
+    assert names["New"]["insertText"] == "New($0)?", names
+    names = labels("xs.^")
+    for want in ["Add", "Count", "Item", "SetItem", "Where", "Share"]:
+        assert want in names, (want, sorted(names))
+    assert "New" not in names and "DescribeDotnetType" not in names
+    assert names["Count"]["insertText"] == "Count()?"
+    assert "DirectoryInfo" in labels("Dir^")
+    uri, _ = s.open(head + "xs.Add(1)?;\n    xs.Cleer()?;\n}\n")
+    assert [(d["code"], d["range"]["start"]["line"]) for d in s.wait_diagnostics(uri)] == [("CS1061", 7)], s.diagnostics[uri]
+    # A member named for the first time is there as soon as the analysis has run.
+    text = head + "xs.Add(1)?;\n    xs.Clear()?;\n}\n"
+    s.version += 1
+    s.texts[uri] = text
+    s.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": s.version}, "contentChanges": [{"text": text}]})
+    assert s.wait_diagnostics(uri) == []
+    r = s.request("textDocument/hover", {"textDocument": {"uri": uri}, "position": position(text, text.index("Clear") + 1)})
+    assert "Clear()" in r["contents"]["value"], r
+    uri, _ = s.open("#:nope x\nusing Dotnet.System;\n")
+    [d] = s.wait_diagnostics(uri)
+    assert d["code"] == "BS7001" and d["range"]["start"]["line"] == 0, d
+
+
+@test
+def completes_traits(s):
+    names = [i["label"] for i in s.at("completion", "@derive(Eq, ^)\nclass A { public int X; }\n")["items"]]
+    assert {"Ord", "Show", "Json", "Args"} <= set(names), names
 
 
 @test

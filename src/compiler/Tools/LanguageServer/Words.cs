@@ -31,7 +31,8 @@ internal static class Words
         ["@derive"] = "`@derive(…)` generates implementations at compile time.",
     };
 
-    public static readonly string[] Traits = ["Eq", "Show", "Clone", "Hash", "Compare", "Json", "Args", "Row"];
+    /// <summary>Traits the compiler writes. The others are classes marked `[ShapeTrait]`.</summary>
+    public static readonly string[] Traits = ["Eq", "Ord", "Hash", "Show", "Clone"];
 
     public static bool Contains(string word) => word is "move" or "mut" or "view" or "needs" or "fails" or "fail" or "provide" or "defer" or "errdefer" or "fork";
 

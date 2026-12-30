@@ -76,7 +76,7 @@ public sealed partial class LanguageServer
         if (clause != null && before.Text is "needs" or "fails" or "," && clause.WhereKeyword.Text is "needs" or "fails")
             return Effects(c, clause.WhereKeyword.Text, at);
         if (before.Parent?.AncestorsAndSelf().OfType<AttributeSyntax>().FirstOrDefault() is { Name: IdentifierNameSyntax { Identifier.Text: "@derive" } } && before.Text is "(" or ",")
-            return Words.Traits.Select(t => new Item(t, 8));
+            return Words.Traits.Select(t => new Item(t, 8)).Concat(Types(c, at, t => t.GetAttributes().Any(a => a.AttributeClass?.Name is "ShapeTraitAttribute" or "ShapeTrait")).Select(i => i with { Kind = 8 }));
         if (before.IsKind(SyntaxKind.NewKeyword)) return Created(c, before, at);
         if (before.Text is "service" or "layer" or "class" or "struct" or "enum" or "interface" or "record" or "namespace" or "type" && (Words.IsKeyword(before) || !before.IsKind(SyntaxKind.IdentifierToken))) return [];
         var r = new List<Item>();
@@ -87,6 +87,7 @@ public sealed partial class LanguageServer
         if (ExpectedParameter(c, before) is { } expected) r.AddRange(Arguments(c, expected, at));
         foreach (var s in c.Model.LookupSymbols(at))
             if (Offer(c, s, at) is { } item && (!type || s is INamespaceOrTypeSymbol)) r.Add(item);
+        if (c.Program.Dotnet is { } net) r.AddRange(DotnetOpened(c, net).Where(i => !r.Any(x => x.Label == i.Label)).ToList());
         bool start = before.IsKind(SyntaxKind.None) || before.Text is ";" or "{" or "}";
         IEnumerable<string> words = type ? s_typeWords.Concat(s_memberWords).Concat(s_fileWords)
             : start ? s_statementWords.Concat(s_expressionWords).Concat(s_typeWords).Concat(before.Parent?.AncestorsAndSelf().Any(a => a is BlockSyntax) == true ? [] : s_memberWords.Concat(s_fileWords))
@@ -176,6 +177,12 @@ public sealed partial class LanguageServer
             _ => null,
         };
         if (left is null) yield break;
+        var net = c.Program.Dotnet;
+        if (net != null && DotnetNamed(c, net, left) is { } named && c.Model.GetSymbolInfo(left).Symbol is null or INamespaceOrTypeSymbol)
+        {
+            foreach (var i in named is INamespaceSymbol x ? DotnetIn(x) : DotnetMembers(c, net, (INamedTypeSymbol)named, true)) yield return i;
+            yield break;
+        }
         var symbol = c.Model.GetSymbolInfo(left).Symbol ?? c.Model.GetSymbolInfo(left).CandidateSymbols.FirstOrDefault();
         if (symbol is null && c.Model.GetTypeInfo(left).Type is null) symbol = TypeNamed(c, left);
         if (symbol is INamespaceSymbol ns)
@@ -188,6 +195,12 @@ public sealed partial class LanguageServer
         type = Symbols.Bare(type);
         if (dot.Parent is MemberBindingExpressionSyntax && type is INamedTypeSymbol n && n.IsSystem("Nullable", 1)) type = n.TypeArguments[0];
         if (type is null) yield break;
+        if (net != null && DotnetType(net, type) is { } known)
+        {
+            foreach (var i in DotnetMembers(c, net, known, isType)) yield return i;
+            foreach (var s in isType ? [] : c.Model.LookupSymbols(at, type).Where(IsDotnetHelper)) if (Offer(c, s, at, member: true) is { } i) yield return i;
+            yield break;
+        }
         bool service = isType && type.IsService();
         if (type is IArrayTypeSymbol)
         {

@@ -444,6 +444,7 @@ internal sealed class TerminalSession<[Owned] M>
         if (_stale) Refresh(now);
         if (_scene.Insert(text)) Act(now);
     }
+    public mut void Answer(int request, move Response response, long now) { if (_host.Answer(request, move response, now)) _stale = true; }
     public mut void Resize(int width, int height) { _width = width; _height = height; _stale = true; }
 }
 

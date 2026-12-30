@@ -209,6 +209,7 @@ public sealed partial class LanguageServer
     private RequestContext? Context(string path, JsonNode? position)
     {
         if (_workspace.Get(path) is not { } doc || _workspace.ProgramOf(path) is not { } program) return null;
+        program.Settle();
         // An unedited library file is already bound as part of the library.
         if (!program.Compilation.ContainsSyntaxTree(doc.Tree) && program.Compilation.SyntaxTrees.FirstOrDefault(t => Workspace.PathComparer.Equals(t.FilePath, path)) is { } tree) doc = new Document(doc, tree);
         return new RequestContext(program, doc, position is null ? 0 : Positions.Offset(doc.Text, position));

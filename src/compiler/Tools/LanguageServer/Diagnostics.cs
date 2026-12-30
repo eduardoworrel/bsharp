@@ -16,7 +16,9 @@ public sealed class AnalysisResult
         Analysis.Mark();
         try
         {
-            var a = Analysis.Run(program.Compilation);
+            var (compilation, net, problems) = program.Exact();
+            if (problems.Count > 0) return new AnalysisResult { Diagnostics = problems, Borrowed = [] };
+            var a = Analysis.Run(compilation, net);
             var borrowed = new HashSet<(string, int)>();
             void Collect(MirBody b)
             {
@@ -30,7 +32,7 @@ public sealed class AnalysisResult
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             // Half-written code can reach states the later phases do not expect; name errors are still useful.
-            var own = program.Compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Id != "CS5001")
+            var own = program.Exact().Compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error && d.Id != "CS5001")
                 .Select(d => new Diag(d.Id, d.Location, d.GetMessage(System.Globalization.CultureInfo.InvariantCulture))).ToList();
             if (own.Count == 0) own.Add(new Diag("BS9002", program.Documents[0].Root.GetFirstToken().GetLocation(), "the analysis of this program failed: " + e.Message));
             return new AnalysisResult { Diagnostics = own, Borrowed = [] };

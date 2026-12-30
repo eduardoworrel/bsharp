@@ -70,8 +70,9 @@ public static class Formatter
             int end = 0;
             foreach (var t in Structure.WrittenTokens(root))
             {
+                bool text = t.IsKind(SyntaxKind.InterpolatedStringTextToken); // may be exactly a bracket
                 bool newLine = previous.Span.Length == 0 || LineOf(end) != LineOf(t.SpanStart);
-                bool closes = t.Text is "}" or "]" or ")" && _open.Count > 0 && Matches(_open.Peek().Token.Text, t.Text);
+                bool closes = !text && t.Text is ("}" or "]" or ")") && _open.Count > 0 && Matches(_open.Peek().Token.Text, t.Text);
                 bool starts = fresh && !closes;
                 int line = LineOf(t.SpanStart);
                 if (newLine)
@@ -84,7 +85,7 @@ public static class Formatter
                 else if (!OnlySpaces(end, t.SpanStart)) Between(end, t.SpanStart, 0, false);
                 if (starts) item = line;
                 if (closes) _open.Pop();
-                if (t.Text is "{" or "(" or "[") _open.Push(new(t, line));
+                if (!text && t.Text is "{" or "(" or "[") _open.Push(new(t, line));
                 fresh = Ends(t);
                 previous = t;
                 end = t.Span.End;
