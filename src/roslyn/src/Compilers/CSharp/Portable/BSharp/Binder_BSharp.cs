@@ -1,4 +1,4 @@
-// B#: pontos em que a ligação de nomes difere do C#.
+// B#: places where name binding differs from C#.
 #nullable enable
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis.CSharp.Symbols;
@@ -9,7 +9,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 {
     internal partial class Binder
     {
-        /// <summary>`view T` se comporta como T para acesso a membros, índices e padrões.</summary>
+        /// <summary>`view T` behaves like T for member access, indexing and patterns.</summary>
         private protected BoundExpression UnwrapView(BoundExpression value, BindingDiagnosticBag diagnostics)
         {
             if (value.Kind == BoundKind.TypeExpression || !value.Type.IsView())
@@ -22,7 +22,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             return conversion.Exists ? CreateConversion(value, conversion, target, diagnostics) : value;
         }
 
-        /// <summary>Forma.Circulo(2.0): construção de um caso de enum sem `new`.</summary>
+        /// <summary>Shape.Circle(2.0): builds an enum case without `new`.</summary>
         private bool TryBindSumTypeCase(InvocationExpressionSyntax node, BindingDiagnosticBag diagnostics, out BoundExpression result)
         {
             result = null!;
@@ -47,7 +47,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             _ => false,
         };
 
-        /// <summary>Forma.Vazio usado como valor constrói o caso sem carga.</summary>
+        /// <summary>Shape.Empty used as a value builds the case without payload.</summary>
         private BoundExpression BindSumTypeUnitCase(BoundExpression expr, BindingDiagnosticBag diagnostics)
         {
             if (expr is not BoundTypeExpression { Type: NamedTypeSymbol type } || !type.IsSumTypeCase())
@@ -68,7 +68,7 @@ namespace Microsoft.CodeAnalysis.CSharp
         }
     }
 
-    /// <summary>Torna os casos de um enum visíveis por nome simples dentro de um padrão.</summary>
+    /// <summary>Makes the cases of an enum visible by simple name inside a pattern.</summary>
     internal sealed class SumTypePatternBinder : Binder
     {
         internal readonly NamedTypeSymbol SumType;

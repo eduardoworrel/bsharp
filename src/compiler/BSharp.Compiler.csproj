@@ -10,7 +10,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TieredPGO>true</TieredPGO>
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <NoWarn>$(NoWarn);CS1591;RSEXPERIMENTAL006;RSEXPERIMENTAL001;RSEXPERIMENTAL002;RSEXPERIMENTAL003;RSEXPERIMENTAL004;RSEXPERIMENTAL005</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../roslyn/src/Compilers/CSharp/Portable/Microsoft.CodeAnalysis.CSharp.csproj" />

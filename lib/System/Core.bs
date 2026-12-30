@@ -6,7 +6,7 @@ public interface IDisposable { mut void Dispose(); }
 public interface IEquatable<T> { bool Equals(T other); }
 public interface IComparable<T> { int CompareTo(T other); }
 public interface IHashable { ulong Hash(); }
-/// Duplicação explícita de um dono: não existe cópia escondida em B#.
+/// Explicit duplication of an owner: B# has no hidden copies.
 public interface ICloneable<T> { T Clone(); }
 
 public abstract class Delegate { }
@@ -26,7 +26,7 @@ public struct Nullable<T> where T : struct
     internal T value;
     public Nullable(T value) { this.value = value; this.hasValue = true; }
     public bool HasValue => hasValue;
-    public T Value { get { if (!hasValue) Rt.Panic("valor ausente em T?"); return value; } }
+    public T Value { get { if (!hasValue) Rt.Panic("T? has no value"); return value; } }
     public T GetValueOrDefault() => value;
     public T GetValueOrDefault(T other) => hasValue ? value : other;
     public static implicit operator Nullable<T>(T value) => new Nullable<T>(value);
@@ -68,9 +68,9 @@ public struct ValueTuple<T1, T2> { public T1 Item1; public T2 Item2; public Valu
 public struct ValueTuple<T1, T2, T3> { public T1 Item1; public T2 Item2; public T3 Item3; public ValueTuple(move T1 a, move T2 b, move T3 c) { Item1 = move a; Item2 = move b; Item3 = move c; } }
 public struct ValueTuple<T1, T2, T3, T4> { public T1 Item1; public T2 Item2; public T3 Item3; public T4 Item4; public ValueTuple(move T1 a, move T2 b, move T3 c, move T4 d) { Item1 = move a; Item2 = move b; Item3 = move c; Item4 = move d; } }
 
-// ---- posse ----
+// ---- ownership ----
 
-/// Empréstimo somente leitura de T, escrito `view T`. Tem a mesma representação de T e nunca libera nada.
+/// Read-only borrow of T, written `view T`. Same representation as T; never frees anything.
 public readonly struct View<T>
 {
     private readonly T value;
@@ -96,7 +96,7 @@ public static class Option
     public static Option<T> None<T>() => Option<T>.None;
 }
 
-/// Resultado de uma função com `fails E`.
+/// Result of a function with `fails E`.
 public struct Result<T, E>
 {
     internal T value;
@@ -106,8 +106,8 @@ public struct Result<T, E>
     public bool IsError => failed;
     public extern T Propagate();
     public static extern implicit operator Result<T, E>(T value);
-    public ref T Value { get { if (failed) Rt.Panic("Value lido de um Result com erro"); return ref value; } }
-    public ref E Error { get { if (!failed) Rt.Panic("Error lido de um Result sem erro"); return ref error; } }
+    public ref T Value { get { if (failed) Rt.Panic("Value read from a Result holding an error"); return ref value; } }
+    public ref E Error { get { if (!failed) Rt.Panic("Error read from a Result without an error"); return ref error; } }
 }
 
 public union OneOf<A, B>(A, B);
@@ -119,5 +119,5 @@ public sealed class FormatError
     public readonly string Text;
     public readonly string Expected;
     public FormatError(move string text, move string expected) { Text = move text; Expected = move expected; }
-    public override string ToString() => $"\"{Text}\" não é um valor válido de {Expected}";
+    public override string ToString() => $"\"{Text}\" is not a valid {Expected}";
 }

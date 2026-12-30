@@ -13,10 +13,10 @@ namespace System
     public sealed class FlagsAttribute : Attribute { }
 }
 
-/// Parâmetro que recebe a posse: `move T x`.
+/// Parameter that takes ownership: `move T x`.
 [global::System.AttributeUsage(global::System.AttributeTargets.All)]
 public sealed class moveAttribute : global::System.Attribute { }
-/// Bloco `test "nome" { }`.
+/// `test "name" { }` block.
 public sealed class testAttribute : global::System.Attribute { public testAttribute(string name) { } }
 /// `@derive(Eq, Json)`.
 [global::System.AttributeUsage(global::System.AttributeTargets.All, AllowMultiple = true)]
@@ -32,7 +32,7 @@ namespace System.Runtime.CompilerServices
     public sealed class CompilerFeatureRequiredAttribute : Attribute { public CompilerFeatureRequiredAttribute(string name) { } }
     public sealed class UnionAttribute : Attribute { }
     public interface IUnion { object? Value { get; } }
-    /// Método implementado em C pelo runtime ou por uma biblioteca nativa.
+    /// Method implemented in C by the runtime or by a native library.
     public sealed class NativeAttribute : Attribute { public NativeAttribute(string symbol) { } }
     public static class RuntimeHelpers { }
 }

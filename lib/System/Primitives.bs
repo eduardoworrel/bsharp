@@ -1,4 +1,4 @@
-// Tipos fundamentais que o compilador conhece.
+// Fundamental types known to the compiler.
 namespace System;
 
 using System.Runtime.CompilerServices;
@@ -24,7 +24,7 @@ public struct Boolean : IEquatable<bool>, IHashable, IComparable<bool>
     public int CompareTo(bool other) => m_value == other ? 0 : m_value ? 1 : -1;
 }
 
-/// Escalar Unicode de 32 bits (em C# são 16).
+/// 32-bit Unicode scalar (16 bits in C#).
 public struct Char : IEquatable<char>, IHashable, IComparable<char>
 {
     private char m_value;

@@ -1,0 +1,505 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using UnaryOperatorKind = Microsoft.CodeAnalysis.Operations.UnaryOperatorKind;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace BSharp;
+
+public enum Want { Own, Borrow }
+
+/// <summary>Translates Roslyn's operation tree to MIR, one method at a time.</summary>
+public sealed partial class Lowering
+{
+    private readonly MirBody _body;
+    private readonly IMethodSymbol _method;
+    private readonly List<Diag> _diags;
+    private readonly Lowering? _parent;
+    private readonly bool _owned; // closure that stores its captures
+    private Block _cur;
+    private Block _exit = null!;
+    private readonly Dictionary<ISymbol, int> _vars = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, int> _owners = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, int> _captures = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, (Block Block, int Depth)> _labels = new(SymbolEqualityComparer.Default);
+    private readonly List<Scope> _scopes = [];
+    private readonly Stack<Place> _implicitReceivers = new();
+    private readonly Stack<Place> _conditionalInstances = new();
+    private IOperation? _root;
+    private SyntaxNode? _at;
+    private int _this = -1;
+
+    private sealed class Scope
+    {
+        public bool Temp;
+        public readonly List<Cleanup> Items = [];
+        public ITryOperation? Try;
+        public List<(ICatchClauseOperation Clause, Block Block, int Var, Ty Ty)>? Catches;
+        public List<(INamedTypeSymbol Service, int Local)>? Provided;
+    }
+
+    private abstract record Cleanup;
+    private sealed record DropLocal(int Local) : Cleanup;
+    private sealed record Deferred(IOperation Body, bool OnlyOnError) : Cleanup;
+    private sealed record DisposeLocal(int Local, IMethodSymbol Method) : Cleanup;
+
+    private Lowering(IMethodSymbol method, string name, List<Diag> diags, Lowering? parent, bool owned)
+    {
+        _method = method;
+        _diags = diags;
+        _parent = parent;
+        _owned = owned;
+        _body = new MirBody { Method = method, Name = name };
+        _cur = NewBlock();
+    }
+
+    // ---- entry ----
+
+    public static MirBody? Lower(IMethodSymbol method, List<Diag> diags)
+    {
+        var l = new Lowering(method, method.ToDisplayString(), diags, null, false);
+        l._body.Needs = Signature.Needs(method);
+        l.AddSignature();
+        if (!l.LowerRoot()) return null;
+        return l._body;
+    }
+
+    private void AddSignature()
+    {
+        NewLocal("$ret", Signature.ReturnTy(_method), LocalKind.Return);
+        if (Signature.ThisTy(_method) is { } t) _this = NewLocal("this", t, LocalKind.Param);
+        foreach (var p in _method.Parameters) _vars[p] = NewLocal(p.Name, Signature.ParamTy(p), LocalKind.Param, p);
+        _body.ParamCount = _body.Locals.Count - 1;
+    }
+
+    private bool LowerRoot()
+    {
+        _exit = NewBlock();
+        PushScope();
+        for (int i = 1; i <= _body.ParamCount; i++)
+            if (!_body.Locals[i].Ty.IsBorrow && _body.Locals[i].Ty.NeedsDrop) Top.Items.Add(new DropLocal(i));
+
+        var syntax = SymbolFacts.Syntax(_method);
+        _at = syntax;
+        if (_method.MethodKind == MethodKind.Constructor && !_method.IsStatic) LowerConstructor(syntax);
+        else
+        {
+            IOperation? op = syntax switch
+            {
+                null => null,
+                CompilationUnitSyntax u => Model(u).GetOperation(u),
+                _ => Model(syntax).GetOperation(syntax),
+            };
+            if (op is null && syntax is PropertyDeclarationSyntax or IndexerDeclarationSyntax) op = null;
+            if (op is ILocalFunctionOperation f) op = f.Body;
+            if (op is null) { PopScope(); return false; }
+            _root = op;
+            ScanLocals(op);
+            LowerBody(op);
+        }
+
+        PopScope();
+        Goto(_exit);
+        _cur = _exit;
+        Terminate(new TReturn());
+        return true;
+    }
+
+    private void LowerBody(IOperation op)
+    {
+        switch (op)
+        {
+            case IMethodBodyOperation m: LowerBody((IOperation?)m.BlockBody ?? m.ExpressionBody!); break;
+            case IConstructorBodyOperation c when (c.BlockBody ?? c.ExpressionBody) is { } b: LowerBody(b); break;
+            case IConstructorBodyOperation: break;
+            default: Statement(op); break;
+        }
+    }
+
+    private static SemanticModel Model(SyntaxNode node, IAssemblySymbol? assembly = null) => Models.For(node.SyntaxTree);
+
+    private void LowerConstructor(SyntaxNode? syntax)
+    {
+        var type = _method.ContainingType;
+        var self = Strip(LocalPlace(_this));
+        IOperation? op = syntax is ConstructorDeclarationSyntax ? Model(syntax).GetOperation(syntax) : null;
+        bool delegates = syntax is ConstructorDeclarationSyntax { Initializer: { } init } && init.IsKind(SyntaxKind.ThisConstructorInitializer);
+
+        if (!delegates)
+        {
+            foreach (var m in type.OriginalDefinition.GetMembers())
+            {
+                if (m.IsStatic) continue;
+                var field = m as IFieldSymbol;
+                EqualsValueClauseSyntax? value = null;
+                if (field != null && SymbolFacts.Syntax(field) is VariableDeclaratorSyntax v) value = v.Initializer;
+                else if (m is IPropertySymbol p && SymbolFacts.Syntax(p) is PropertyDeclarationSyntax { Initializer: { } pi }) { value = pi; field = Signature.BackingField(p); }
+                if (value is null || field is null || Model(value).GetOperation(value) is not ISymbolInitializerOperation iv) continue;
+                WithTemps(value, () =>
+                {
+                    ScanLocals(iv.Value);
+                    var fty = Ty.Of(field.Type);
+                    Assign(self.Field(Ty.FieldName(field), fty), Eval(iv.Value, fty), init: true);
+                });
+            }
+        }
+
+        if (syntax is TypeDeclarationSyntax { ParameterList: not null })
+        {
+            // Primary constructor: each parameter is an owner and becomes a field or property.
+            foreach (var p in _method.Parameters)
+            {
+                string? target = null;
+                if (type.IsRecord && type.OriginalDefinition.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault() is { } prop && Signature.BackingField(prop) is { } bf) target = Ty.FieldName(bf);
+                else if (!type.IsRecord) target = "p_" + p.Name;
+                if (target is null) continue;
+                var src = LocalPlace(_vars[p]);
+                Assign(self.Field(target, Ty.Of(p.Type)), Operand.Of(src.Ty.IsCopy ? Use.Copy : Use.Move, src), init: true);
+            }
+        }
+
+        if (op is IConstructorBodyOperation c)
+        {
+            _root = op;
+            ScanLocals(op);
+            if (c.Initializer is IExpressionStatementOperation { Operation: IInvocationOperation call } && !IsTrivialBase(call.TargetMethod)) WithTemps(call.Syntax, () => Discard(call));
+            LowerBody(c);
+        }
+        else if (type.TypeKind == TypeKind.Class && type.BaseType is { SpecialType: not SpecialType.System_Object } b)
+        {
+            if (syntax is TypeDeclarationSyntax { BaseList: { } bases } && bases.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault() is { } pb
+                && Model(pb).GetOperation(pb) is IInvocationOperation call) WithTemps(pb, () => Discard(call));
+            else if (b.InstanceConstructors.FirstOrDefault(x => x.Parameters.IsEmpty) is { } bc && !IsTrivialBase(bc))
+                Emit(null, new RCall(MethodRef.Of(bc), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(_this))], null, [], Ty.Void));
+        }
+    }
+
+    private static bool IsTrivialBase(IMethodSymbol m) => m.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType;
+
+    // ---- blocks, locals and scopes ----
+
+    private Block NewBlock() { var b = new Block(_body.Blocks.Count); _body.Blocks.Add(b); return b; }
+
+    private int NewLocal(string name, Ty ty, LocalKind kind, ISymbol? symbol = null)
+    {
+        _body.Locals.Add(new Local(_body.Locals.Count, name, ty, kind) { At = _at, Symbol = symbol });
+        return _body.Locals.Count - 1;
+    }
+
+    private Place LocalPlace(int i) => new(i, [], _body.Locals[i].Ty);
+
+    private void Emit(Place? to, Rvalue v, bool init = true) => _cur.Stmts.Add(new SAssign(to, v, init) { At = _at });
+    private void Assign(Place to, Operand v, bool init) => Emit(to, new RUse(v), init);
+    private void Terminate(Term t) { if (_cur.Term is null) { t.At = _at; _cur.Term = t; } }
+    private void Goto(Block b) => Terminate(new TGoto(b));
+    private void Branch(Operand c, Block t, Block f) => Terminate(new TBranch(c, t, f));
+    private void Unreachable() { Terminate(new TUnreachable()); _cur = NewBlock(); }
+
+    private Scope Top => _scopes[^1];
+    private void PushScope(bool temp = false) => _scopes.Add(new Scope { Temp = temp });
+    private void PopScope()
+    {
+        var s = Top;
+        RunCleanup(s, false);
+        _scopes.RemoveAt(_scopes.Count - 1);
+    }
+
+    private void RunCleanup(Scope s, bool error)
+    {
+        for (int i = s.Items.Count - 1; i >= 0; i--)
+        {
+            switch (s.Items[i])
+            {
+                case DropLocal d:
+                    if (_body.Locals[d.Local].Ty.NeedsDrop) _cur.Stmts.Add(new SDrop(LocalPlace(d.Local)) { At = _at });
+                    _cur.Stmts.Add(new SDead(d.Local) { At = _at });
+                    break;
+                case Deferred d when error || !d.OnlyOnError:
+                    // The deferred body runs with the scopes outside this point.
+                    var saved = _scopes.ToList();
+                    int at = _scopes.IndexOf(s);
+                    _scopes.RemoveRange(at + 1, _scopes.Count - at - 1);
+                    var items = s.Items.ToList();
+                    s.Items.RemoveRange(i, s.Items.Count - i);
+                    PushScope();
+                    foreach (var o in d.Body is IBlockOperation b ? b.Operations : [d.Body]) Statement(o);
+                    PopScope();
+                    s.Items.Clear(); s.Items.AddRange(items);
+                    _scopes.Clear(); _scopes.AddRange(saved);
+                    break;
+                case DisposeLocal d:
+                    var m = MethodRef.Of(d.Method);
+                    var self = Strip(LocalPlace(d.Local));
+                    Emit(null, new RCall(m, CallKind.Constrained, [Operand.Of(Use.RefMut, self)], self.Ty.Bare, [], Ty.Void));
+                    break;
+            }
+        }
+    }
+
+    private void CleanupTo(int depth, bool error)
+    {
+        for (int i = _scopes.Count - 1; i >= depth; i--) RunCleanup(_scopes[i], error);
+    }
+
+    private void WithTemps(SyntaxNode at, Action a)
+    {
+        var saved = _at; _at = at;
+        PushScope(temp: true);
+        a();
+        PopScope();
+        _at = saved;
+    }
+
+    private Place Temp(Ty ty, bool block = false)
+    {
+        int i = NewLocal("$t" + _body.Locals.Count, ty, LocalKind.Temp);
+        if (!ty.IsBorrow || ty.NeedsDrop)
+        {
+            var s = block ? _scopes.FindLast(x => !x.Temp)! : Top;
+            s.Items.Add(new DropLocal(i));
+        }
+        return LocalPlace(i);
+    }
+
+    private Place Hold(Rvalue v, bool block = false) { var t = Temp(v.Ty, block); Emit(t, v); return t; }
+
+    private Location Loc(IOperation op) => op.Syntax.GetLocation();
+    private void Report(string id, IOperation op, params object?[] args) => _diags.Add(Diag.Create(id, Loc(op), args));
+
+    /// <summary>Removes references: the place it points to.</summary>
+    private static Place Strip(Place p) { while (p.Ty.Kind == TyKind.Ref) p = p.Deref(); return p; }
+
+    // ---- variables ----
+
+    private enum Cat { Neutral, Own, Place }
+
+    /// <summary>Decides whether each variable is an owner or a borrow by looking at all its assignments.</summary>
+    private readonly Dictionary<ISymbol, Cat> _cats = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ISymbol> _explicitOwner = new(SymbolEqualityComparer.Default);
+
+    private void ScanLocals(IOperation root)
+    {
+        void Note(ILocalSymbol l, IOperation? v)
+        {
+            var c = v is null ? Cat.Neutral : Category(v);
+            if (!_cats.TryGetValue(l, out var old) || old == Cat.Neutral) _cats[l] = c;
+        }
+        foreach (var op in root.DescendantsAndSelf())
+        {
+            switch (op)
+            {
+                case IVariableDeclaratorOperation d: Note(d.Symbol, d.GetVariableInitializer()?.Value); break;
+                case ISimpleAssignmentOperation { Target: ILocalReferenceOperation l } a: Note(l.Local, a.Value); break;
+            }
+        }
+    }
+
+    private Cat Category(IOperation op)
+    {
+        if (op.ConstantValue.HasValue) return Cat.Neutral;
+        if (IsMoved(op)) return Cat.Own;
+        switch (op)
+        {
+            case ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation or IInstanceReferenceOperation or IConditionalAccessInstanceOperation: return Cat.Place;
+            case IPropertyReferenceOperation: return Cat.Place;
+            case IInvocationOperation i when i.TargetMethod.ReturnsByRef || i.TargetMethod.ReturnsByRefReadonly: return Cat.Place;
+            case IUnaryOperation { OperatorKind: UnaryOperatorKind.None }: return Cat.Place;
+            case IParenthesizedOperation p: return Category(p.Operand);
+            case IDefaultValueOperation: return Cat.Neutral;
+            case IDelegateCreationOperation: return Cat.Place;
+            case IConversionOperation c:
+                if (c.OperatorMethod?.ContainingType.IsSystem("View", 1) == true) return Cat.Place;
+                if (c.OperatorMethod != null || c.GetConversion().IsUnion) return Cat.Own;
+                return c.Conversion.IsIdentity || c.Conversion.IsReference ? Category(c.Operand) : Cat.Own;
+            case IConditionalOperation { WhenFalse: { } f } c: return Join(Category(c.WhenTrue), Category(f));
+            case ICoalesceOperation c: return Join(Category(c.Value), Category(c.WhenNull));
+            case IConditionalAccessOperation c: return Category(c.WhenNotNull);
+            case ISwitchExpressionOperation s: return s.Arms.Select(a => a.Value is IConversionOperation { Operand: IThrowOperation } or IThrowOperation ? Cat.Neutral : Category(a.Value)).Aggregate(Cat.Neutral, Join);
+            default: return Cat.Own;
+        }
+        static Cat Join(Cat a, Cat b) => a == Cat.Place || b == Cat.Place ? Cat.Place : a == Cat.Own || b == Cat.Own ? Cat.Own : Cat.Neutral;
+    }
+
+    private int DeclareLocal(ILocalSymbol l, Ty? ty = null)
+    {
+        if (_vars.TryGetValue(l, out int old) && _body.Locals[old].Symbol != null && ty is null) return old;
+        if (ty is null)
+        {
+            ty = Ty.Of(l.Type);
+            if (l.IsRef) ty = Ty.RefTo(ty, l.RefKind != RefKind.RefReadOnly);
+            else if (_cats.GetValueOrDefault(l) == Cat.Place) ty = Ty.ViewOf(ty);
+        }
+        int i = NewLocal(l.Name, ty, LocalKind.Var, l);
+        _vars[l] = i;
+        (_scopes.FindLast(s => !s.Temp) ?? Top).Items.Add(new DropLocal(i));
+        return i;
+    }
+
+    /// <summary>Place of a variable, capturing it if it belongs to an outer function.</summary>
+    private Place Variable(ISymbol s)
+    {
+        if (_vars.TryGetValue(s, out int i)) return LocalPlace(i);
+        if (_captures.TryGetValue(s, out int c)) return CapturePlace(c);
+        if (s is ILocalSymbol l && (_parent is null || !_parent.Knows(s))) return LocalPlace(DeclareLocal(l));
+        if (s is IParameterSymbol p && _this >= 0 && !SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, _method) && p.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.Constructor })
+            return Strip(LocalPlace(_this)).Field("p_" + p.Name, Ty.Of(p.Type));
+        if (_parent != null) return Capture(s);
+        return LocalPlace(NewLocal(s.Name, Ty.Error, LocalKind.Var));
+    }
+
+    private bool Knows(ISymbol s) => _vars.ContainsKey(s) || _captures.ContainsKey(s) || (_parent?.Knows(s) ?? false);
+
+    private Place This()
+    {
+        if (_this >= 0) return LocalPlace(_this);
+        if (_parent != null)
+        {
+            var key = _method.ContainingType;
+            return _captures.TryGetValue(key, out int c) ? CapturePlace(c) : Capture(key);
+        }
+        return LocalPlace(0);
+    }
+
+    private Place CapturePlace(int i) => new Place(1, [], _body.Locals[1].Ty).With(new Proj(ProjKind.Capture, "c" + i, i, _body.Captures[i].Ty));
+
+    private Place OuterPlace(ISymbol s) => s is INamedTypeSymbol { TypeKind: not TypeKind.Interface } ? _parent!.This() : s is INamedTypeSymbol svc ? _parent!.ServicePlace(svc)!  : _parent!.Variable(s);
+
+    private Place Capture(ISymbol s)
+    {
+        var outer = OuterPlace(s);
+        Ty ty;
+        bool mutated = _mutated.Contains(s);
+        if (outer.Ty.IsBorrow) ty = outer.Ty is { Kind: TyKind.View, Mut: true } && !mutated && s is not INamedTypeSymbol ? Ty.ViewOf(outer.Ty.Elem!) : outer.Ty;
+        else if (_owned) ty = outer.Ty;
+        else if (outer.Ty.IsCopy && !mutated && !outer.Ty.HasParams) ty = outer.Ty;
+        else ty = Ty.RefTo(outer.Ty, mutated);
+        _body.Captures.Add((s, ty));
+        _captures[s] = _body.Captures.Count - 1;
+        return CapturePlace(_body.Captures.Count - 1);
+    }
+
+    private HashSet<ISymbol> _mutated = new(SymbolEqualityComparer.Default);
+
+    // ---- services ----
+
+    private Place? ServicePlace(INamedTypeSymbol service)
+    {
+        for (int i = _scopes.Count - 1; i >= 0; i--)
+            if (_scopes[i].Provided is { } ps)
+                for (int j = ps.Count - 1; j >= 0; j--)
+                    if (SymbolEqualityComparer.Default.Equals(ps[j].Service, service)) return LocalPlace(ps[j].Local);
+        if (_vars.TryGetValue(service, out int l)) return LocalPlace(l);
+        if (_captures.TryGetValue(service, out int c)) return CapturePlace(c);
+        if (_parent != null) return _parent.ServicePlace(service) is null ? null : Capture(service);
+        if (_body.Needs.Any(n => SymbolEqualityComparer.Default.Equals(n.Def, service)))
+        {
+            int i = NewLocal("$svc_" + service.Name, Ty.ViewOf(Ty.Of(service), true), LocalKind.Param, service);
+            _vars[service] = i;
+            return LocalPlace(i);
+        }
+        return null;
+    }
+
+    private Operand ServiceOperand(ITypeSymbol service, IOperation at, string user)
+    {
+        if (ServicePlace((INamedTypeSymbol)service) is { } p)
+            return Operand.Of(Use.Mut, p);
+        Report("BS2001", at, user, service.Name, OwnerName());
+        return Operand.Const(null, Ty.Of(service));
+    }
+
+    private string OwnerName() => _parent?.OwnerName() ?? (_method.Name == "<Main>$" ? "the program" : _method.Name);
+}
+
+/// <summary>Passing conventions derived from the signature.</summary>
+public static class Signature
+{
+    public static Ty ParamTy(IParameterSymbol p)
+    {
+        var t = Ty.Of(p.Type);
+        return p.RefKind switch
+        {
+            RefKind.Ref or RefKind.Out => Ty.RefTo(t, true),
+            RefKind.None => p.IsMoveParam() || IsState(p) ? t : Ty.ViewOf(t),
+            _ => Ty.RefTo(t, false),
+        };
+    }
+
+    // Primary constructor parameters and the `value` of a setter transfer ownership.
+    private static bool IsState(IParameterSymbol p) => p.ContainingSymbol switch
+    {
+        IMethodSymbol { MethodKind: MethodKind.PropertySet } m => SymbolEqualityComparer.Default.Equals(m.Parameters[^1], p),
+        IMethodSymbol { MethodKind: MethodKind.Constructor } m => SymbolFacts.Syntax(m) is TypeDeclarationSyntax,
+        _ => false,
+    };
+
+    public static Ty ReturnTy(IMethodSymbol m)
+    {
+        var t = Ty.Of(m.ReturnType);
+        if (m.ReturnsByRef) return Ty.RefTo(t, true);
+        if (m.ReturnsByRefReadonly) return Ty.RefTo(t, false);
+        return m.MethodKind == MethodKind.PropertyGet ? Ty.ViewOf(t) : t;
+    }
+
+    public static bool Modifier(IMethodSymbol m, string text)
+    {
+        var s = SymbolFacts.Syntax(m);
+        if (s is AccessorDeclarationSyntax a && a.Modifiers.Any(x => x.Text == text)) return true;
+        return (s as MemberDeclarationSyntax ?? s?.FirstAncestorOrSelf<BasePropertyDeclarationSyntax>())?.Modifiers.Any(x => x.Text == text) ?? false;
+    }
+
+    public static bool IsMut(IMethodSymbol m) => m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet or MethodKind.Destructor || Modifier(m, "mut") || m.ContainingType.IsService();
+
+    /// <summary>Receiver type, or null for static methods.</summary>
+    public static Ty? ThisTy(IMethodSymbol m)
+    {
+        if (m.IsStatic || m.MethodKind is MethodKind.LocalFunction or MethodKind.AnonymousFunction) return null;
+        var t = m.ContainingType is { } c ? Self(c.OriginalDefinition) : Ty.Error;
+        if (Modifier(m, "move")) return t;
+        bool mut = IsMut(m);
+        return t.Kind is TyKind.Class or TyKind.Interface or TyKind.String or TyKind.Delegate ? Ty.ViewOf(t, mut) : Ty.RefTo(t, mut);
+    }
+
+    private static Ty Self(INamedTypeSymbol def) => Ty.Of(def);
+
+    public static ImmutableArray<Ty> Needs(IMethodSymbol m)
+    {
+        for (; m.OverriddenMethod != null; m = m.OverriddenMethod) { }
+        return ClauseTypes(m, "needs").OrderBy(t => t.ToString(), StringComparer.Ordinal).ToImmutableArray();
+    }
+
+    public static IEnumerable<Ty> ClauseTypes(IMethodSymbol m, string keyword)
+    {
+        var clauses = SymbolFacts.Syntax(m) switch { MethodDeclarationSyntax d => d.ConstraintClauses, LocalFunctionStatementSyntax l => l.ConstraintClauses, _ => default };
+        foreach (var c in clauses)
+            if (c.WhereKeyword.Text == keyword)
+                foreach (var t in c.Constraints.OfType<TypeConstraintSyntax>())
+                    if (Models.For(t.SyntaxTree).GetTypeInfo(t.Type).Type is { } ty) yield return Ty.Of(ty);
+    }
+
+    public static IFieldSymbol? BackingField(IPropertySymbol p)
+    {
+        p = p.OriginalDefinition;
+        if (p.IsVirtual || p.IsAbstract || p.IsOverride || p.ContainingType.TypeKind == TypeKind.Interface) return null;
+        if (SymbolFacts.Syntax(p) is PropertyDeclarationSyntax d && (d.ExpressionBody != null || d.AccessorList!.Accessors.Any(a => a.Body != null || a.ExpressionBody != null))) return null;
+        return p.ContainingType.GetMembers().OfType<IFieldSymbol>().FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, p));
+    }
+}
+
+/// <summary>Semantic model for any tree of the compilations in use.</summary>
+public static class Models
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<SyntaxTree, SemanticModel> s_models = new();
+    private static readonly List<CSharpCompilation> s_compilations = [];
+
+    public static void Register(CSharpCompilation c) { lock (s_compilations) if (!s_compilations.Contains(c)) s_compilations.Add(c); }
+
+    public static SemanticModel For(SyntaxTree tree) => s_models.GetOrAdd(tree, static t =>
+    {
+        lock (s_compilations)
+            foreach (var c in s_compilations)
+                if (c.ContainsSyntaxTree(t)) return c.GetSemanticModel(t);
+        throw new InvalidOperationException("tree without a compilation: " + t.FilePath);
+    });
+}

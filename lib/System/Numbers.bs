@@ -1,4 +1,4 @@
-// Gerado por eng/primitives.py: números inteiros e de ponto flutuante.
+// Integer and floating-point numbers. The types repeat one shape; keep them in step.
 namespace System;
 
 using System.Runtime.CompilerServices;
@@ -12,7 +12,7 @@ public struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>
     public bool Equals(sbyte other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(sbyte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static sbyte Parse(string text) fails FormatError
     {
         long v = 0;
@@ -30,7 +30,7 @@ public struct Byte : IEquatable<byte>, IHashable, IComparable<byte>
     public bool Equals(byte other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(byte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static byte Parse(string text) fails FormatError
     {
         ulong v = 0;
@@ -48,7 +48,7 @@ public struct Int16 : IEquatable<short>, IHashable, IComparable<short>
     public bool Equals(short other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(short other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static short Parse(string text) fails FormatError
     {
         long v = 0;
@@ -66,7 +66,7 @@ public struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>
     public bool Equals(ushort other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(ushort other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static ushort Parse(string text) fails FormatError
     {
         ulong v = 0;
@@ -84,7 +84,7 @@ public struct Int32 : IEquatable<int>, IHashable, IComparable<int>
     public bool Equals(int other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(int other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static int Parse(string text) fails FormatError
     {
         long v = 0;
@@ -102,7 +102,7 @@ public struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>
     public bool Equals(uint other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(uint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static uint Parse(string text) fails FormatError
     {
         ulong v = 0;
@@ -120,7 +120,7 @@ public struct Int64 : IEquatable<long>, IHashable, IComparable<long>
     public bool Equals(long other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(long other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static long Parse(string text) fails FormatError
     {
         long v = 0;
@@ -138,7 +138,7 @@ public struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>
     public bool Equals(ulong other) => m_value == other;
     public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
     public int CompareTo(ulong other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static ulong Parse(string text) fails FormatError
     {
         ulong v = 0;

@@ -1,7 +1,7 @@
 # B#
 
-Um C# com o que diferencia a linguagem [Blood](https://github.com/anomalyco/blood): posse verificada na compilação sem anotações de lifetime, `move` e `mut` explícitos, serviços e efeitos tipados, erros como valores, tipos soma, refinamentos, concorrência estruturada e um runtime sem coletor de lixo, para nativo e WebAssembly.
+A C# with what sets the [Blood](https://github.com/anomalyco/blood) language apart: compile-time ownership without lifetime annotations, explicit `move` and `mut`, typed services and effects, errors as values, sum types, refinements, structured concurrency and a runtime without a garbage collector, for native targets and WebAssembly.
 
-**Estado:** em construção. Este README só descreve como pronto o que já tem teste.
+**Status:** under construction. This README only describes as done what already has tests.
 
-O compilador é derivado do [Roslyn](https://github.com/dotnet/roslyn) (`src/roslyn`, tag `Visual-Studio-2026-Version-18.9.3`, commit `35d9211b`), licença MIT.
+The compiler is derived from [Roslyn](https://github.com/dotnet/roslyn) (`src/roslyn`, tag `Visual-Studio-2026-Version-18.9.3`, commit `35d9211b`), MIT license.

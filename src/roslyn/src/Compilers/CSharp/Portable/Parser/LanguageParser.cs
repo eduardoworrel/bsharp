@@ -2252,7 +2252,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             var where = this.EatContextualToken(SyntaxKind.WhereKeyword);
             if (where.Text is "needs" or "fails")
             {
-                // B#: `needs S1, S2` / `fails E1, E2` reaproveitam a forma da cláusula de restrição.
+                // B#: `needs S1, S2` / `fails E1, E2` reuse the shape of the constraint clause.
                 var types = _pool.AllocateSeparated<TypeParameterConstraintSyntax>();
                 types.Add(_syntaxFactory.TypeConstraint(this.ParseType()));
                 while (this.CurrentToken.Kind == SyntaxKind.CommaToken)

@@ -1,0 +1,49 @@
+using System.Globalization;
+using Microsoft.CodeAnalysis;
+
+namespace BSharp;
+
+public sealed record Diag(string Id, Location Location, string Message, string? Hint = null, IReadOnlyList<(Location, string)>? Notes = null)
+{
+    public static Diag Create(string id, Location at, params object?[] args) => Msg.Create(id, at, args);
+    public override string ToString() => $"{Id}: {Message}";
+}
+
+/// <summary>B#'s own diagnostics.</summary>
+public static class Msg
+{
+
+    private static readonly Dictionary<string, (string Text, string? Hint)> s_all = new()
+    {
+        ["BS1001"] = ("use of `{0}` after move", "assign a new value before using it, or move a `.Clone()`"),
+        ["BS1002"] = ("cannot mutate `{0}`: it is a read-only borrow", "declare the parameter or method `mut`"),
+        ["BS1003"] = ("cannot move out of `{0}`: it is borrowed here", "take it by `move`, or use `.Clone()`"),
+        ["BS1004"] = ("`{0}` cannot be changed while `{1}` borrows it", "finish using `{1}` first, or keep a `.Clone()`"),
+        ["BS1005"] = ("`{0}` cannot be read while `{1}` borrows it with `mut`", null),
+        ["BS1006"] = ("this value borrows `{0}`, which does not live long enough", "return an owned value with `.Clone()`"),
+        ["BS1007"] = ("an owned value is required here, but `{0}` is only borrowed", "write `move {0}` to transfer it or `{0}.Clone()` to duplicate it"),
+        ["BS1008"] = ("arguments use `{0}` as `mut` and in another way at the same time", null),
+        ["BS1009"] = ("`{0}` can only be passed as `mut` if it is a mutable place", null),
+        ["BS1010"] = ("cannot move an element out of `{0}`", "use `RemoveAt`, `Memory.Replace` or `.Clone()`"),
+        ["BS1011"] = ("stored closure captures `{0}` by borrow", "use `move () => ...` to move the captures"),
+        ["BS1012"] = ("`{0}` must be closed or moved on every path", null),
+        ["BS2001"] = ("`{0}` needs service `{1}`, which `{2}` does not declare", "add `needs {1}` to the signature or use `provide`"),
+        ["BS2002"] = ("`{0}` does not implement any service", null),
+        ["BS2003"] = ("`{0}` declares `needs {1}`, which the base method does not", null),
+        ["BS3001"] = ("error `{0}` is not listed in `fails` of `{1}`", "add `fails {0}` or handle it with `??`, `catch` or `switch`"),
+        ["BS3002"] = ("this result may be an error and is being ignored", "use `?` to propagate it or `??` to supply a value"),
+        ["BS3003"] = ("`?` only works on Option and Result", null),
+        ["BS4001"] = ("{0} does not satisfy refinement `{1}`", null),
+        ["BS5001"] = ("missing cases: {0}", null),
+        ["BS9001"] = ("not implemented in code generation yet: {0}", null),
+    };
+
+    public static Diag Create(string id, Location at, params object?[] args)
+    {
+        var m = s_all[id];
+        var hint = m.Hint;
+        return new Diag(id, at, string.Format(CultureInfo.InvariantCulture, m.Text, args), hint is null ? null : string.Format(CultureInfo.InvariantCulture, hint, args));
+    }
+
+    public static IEnumerable<string> Ids => s_all.Keys;
+}

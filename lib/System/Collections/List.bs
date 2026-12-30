@@ -39,7 +39,7 @@ namespace System.Collections.Generic
             }
         }
 
-        private void Bounds(int index) => Rt.Panic($"índice {index} fora da lista de {_count} itens");
+        private void Bounds(int index) => Rt.Panic($"index {index} is outside a list of {_count} items");
 
         private mut void Grow(int min)
         {
@@ -67,7 +67,7 @@ namespace System.Collections.Generic
             _count++;
         }
 
-        /// Tira e devolve o item, com a posse.
+        /// Takes the item out and returns it, with ownership.
         public mut T RemoveAt(int index)
         {
             if ((uint)index >= (uint)_count) Bounds(index);
@@ -106,7 +106,7 @@ namespace System.Collections.Generic
             Raw.Put(_items + j, move a);
         }
 
-        /// Ordenação estável por intercalação.
+        /// Stable merge sort.
         public mut void Sort(Func<T, T, int> compare)
         {
             if (_count < 2) return;

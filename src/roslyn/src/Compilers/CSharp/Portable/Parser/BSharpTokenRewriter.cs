@@ -1,8 +1,8 @@
-// B#: camada de sintaxe própria sobre o parser do Roslyn. Ver docs/arquitetura.md.
+// B#: a syntax layer of its own on top of Roslyn's parser. See docs/architecture.md.
 //
-// O lexer do C# produz os tokens; aqui as construções do B# viram a forma C# equivalente antes do parser.
-// Tokens inseridos têm largura zero e tokens trocados mantêm texto e trivia, então a árvore continua
-// reproduzindo o arquivo byte a byte e todas as posições de diagnóstico apontam para o fonte original.
+// The C# lexer produces the tokens; here the B# constructs become the equivalent C# form before the parser.
+// Inserted tokens have zero width and replaced tokens keep text and trivia, so the tree still
+// reproduces the file byte for byte and every diagnostic position points at the original source.
 
 #nullable enable
 
@@ -23,7 +23,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         private readonly List<SyntaxToken>?[] _after;
         private readonly int[] _match;
         private readonly int[] _parent;
-        private readonly Region[] _region; // por '{'
+        private readonly Region[] _region; // with '{'
         private int _tests;
 
         private BSharpTokenRewriter(List<SyntaxToken> src)
@@ -48,7 +48,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             return r.Build();
         }
 
-        // ---- fábrica de tokens ----
+        // ---- token factory ----
 
         private static SyntaxToken Syn(SyntaxKind kind) => SyntaxToken.WithValue(kind, null, "", SyntaxFacts.GetText(kind), null);
         private static SyntaxToken Id(string value) => SyntaxToken.Identifier(SyntaxKind.IdentifierToken, null, "", value, null);
@@ -60,7 +60,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         private static SyntaxToken AsId(SyntaxToken t, string value, SyntaxKind contextual = SyntaxKind.IdentifierToken)
             => SyntaxToken.Identifier(contextual, t.LeadingTrivia.Node, t.Text, value, t.TrailingTrivia.Node);
 
-        /// <summary>Cópia de largura zero, usada quando o mesmo nome precisa aparecer em dois lugares.</summary>
+        /// <summary>Zero-width copy, used when the same name must appear in two places.</summary>
         private static SyntaxToken Ghost(SyntaxToken t) => t.Kind == SyntaxKind.IdentifierToken
             ? SyntaxToken.Identifier(t.ContextualKind, null, "", t.ValueText, null)
             : SyntaxToken.WithValue(t.Kind, null, "", t.ValueText, null);
@@ -71,7 +71,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         private void Before(int i, params SyntaxToken[] t) => (_before[i] ??= new()).AddRange(t);
         private void After(int i, params SyntaxToken[] t) => (_after[i] ??= new()).InsertRange(0, t);
 
-        // ---- navegação ----
+        // ---- navigation ----
 
         private int Count => _src.Count;
         private SyntaxKind K(int i) => i >= 0 && i < Count ? _src[i].Kind : SyntaxKind.None;
@@ -108,7 +108,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             }
         }
 
-        /// <summary>Primeiro token do item (declaração ou instrução) que contém <paramref name="i"/>.</summary>
+        /// <summary>First token of the item (declaration or statement) that contains <paramref name="i"/>.</summary>
         private int ItemStart(int i)
         {
             int j = i - 1;
@@ -128,7 +128,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             {
                 if (IsOpen(K(j)) && _match[j] > j) { j = _match[j]; continue; }
                 var prev = K(j - 1);
-                if (prev is SyntaxKind.ColonToken or SyntaxKind.CommaToken) continue; // restrição genérica `where T : class`
+                if (prev is SyntaxKind.ColonToken or SyntaxKind.CommaToken) continue; // generic constraint `where T : class`
                 switch (K(j))
                 {
                     case SyntaxKind.NamespaceKeyword: return Region.Namespace;
@@ -149,7 +149,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             && K(i + 2) is SyntaxKind.OpenBraceToken or SyntaxKind.LessThanToken or SyntaxKind.ColonToken or SyntaxKind.OpenParenToken
             && K(i - 1) is not (SyntaxKind.DotToken or SyntaxKind.OpenParenToken or SyntaxKind.CommaToken);
 
-        /// <summary>Região do item: a do '{' mais interno, ou None se estiver dentro de () ou [].</summary>
+        /// <summary>Region of the item: that of the innermost '{', or None when inside () or [].</summary>
         private Region RegionOf(int i)
         {
             int p = _parent[i];
@@ -160,7 +160,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             or SyntaxKind.CloseBracketToken or SyntaxKind.CloseParenToken or SyntaxKind.ElseKeyword or SyntaxKind.DoKeyword or SyntaxKind.ColonToken
             || SyntaxFacts.IsAccessibilityModifier(K(i - 1)) || K(i - 1) == SyntaxKind.StaticKeyword;
 
-        /// <summary>Índice logo após o tipo que começa em <paramref name="i"/>, ou -1.</summary>
+        /// <summary>Index right after the type that starts at <paramref name="i"/>, or -1.</summary>
         private int ScanType(int i)
         {
             if (IsWord(i, "view")) i++;
@@ -204,7 +204,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             return -1;
         }
 
-        /// <summary>Fim (exclusivo) da expressão que começa em i: para em , ; ) ] } no mesmo nível.</summary>
+        /// <summary>End (exclusive) of the expression that starts at i: stops at , ; ) ] } on the same level.</summary>
         private int ExpressionEnd(int i)
         {
             for (; i < Count; i++)
@@ -216,7 +216,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             return i;
         }
 
-        /// <summary>Fim (exclusivo) de um operando com sufixos: a.b(c)[d].</summary>
+        /// <summary>End (exclusive) of an operand with suffixes: a.b(c)[d].</summary>
         private int OperandEnd(int i)
         {
             if (LambdaStart(i)) return ExpressionEnd(i);
@@ -244,7 +244,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
 
         private SyntaxToken[] Ghosts(int from, int to)
         {
-            // Substituições já anotadas (ex.: `view T`) entram na cópia.
+            // Replacements already recorded (e.g. `view T`) go into the copy.
             var r = new List<SyntaxToken>();
             for (int i = from; i < to; i++)
             {
@@ -255,11 +255,11 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             return r.ToArray();
         }
 
-        // ---- regras ----
+        // ---- rules ----
 
         private void Annotate()
         {
-            // `view T` primeiro, porque outras regras copiam tipos.
+            // `view T` first, because other rules copy types.
             for (int i = 0; i < Count; i++) if (IsWord(i, "view")) View(i);
             for (int i = 0; i < Count; i++)
             {
@@ -318,7 +318,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             if (RegionOf(i) == Region.Type) { _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword); return; }
             if (_parent[i] >= 0 && K(_parent[i]) == SyntaxKind.OpenParenToken && K(i - 1) is SyntaxKind.OpenParenToken or SyntaxKind.CommaToken or SyntaxKind.CloseBracketToken)
             {
-                // Parâmetro: `move T x` vira o atributo [move]; `move` vem antes de this/params.
+                // Parameter: `move T x` becomes the [move] attribute; `move` comes before this/params.
                 int e = ScanType(K(i + 1) is SyntaxKind.ThisKeyword or SyntaxKind.ParamsKeyword ? i + 2 : i + 1);
                 if (e > 0 && IsId(e) && !(T(e) is "is" or "as") && K(e + 1) is SyntaxKind.CommaToken or SyntaxKind.CloseParenToken or SyntaxKind.EqualsToken)
                 {
@@ -333,7 +333,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
 
         private bool IsClause(int i) => (IsId(i + 1) || SyntaxFacts.IsPredefinedType(K(i + 1))) && RegionOf(i) != Region.None && ClauseHead(i) >= 0;
 
-        /// <summary>Índice do ')' da lista de parâmetros que antecede as cláusulas needs/fails, ou -1.</summary>
+        /// <summary>Index of the ')' of the parameter list before the needs/fails clauses, or -1.</summary>
         private int ClauseHead(int i)
         {
             int j = i - 1;
@@ -363,7 +363,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             }
             if (T(i) == "needs") return;
 
-            // Tipo de retorno: entre os modificadores e o nome.
+            // Return type: between the modifiers and the name.
             int name = _match[head] - 1;
             if (K(name) == SyntaxKind.GreaterThanToken)
             {
@@ -384,7 +384,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
                 if (T(start) is "mut" or "move" or "async" or "partial" && IsId(start) || SyntaxFacts.GetText(K(start)) != "" && !SyntaxFacts.IsPredefinedType(K(start)) && !IsId(start) && K(start) != SyntaxKind.OpenParenToken) { start++; continue; }
                 break;
             }
-            if (start >= name) return; // construtor: o binder reporta
+            if (start >= name) return; // constructor: the binder reports it
 
             bool isVoid = K(start) == SyntaxKind.VoidKeyword;
             Before(start, Qualified("Result").Append(Syn(SyntaxKind.LessThanToken)).ToArray());
@@ -423,7 +423,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         private bool IsNestedFunctionBody(int brace)
         {
             if (K(brace - 1) == SyntaxKind.EqualsGreaterThanToken) return true;
-            // função local: `T Nome(...) [cláusulas] {`
+            // local function: `T Name(...) [clauses] {`
             int h = K(brace - 1) == SyntaxKind.CloseParenToken ? brace - 1 : ClauseHead(brace);
             if (h < 0) return false;
             int name = _match[h] - 1;
@@ -464,7 +464,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             After(end - 1, Syn(SyntaxKind.CloseParenToken));
         }
 
-        /// <summary>enum com carga vira `union` com um record aninhado por caso.</summary>
+        /// <summary>An enum with payload becomes a `union` with one nested record per case.</summary>
         private void SumType(int i)
         {
             if (!IsId(i + 1)) return;
@@ -501,12 +501,12 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
                 k = e;
             }
             list.Add(Syn(SyntaxKind.CloseParenToken));
-            // A lista de casos vem antes de `:` ou `where`, logo depois do nome.
+            // The case list comes before `:` or `where`, right after the name.
             int nameEnd = generic ? ScanAngles(i + 2) : i + 2;
             (_before[nameEnd] ??= new()).InsertRange(0, list);
         }
 
-        /// <summary>type Nome = Base where value &lt;predicado&gt;;</summary>
+        /// <summary>type Name = Base where value &lt;predicate&gt;;</summary>
         private void Refinement(int i)
         {
             int eq = i + 2, baseEnd = ScanType(eq + 1);
@@ -585,7 +585,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
                 case SyntaxKind.CommaToken:
                 case SyntaxKind.CloseBracketToken:
                 case SyntaxKind.CloseBraceToken:
-                    // `Foo?` com maiúscula é tipo anulável; use (Foo)? para propagar.
+                    // An uppercase `Foo?` is a nullable type; use (Foo)? to propagate.
                     return K(p) != SyntaxKind.IdentifierToken || !char.IsUpper(T(p)[0]) || K(p - 1) == SyntaxKind.DotToken && K(i + 1) == SyntaxKind.CloseBraceToken;
                 case SyntaxKind.AsteriskToken:
                 case SyntaxKind.SlashToken:

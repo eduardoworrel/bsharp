@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenera o código derivado de Syntax.xml, BoundNodes.xml, ErrorCode.cs e dos .resx.
+# Regenerates the code derived from Syntax.xml, BoundNodes.xml, ErrorCode.cs and the .resx files.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"; r="$root/src/roslyn/src"
 python3 "$root/eng/resx.py" "$r/Compilers/Core/Portable/CodeAnalysisResources.resx" Microsoft.CodeAnalysis.CodeAnalysisResources "$r/Compilers/Core/Portable/Generated/Resources.g.cs"

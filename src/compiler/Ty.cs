@@ -7,25 +7,25 @@ namespace BSharp;
 public enum TyKind
 {
     Void, Bool, Char, Int, Float,
-    /// <summary>Texto UTF-8: { ptr, len, cap } por valor.</summary>
+    /// <summary>UTF-8 text: { ptr, len, cap } by value.</summary>
     String,
     Array, Struct, Enum,
-    /// <summary>Union/enum com carga: etiqueta + carga.</summary>
+    /// <summary>Union/enum with payload: tag + payload.</summary>
     Sum,
-    /// <summary>Caso de um enum: record tratado por valor, dentro da soma.</summary>
+    /// <summary>Enum case: a record handled by value, inside the sum.</summary>
     Case,
-    /// <summary>Classe, interface e object: ponteiro com cabeçalho de tipo.</summary>
+    /// <summary>Class, interface and object: pointer with a type header.</summary>
     Class, Interface,
     Delegate, Pointer,
-    /// <summary>Referência a um lugar (`mut`, `ref`, `in`): ponteiro.</summary>
+    /// <summary>Reference to a place (`mut`, `ref`, `in`): pointer.</summary>
     Ref,
-    /// <summary>Empréstimo com os mesmos bits do valor; nunca é liberado.</summary>
+    /// <summary>Borrow with the same bits as the value; never freed.</summary>
     View,
     Param,
     Error,
 }
 
-/// <summary>Tipo do B# depois da análise: estrutural, interno e com empréstimo explícito.</summary>
+/// <summary>B# type after analysis: structural, interned and with explicit borrows.</summary>
 public sealed class Ty
 {
     public TyKind Kind { get; private init; }
@@ -57,7 +57,7 @@ public sealed class Ty
     private static Ty Prim(TyKind k, int bits = 0, bool signed = false) => Intern($"{k}{bits}{(signed ? "s" : "")}", () => new Ty { Kind = k, Bits = bits, Signed = signed });
 
     public static readonly Ty Void = Prim(TyKind.Void), Bool = Prim(TyKind.Bool), Char = Prim(TyKind.Char, 32), String = Prim(TyKind.String), Error = Prim(TyKind.Error);
-    public static readonly Ty I32 = Prim(TyKind.Int, 32, true), I64 = Prim(TyKind.Int, 64, true), U8 = Prim(TyKind.Int, 8), U64 = Prim(TyKind.Int, 64);
+    public static readonly Ty I32 = Prim(TyKind.Int, 32, true), I64 = Prim(TyKind.Int, 64, true), U8 = Prim(TyKind.Int, 8), U64 = Prim(TyKind.Int, 64), F64 = Prim(TyKind.Float, 64);
 
     public static Ty ArrayOf(Ty e) => Intern($"[{e.Id}]", () => new Ty { Kind = TyKind.Array, Elem = e, HasParams = e.HasParams });
     public static Ty PointerTo(Ty e) => Intern($"*{e.Id}", () => new Ty { Kind = TyKind.Pointer, Elem = e, HasParams = e.HasParams });
@@ -71,7 +71,7 @@ public sealed class Ty
 
     public static Ty ParamOf(ITypeParameterSymbol p)
     {
-        // Parâmetro de um método parcial/override: a definição original identifica.
+        // Parameter of a partial/override method: the original definition identifies it.
         p = p.OriginalDefinition;
         return Intern($"T#{SymbolId(p)}", () => new Ty { Kind = TyKind.Param, Param = p, HasParams = true });
     }
@@ -146,7 +146,7 @@ public sealed class Ty
         return r.ToImmutable();
     }
 
-    /// <summary>Substitui parâmetros de tipo; o mapa vai do parâmetro (definição) para o tipo.</summary>
+    /// <summary>Substitutes type parameters; the map goes from the parameter (definition) to the type.</summary>
     public Ty Subst(TyMap map)
     {
         if (!HasParams || map.IsEmpty) return this;
@@ -164,7 +164,7 @@ public sealed class Ty
     public TyMap Map => _map ??= Def is null ? TyMap.Empty : new TyMap(FlatParams(Def), Args);
     private TyMap? _map;
 
-    /// <summary>O valor por trás de um empréstimo.</summary>
+    /// <summary>The value behind a borrow.</summary>
     public Ty Bare => Kind is TyKind.View or TyKind.Ref ? Elem!.Bare : this;
     public bool IsBorrow => Kind is TyKind.View or TyKind.Ref;
     public bool IsObject => Kind is TyKind.Class or TyKind.Interface;
@@ -173,7 +173,7 @@ public sealed class Ty
     public Ty? BaseClass => Kind == TyKind.Class && Def!.BaseType is { } b ? Of(b).Subst(Map) : null;
 
     private ImmutableArray<(string Name, Ty Type, IFieldSymbol? Symbol)> _fields;
-    /// <summary>Campos de instância declarados no próprio tipo, já substituídos.</summary>
+    /// <summary>Instance fields declared in the type itself, already substituted.</summary>
     public ImmutableArray<(string Name, Ty Type, IFieldSymbol? Symbol)> OwnFields
     {
         get
@@ -192,13 +192,14 @@ public sealed class Ty
 
     public static string FieldName(IFieldSymbol f)
     {
+        f = f.CorrespondingTupleField ?? f;
         int depth = 0;
-        for (var t = f.ContainingType.BaseType; t != null; t = t.BaseType) depth++;
+        if (f.ContainingType.TypeKind == TypeKind.Class) for (var t = f.ContainingType.BaseType; t != null; t = t.BaseType) depth++;
         var name = f.AssociatedSymbol is { } p ? "a_" + p.Name : "f_" + f.Name;
         return Names.Safe(name) + (depth > 1 ? "_" + depth : "");
     }
 
-    /// <summary>Parâmetros de construtor primário usados pelos métodos viram campos (records já têm propriedades).</summary>
+    /// <summary>Primary constructor parameters used by methods become fields (records already have properties).</summary>
     public static IEnumerable<IParameterSymbol> CapturedPrimaryParameters(INamedTypeSymbol def)
     {
         if (def.IsRecord || def.TypeKind is not (TypeKind.Class or TypeKind.Struct)) return [];
@@ -212,11 +213,11 @@ public sealed class Ty
     public ImmutableArray<Ty> Cases => !_cases.IsDefault ? _cases : _cases = Kind == TyKind.Sum
         ? Def!.InstanceConstructors.Where(c => c.Parameters.Length == 1 && c.IsImplicitlyDeclared).Select(c => Of(c.Parameters[0].Type).Subst(Map)).ToImmutableArray() : [];
 
-    // ---- posse ----
+    // ---- ownership ----
 
     private bool? _copy, _drop, _holds;
 
-    /// <summary>Copiar os bits duplica o valor com segurança.</summary>
+    /// <summary>Copying the bits duplicates the value safely.</summary>
     public bool IsCopy => _copy ??= ComputeCopy();
     private bool ComputeCopy()
     {
@@ -243,7 +244,7 @@ public sealed class Ty
         }
     }
 
-    /// <summary>O valor pode guardar um empréstimo (view, closure com capturas, ponteiro cru).</summary>
+    /// <summary>The value may hold a borrow (view, closure with captures, raw pointer).</summary>
     public bool HoldsViews => _holds ??= ComputeHolds();
     private bool ComputeHolds()
     {
@@ -254,7 +255,7 @@ public sealed class Ty
             case TyKind.Interface: return Args.Any(a => a.HoldsViews);
             case TyKind.Struct or TyKind.Class or TyKind.Case:
                 _holds = false;
-                // Ponteiro cru dentro de um tipo é detalhe de implementação: contam os argumentos de tipo e os campos seguros.
+                // A raw pointer inside a type is an implementation detail: type arguments and safe fields are what count.
                 return Args.Any(a => a.HoldsViews) || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.HoldsViews) || (BaseClass?.HoldsViews ?? false);
             case TyKind.Sum: _holds = false; return Cases.Any(c => c.HoldsViews);
             default: return false;
@@ -262,7 +263,7 @@ public sealed class Ty
     }
 
     private bool? _recursive;
-    /// <summary>A soma contém a si mesma por valor: a carga dos casos vai para o heap.</summary>
+    /// <summary>The sum contains itself by value: case payloads go to the heap.</summary>
     public bool IsRecursiveSum => _recursive ??= Kind == TyKind.Sum && Cases.Any(c => ReachesByValue(c, this, []));
     private static bool ReachesByValue(Ty t, Ty target, HashSet<Ty> seen)
     {

@@ -82,7 +82,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             // So, if we have a real cancellation token, do not do prelexing.
             if (preLexIfNotIncremental && !this.IsIncremental && BSharpTokenRewriter.IsEnabled(lexer.Options))
             {
-                // B#: o arquivo inteiro é tokenizado e passa pelo reescritor antes do parser.
+                // B#: the whole file is tokenised and goes through the rewriter before the parser.
                 var tokens = new List<SyntaxToken>();
                 SyntaxToken token;
                 do

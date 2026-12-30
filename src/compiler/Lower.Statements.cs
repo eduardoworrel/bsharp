@@ -1,0 +1,485 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace BSharp;
+
+public sealed partial class Lowering
+{
+    private void Statement(IOperation op)
+    {
+        var saved = _at;
+        _at = op.Syntax;
+        switch (op)
+        {
+            case IBlockOperation b: BlockStatement(b); break;
+            case IExpressionStatementOperation e: WithTemps(e.Syntax, () => Discard(e.Operation, true)); break;
+            case IVariableDeclarationGroupOperation g: foreach (var d in g.Declarations) foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
+            case IVariableDeclarationOperation d: foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
+            case IReturnOperation r: Return(r); break;
+            case IConditionalOperation c: If(c); break;
+            case IWhileLoopOperation w: While(w); break;
+            case IForLoopOperation f: For(f); break;
+            case IForEachLoopOperation f: ForEach(f); break;
+            case ISwitchOperation s: Switch(s); break;
+            case IBranchOperation b: Jump(b); break;
+            case ILabeledOperation l:
+                var lb = Label(l.Label);
+                Goto(lb); _cur = lb;
+                if (l.Operation != null) Statement(l.Operation);
+                break;
+            case IEmptyOperation: break;
+            case ILockOperation l: Provide(l); break;
+            case ITryOperation t: Try(t); break;
+            case IUsingOperation u:
+                PushScope();
+                Statement(u.Resources is IVariableDeclarationGroupOperation ? u.Resources : u.Resources);
+                if (u.Resources is IVariableDeclarationGroupOperation ug) RegisterDispose(ug);
+                Statement(u.Body);
+                PopScope();
+                break;
+            case IUsingDeclarationOperation u: Statement(u.DeclarationGroup); RegisterDispose(u.DeclarationGroup); break;
+            case ILocalFunctionOperation: break; // compiled when called
+            case IThrowOperation t: WithTemps(t.Syntax, () => Fail(t)); break;
+            default: WithTemps(op.Syntax, () => Discard(op, true)); break;
+        }
+        _at = saved;
+    }
+
+    private void BlockStatement(IBlockOperation b)
+    {
+        if (b.Syntax.Parent is UnsafeStatementSyntax { UnsafeKeyword.Text: "defer" or "errdefer" } u)
+        {
+            (_scopes.FindLast(s => !s.Temp) ?? Top).Items.Add(new Deferred(b, u.UnsafeKeyword.Text == "errdefer"));
+            return;
+        }
+        bool isScope = b.Syntax.Parent is UnsafeStatementSyntax { UnsafeKeyword.Text: "scope" };
+        PushScope();
+        if (isScope) EnterTaskScope();
+        foreach (var o in b.Operations) Statement(o);
+        PopScope();
+    }
+
+    private void EnterTaskScope()
+    {
+        var t = TaskScopeType();
+        if (t is null) return;
+        int i = NewLocal("$scope", t, LocalKind.Temp);
+        Top.Items.Add(new DropLocal(i));
+        var ctor = t.Def!.InstanceConstructors.First(c => c.Parameters.IsEmpty);
+        Emit(LocalPlace(i), new RNew(t));
+        Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(i))], null, [], Ty.Void));
+    }
+
+    private static Ty? TaskScopeType() => Frontend.Library.GetTypeByMetadataName("System.Threading.Tasks.TaskScope") is { } t ? Ty.Of(t) : null;
+
+    private void Declarator(IVariableDeclaratorOperation v, IVariableInitializerOperation? shared)
+    {
+        var init = (v.Initializer ?? shared)?.Value;
+        _at = v.Syntax;
+        if (init is null)
+        {
+            _vars.Remove(v.Symbol);
+            int e = DeclareLocal(v.Symbol);
+            return;
+        }
+        PushScope(temp: true);
+        _vars.Remove(v.Symbol);
+        var ty = Ty.Of(v.Symbol.Type);
+        if (v.Symbol.IsRef)
+        {
+            var place = Strip(PlaceOf(init));
+            int r = DeclareLocal(v.Symbol);
+            bool mut = v.Symbol.RefKind != RefKind.RefReadOnly;
+            Assign(LocalPlace(r), Operand.Of(mut ? Use.RefMut : Use.RefShare, place), true);
+        }
+        else if (_cats.GetValueOrDefault(v.Symbol) == Cat.Place)
+        {
+            // Borrow: temporaries of the initialiser live until the end of the block.
+            HoistTemps(() =>
+            {
+                var o = Borrowed(init, ty);
+                int i = DeclareLocal(v.Symbol);
+                Assign(LocalPlace(i), o, true);
+            });
+        }
+        else
+        {
+            var o = Eval(init, ty);
+            int i = DeclareLocal(v.Symbol);
+            Assign(LocalPlace(i), o, true);
+        }
+        PopScope();
+    }
+
+    /// <summary>Temporaries created inside move to the block scope.</summary>
+    private void HoistTemps(Action a)
+    {
+        PushScope(temp: true);
+        a();
+        var items = Top.Items;
+        _scopes.RemoveAt(_scopes.Count - 1);
+        var target = _scopes.FindLast(s => !s.Temp) ?? Top;
+        // Temporaries go before the variable itself, so they die after it.
+        int at = target.Items.Count;
+        if (at > 0 && target.Items[^1] is DropLocal { Local: var last } && _body.Locals[last].Kind == LocalKind.Var) at--;
+        target.Items.InsertRange(at, items);
+    }
+
+    private void RegisterDispose(IVariableDeclarationGroupOperation g)
+    {
+        foreach (var d in g.Declarations)
+            foreach (var v in d.Declarators)
+            {
+                var type = v.Symbol.Type;
+                var m = type.GetMembers("Dispose").OfType<IMethodSymbol>().FirstOrDefault(x => x.Parameters.IsEmpty)
+                    ?? type.AllInterfaces.SelectMany(i => i.GetMembers("Dispose")).OfType<IMethodSymbol>().FirstOrDefault();
+                if (m != null) Top.Items.Add(new DisposeLocal(_vars[v.Symbol], m));
+            }
+    }
+
+    private void Return(IReturnOperation r)
+    {
+        if (r.ReturnedValue is { } v)
+        {
+            var ret = LocalPlace(0);
+            WithTemps(r.Syntax, () =>
+            {
+                if (_method.ReturnsVoid) { Discard(v); return; }
+                if (ret.Ty.Kind == TyKind.Ref)
+                {
+                    var p = Strip(PlaceOf(v));
+                    Assign(ret, Operand.Of(ret.Ty.Mut ? Use.RefMut : Use.RefShare, p), true);
+                }
+                else if (ret.Ty.Kind == TyKind.View && !IsViewTyped(v)) Assign(ret, Borrowed(v, ret.Ty.Elem!), true);
+                else Assign(ret, Eval(v, ret.Ty, implicitMove: true), true);
+            });
+        }
+        CleanupTo(0, false);
+        Goto(_exit);
+        _cur = NewBlock();
+    }
+
+    private static bool IsViewTyped(IOperation v) => v.Type is INamedTypeSymbol n && n.IsSystem("View", 1);
+
+    private void If(IConditionalOperation c)
+    {
+        PushScope(temp: true);
+        Block t = NewBlock(), f = NewBlock(), end = c.WhenFalse is null ? f : NewBlock();
+        Condition(c.Condition, t, f);
+        _cur = t;
+        Statement(c.WhenTrue);
+        Goto(end);
+        if (c.WhenFalse != null)
+        {
+            _cur = f;
+            Statement(c.WhenFalse);
+            Goto(end);
+        }
+        _cur = end;
+        PopScope();
+    }
+
+    private void Loop(ILoopOperation loop, Action<Block, Block> body)
+    {
+        Block next = NewBlock(), exit = NewBlock();
+        _labels[loop.ContinueLabel] = (next, _scopes.Count);
+        _labels[loop.ExitLabel] = (exit, _scopes.Count);
+        body(next, exit);
+        _cur = exit;
+    }
+
+    private void While(IWhileLoopOperation w) => Loop(w, (next, exit) =>
+    {
+        var body = NewBlock();
+        if (!w.ConditionIsTop)
+        {
+            // do { } while (c)
+            Goto(body); _cur = body;
+            Statement(w.Body);
+            Goto(next); _cur = next;
+            PushScope(temp: true);
+            Block t = NewBlock(), f = NewBlock();
+            Condition(w.Condition!, t, f, w.ConditionIsUntil);
+            _cur = t; RunCleanup(Top, false); Goto(body);
+            _cur = f; PopScope(); Goto(exit);
+            return;
+        }
+        Goto(next); _cur = next;
+        PushScope(); // pattern variables of the condition live for one iteration
+        Block test = NewBlock();
+        Condition(w.Condition!, body, test, w.ConditionIsUntil);
+        _cur = body;
+        Statement(w.Body);
+        RunCleanup(Top, false);
+        Goto(next);
+        _cur = test;
+        PopScope();
+        Goto(exit);
+    });
+
+    private void For(IForLoopOperation f)
+    {
+        PushScope();
+        foreach (var o in f.Before) Statement(o);
+        Loop(f, (next, exit) =>
+        {
+            Block head = NewBlock(), body = NewBlock(), done = NewBlock();
+            Goto(head); _cur = head;
+            PushScope();
+            if (f.Condition != null) Condition(f.Condition, body, done); else Goto(body);
+            _cur = body;
+            Statement(f.Body);
+            RunCleanup(Top, false);
+            Goto(next); _cur = next;
+            foreach (var o in f.AtLoopBottom) Statement(o);
+            Goto(head);
+            _cur = done;
+            PopScope();
+            Goto(exit);
+        });
+        PopScope();
+    }
+
+    private void ForEach(IForEachLoopOperation f)
+    {
+        PushScope();
+        var source = f.Collection;
+        while (source is IConversionOperation { IsImplicit: true, OperatorMethod: null } c) source = c.Operand;
+        var local = f.LoopControlVariable switch { IVariableDeclaratorOperation d => d.Symbol, _ => null };
+        if (source.Type is IArrayTypeSymbol)
+        {
+            var arr = Strip(PlaceOf(source, hoist: true));
+            var held = Temp(Ty.ViewOf(arr.Ty, local?.IsRef ?? false), block: true);
+            Assign(held, local?.IsRef == true ? Operand.Of(Use.Mut, arr) : Borrow(arr), true);
+            int ix = NewLocal("$i", Ty.I32, LocalKind.Var);
+            Assign(LocalPlace(ix), Operand.Const(0, Ty.I32), true);
+            Loop(f, (next, exit) =>
+            {
+                Block head = NewBlock(), body = NewBlock();
+                Goto(head); _cur = head;
+                var len = Hold(new RArrayLength(held));
+                var cond = Hold(new RBin("<", Operand.Of(Use.Copy, LocalPlace(ix)), Operand.Of(Use.Copy, len), Ty.I32, false, Ty.Bool));
+                Branch(Operand.Of(Use.Copy, cond), body, exit);
+                _cur = body;
+                PushScope();
+                BindLoopVariable(f, local, held.Index(ix, held.Ty.Bare.Elem!));
+                Statement(f.Body);
+                PopScope();
+                Goto(next); _cur = next;
+                Emit(LocalPlace(ix), new RBin("+", Operand.Of(Use.Copy, LocalPlace(ix)), Operand.Const(1, Ty.I32), Ty.I32, false, Ty.I32));
+                Goto(head);
+            });
+            PopScope();
+            return;
+        }
+
+        var info = Signature2.ForEach(f, source);
+        if (info is null) { Report("BS9001", f, "foreach over " + f.Collection.Type); PopScope(); return; }
+        var (get, moveNext, current) = info.Value;
+        var recv = Receiver(source, get, hoist: true);
+        var en = Temp(Signature.ReturnTy(get).Subst(MethodRef.Of(get).Map), block: true);
+        Emit(en, new RCall(MethodRef.Of(get), KindOf(get, source), [recv], Ty.Of(source.Type).Bare, [], en.Ty));
+        Loop(f, (next, exit) =>
+        {
+            var body = NewBlock();
+            Goto(next); _cur = next;
+            var more = Hold(new RCall(MethodRef.Of(moveNext), CallKind.Direct, [Operand.Of(Use.RefMut, en)], null, [], Ty.Bool));
+            Branch(Operand.Of(Use.Copy, more), body, exit);
+            _cur = body;
+            PushScope();
+            var getter = current.GetMethod!;
+            var gm = MethodRef.Of(getter);
+            var cty = Signature.ReturnTy(getter).Subst(gm.Map);
+            var item = Temp(cty);
+            Emit(item, new RCall(gm, CallKind.Direct, [Operand.Of(Use.RefShare, en)], null, [], cty));
+            BindLoopVariable(f, local, Strip(item));
+            Statement(f.Body);
+            PopScope();
+            Goto(next);
+        });
+        PopScope();
+    }
+
+    private void BindLoopVariable(IForEachLoopOperation f, ILocalSymbol? local, Place item)
+    {
+        if (local is null)
+        {
+            if (f.LoopControlVariable is IDeclarationExpressionOperation { Expression: ITupleOperation t }) Deconstruct(t, item);
+            else Report("BS9001", f, "foreach variable");
+            return;
+        }
+        _vars.Remove(local);
+        if (local.IsRef)
+        {
+            int r = DeclareLocal(local);
+            Assign(LocalPlace(r), Operand.Of(_body.Locals[r].Ty.Mut ? Use.RefMut : Use.RefShare, item), true);
+            return;
+        }
+        var ty = Ty.Of(local.Type);
+        // foreach (view/var x): borrows; Copy types are copied.
+        int i = DeclareLocal(local, Ty.ViewOf(ty));
+        Assign(LocalPlace(i), ConvertPlace(item, ty), true);
+    }
+
+    /// <summary>Reads a borrowed place into a variable of the given type (with a numeric or base conversion if needed).</summary>
+    private Operand ConvertPlace(Place p, Ty ty)
+    {
+        var o = Borrow(p);
+        if (o.Ty.Bare == ty.Bare || ty.Bare.IsObject || ty.HasParams) return o;
+        return Operand.Of(Use.Copy, Hold(new RCast(o, false, ty)));
+    }
+
+    private Block Label(ILabelSymbol l)
+    {
+        if (!_labels.TryGetValue(l, out var b)) _labels[l] = b = (NewBlock(), _scopes.Count);
+        return b.Block;
+    }
+
+    private void Jump(IBranchOperation b)
+    {
+        if (!_labels.TryGetValue(b.Target, out var t)) t = (Label(b.Target), _scopes.Count);
+        CleanupTo(Math.Min(t.Depth, _scopes.Count), false);
+        Goto(t.Block);
+        _cur = NewBlock();
+    }
+
+    private void Provide(ILockOperation l)
+    {
+        PushScope();
+        var layer = PlaceOf(l.LockedValue, hoist: true);
+        var held = Temp(Ty.ViewOf(layer.Ty.Bare, true), block: true);
+        Assign(held, Operand.Of(Use.Mut, Strip(layer)), true);
+        var services = (l.LockedValue.Type as INamedTypeSymbol)?.AllInterfaces.Where(i => i.IsService()).ToList() ?? [];
+        if (l.LockedValue.Type.IsService()) services.Add((INamedTypeSymbol)l.LockedValue.Type!);
+        if (services.Count == 0) Report("BS2002", l.LockedValue, l.LockedValue.Type?.Name);
+        Top.Provided = services.Select(s => (s, held.Local)).ToList();
+        Statement(l.Body);
+        PopScope();
+    }
+
+    private void Try(ITryOperation t)
+    {
+        PushScope(); // finally
+        if (t.Finally != null) Top.Items.Add(new Deferred(t.Finally, false));
+        var end = NewBlock();
+        PushScope(); // catch variables live here
+        var catches = new List<(ICatchClauseOperation, Block, int, Ty)>();
+        foreach (var c in t.Catches)
+        {
+            var ty = Ty.Of(c.ExceptionType);
+            int v = -1;
+            if (c.ExceptionType.SpecialType != SpecialType.System_Object)
+            {
+                v = NewLocal("$err", ty, LocalKind.Temp);
+                Top.Items.Add(new DropLocal(v));
+            }
+            catches.Add((c, NewBlock(), v, ty));
+        }
+        PushScope();
+        Top.Catches = catches;
+        Statement(t.Body);
+        PopScope();
+        Goto(end);
+        foreach (var (c, block, v, ty) in catches)
+        {
+            _cur = block;
+            PushScope();
+            if (v >= 0 && c.ExceptionDeclarationOrExpression is IVariableDeclaratorOperation d)
+            {
+                _vars.Remove(d.Symbol);
+                int i = DeclareLocal(d.Symbol, ty);
+                Assign(LocalPlace(i), Operand.Of(Use.Move, LocalPlace(v)), true);
+            }
+            Statement(c.Handler);
+            PopScope();
+            Goto(end);
+        }
+        _cur = end;
+        PopScope();
+        PopScope();
+    }
+
+    // ---- errors ----
+
+    private void Fail(IThrowOperation t)
+    {
+        var ty = Ty.Of(Unconverted(t.Exception!).Type);
+        var e = Eval(Unconverted(t.Exception!), ty);
+        Raise(e, t);
+    }
+
+    private static IOperation Unconverted(IOperation o)
+    {
+        while (o is IConversionOperation { IsImplicit: true } c) o = c.Operand;
+        return o;
+    }
+
+    /// <summary>Takes the error to the nearest catch that accepts it, or to the function's Result.</summary>
+    private void Raise(Operand error, IOperation at)
+    {
+        for (int i = _scopes.Count - 1; i >= 0; i--)
+        {
+            if (_scopes[i].Catches is not { } cs) continue;
+            foreach (var (_, block, v, ty) in cs)
+            {
+                if (v >= 0 && !Accepts(ty, error.Ty)) continue;
+                if (v >= 0) Emit(LocalPlace(v), ErrorValue(error, ty));
+                CleanupTo(i, true);
+                Goto(block);
+                _cur = NewBlock();
+                return;
+            }
+        }
+
+        var ret = _body.ReturnTy;
+        if (ret.Kind == TyKind.Struct && ret.Def!.IsSystem("Result", 2))
+        {
+            var target = ret.Args[1];
+            if (!Accepts(target, error.Ty)) { Report("BS3001", at, error.Ty, OwnerName()); }
+            else
+            {
+                Emit(LocalPlace(0).Field("f_error", target), ErrorValue(error, target));
+                Assign(LocalPlace(0).Field("f_failed", Ty.Bool), Operand.Const(true, Ty.Bool), true);
+            }
+        }
+        else if (IsRootFunction())
+        {
+            // main and tests: an unhandled error ends the program with its message.
+            var held = Hold(new RUse(error));
+            var text = Text(held);
+            Emit(null, new RNative("bs_unhandled", [text], Ty.Void));
+        }
+        else Report("BS3001", at, error.Ty, OwnerName());
+        CleanupTo(0, true);
+        Goto(_exit);
+        _cur = NewBlock();
+    }
+
+    private bool IsRootFunction() => _parent is null && (_method.Name is "<Main>$" or "Main" && _method.IsStatic || _method.HasAttribute("testAttribute"));
+
+    private static bool Accepts(Ty target, Ty error) => target == error || target.Kind == TyKind.Sum && target.Cases.Contains(error)
+        || target.Kind == TyKind.Sum && error.Kind == TyKind.Sum && error.Cases.All(c => target.Cases.Contains(c));
+
+    private Rvalue ErrorValue(Operand error, Ty target)
+    {
+        if (target == error.Ty) return new RUse(error);
+        int c = target.Cases.IndexOf(error.Ty);
+        return c >= 0 ? new RSum(c, error, target) : new RCast(error, false, target);
+    }
+}
+
+internal static class Signature2
+{
+    /// <summary>GetEnumerator, MoveNext and Current of a pattern-based foreach.</summary>
+    public static (IMethodSymbol, IMethodSymbol, IPropertySymbol)? ForEach(IForEachLoopOperation f, IOperation source)
+    {
+        var type = source.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : source.Type;
+        var get = type?.GetMembers("GetEnumerator").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty);
+        if (get is null) return null;
+        var move = get.ReturnType.GetMembers("MoveNext").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty);
+        var cur = get.ReturnType.GetMembers("Current").OfType<IPropertySymbol>().FirstOrDefault();
+        return move is null || cur is null ? null : (get, move, cur);
+    }
+}

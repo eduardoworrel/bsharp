@@ -703,7 +703,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             hasUnionMatching = false;
             if (inputType.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, inputType)))
             {
-                // B#: dentro do padrão, os casos do enum são visíveis sem qualificação.
+                // B#: inside the pattern, enum cases are visible without qualification.
                 return new SumTypePatternBinder((NamedTypeSymbol)inputType, this).BindPattern(node, ref unionType, inputType, permitDesignations, hasErrors, diagnostics, out hasUnionMatching, underIsPattern);
             }
 

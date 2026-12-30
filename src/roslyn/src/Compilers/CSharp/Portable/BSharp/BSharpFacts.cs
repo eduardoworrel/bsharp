@@ -1,4 +1,4 @@
-// B#: consultas sobre a forma sintática que o BSharpTokenRewriter produz.
+// B#: queries over the syntactic shape produced by BSharpTokenRewriter.
 #nullable enable
 using System.Linq;
 using Microsoft.CodeAnalysis.CSharp.Symbols;
@@ -10,7 +10,7 @@ namespace Microsoft.CodeAnalysis.CSharp
     {
         internal static bool IsEffectClause(this TypeParameterConstraintClauseSyntax clause) => clause.WhereKeyword.Text is "needs" or "fails";
 
-        /// <summary>Primeira cláusula que é mesmo uma restrição genérica (needs/fails não são).</summary>
+        /// <summary>First clause that is a real generic constraint (needs/fails are not).</summary>
         internal static bool HasRealConstraint(this SyntaxList<TypeParameterConstraintClauseSyntax> clauses, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TypeParameterConstraintClauseSyntax? first)
         {
             foreach (var c in clauses)
@@ -30,7 +30,7 @@ namespace Microsoft.CodeAnalysis.CSharp
         internal static bool IsSumType(this TypeSymbol? type) => type is NamedTypeSymbol { TypeKind: TypeKind.Struct } n
             && n.OriginalDefinition.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is UnionDeclarationSyntax { Keyword.Text: "enum" });
 
-        /// <summary>Caso de um enum com carga: record aninhado cuja palavra-chave foi inserida pelo reescritor.</summary>
+        /// <summary>Case of an enum with payload: nested record whose keyword was inserted by the rewriter.</summary>
         internal static bool IsSumTypeCase(this TypeSymbol? type) => type is NamedTypeSymbol { IsRecord: true, ContainingType: { } outer }
             && outer.IsSumType()
             && type.OriginalDefinition.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is RecordDeclarationSyntax { Keyword.Text: "" });
@@ -40,7 +40,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 
         internal static bool IsView(this TypeSymbol? type) => IsSystemType(type, "View", 1);
 
-        /// <summary>T de Option&lt;T&gt; e Result&lt;T, E&gt;, os tipos que `??` desembrulha.</summary>
+        /// <summary>T of Option&lt;T&gt; and Result&lt;T, E&gt;, the types that `??` unwraps.</summary>
         internal static TypeSymbol? CarrierValueType(this TypeSymbol? type) => IsSystemType(type, "Option", 1) || IsSystemType(type, "Result", 2)
             ? ((NamedTypeSymbol)type!).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type : null;
     }

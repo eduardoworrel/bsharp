@@ -3,7 +3,7 @@ namespace System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
-/// Texto UTF-8 imutável com um único dono. Índices e tamanhos contam bytes; `foreach` percorre caracteres.
+/// Immutable UTF-8 text with a single owner. Indices and lengths count bytes; `foreach` walks characters.
 public sealed class String : IEquatable<string>, IHashable, IComparable<string>, ICloneable<string>
 {
     public const string Empty = "";
@@ -40,7 +40,7 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
     }
     private static bool IsSpace(byte c) => c == 32 || c >= 9 && c <= 13;
 
-    /// Partes sem cópia: cada uma empresta deste texto.
+    /// Parts without copying: each one borrows from this text.
     public List<view string> Split(string separator)
     {
         var parts = new List<view string>();

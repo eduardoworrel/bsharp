@@ -395,7 +395,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             var boundExpr = BindValue(exprSyntax, diagnostics, BindValueKind.RValue);
             if (exprSyntax.IsBSharp())
             {
-                // B#: `fail e` aceita qualquer tipo de erro; o compilador B# confere com a cláusula `fails`.
+                // B#: `fail e` accepts any error type; the B# compiler checks it against the `fails` clause.
                 return BindToNaturalType(boundExpr, diagnostics);
             }
 

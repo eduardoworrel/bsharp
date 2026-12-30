@@ -2,7 +2,7 @@ namespace System.Runtime.CompilerServices;
 
 using System.Diagnostics.CodeAnalysis;
 
-/// Ponte para o runtime em C (runtime/bsrt.c).
+/// Bridge to the C runtime (runtime/bsrt.c).
 public static class Rt
 {
     [Native("bs_type_name")] public static extern string TypeName(object value);
@@ -23,18 +23,18 @@ public static class Rt
     [Native("bs_read_line")] public static extern bool ReadLine(mut string line);
 }
 
-/// Memória crua para implementar coleções. Só a biblioteca base deve usar.
+/// Raw memory for implementing collections. Only the base library should use it.
 public static unsafe class Raw
 {
-    /// Aloca espaço não inicializado para `count` elementos.
+    /// Allocates uninitialised space for `count` elements.
     public static extern T* Alloc<T>(long count);
     public static extern T* Realloc<T>(T* p, long count);
     public static extern void Free<T>(T* p);
-    /// Tira o valor da memória (a posição fica vazia).
+    /// Takes the value out of memory (the slot becomes empty).
     public static extern T Take<T>(T* p);
-    /// Grava sem liberar o que havia antes.
+    /// Stores without freeing what was there before.
     public static extern void Put<T>(T* p, move T value);
-    /// Libera o valor no lugar.
+    /// Frees the value in place.
     public static extern void Drop<T>(T* p);
     public static extern void Move<T>(T* to, T* from, long count);
     public static extern bool NeedsDrop<T>();
@@ -42,10 +42,10 @@ public static unsafe class Raw
     public static extern long SizeOf<T>();
 }
 
-/// Operações de posse que não cabem na linguagem segura.
+/// Ownership operations that the safe language cannot express.
 public static unsafe class Memory
 {
-    /// Troca o conteúdo do lugar e devolve o anterior.
+    /// Swaps the contents of the place and returns the previous value.
     public static T Replace<T>(mut T place, move T value)
     {
         T* p = Raw.AddressOf(mut place);

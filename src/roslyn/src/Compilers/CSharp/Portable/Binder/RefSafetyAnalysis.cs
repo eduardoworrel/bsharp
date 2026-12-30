@@ -20,7 +20,7 @@ namespace Microsoft.CodeAnalysis.CSharp
         {
             if (node.Syntax.IsBSharp())
             {
-                // B#: o checador de empréstimos (BSharp.Compiler) cobre escapes de referência com regras próprias.
+                // B#: the borrow checker (BSharp.Compiler) covers reference escapes with its own rules.
                 return;
             }
 

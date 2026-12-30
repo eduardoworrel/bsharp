@@ -1,0 +1,607 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using BinaryOperatorKind = Microsoft.CodeAnalysis.Operations.BinaryOperatorKind;
+using UnaryOperatorKind = Microsoft.CodeAnalysis.Operations.UnaryOperatorKind;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace BSharp;
+
+public sealed partial class Lowering
+{
+    private static bool IsMoved(IOperation op) => MarkedBy(op, "move");
+
+    private static bool MarkedBy(IOperation op, string word)
+    {
+        for (var s = op.Syntax.Parent; s is ParenthesizedExpressionSyntax or CheckedExpressionSyntax; s = s.Parent)
+            if (s is CheckedExpressionSyntax c && c.Keyword.Text == word) return true;
+        return op.Syntax is CheckedExpressionSyntax own && own.Keyword.Text == word;
+    }
+
+    // ---- places ----
+
+    private static bool IsAuto(IPropertyReferenceOperation p) => Signature.BackingField(p.Property) != null;
+
+    private bool IsPlace(IOperation op) => op switch
+    {
+        ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation { Field.IsConst: false } or IArrayElementReferenceOperation
+            or IInstanceReferenceOperation or IConditionalAccessInstanceOperation => true,
+        IPropertyReferenceOperation p => IsAuto(p) || p.Property.ReturnsByRef || p.Property.ReturnsByRefReadonly,
+        IInvocationOperation i => i.TargetMethod.ReturnsByRef || i.TargetMethod.ReturnsByRefReadonly,
+        IParenthesizedOperation p => IsPlace(p.Operand),
+        IUnaryOperation { OperatorKind: UnaryOperatorKind.None } => true,
+        ISimpleAssignmentOperation => true,
+        IDeclarationExpressionOperation d => IsPlace(d.Expression),
+        IConversionOperation c => PassThrough(c) && IsPlace(c.Operand),
+        IDiscardOperation => true,
+        _ => op.Kind == OperationKind.None && (op.ChildOperations.Count == 1 || op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2), // *p, p[i]
+    };
+
+    /// <summary>Conversion that does not change the representation.</summary>
+    private static bool PassThrough(IConversionOperation c)
+    {
+        if (c.OperatorMethod?.ContainingType.IsSystem("View", 1) == true) return true;
+        if (c.OperatorMethod != null || c.GetConversion().IsUnion) return false;
+        if (c.Conversion.IsIdentity) return true;
+        if (!c.Conversion.IsReference || !c.Conversion.IsImplicit) return false;
+        // string and arrays have their own representation: becoming object/interface needs a box.
+        return Ty.Of(c.Operand.Type).Bare is { IsObject: true };
+    }
+
+    /// <summary>Place of an expression; values become temporaries.</summary>
+    private Place PlaceOf(IOperation op, bool hoist = false)
+    {
+        switch (op)
+        {
+            case ILocalReferenceOperation l: return Variable(l.Local);
+            case IParameterReferenceOperation p: return Variable(p.Parameter);
+            case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ImplicitReceiver or InstanceReferenceKind.PatternInput }: return _implicitReceivers.Peek();
+            case IInstanceReferenceOperation: return This();
+            case IConditionalAccessInstanceOperation: return _conditionalInstances.Peek();
+            case IParenthesizedOperation p: return PlaceOf(p.Operand, hoist);
+            case IDiscardOperation: return Hold(new RDefault(Ty.Of(op.Type)));
+            case IDeclarationExpressionOperation d: return PlaceOf(d.Expression, hoist);
+            case IFieldReferenceOperation { Field.IsConst: false } f:
+                if (f.Field.IsStatic) return new Place(-1, [], Ty.Of(f.Field.Type), f.Field.OriginalDefinition);
+                var owner = Strip(PlaceOf(f.Instance!, hoist));
+                if (owner.Ty.Bare.Kind is TyKind.Int or TyKind.Bool or TyKind.Char or TyKind.Float) return owner; // m_value of the primitives
+                return owner.Field(Ty.FieldName(f.Field), Ty.Of(f.Field.Type));
+            case IPropertyReferenceOperation p when Signature.BackingField(p.Property) is { } bf:
+                if (bf.IsStatic) return new Place(-1, [], Ty.Of(p.Type), bf);
+                return Strip(PlaceOf(p.Instance!, hoist)).Field(Ty.FieldName(bf), Ty.Of(p.Type));
+            case IArrayElementReferenceOperation { Indices.Length: 1 } a:
+                var arr = Strip(PlaceOf(a.ArrayReference, hoist));
+                var ix = Hold(new RUse(Eval(a.Indices[0], Ty.Of(a.Indices[0].Type))));
+                return arr.Index(ix.Local, Ty.Of(a.Type));
+            case IUnaryOperation { OperatorKind: UnaryOperatorKind.None } u: return Pointee(u.Operand);
+            case ISimpleAssignmentOperation a: return AssignTo(a);
+            case IConversionOperation c when PassThrough(c) && IsPlace(c.Operand):
+                return PlaceOf(c.Operand, hoist);
+        }
+        if (op.Kind == OperationKind.None && op.ChildOperations.Count == 1 && op.Syntax is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PointerIndirectionExpression }) return Pointee(op.ChildOperations.First());
+        if (op.Kind == OperationKind.None && op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2)
+        {
+            var kids = op.ChildOperations.ToArray();
+            var ptr = Eval(kids[0], Ty.Of(kids[0].Type));
+            var off = Eval(kids[1], Ty.Of(kids[1].Type));
+            return Hold(new RBin("+", ptr, off, ptr.Ty, false, ptr.Ty)).Deref();
+        }
+
+        if (IsPlace(op) && op is IInvocationOperation or IPropertyReferenceOperation && IsPlace(op))
+        {
+            var rv = CallValue(op)!;
+            var t = Temp(rv.Ty, hoist);
+            Emit(t, rv);
+            return t; // Ref: the user removes it with Strip
+        }
+
+        // Value: materialise it.
+        var ty = Ty.Of(op.Type);
+        if (hoist)
+        {
+            Place r = null!;
+            HoistTemps(() => r = Materialize(op, ty));
+            return r;
+        }
+        return Materialize(op, ty);
+    }
+
+    private Place Pointee(IOperation pointer)
+    {
+        var o = Eval(pointer, Ty.Of(pointer.Type));
+        return (o is { Use: Use.Copy, Place: { IsLocal: true } p } ? p : Hold(new RUse(o))).Deref();
+    }
+
+    private Place Materialize(IOperation op, Ty ty)
+    {
+        if (Category(op) == Cat.Place && !ty.IsCopy)
+        {
+            var b = Borrowed(op, ty);
+            return b.Use == Use.Copy && b.Place!.IsLocal ? b.Place : Hold(new RUse(b));
+        }
+        return Hold(new RUse(Eval(op, ty)));
+    }
+
+    // ---- reading ----
+
+    private Operand Borrow(Place p)
+    {
+        p = Strip(p);
+        return Operand.Of(p.Ty.IsCopy && !p.Ty.HasParams ? Use.Copy : Use.Share, p);
+    }
+
+    /// <summary>Borrowed value, with the same bits. Rvalues become temporaries of the current scope.</summary>
+    private Operand Borrowed(IOperation op, Ty ty)
+    {
+        var saved = _wantMut;
+        _wantMut = false;
+        var r = BorrowedCore(op, ty);
+        _wantMut = saved;
+        return r;
+    }
+
+    private Operand BorrowedCore(IOperation op, Ty ty)
+    {
+        if (op.ConstantValue.HasValue) return Constant(op.ConstantValue.Value, ty);
+        if (IsMoved(op)) return Borrow(Hold(new RUse(Eval(op, ty))));
+        switch (op)
+        {
+            case IParenthesizedOperation p: return Borrowed(p.Operand, ty);
+            case IConditionalOperation { WhenFalse: not null } or ICoalesceOperation or ISwitchExpressionOperation or IConditionalAccessOperation when !ty.IsCopy || ty.HasParams:
+                var t = Temp(Category(op) == Cat.Place ? Ty.ViewOf(ty) : ty);
+                Into(op, t, ty);
+                return Borrow(t);
+            case IDelegateCreationOperation d: return Closure(d, owned: false);
+        }
+        if (IsPlace(op)) return Borrow(PlaceOf(op));
+        if (op is IConversionOperation c && PassThrough(c)) return Borrowed(c.Operand, ty);
+        var v = Rvalue(op, ty);
+        if (v is RUse { Value: { Use: Use.Const } k }) return k;
+        return Borrow(Hold(v));
+    }
+
+    /// <summary>Owned value (or a copy, for Copy types).</summary>
+    private Operand Eval(IOperation op, Ty ty, bool implicitMove = false)
+    {
+        var saved = _wantMut;
+        _wantMut = false;
+        var r = EvalCore(op, ty, implicitMove);
+        _wantMut = saved;
+        return r;
+    }
+
+    private Operand EvalCore(IOperation op, Ty ty, bool implicitMove)
+    {
+        if (op.ConstantValue.HasValue && op is not IDelegateCreationOperation) return Constant(op.ConstantValue.Value, ty);
+        if (ty.Kind == TyKind.View && op is IConversionOperation { OperatorMethod: { } vm } vc && vm.ContainingType.IsSystem("View", 1)) return Borrowed(vc.Operand, ty.Elem!);
+        switch (op)
+        {
+            case IParenthesizedOperation p: return Eval(p.Operand, ty, implicitMove);
+            case IConditionalOperation { WhenFalse: not null } or ICoalesceOperation or ISwitchExpressionOperation or IConditionalAccessOperation:
+                var t = Temp(ty);
+                Into(op, t, ty);
+                return Take(t);
+            case IDelegateCreationOperation d: return Closure(d, owned: true);
+        }
+
+        if (IsPlace(op))
+        {
+            var p = Strip(PlaceOf(op));
+            if (p.Ty.IsCopy && !(p.Ty.Kind == TyKind.View && !ty.IsBorrow)) return Operand.Of(Use.Copy, p);
+            if (p.Ty.Kind == TyKind.View && (ty.IsBorrow || p.Ty.Elem!.IsCopy)) return Operand.Of(Use.Copy, p);
+            if (p.Ty.Kind == TyKind.View || !(IsMoved(op) || implicitMove && IsWholeLocal(p)))
+                Report(IsMoved(op) ? "BS1003" : "BS1007", op, Describe(op));
+            return Operand.Of(Use.Move, p);
+        }
+        if (op is IConversionOperation c && PassThrough(c))
+        {
+            var r = Eval(c.Operand, Ty.Of(c.Operand.Type) is { IsBorrow: true } b ? b : ty, implicitMove || IsMoved(op));
+            if (r.Ty.Kind == TyKind.View && !ty.IsBorrow && !r.Ty.Elem!.IsCopy) Report("BS1007", op, Describe(op));
+            return r;
+        }
+
+        var v = Rvalue(op, ty);
+        if (v is RUse u) return u.Value;
+        var held = Hold(v);
+        if (held.Ty.Kind == TyKind.View && !ty.IsBorrow && !held.Ty.Elem!.IsCopy) Report("BS1007", op, Describe(op));
+        return Take(held);
+    }
+
+    private static bool IsWholeLocal(Place p) => p.IsLocal && p.Static is null;
+
+    private static Operand Take(Place t) => Operand.Of(t.Ty.IsCopy && !t.Ty.HasParams ? Use.Copy : Use.Move, t);
+
+    private static string Describe(IOperation op)
+    {
+        var s = op.Syntax.ToString();
+        return s.Length > 40 ? s[..37] + "..." : s;
+    }
+
+    private Operand Constant(object? v, Ty ty)
+    {
+        if (v is null) return Operand.Const(null, ty.Bare);
+        if (ty.Bare.Kind is TyKind.Struct && ty.Bare.Def!.IsSystem("Nullable", 1)) return NullableOf(Operand.Const(v, ty.Bare.Args[0]), ty.Bare);
+        if (ty.Bare.IsObject) return Take(Hold(new RBox(Operand.Const(v, v switch { string => Ty.String, bool => Ty.Bool, char => Ty.Char, double => Ty.F64, long => Ty.I64, _ => Ty.I32 }), ty.Bare)));
+        return Operand.Const(v, ty.Bare);
+    }
+
+    private Operand NullableOf(Operand v, Ty ty)
+    {
+        var t = Temp(ty);
+        Assign(t.Field("f_hasValue", Ty.Bool), Operand.Const(true, Ty.Bool), true);
+        Assign(t.Field("f_value", ty.Args[0]), v, true);
+        return Take(t);
+    }
+
+    private Operand Bool(IOperation op) => Eval(op, Ty.Bool);
+
+    // ---- branching expressions ----
+
+    /// <summary>Writes into <paramref name="to"/> an expression that picks between branches.</summary>
+    private void Into(IOperation op, Place to, Ty ty)
+    {
+        Operand Arm(IOperation v) => to.Ty.Kind == TyKind.View ? Borrowed(v, ty) : Eval(v, ty);
+        void Put(IOperation v)
+        {
+            var inner = Unconverted(v);
+            if (inner is IThrowOperation t) { Fail(t); return; }
+            Assign(to, Arm(v), true);
+        }
+
+        switch (op)
+        {
+            case IConditionalOperation c:
+            {
+                Block t = NewBlock(), f = NewBlock(), end = NewBlock();
+                Condition(c.Condition, t, f);
+                _cur = t; Put(c.WhenTrue); Goto(end);
+                _cur = f; Put(c.WhenFalse!); Goto(end);
+                _cur = end;
+                break;
+            }
+            case ISwitchExpressionOperation s:
+            {
+                var end = NewBlock();
+                var (input, owned) = Scrutinee(s.Value);
+                foreach (var arm in s.Arms)
+                {
+                    Block body = NewBlock(), next = NewBlock();
+                    Match(input, arm.Pattern, owned && arm.Guard is null, body, next, arm.Guard);
+                    _cur = body;
+                    Put(arm.Value);
+                    Goto(end);
+                    _cur = next;
+                }
+                Emit(null, new RNative("bs_no_match", [], Ty.Void));
+                Terminate(new TUnreachable());
+                _cur = end;
+                break;
+            }
+            case ICoalesceOperation c:
+            {
+                Block has = NewBlock(), none = NewBlock(), end = NewBlock();
+                bool own = to.Ty.Kind != TyKind.View;
+                Place v;
+                if (IsPlace(c.Value) && !IsMoved(c.Value))
+                    v = Strip(PlaceOf(c.Value));
+                else v = Strip(Hold(new RUse(Eval(c.Value, Ty.Of(c.Value.Type)))));
+                var bare = v.Ty.Bare;
+                var some = Present(v, has, none);
+                _cur = has;
+                if (own && (some.Ty.Kind == TyKind.View && !some.Ty.Elem!.IsCopy || IsPlace(c.Value) && !IsMoved(c.Value) && !some.Ty.IsCopy)) Report("BS1007", c.Value, Describe(c.Value));
+                Assign(to, own ? Take(some) : Borrow(some), true);
+                Goto(end);
+                _cur = none; Put(c.WhenNull); Goto(end);
+                _cur = end;
+                break;
+            }
+            case IConditionalAccessOperation c:
+            {
+                Block has = NewBlock(), none = NewBlock(), end = NewBlock();
+                var v = Strip(PlaceOf(c.Operation));
+                var some = Present(v, has, none);
+                _cur = has;
+                _conditionalInstances.Push(some);
+                var inner = Ty.Of(c.WhenNotNull.Type);
+                if (to.Ty.Kind == TyKind.Void) Discard(c.WhenNotNull);
+                else if (ty.Kind == TyKind.Struct && ty.Def!.IsSystem("Nullable", 1) && inner != ty) Assign(to, NullableOf(Eval(c.WhenNotNull, inner), ty), true);
+                else Assign(to, Arm(c.WhenNotNull), true);
+                _conditionalInstances.Pop();
+                Goto(end);
+                _cur = none;
+                if (to.Ty.Kind != TyKind.Void) Emit(to, new RDefault(to.Ty));
+                Goto(end);
+                _cur = end;
+                break;
+            }
+        }
+    }
+
+    /// <summary>Tests whether T?, Option or Result holds a value and returns the place of the content.</summary>
+    private Place Present(Place v, Block has, Block none)
+    {
+        var bare = v.Ty.Bare;
+        if (bare.Kind == TyKind.Struct && bare.Def!.IsSystem("Nullable", 1))
+        {
+            Branch(Operand.Of(Use.Copy, v.Field("f_hasValue", Ty.Bool)), has, none);
+            return v.Field("f_value", bare.Args[0]);
+        }
+        if (bare.Kind == TyKind.Struct && bare.Def!.IsSystem("Result", 2))
+        {
+            Branch(Operand.Of(Use.Copy, v.Field("f_failed", Ty.Bool)), none, has);
+            return v.Field("f_value", bare.Args[0]);
+        }
+        if (bare.Kind == TyKind.Sum && bare.Def!.IsSystem("Option", 1))
+        {
+            var t = Hold(new RTag(v, 1));
+            Branch(Operand.Of(Use.Copy, t), has, none);
+            return v.Case(1, bare.Cases[1]).Field("a_Value", bare.Args[0]);
+        }
+        var isNull = Hold(IsNull(v));
+        Branch(Operand.Of(Use.Copy, isNull), none, has);
+        return v;
+    }
+
+    private Rvalue IsNull(Place v) => new RNative("$isnull", [Borrow(v)], Ty.Bool);
+
+    private void Condition(IOperation op, Block t, Block f, bool negate = false)
+    {
+        if (negate) (t, f) = (f, t);
+        switch (op)
+        {
+            case IParenthesizedOperation p: Condition(p.Operand, t, f); return;
+            case IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null } u: Condition(u.Operand, f, t); return;
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd, OperatorMethod: null } b:
+            {
+                var mid = NewBlock();
+                Condition(b.LeftOperand, mid, f); _cur = mid; Condition(b.RightOperand, t, f);
+                return;
+            }
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr, OperatorMethod: null } b:
+            {
+                var mid = NewBlock();
+                Condition(b.LeftOperand, t, mid); _cur = mid; Condition(b.RightOperand, t, f);
+                return;
+            }
+            case IIsPatternOperation i:
+            {
+                var (input, owned) = Scrutinee(i.Value);
+                Match(input, i.Pattern, owned, t, f, null);
+                return;
+            }
+        }
+        Branch(Bool(op), t, f);
+        _cur = NewBlock();
+    }
+
+    // ---- patterns ----
+
+    /// <summary>Place examined by a pattern. Owned: the pattern variables may take ownership of the parts.</summary>
+    private (Place, bool) Scrutinee(IOperation op)
+    {
+        if (IsPlace(op) && !IsMoved(op)) return (Strip(PlaceOf(op, hoist: true)), false);
+        if (op is IConversionOperation c && PassThrough(c) && !IsMoved(op)) return Scrutinee(c.Operand);
+        var ty = Ty.Of(op.Type);
+        Place p = null!;
+        HoistTemps(() => p = Category(op) == Cat.Place && !IsMoved(op) ? Hold(new RUse(Borrowed(op, ty))) : Hold(new RUse(Eval(op, ty))));
+        return (Strip(p), p.Ty.Kind != TyKind.View);
+    }
+
+    private void Match(Place input, IPatternOperation pattern, bool owned, Block yes, Block no, IOperation? guard)
+    {
+        var binds = new List<(ILocalSymbol, Place)>();
+        var bound = NewBlock();
+        Test(input, pattern, bound, no, binds);
+        _cur = bound;
+        foreach (var (l, p) in binds)
+        {
+            _vars.Remove(l);
+            bool take = owned && p.Ty.Kind != TyKind.View && guard is null;
+            int i = DeclareLocal(l, take || p.Ty.IsCopy && !p.Ty.HasParams ? p.Ty : Ty.ViewOf(p.Ty));
+            Assign(LocalPlace(i), take ? Take(p) : Borrow(p), true);
+        }
+        if (guard != null) Condition(guard, yes, no); else Goto(yes);
+        _cur = NewBlock();
+    }
+
+    private void Test(Place p, IPatternOperation pattern, Block yes, Block no, List<(ILocalSymbol, Place)> binds)
+    {
+        void Bind(ISymbol? s, Place at) { if (s is ILocalSymbol l) binds.Add((l, at)); }
+        switch (pattern)
+        {
+            case IDiscardPatternOperation: Goto(yes); return;
+            case IConstantPatternOperation c:
+            {
+                if (c.Value.ConstantValue is { HasValue: true, Value: null })
+                {
+                    if (p.Ty.Bare is { Kind: TyKind.Struct } n && n.Def!.IsSystem("Nullable", 1)) { Branch(Operand.Of(Use.Copy, p.Field("f_hasValue", Ty.Bool)), no, yes); return; }
+                    Branch(Operand.Of(Use.Copy, Hold(IsNull(p))), yes, no);
+                    return;
+                }
+                p = Underlying(p, no);
+                var ty = p.Ty.Bare;
+                Branch(Operand.Of(Use.Copy, Hold(Equal(Borrow(p), Constant(c.Value.ConstantValue.Value, ty), ty))), yes, no);
+                return;
+            }
+            case IRelationalPatternOperation r:
+            {
+                p = Underlying(p, no);
+                Branch(Operand.Of(Use.Copy, Hold(new RBin(BinOp(r.OperatorKind), Borrow(p), Constant(r.Value.ConstantValue.Value, p.Ty.Bare), p.Ty.Bare, false, Ty.Bool))), yes, no);
+                return;
+            }
+            case IDeclarationPatternOperation d:
+            {
+                var at = d.MatchedType is null || d.MatchesNull ? p : Narrow(p, Ty.Of(d.MatchedType), no);
+                Bind(d.DeclaredSymbol, at);
+                Goto(yes);
+                return;
+            }
+            case ITypePatternOperation t: Narrow(p, Ty.Of(t.MatchedType), no); Goto(yes); return;
+            case INegatedPatternOperation n: Test(p, n.Pattern, no, yes, binds); return;
+            case IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.And } b:
+            {
+                var mid = NewBlock();
+                Test(p, b.LeftPattern, mid, no, binds); _cur = mid; Test(p, b.RightPattern, yes, no, binds);
+                return;
+            }
+            case IBinaryPatternOperation b:
+            {
+                var mid = NewBlock();
+                Test(p, b.LeftPattern, yes, mid, binds); _cur = mid; Test(p, b.RightPattern, yes, no, binds);
+                return;
+            }
+            case IRecursivePatternOperation r:
+            {
+                var at = Narrow(p, Ty.Of(r.MatchedType), no);
+                Bind(r.DeclaredSymbol, at);
+                var subs = new List<(Place, IPatternOperation)>();
+                if (r.DeconstructionSubpatterns.Length > 0)
+                {
+                    var def = at.Ty.Bare.Def!;
+                    var names = def.IsTupleType || def.Name == "ValueTuple"
+                        ? Enumerable.Range(1, r.DeconstructionSubpatterns.Length).Select(i => "f_Item" + i).ToList()
+                        : def.InstanceConstructors.First(c => c.Parameters.Length == r.DeconstructionSubpatterns.Length && SymbolFacts.Syntax(c) is TypeDeclarationSyntax)
+                            .Parameters.Select(x => "a_" + Names.Safe(x.Name)).ToList();
+                    for (int i = 0; i < names.Count; i++)
+                    {
+                        var f = AllFields(at.Ty.Bare).First(x => x.Name == names[i]);
+                        subs.Add((at.Field(f.Name, f.Type), r.DeconstructionSubpatterns[i]));
+                    }
+                }
+                foreach (var s in r.PropertySubpatterns)
+                {
+                    _implicitReceivers.Push(at);
+                    subs.Add((Strip(PlaceOf(s.Member)), s.Pattern));
+                    _implicitReceivers.Pop();
+                }
+                foreach (var (sp, pat) in subs)
+                {
+                    var next = NewBlock();
+                    Test(sp, pat, next, no, binds);
+                    _cur = next;
+                }
+                Goto(yes);
+                return;
+            }
+        }
+        Report("BS9001", pattern, pattern.Kind);
+        Goto(no);
+    }
+
+    private static IEnumerable<(string Name, Ty Type)> AllFields(Ty t)
+    {
+        for (var x = t; x != null; x = x.BaseClass) foreach (var f in x.OwnFields) yield return (f.Name, f.Type);
+    }
+
+    private Place Underlying(Place p, Block no)
+    {
+        if (p.Ty.Bare is { Kind: TyKind.Struct } n && n.Def!.IsSystem("Nullable", 1))
+        {
+            var next = NewBlock();
+            var v = Present(p, next, no);
+            _cur = next;
+            return v;
+        }
+        if (p.Ty.Bare.Kind == TyKind.Struct && p.Ty.Bare.Def.IsRefinement()) return p.Field("f_Value", p.Ty.Bare.OwnFields[0].Type);
+        return p;
+    }
+
+    /// <summary>Continues in the current block if p has the requested type; jumps to no otherwise.</summary>
+    private Place Narrow(Place p, Ty target, Block no)
+    {
+        var bare = p.Ty.Bare;
+        var next = NewBlock();
+        if (bare.Kind == TyKind.Sum && bare != target)
+        {
+            int c = bare.Cases.IndexOf(target);
+            if (c < 0) { Goto(no); _cur = next; return p; }
+            Branch(Operand.Of(Use.Copy, Hold(new RTag(p, c))), next, no);
+            _cur = next;
+            return p.Case(c, target);
+        }
+        if (bare == target && !target.IsObject && target.Kind is not (TyKind.String or TyKind.Array)) { Goto(next); _cur = next; return p; }
+        if (bare is { Kind: TyKind.Struct } n && n.Def!.IsSystem("Nullable", 1)) { Goto(next); _cur = next; return Underlying(p, no); }
+        if (bare.IsObject && bare != target)
+        {
+            Branch(Operand.Of(Use.Copy, Hold(new RIsType(Borrow(p), target))), next, no);
+            _cur = next;
+            var cast = Hold(new RCast(Borrow(p), false, Ty.ViewOf(target)));
+            return cast;
+        }
+        Branch(Operand.Of(Use.Copy, Hold(IsNull(p))), no, next);
+        _cur = next;
+        return p;
+    }
+
+    private void Switch(ISwitchOperation s)
+    {
+        PushScope();
+        var end = NewBlock();
+        _labels[s.ExitLabel] = (end, _scopes.Count);
+        var (input, owned) = Scrutinee(s.Value);
+        var bodies = s.Cases.Select(_ => NewBlock()).ToList();
+        Block? def = null;
+        for (int i = 0; i < s.Cases.Length; i++)
+        {
+            foreach (var clause in s.Cases[i].Clauses)
+            {
+                if (clause.Label is { } label) _labels[label] = (bodies[i], _scopes.Count);
+                var next = NewBlock();
+                switch (clause)
+                {
+                    case IDefaultCaseClauseOperation: def = bodies[i]; continue;
+                    case IPatternCaseClauseOperation p: Match(input, p.Pattern, owned && p.Guard is null, bodies[i], next, p.Guard); break;
+                    case ISingleValueCaseClauseOperation v:
+                        if (v.Value.ConstantValue is { HasValue: true, Value: null }) Branch(Operand.Of(Use.Copy, Hold(IsNull(input))), bodies[i], next);
+                        else if (Unconverted(v.Value).Type is INamedTypeSymbol ct && Ty.Of(ct).Kind == TyKind.Case) { Narrow(input, Ty.Of(ct), next); Goto(bodies[i]); }
+                        else
+                        {
+                            var at = Underlying(input, next);
+                            Branch(Operand.Of(Use.Copy, Hold(Equal(Borrow(at), Constant(v.Value.ConstantValue.Value, at.Ty.Bare), at.Ty.Bare))), bodies[i], next);
+                        }
+                        break;
+                    default: Report("BS9001", clause, clause.Kind); break;
+                }
+                _cur = next;
+            }
+        }
+        if (def is null && input.Ty.Bare.Kind == TyKind.Sum) CheckExhaustive(s, input.Ty.Bare);
+        Goto(def ?? end);
+        for (int i = 0; i < s.Cases.Length; i++)
+        {
+            _cur = bodies[i];
+            PushScope();
+            foreach (var o in s.Cases[i].Body) Statement(o);
+            PopScope();
+            Goto(end);
+        }
+        _cur = end;
+        PopScope();
+    }
+
+    private void CheckExhaustive(ISwitchOperation s, Ty sum)
+    {
+        var seen = new HashSet<Ty>();
+        void Cover(IPatternOperation p)
+        {
+            switch (p)
+            {
+                case ITypePatternOperation t: seen.Add(Ty.Of(t.MatchedType)); break;
+                case IDeclarationPatternOperation d: if (d.MatchedType is null) seen.UnionWith(sum.Cases); else seen.Add(Ty.Of(d.MatchedType)); break;
+                case IDiscardPatternOperation: seen.UnionWith(sum.Cases); break;
+                case IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.Or } b: Cover(b.LeftPattern); Cover(b.RightPattern); break;
+                case IRecursivePatternOperation r when r.DeconstructionSubpatterns.All(Total) && r.PropertySubpatterns.All(x => Total(x.Pattern)): seen.Add(Ty.Of(r.MatchedType)); break;
+            }
+        }
+        static bool Total(IPatternOperation p) => p is IDiscardPatternOperation or IDeclarationPatternOperation { MatchedType: null } or IDeclarationPatternOperation { MatchesNull: true };
+        foreach (var c in s.Cases)
+            foreach (var clause in c.Clauses)
+            {
+                if (clause is IPatternCaseClauseOperation { Guard: null } p) Cover(p.Pattern);
+                else if (clause is ISingleValueCaseClauseOperation v && Unconverted(v.Value).Type is { } t) seen.Add(Ty.Of(t));
+            }
+        var missing = sum.Cases.Where(c => !seen.Contains(c)).Select(c => c.Def?.Name ?? c.ToString()).ToList();
+        if (missing.Count > 0) _diags.Add(Diag.Create("BS5001", ((SwitchStatementSyntax)s.Syntax).SwitchKeyword.GetLocation(), string.Join(", ", missing)));
+    }
+}
