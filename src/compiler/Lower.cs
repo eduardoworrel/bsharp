@@ -545,6 +545,15 @@ public static class Models
         }
     }
 
+    /// <summary>Every class that some other class extends.</summary>
+    public static HashSet<INamedTypeSymbol> Extended()
+    {
+        static IEnumerable<INamedTypeSymbol> All(INamespaceOrTypeSymbol s) => s.GetMembers().SelectMany(m => m switch { INamespaceSymbol n => All(n), INamedTypeSymbol x => All(x).Prepend(x), _ => [] });
+        List<CSharpCompilation> cs;
+        lock (s_compilations) cs = [.. s_compilations];
+        return cs.SelectMany(c => All(((Compilation)c).Assembly.GlobalNamespace)).Select(x => x.BaseType?.OriginalDefinition).OfType<INamedTypeSymbol>().ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+    }
+
     public static SemanticModel For(SyntaxTree tree) => s_models.GetOrAdd(tree, static t =>
     {
         lock (s_compilations)

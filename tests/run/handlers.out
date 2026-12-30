@@ -1,0 +1,6 @@
+select * from t where id = ? and n = ? <- [4, x' or 1=1]
+plain <- []
+a?b? <- [1, 2.5]
+made 1
+seen 1
+seen 0

@@ -1,0 +1,53 @@
+// Types that read themselves, and formats that take bytes whole.
+using System.Text;
+
+struct Even : IShaped<Even>
+{
+    private int _n;
+    public Even(int n) { _n = n; }
+    void IShaped<Even>.WriteShape<W>(mut W w) => w.Int(_n);
+    static Even IShaped<Even>.ReadShape<R, E>(mut R r) fails E
+    {
+        long n = r.ReadInt(0, 100)?;
+        if (n % 2 != 0) fail r.Invalid(Shape.Of<Even>(), $"{n} is odd");
+        return new Even((int)n);
+    }
+}
+
+struct Count : IShapeWriter
+{
+    public int Parts;
+    public int Whole;
+    public mut void Null() => Parts++;
+    public mut void Bool(bool value) => Parts++;
+    public mut void Int(long value) => Parts++;
+    public mut void UInt(ulong value) => Parts++;
+    public mut void Float(double value) => Parts++;
+    public mut void Char(char value) => Parts++;
+    public mut void Text(string value) => Parts++;
+    public mut void Choice(Shape shape, int index, long value) => Parts++;
+    public mut bool Bytes(byte[] value) { Whole += value.Length; return true; }
+    public mut void BeginSequence(int count) { }
+    public mut void Item() { }
+    public mut void EndSequence() { }
+    public mut void BeginMap(int count) { }
+    public mut void Entry() { }
+    public mut void EndMap() { }
+    public mut void BeginRecord(Shape shape) { }
+    public mut void Member(Shape shape, int index) { }
+    public mut void EndRecord() { }
+    public mut void BeginCase(Shape sum, int index) { }
+    public mut void EndCase(Shape sum, int index) { }
+}
+
+@derive(Json) record Blob(string Name, byte[] Data);
+
+var c = new Count();
+Shape.Write(new Blob("b", new byte[] { 1, 2, 3 }), mut c);
+Console.WriteLine($"{c.Parts} {c.Whole}");
+Console.WriteLine(Json.Write(new Blob("b", new byte[] { 1, 2, 3 })));
+var blob = Json.Parse<Blob>("""{"Name": "x", "Data": [7, 8]}""");
+Console.WriteLine(blob.IsOk ? blob.Value.Data.Length : -1);
+Console.WriteLine(Json.Parse<Even>("4").IsOk);
+var odd = Json.Parse<Even>("5");
+Console.WriteLine(odd.IsOk ? "ok" : odd.Error.Message);

@@ -291,7 +291,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         }
 
         /// <summary>
-        /// File-level functions become members of the global static class `Globals`, visible from every file, type and test.
+        /// File-level functions and constants become members of the global static class `Globals`, visible from every file, type and test.
         /// Functions without `static` stay local (and may capture) when the file also has top-level statements.
         /// </summary>
         private void Functions()
@@ -301,7 +301,8 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             for (int i = 0; i < Count && K(i) != SyntaxKind.EndOfFileToken;)
             {
                 int end = ItemEnd(i);
-                if (FunctionAt(i, out bool isStatic)) found.Add((i, end, isStatic));
+                if (ConstantAt(i)) found.Add((i, end, true));
+                else if (FunctionAt(i, out bool isStatic)) found.Add((i, end, isStatic));
                 else if (!IsDeclarationItem(i, end)) statements = true;
                 i = end;
             }
@@ -333,6 +334,12 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
                 if (brace && !value && K(i + 1) != SyntaxKind.SemicolonToken) return i + 1;
             }
             return i;
+        }
+
+        private bool ConstantAt(int i)
+        {
+            while (K(i) == SyntaxKind.OpenBracketToken && _match[i] > i || SyntaxFacts.IsAccessibilityModifier(K(i))) i = K(i) == SyntaxKind.OpenBracketToken ? _match[i] + 1 : i + 1;
+            return K(i) == SyntaxKind.ConstKeyword;
         }
 
         private bool FunctionAt(int i, out bool isStatic)

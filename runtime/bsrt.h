@@ -71,6 +71,7 @@ void* bs_alloc_raw(int64_t size);
 void* bs_alloc(int64_t size); // zeroed
 void* bs_realloc(void* p, int64_t size);
 void bs_free(void* p);
+void bs_free_sized(void* p, size_t size); // not null; the size it was asked with
 void* bs_array(int64_t count, size_t size);
 
 static inline bs_obj* bs_new(const bs_type* t) { bs_obj* o = bs_alloc((int64_t)t->size); o->type = t; return o; }

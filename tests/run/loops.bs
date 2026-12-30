@@ -1,0 +1,31 @@
+// Counted loops over arrays: optimised programs check the indexes before the loop when they can, and must stop at the same step either way.
+static int Sum(int[] a, int from, int to) { int s = 0; for (int i = from; i < to; i++) s += a[i]; return s; }
+static int Down(int[] a, int from) { int s = 0; for (int i = from; i >= 0; i--) s = s * 3 + a[i]; return s; }
+static void Fill(mut int[] a, int scale, int offset, int n) { for (int i = 0; i < n; i++) a[i * scale + offset] = i; }
+static int Pairs(int[] a, int n) { int s = 0; for (int i = 0; i <= n; i += 2) { if (a[i] < 0) break; int next = i + 1; if (next < a.Length) s += a[i] * a[next]; } return s; }
+static long Wide(int[] a, long from, long to) { long s = 0; for (long i = from; i < to; i++) s += a[(int)i]; return s; }
+static int Late(int[] a) { int last = 0, s = 0; for (int i = 0; i < a.Length; i++) { s += a[last]; if (a[i] > 1) last = i; } return s; }
+
+class Grid(int width, int height)
+{
+    private int[] _cells = new int[width * height];
+    private int _width = width;
+    public mut void Row(int y, int value) { for (int x = 0; x < _width; x++) _cells[y * _width + x] = value + x; }
+    public int Column(int x) { int s = 0; for (int y = 0; y < _cells.Length / _width; y++) s += _cells[y * _width + x]; return s; }
+    public mut int Shrink() { int n = 0; for (int i = 0; i < _width; i++) { _cells[i] = 0; _width--; n++; } return n; }
+}
+
+int[] a = [1, 2, 3, 4, 5, 6, 7, 8];
+Console.WriteLine($"{Sum(a, 0, 8)} {Sum(a, 2, 5)} {Sum(a, 5, 2)} {Sum(a, 100, 50)}");
+Console.WriteLine($"{Down(a, 7)} {Down(a, -1)} {Pairs(a, 7)} {Wide(a, 1L, 8L)} {Late(a)}");
+var b = new int[10];
+Fill(mut b, 3, 0, 4);
+Fill(mut b, -2, 8, 3);
+foreach (var x in b) Console.Write($"{x} ");
+Console.WriteLine();
+var g = new Grid(4, 3);
+g.Row(1, 10);
+g.Row(2, 20);
+Console.WriteLine($"{g.Column(0)} {g.Column(3)} {g.Shrink()}");
+Fill(mut b, int.MaxValue, 0, 1);
+Console.WriteLine(b[0]);

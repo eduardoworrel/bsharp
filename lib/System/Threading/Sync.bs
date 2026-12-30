@@ -12,6 +12,7 @@ public sealed unsafe class Mutex<T>
 {
     private readonly long _lock;
     private readonly T* _value;
+    private bool _taken;
     public Mutex(move T value)
     {
         _lock = Sched.LockNew();
@@ -23,8 +24,8 @@ public sealed unsafe class Mutex<T>
     public Option<MutexGuard<T>> TryLock() => Sched.LockTry(_lock) ? Option.Some(new MutexGuard<T>(_lock, _value)) : Option.None<MutexGuard<T>>();
     public R With<[Owned] R>(MutFunc<T, R> body) { var g = Lock(); return body(mut g.Value); }
     public void With(MutAction<T> body) { var g = Lock(); body(mut g.Value); }
-    public move T IntoInner() { T* p = _value; return Raw.Take(p); }
-    ~Mutex() { Raw.Drop(_value); Raw.Free(_value); Sched.LockFree(_lock); }
+    public move T IntoInner() { _taken = true; return Raw.Take(_value); }
+    ~Mutex() { if (!_taken) Raw.Drop(_value); Raw.Free(_value); Sched.LockFree(_lock); }
 }
 
 [HoldsBorrows]

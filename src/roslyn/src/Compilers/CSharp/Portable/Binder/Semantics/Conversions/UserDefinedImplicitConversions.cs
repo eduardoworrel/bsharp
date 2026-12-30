@@ -240,7 +240,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             // Unfortunately, we know of several real programs that rely upon this bug, so we are going
             // to reproduce it here.
 
-            if ((object)source != null && source.IsInterfaceType() || (object)target != null && target.IsInterfaceType())
+            if (!source.IsView() && !target.IsView() && ((object)source != null && source.IsInterfaceType() || (object)target != null && target.IsInterfaceType()))
             {
                 return;
             }

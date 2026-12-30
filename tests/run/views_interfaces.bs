@@ -1,0 +1,20 @@
+shareable service Greeter { string Hello(string name); }
+layer Plain : Greeter { public string Hello(string name) => $"hello {name}"; }
+interface INamed { string Name(); }
+class A : INamed { public string Name() => "A"; }
+class Holder
+{
+    private view Greeter _g;
+    private view INamed _n;
+    public Holder(view Greeter g, view INamed n) { _g = g; _n = n; }
+    public string Go() => _g.Hello(_n.Name());
+}
+struct Gen<S> { private view S _s; public Gen(view S s) { _s = s; } public view S Get() => _s; }
+static string Use(Greeter g) => g.Hello("use");
+var p = new Plain(); var a = new A();
+var h = new Holder(p, a);
+Console.WriteLine(h.Go());
+Greeter g = p;
+var gen = new Gen<Greeter>(p);
+Console.WriteLine(Use(gen.Get()));
+Console.WriteLine(gen.Get().Hello("x"));

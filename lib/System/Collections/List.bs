@@ -189,32 +189,10 @@ namespace System.Collections.Generic
         }
 
         /// Sorts by the natural order. The sort is stable.
-        public mut void Sort() => Sort(static (T a, T b) => Structural.CompareTo(a, b));
+        public mut void Sort() => MergeSort.Sort<T, ByValue<T>>(_items, _count, new ByValue<T>());
 
-        /// Stable merge sort.
-        public mut void Sort(Func<T, T, int> compare)
-        {
-            if (_count < 2) return;
-            T* temp = Raw.Alloc<T>(_count);
-            for (int width = 1; width < _count; width *= 2)
-            {
-                for (int lo = 0; lo < _count; lo += 2 * width)
-                {
-                    int mid = Math.Min(lo + width, _count);
-                    int hi = Math.Min(lo + 2 * width, _count);
-                    int i = lo;
-                    int j = mid;
-                    for (int k = lo; k < hi; k++)
-                    {
-                        bool left = i < mid && (j >= hi || compare(_items[i], _items[j]) <= 0);
-                        Raw.Move(temp + k, _items + (left ? i : j), 1);
-                        if (left) i++; else j++;
-                    }
-                }
-                Raw.Move(_items, temp, _count);
-            }
-            Raw.Free(temp);
-        }
+        /// Sorts by a function that returns a negative number when the first item comes before the second, and zero when either may. The sort is stable.
+        public mut void Sort(Func<T, T, int> compare) => MergeSort.Sort<T, ByFunction<T>>(_items, _count, new ByFunction<T>(compare));
 
         public ListEnumerator<T> GetEnumerator() => new ListEnumerator<T>(this);
         public Seq<view T> Iter() => new ListSeq<T>(this);

@@ -1,0 +1,14 @@
+// A nullable member that is null: every derived operation has to look before it goes in.
+using System.Text;
+
+class Tag { public int N; public Tag(int n) { N = n; } }
+@derive(Json, Show, Ord, Eq, Hash, Clone)
+record User(string Name, List<string>? Tags = null, string[]? Words = null, string? Nick = null, User? Boss = null);
+
+var a = new User("a", null);
+var b = new User("a", new List<string> { "x" }, new string[0], "", new User("c"));
+Console.WriteLine(Json.Write(a));
+Console.WriteLine(Json.Write(b));
+Console.WriteLine($"{a == new User("a")} {a == b} {b == a} {b == b.Clone()} {a < b} {b < a} {a == a.Clone()}");
+Console.WriteLine($"{a.Clone()} {b.Clone()}");
+Console.WriteLine($"{a.GetHashCode() == a.Clone().GetHashCode()} {b.GetHashCode() == b.Clone().GetHashCode()} {a.Clone().Words is null} {b.Clone().Words is null}");

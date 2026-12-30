@@ -49,6 +49,8 @@ public static unsafe class Raw
     public static extern void* ShapeOf<T>();
     public static extern void WriteShape<T, W>(T value, mut W writer);
     public static extern Result<T, E> ReadShape<T, R, E>(mut R reader);
+    public static extern Result<Unit, E> InvokeShape<S, R, W, E>(S service, int method, mut R reader, mut W writer);
+    public static extern S ProxyShape<S, P>(move P proxy);
     // Sequentially consistent, for types of up to 8 bytes.
     public static extern T AtomicLoad<T>(T* p);
     public static extern void AtomicStore<T>(T* p, T value);
