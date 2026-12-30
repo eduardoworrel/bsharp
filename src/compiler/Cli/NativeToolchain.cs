@@ -31,7 +31,7 @@ public static class NativeToolchain
     {
         List<string> a = ["-std=gnu17", "-w", "-I" + RuntimeDir, "-fno-strict-aliasing"];
         a.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
-        if (o.Sanitize != null) a.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
+        if (o.Sanitize != null) a.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow,function"]);
         // The sampler walks frame pointers and reads line tables.
         if (o.Measure >= Measure.Profile) a.AddRange(["-g", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls"]);
         if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup", "-D_Exit=bs_perf_exit"]);

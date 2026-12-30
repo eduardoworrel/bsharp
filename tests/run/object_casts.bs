@@ -1,0 +1,7 @@
+class P { public int X = 1; ~P() { Console.WriteLine("freed"); } }
+object o = 5; Console.WriteLine((o as string) == null); Console.WriteLine((o as int?) ?? 9); object t = "x".Clone(); Console.WriteLine((t as int?) ?? 9); Console.WriteLine(t as string);
+int? none = null; object? n = none; Console.WriteLine(n == null); int? five = 5; object? f = five; Console.WriteLine(f is int); Console.WriteLine(f);
+string? ns = null; object? no = ns; Console.WriteLine(no is null); Console.WriteLine($"[{no}]"); int? back = (int?)no; Console.WriteLine(back.HasValue); Console.WriteLine(((int?)f)!.Value + 1);
+static object Make() => new P(); static object MakeS() => "own".Clone() + "ed";
+{ string? s = Make() as string; Console.WriteLine(s == null); } { P? p = MakeS() as P; Console.WriteLine(p == null); } { string? s = MakeS() as string; Console.WriteLine(s); }
+int[]? arr = null; object? ao = arr; Console.WriteLine(ao == null); string back2 = (string)MakeS(); Console.WriteLine(back2);

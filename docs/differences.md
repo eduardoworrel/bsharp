@@ -58,13 +58,13 @@ Calling a function whose service is neither declared nor provided does not compi
 ## Collections and arrays
 
 - `[a, ..xs]` builds arrays, lists, sets and what takes them. Items that have an owner are moved out of a list given with `..move xs` or `..xs.Clone()`; from a borrowed one that is an error (`BS1007`).
-- Collections lend their items, so `List<string>` is an `IEnumerable<view string>`, not an `IEnumerable<string>`. There is no variance: a function for any kind of item is generic, `Count<T>(IEnumerable<view T> xs) where T : Animal`.
+- Collections lend their items, so `List<string>` is an `IEnumerable<view string>`, not an `IEnumerable<string>`. `List<Cat>` and `Cat[]` also go where an `IEnumerable<view Animal>` is expected. Interfaces with `out T` and `in T` convert between classes and interfaces; `string` and arrays are not `object`s inside, so they do not. `Cat[]` is not an `Animal[]`.
 - `array[1..3]` is a view of the array, not a copy: the array cannot change while it is used. `.Clone()` gives an array of its own. `text[1..3]` is a new text.
 - `"..."u8` is a `view byte[]` over bytes that the program holds, not a `ReadOnlySpan<byte>`.
 - `==` compares arrays, tuples and records by what they hold.
-- `T[,]` up to `T[,,,]` keep their items in one block and are printed as nested lists.
+- `T[,]`, up to eight dimensions, keep their items in one block and are printed as nested lists.
 - `new { X = 1, Name = "p" }` is a tuple with names: at most 7 members, no `ToString` with the names.
-- The clauses of `from x in xs where … select …` call the methods of `Seq<T>`, so they run as the result is read. The second source of a `from … from` or `join` is a `Seq` too: write `names.Iter()`.
+- The clauses of `from x in xs where … select …` call the methods of `Seq<T>`, so they run as the result is read. `xs.SelectMany(f)` and `xs.Join(ys, …)` called as methods take a `Seq`: write `ys.Iter()`.
 - A `switch` with an arm for each name of a plain enum is complete; another number, made with a cast, ends the program. `Enum.GetValues<T>()`, `GetNames`, `Parse`, `IsDefined` and `HasFlag` exist, and a `[Flags]` value is written as `Read, Run`.
 
 ## Derived traits
@@ -89,6 +89,7 @@ Values are built by the constructor whose parameters match the members, and refi
 `type Port = int where value > 0 && value < 65536;` declares a type whose values meet a condition. A `Port` converts to `int` freely. The other way:
 
 - An implicit conversion compiles only when the condition is proved (`BS4002`). The compiler follows whole numbers through constants, `+ - * / % & >>`, casts, `Math.Min`, `Max`, `Clamp` and `Abs`, loops and comparisons; the length of texts; and any call that also appears in the condition, such as `value.Contains("@")` or `IsDigit(value)`. A value that came out of a refined type obeys that type. A `mut` borrow, or a call that may change the variable, forgets what was known.
+- A type whose condition zero does not meet has no default value (`BS4003`): `default(Port)`, `new Port[8]`, a struct made without it, or a constructor that leaves it unset do not compile, also through generics.
 - A conversion written out, `(Port)x`, is checked while the program runs. One that can never succeed does not compile (`BS4001`).
 - `Port.Check(x)` answers whether the value fits, and proves it where the answer is true.
 
@@ -98,7 +99,7 @@ File-level functions are visible everywhere. `static` ones never capture; others
 
 ## Not in B#
 
-`dynamic`, reflection, finalizers that run at arbitrary times, `unsafe` outside the library, exceptions, `event` (keep a `List<Action<T>>`), `typeof` (use a type parameter, `nameof` or `@derive`). They give `BS9002`.
+`dynamic`, reflection, finalizers that run at arbitrary times, `unsafe` outside the library, exceptions, `async`/`await` (see Tasks), `lock` (use `Mutex<T>`), `event` and `f + g` of two functions (keep a `List<Action<T>>`), `typeof` (use a type parameter, `nameof` or `@derive`). They give `BS9002`.
 
 ## Tasks
 
@@ -119,6 +120,7 @@ var r = Task.WithTimeout(TimeSpan.FromSeconds(2.0), () => Fetch(u))?;
 - Two tasks cannot change the same variable: the borrow rules apply across tasks. Share with `Mutex<T>`, `Atomic<T>`, `Channel<T>` or `Shared<T>`.
 - A `service` belongs to one task at a time. A `shareable service` has no `mut` methods and can be used by many.
 - A `static` must be `readonly` and safe to share.
+- Statics get their values in the order they are written, but one whose initializer reads another, itself or through the functions it calls, comes after it. In C# it would read zero. A static that needs its own value does not compile (`BS4004`).
 - Cancelling is cooperative: waits (`Sleep`, `Receive`, `Send`, sockets) end early, and `Task.IsCancelled` tells the rest.
 - WebAssembly has one thread: tasks take turns, and switch where they wait, start or touch an `Atomic` or a lock. A task that only computes keeps the turn. `Task.Yield()` gives it away.
 

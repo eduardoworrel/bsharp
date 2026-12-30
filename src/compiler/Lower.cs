@@ -74,6 +74,8 @@ public sealed partial class Lowering
         if (Signature.ThisTy(_method) is { } t) _this = NewLocal("this", t, LocalKind.Param);
         foreach (var p in _method.Parameters) _vars[p] = NewLocal(p.Name, Signature.ParamTy(p), LocalKind.Param, p);
         _body.ParamCount = _body.Locals.Count - 1;
+        // The services come after the parameters, in the order in which callers pass them.
+        foreach (var n in _body.Needs) _vars[n.Def!] = NewLocal("$svc_" + n.Def!.Name, ServiceTy(n.Def!), LocalKind.Param, n.Def);
     }
 
     private void NewReturn(Ty ty)
@@ -114,6 +116,7 @@ public sealed partial class Lowering
         Goto(_exit);
         _cur = _exit;
         Terminate(new TReturn());
+        if (_method.MethodKind == MethodKind.Constructor && !_method.IsStatic && !(syntax is ConstructorDeclarationSyntax { Initializer: { } first } && first.IsKind(SyntaxKind.ThisConstructorInitializer))) SetsMembers();
         return true;
     }
 
@@ -343,7 +346,7 @@ public sealed partial class Lowering
             case IConversionOperation c:
                 if (c.OperatorMethod?.ContainingType.IsSystem("View", 1) == true) return Cat.Place;
                 if (c.OperatorMethod != null || c.GetConversion().IsUnion) return Cat.Own;
-                return c.Conversion.IsIdentity || c.Conversion.IsReference ? Category(c.Operand) : Cat.Own;
+                return c.Conversion.IsIdentity || c.Conversion.IsReference && !(c.Operand.Type is IArrayTypeSymbol && c.Type is { TypeKind: TypeKind.Interface }) ? Category(c.Operand) : Cat.Own;
             case IConditionalOperation { WhenFalse: { } f } c: return Join(Category(c.WhenTrue), Category(f));
             case ICoalesceOperation c: return Join(Category(c.Value), Category(c.WhenNull));
             case IConditionalAccessOperation c: return Category(c.WhenNotNull);
@@ -428,12 +431,6 @@ public sealed partial class Lowering
         if (_vars.TryGetValue(service, out int l)) return LocalPlace(l);
         if (_captures.TryGetValue(service, out int c)) return CapturePlace(c);
         if (_parent != null) return _parent.ServicePlace(service) is null ? null : Capture(service);
-        if (_body.Needs.Any(n => SymbolEqualityComparer.Default.Equals(n.Def, service)))
-        {
-            int i = NewLocal("$svc_" + service.Name, ServiceTy(service), LocalKind.Param, service);
-            _vars[service] = i;
-            return LocalPlace(i);
-        }
         return null;
     }
 
@@ -443,7 +440,8 @@ public sealed partial class Lowering
     {
         if (ServicePlace((INamedTypeSymbol)service) is { } p)
             return service.IsShareableService() ? Borrow(p) : Operand.Of(Use.Mut, p);
-        Report("BS2001", at, user, service.Name, OwnerName());
+        // An override that names a service the base does not is reported where it is declared.
+        if (_method?.OverriddenMethod is null || !Signature.ClauseTypes(_method, "needs").Contains(Ty.Of(service))) Report("BS2001", at, user, service.Name, OwnerName());
         return Operand.Const(null, Ty.Of(service));
     }
 

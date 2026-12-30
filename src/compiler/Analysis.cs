@@ -76,8 +76,12 @@ public sealed class Analysis
             if (d.Id == "CS8524") continue;
             if (d.Id is "CS8509" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
             var text = d.GetMessage(System.Globalization.CultureInfo.InvariantCulture);
-            var lends = d.Id is "CS0029" or "CS0266" or "CS1503" && text.Contains("to 'System.Collections.Generic.IEnumerable<") && !text.Contains("IEnumerable<System.View<");
-            var diag = new Diag(d.Id, d.Location, text, lends ? "collections lend their items: write `IEnumerable<view T>`" : null);
+            if (d.Id == "CS1061" && text.Contains("'GetAwaiter'"))
+            {
+                if (d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan).StartsWith("await")) a.Diagnostics.Add(Diag.Create("BS9002", d.Location, "await", "a call waits for its result; `fork F(x)` runs it at the same time, and `(move task).Join()` gives what it returned"));
+                continue;
+            }
+            var diag = new Diag(d.Id, d.Location, text, Hints.For(d, text));
             a.Diagnostics.Add(a.Dotnet?.Explain(diag) ?? diag);
         }
 
@@ -148,9 +152,29 @@ public sealed class Analysis
         return i >= 0 && j > i ? m[(i + 1)..j] : m;
     }
 
+    /// <summary>Who calls through a base class, an interface or a service gives only the services declared there.</summary>
+    private void ServicesOfOverrides(INamedTypeSymbol t)
+    {
+        void Compare(IMethodSymbol m, IMethodSymbol declared, Location at)
+        {
+            var given = Signature.Needs(declared.OriginalDefinition);
+            foreach (var n in Signature.ClauseTypes(m.OriginalDefinition, "needs"))
+                if (!given.Contains(n)) Diagnostics.Add(Diag.Create("BS2003", at, m.Name, n, $"{declared.ContainingType.Name}.{declared.Name}"));
+        }
+        foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
+            if (m.OverriddenMethod is { } over) Compare(m, over, m.Locations[0]);
+        if (t.TypeKind == TypeKind.Interface) return;
+        foreach (var i in t.AllInterfaces)
+            foreach (var x in i.GetMembers().OfType<IMethodSymbol>())
+                if (t.FindImplementationForInterfaceMember(x) is IMethodSymbol { ContainingType.TypeKind: not TypeKind.Interface } m
+                    && (SymbolEqualityComparer.Default.Equals(m.ContainingType, t) || t.BaseType?.AllInterfaces.Contains(i, SymbolEqualityComparer.Default) != true))
+                    Compare(m, x, SymbolEqualityComparer.Default.Equals(m.ContainingType, t) ? m.Locations[0] : t.Locations[0]);
+    }
+
     /// <summary>State every task can reach: statics and shareable services.</summary>
     private void SharedState(CSharpCompilation c, List<IMethodSymbol> methods)
     {
+        foreach (var t in Types(((Compilation)c).Assembly.GlobalNamespace)) ServicesOfOverrides(t);
         foreach (var t in Types(((Compilation)c).Assembly.GlobalNamespace))
             foreach (var m in t.GetMembers())
                 if (m is IEventSymbol) Diagnostics.Add(Diag.Create("BS9002", m.Locations[0], "event", "keep the listeners in a `List<Action<T>>`, or send the values through a `Channel<T>`"));
@@ -158,6 +182,11 @@ public sealed class Analysis
                     Diagnostics.Add(Diag.Create("BS1017", p.Locations[0], p.Name));
                 else if (m is IFieldSymbol { IsStatic: true, IsConst: false, IsReadOnly: false, IsImplicitlyDeclared: false } or IPropertySymbol { IsStatic: true, SetMethod: not null })
                     Diagnostics.Add(Diag.Create("BS6004", m.Locations[0], m.Name));
+                else if (m is IFieldSymbol { IsStatic: true, IsConst: false } sf && DefaultValues.Broken(Ty.Of(sf.Type)) is { } broken && !Initialized(sf))
+                    Diagnostics.Add(Diag.Create("BS4003", (sf.AssociatedSymbol ?? sf).Locations[0], $"`{(sf.AssociatedSymbol ?? sf).Name}`", broken));
+        static bool Initialized(IFieldSymbol f) => SymbolFacts.Syntax(f.AssociatedSymbol ?? f) is VariableDeclaratorSyntax { Initializer: not null } or PropertyDeclarationSyntax { Initializer: not null };
+        foreach (var m in methods.Where(m => m.IsAsync && m.Name != WellKnownMemberNames.TopLevelStatementsEntryPointMethodName))
+            Diagnostics.Add(Diag.Create("BS9002", m.Locations[0], "async", "any function can wait: return the value itself, not a `Task`, and start it with `fork` where it should run at the same time"));
         foreach (var m in methods)
         {
             if (m.MethodKind != MethodKind.Ordinary || !Signature.Modifier(m, "mut")) continue;

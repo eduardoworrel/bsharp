@@ -6,22 +6,52 @@
 delegate void Action();
 ```
 
+## Action<T1, T2, T3, T4, T5, T6, T7, T8>
+
+```csharp
+delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6, in T7, in T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h);
+```
+
+## Action<T1, T2, T3, T4, T5, T6, T7>
+
+```csharp
+delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6, in T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g);
+```
+
+## Action<T1, T2, T3, T4, T5, T6>
+
+```csharp
+delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f);
+```
+
+## Action<T1, T2, T3, T4, T5>
+
+```csharp
+delegate void Action<in T1, in T2, in T3, in T4, in T5>(T1 a, T2 b, T3 c, T4 d, T5 e);
+```
+
+## Action<T1, T2, T3, T4>
+
+```csharp
+delegate void Action<in T1, in T2, in T3, in T4>(T1 a, T2 b, T3 c, T4 d);
+```
+
 ## Action<T1, T2, T3>
 
 ```csharp
-delegate void Action<T1, T2, T3>(T1 a, T2 b, T3 c);
+delegate void Action<in T1, in T2, in T3>(T1 a, T2 b, T3 c);
 ```
 
 ## Action<T1, T2>
 
 ```csharp
-delegate void Action<T1, T2>(T1 a, T2 b);
+delegate void Action<in T1, in T2>(T1 a, T2 b);
 ```
 
 ## Action<T>
 
 ```csharp
-delegate void Action<T>(T a);
+delegate void Action<in T>(T a);
 ```
 
 ## ArgAttribute
@@ -106,6 +136,36 @@ struct ArgsReader : IShapeReader<ArgsError>
 ## Array
 
 ```csharp
+abstract class Array
+{
+    static T[] Empty<T>();
+    /// Smallest first. Equal items keep their order.
+    static void Sort<T>(mut T[] array);
+    /// By a function that returns a negative number when the first item goes before the second.
+    static void Sort<T>(mut T[] array, Func<T, T, int> compare);
+    static void Reverse<T>(mut T[] array);
+    static void Swap<T>(mut T[] array, int i, int j);
+    /// Puts a clone of the value in every position.
+    static void Fill<T>(mut T[] array, T value);
+    /// Puts the default value in every position.
+    static void Clear<T>(mut T[] array);
+    /// Clones `count` items over those of another array.
+    static void Copy<T>(T[] from, int start, mut T[] to, int at, int count);
+    static void Copy<T>(T[] from, mut T[] to, int count);
+    /// The same items in an array of another size: those that do not fit are freed, new positions get the default value.
+    static void Resize<T>(mut T[] array, int size);
+    /// First position of an item, or -1.
+    static int IndexOf<T>(T[] array, T item);
+    static int LastIndexOf<T>(T[] array, T item);
+    static int FindIndex<T>(T[] array, Func<T, bool> test);
+    static bool Exists<T>(T[] array, Func<T, bool> test);
+    static bool TrueForAll<T>(T[] array, Func<T, bool> test);
+    static void ForEach<T>(T[] array, Action<T> action);
+    static R[] ConvertAll<T, R>(T[] array, Func<T, R> map);
+    /// Position of an item in a sorted array, or the complement (`~`) of where it would go.
+    static int BinarySearch<T>(T[] array, T item);
+}
+
 abstract class Array
 {
     int Length { get; }
@@ -300,11 +360,11 @@ shareable service Clock
 ```csharp
 static class Console
 {
-    static void Write(string text);
+    static void Write(string? text);
     static void Write<T>(T value);
     static void WriteLine<T>(T value);
     static void WriteLine();
-    static void WriteLine(string text);
+    static void WriteLine(string? text);
     /// The next line of the input without its end, or null after the last one.
     static string? ReadLine();
     /// The input as bytes. `ReadLine` reads ahead, so a program uses one or the other.
@@ -562,25 +622,82 @@ class FormatError
 ## Func<R>
 
 ```csharp
-delegate R Func<R>();
+delegate R Func<out R>();
 ```
 
 ## Func<T, R>
 
 ```csharp
-delegate R Func<T, R>(T a);
+delegate R Func<in T, out R>(T a);
 ```
 
 ## Func<T1, T2, R>
 
 ```csharp
-delegate R Func<T1, T2, R>(T1 a, T2 b);
+delegate R Func<in T1, in T2, out R>(T1 a, T2 b);
 ```
 
 ## Func<T1, T2, T3, R>
 
 ```csharp
-delegate R Func<T1, T2, T3, R>(T1 a, T2 b, T3 c);
+delegate R Func<in T1, in T2, in T3, out R>(T1 a, T2 b, T3 c);
+```
+
+## Func<T1, T2, T3, T4, R>
+
+```csharp
+delegate R Func<in T1, in T2, in T3, in T4, out R>(T1 a, T2 b, T3 c, T4 d);
+```
+
+## Func<T1, T2, T3, T4, T5, R>
+
+```csharp
+delegate R Func<in T1, in T2, in T3, in T4, in T5, out R>(T1 a, T2 b, T3 c, T4 d, T5 e);
+```
+
+## Func<T1, T2, T3, T4, T5, T6, R>
+
+```csharp
+delegate R Func<in T1, in T2, in T3, in T4, in T5, in T6, out R>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f);
+```
+
+## Func<T1, T2, T3, T4, T5, T6, T7, R>
+
+```csharp
+delegate R Func<in T1, in T2, in T3, in T4, in T5, in T6, in T7, out R>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g);
+```
+
+## Func<T1, T2, T3, T4, T5, T6, T7, T8, R>
+
+```csharp
+delegate R Func<in T1, in T2, in T3, in T4, in T5, in T6, in T7, in T8, out R>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h);
+```
+
+## Guid
+
+A 128-bit identifier, written as `0f8fad5b-d9cb-469f-a165-70867728950e`.
+
+```csharp
+readonly struct Guid : IEquatable<Guid>, IHashable, IComparable<Guid>, IFormattable, IShaped<Guid>
+{
+    Guid(ulong high, ulong low);
+    static readonly Guid Empty;
+    /// Random (version 4).
+    static Guid NewGuid() needs Random;
+    /// Starts with the time, so later ones sort after earlier ones (version 7).
+    static Guid CreateVersion7() needs Random, Clock;
+    int Version { get; }
+    /// With or without hyphens, with or without braces.
+    static Guid Parse(string text) fails FormatError;
+    bool Equals(Guid other);
+    ulong Hash();
+    int CompareTo(Guid other);
+    static bool operator ==(Guid a, Guid b);
+    static bool operator !=(Guid a, Guid b);
+    string ToString();
+    /// `D` with hyphens, `N` without, `B` with braces.
+    string ToString(string format);
+}
 ```
 
 ## HostClock
@@ -1079,6 +1196,7 @@ class Object
     Object();
     virtual string ToString();
     virtual bool Equals(object? other);
+    static bool Equals(object? a, object? b);
     virtual int GetHashCode();
 }
 ```
@@ -1346,6 +1464,11 @@ class String : IEquatable<string>, IHashable, IComparable<string>, ICloneable<st
     /// `{0}`, `{1,8}` and `{0:F2}` as in C#. An interpolated string (`$"{x:F2}"`) checks the same thing at compile time.
     static string Format(string format, params object?[] args);
     static string Concat(string? a, string? b);
+    static string Concat(params string?[] parts);
+    /// Negative, zero or positive, comparing characters by number.
+    static int Compare(string a, string b);
+    String(char c, int count);
+    String(char[] chars);
     int IndexOf(string value);
     int IndexOf(string value, int start);
     bool Contains(string value);
@@ -1396,7 +1519,9 @@ class String : IEquatable<string>, IHashable, IComparable<string>, ICloneable<st
     string Remove(int index);
     string Remove(int index, int length);
     static string Join<T>(string separator, IEnumerable<T> items);
+    static string Join<T>(string separator, move Seq<T> items);
     static string Join<T>(string separator, T[] items);
+    static string Join(string separator, params string[] items);
     bool EqualsIgnoreCase(string other);
     int CompareIgnoreCase(string other);
     byte[] ToBytes();

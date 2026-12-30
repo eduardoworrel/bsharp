@@ -56,6 +56,25 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
         return text.ToString();
     }
     public static string Concat(string? a, string? b) => StringOps.Concat(a, b);
+    public static string Concat(params string?[] parts)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var part in parts) text.Append(part);
+        return text.ToString();
+    }
+    /// Negative, zero or positive, comparing characters by number.
+    public static int Compare(string a, string b) => a.CompareTo(b);
+
+    public extern String(char c, int count);
+    public extern String(char[] chars);
+    // What `new string(...)` calls.
+    internal static string Of(char c, int count) => c.ToString().Repeat(count);
+    internal static string Of(char[] chars)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var c in chars) text.Append(c);
+        return text.ToString();
+    }
 
     public int IndexOf(string value) => StringOps.IndexOf(this, value, 0);
     public int IndexOf(string value, int start) => StringOps.IndexOf(this, value, start);
@@ -192,7 +211,9 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
     public string Remove(int index) => StringOps.Slice(this, 0, index).Clone();
     public string Remove(int index, int length) => StringOps.Slice(this, 0, index) + StringOps.Slice(this, index + length, Length - index - length);
     public static string Join<T>(string separator, IEnumerable<T> items) => items.Iter().Join(separator);
+    public static string Join<T>(string separator, move Seq<T> items) => items.Join(separator);
     public static string Join<T>(string separator, T[] items) => items.Iter().Join(separator);
+    public static string Join(string separator, params string[] items) => items.Iter().Join(separator);
 
     // ---- ignoring case ----
 

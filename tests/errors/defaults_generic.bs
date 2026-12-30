@@ -1,0 +1,12 @@
+// The compiler finds these when it generates the code of each instance.
+type Pos = int where value > 0;
+static class Loop { public static readonly int A = F(); static int F() => Other.C + 1; } //! BS4004
+static class Other { public static readonly int C = Loop.A; }
+static T Zero<T>() => default!; //! BS4003
+static T[] Many<T>() => new T[3]; //! BS4003
+static void Grow<T>(mut T[] a) => Array.Resize(mut a, 3); //! BS4003
+class Param<T> { public T V = default!; } //! BS4003
+Pos[] a = [1];
+Grow(mut a);
+Console.WriteLine((int)Zero<Pos>() + (int)Many<Pos>()[0] + (int)new Param<Pos>().V + Loop.A);
+Console.WriteLine(Zero<int>() + Many<string>().Length);

@@ -38,7 +38,11 @@ public sealed partial class Lowering
         switch (op)
         {
             case IInvocationOperation or IPropertyReferenceOperation: return CallValue(op)!;
-            case IDefaultValueOperation: return new RDefault(ty.Kind == TyKind.View ? ty : Ty.Of(op.Type));
+            case IDefaultValueOperation: if (ty.Kind != TyKind.View) StartsAsDefault(Ty.Of(op.Type), op, "this");
+                return new RDefault(ty.Kind == TyKind.View ? ty : Ty.Of(op.Type));
+            case IObjectCreationOperation { Type.SpecialType: SpecialType.System_String, Constructor: { } made } o:
+                var of = made.ContainingType.GetMembers("Of").OfType<IMethodSymbol>().Single(m => m.Parameters.Select(p => p.Type).SequenceEqual(made.Parameters.Select(p => p.Type), SymbolEqualityComparer.Default));
+                return Call(of, null, Arguments(made, o.Arguments), CallKind.Direct, null, o);
             case IObjectCreationOperation o: return NewObject(o);
             case IArrayCreationOperation a: return NewArray(a);
             case ICollectionExpressionOperation c: return Collection(c, ty.Bare);
@@ -133,6 +137,7 @@ public sealed partial class Lowering
             Emit(t, new RDefault(ty));
             if (!(ctor.IsImplicitlyDeclared && ctor.Parameters.IsEmpty))
                 Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.RefMut, t), .. args], null, [], Ty.Void));
+            else StartsAsDefault(o, ty);
         }
         if (o.Initializer != null) Initialize(t, o.Initializer);
         return new RUse(Take(t));
@@ -191,7 +196,8 @@ public sealed partial class Lowering
     private Rvalue NewArray(IArrayCreationOperation a)
     {
         var ty = Ty.Of(a.Type);
-        if (a.DimensionSizes.Length > 4) { Report("BS9001", a, "array of more than four dimensions"); return new RDefault(ty); }
+        if (a.DimensionSizes.Length > 8) { Report("BS9002", a, "an array of more than eight dimensions", "keep the items in one array and compute the position"); return new RDefault(ty); }
+        if (a.Initializer is null && !a.DimensionSizes.Any(d => d.ConstantValue is { HasValue: true, Value: 0 })) StartsAsDefault(ty.Elem ?? ty.Args[0], a, "each item");
         if (a.DimensionSizes.Length > 1) return NewGrid(a, ty);
         if (a.Initializer is null) return new RArray(Eval(a.DimensionSizes[0], Ty.Of(a.DimensionSizes[0].Type)), ty);
         return ArrayWith(a.Initializer.ElementValues, ty);
@@ -260,11 +266,19 @@ public sealed partial class Lowering
             var m = ((INamedTypeSymbol)list.Construct(((IArrayTypeSymbol)c.Type!).ElementType)).GetMembers("ToArray").OfType<IMethodSymbol>().Single();
             return Call(m, Operand.Of(Use.Move, items), [], CallKind.Direct, items.Ty, c);
         }
-        if (ty.Kind == TyKind.Interface && c.Type is INamedTypeSymbol { TypeArguments: [var item] }) return new RCast(Take(Hold(Collect(c, list.Construct(item)))), true, ty);
+        if (ty.Kind == TyKind.Interface && c.Type is INamedTypeSymbol { TypeArguments: [var item] })
+        {
+            // New items that `IEnumerable<view T>` lends need somebody that owns them.
+            if (item is INamedTypeSymbol { TypeArguments: [var owned] } lent && lent.IsSystem("View", 1) && c.Elements.All(e => e is not ISpreadOperation && Category(Given(e)) != Cat.Place)) item = owned;
+            return new RCast(Take(Hold(Collect(c, list.Construct(item)))), true, ty);
+        }
         if (ty.Kind == TyKind.Class && c.Type is INamedTypeSymbol n && n.InstanceConstructors.Any(x => x.Parameters.IsEmpty) && n.GetMembers("Add").OfType<IMethodSymbol>().Any(m => m.Parameters.Length == 1)) return Collect(c, n);
         Report("BS9001", c, "collection of type " + ty);
         return new RDefault(ty);
     }
+
+    /// <summary>The item before it was lent.</summary>
+    private static IOperation Given(IOperation item) => item is IConversionOperation { IsImplicit: true, OperatorMethod: { } m } c && m.ContainingType.IsSystem("View", 1) && !Ty.Of(c.Operand.Type).IsBorrow ? c.Operand : item;
 
     private Rvalue Collect(ICollectionExpressionOperation c, INamedTypeSymbol type)
     {
@@ -277,7 +291,7 @@ public sealed partial class Lowering
         foreach (var e in c.Elements)
         {
             if (e is ISpreadOperation s) Spread(s, pty, Add);
-            else Add(pty.IsBorrow ? Borrowed(e, pty.Elem!) : Eval(e, pty));
+            else Add(pty.IsBorrow ? Borrowed(e, pty.Elem!) : Eval(Given(e), pty));
         }
         return new RUse(Take(t));
     }
@@ -297,7 +311,7 @@ public sealed partial class Lowering
         {
             // A collection gives its items away through `Drain`.
             var drain = type is IArrayTypeSymbol a
-                ? Frontend.Library.GetTypeByMetadataName("System.Collections.Generic.Enumerable")!.GetMembers("Drain").OfType<IMethodSymbol>().Single().Construct(a.ElementType)
+                ? Frontend.Library.GetTypeByMetadataName("System.Linq.Enumerable")!.GetMembers("Drain").OfType<IMethodSymbol>().Single().Construct(a.ElementType)
                 : type.GetMembers("Drain").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty && SymbolEqualityComparer.Default.Equals(m.ReturnType.OriginalDefinition, seq));
             if (drain != null)
             {
@@ -521,6 +535,7 @@ public sealed partial class Lowering
     {
         var k = b.OperatorKind;
         if (k is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) return Branched(b);
+        if (NoCombining(b)) return new RDefault(Ty.Of(b.Type));
         if (k == BinaryOperatorKind.Add && b.Type?.SpecialType == SpecialType.System_String)
         {
             var parts = new List<Func<Operand>>();
@@ -692,8 +707,17 @@ public sealed partial class Lowering
             : Arith(i.Kind == OperationKind.Increment ? "+" : "-", old, ty, Operand.Const(1, ty.Kind == TyKind.Pointer ? Ty.I32 : ty), ty, i.IsChecked, i));
     }
 
+    /// <summary>`f + g` of two functions, or `f += g`.</summary>
+    private bool NoCombining(IOperation at)
+    {
+        if (at.Type is not { TypeKind: TypeKind.Delegate } || at is IBinaryOperation { OperatorMethod: not null } or ICompoundAssignmentOperation { OperatorMethod: not null }) return false;
+        Report("BS9002", at, "function + function", "keep them in a `List<" + at.Type.ToMinimalDisplayString(Model(at.Syntax), at.Syntax.SpanStart) + ">` and call each one");
+        return true;
+    }
+
     private Rvalue Compound(ICompoundAssignmentOperation c)
     {
+        if (NoCombining(c)) return new RDefault(Ty.Of(c.Type));
         var ty = Ty.Of(c.Target.Type).Bare;
         if (ty.Kind == TyKind.String)
         {
@@ -784,18 +808,47 @@ public sealed partial class Lowering
     {
         var target = d.Target is IDeclarationExpressionOperation e ? e.Expression : d.Target;
         if (target is not ITupleOperation t) { Report("BS9001", d, "deconstruction"); return; }
+        DeconstructionInfo? how = d.Syntax is AssignmentExpressionSyntax written ? Model(written).GetDeconstructionInfo(written) : null;
         var value = d.Value;
         while (value is IConversionOperation { IsImplicit: true } c && c.Conversion.IsIdentity) value = c.Operand;
-        if (IsPlace(value) && !IsMoved(value)) { Deconstruct(t, Strip(PlaceOf(value, hoist: true)), false); return; }
+        if (IsPlace(value) && !IsMoved(value)) { Deconstruct(t, Strip(PlaceOf(value, hoist: true)), false, how); return; }
         var ty = Ty.Of(value.Type ?? (value as ITupleOperation)?.NaturalType);
         Place v = null!;
         HoistTemps(() => v = Hold(new RUse(Eval(value, ty))));
-        Deconstruct(t, v, true);
+        Deconstruct(t, v, true, how);
     }
 
-    private void Deconstruct(ITupleOperation t, Place from, bool owned = false)
+    /// <summary>What a `Deconstruct` written in the program gives; null where the parts are the fields themselves.</summary>
+    private List<Place>? PartsOf(Place from, IMethodSymbol? m, IOperation at)
+    {
+        if (m is null || m.IsImplicitlyDeclared) return null;
+        from = Strip(from);
+        if (m.ReducedFrom is { } whole) m = m.TypeArguments.IsEmpty ? whole : whole.Construct([.. m.TypeArguments]);
+        var ps = m.Parameters.Skip(m.IsStatic ? 1 : 0).ToList();
+        var parts = ps.ConvertAll(p =>
+        {
+            var place = Temp(Signature.ParamTy(p).Elem!, block: true);
+            Emit(place, new RDefault(place.Ty));
+            return place;
+        });
+        var args = parts.Select(p => Operand.Of(Use.RefMut, p));
+        if (m.IsStatic)
+        {
+            var self = Signature.ParamTy(m.Parameters[0]);
+            args = args.Prepend(self.Kind == TyKind.Ref ? Operand.Of(self.Mut ? Use.RefMut : Use.RefShare, from) : Borrow(from));
+        }
+        Hold(Call(m, m.IsStatic ? null : ReceiverOf(from, m), [.. args], m.IsStatic ? CallKind.Direct : KindOf(m, from.Ty.Bare), from.Ty.Bare, at));
+        return parts;
+    }
+
+    private void Deconstruct(ITupleOperation t, Place from, bool owned = false, DeconstructionInfo? how = null)
     {
         from = Strip(from);
+        if (PartsOf(from, how?.Method, t) is { } given)
+        {
+            for (int i = 0; i < given.Count; i++) Receive(t, i, given[i], true, how!.Value.Nested.ElementAtOrDefault(i));
+            return;
+        }
         var bare = from.Ty.Bare;
         var names = bare.Def is { Name: "ValueTuple" } ? Enumerable.Range(1, t.Elements.Length).Select(i => "f_Item" + i).ToList()
             : bare.Def?.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == t.Elements.Length && SymbolFacts.Syntax(c) is TypeDeclarationSyntax)?.Parameters.Select(p => "a_" + Names.Safe(p.Name)).ToList();
@@ -803,25 +856,30 @@ public sealed partial class Lowering
         for (int i = 0; i < names.Count; i++)
         {
             var f = bare.OwnFields.First(x => x.Name == names[i]);
-            var part = from.Field(f.Name, f.Type);
-            bool take = owned && f.Type.Kind != TyKind.View;
-            var e = t.Elements[i];
-            bool declares = e is IDeclarationExpressionOperation || t.Syntax.Parent is DeclarationExpressionSyntax || t.Syntax is ParenthesizedVariableDesignationSyntax or DeclarationExpressionSyntax;
-            if (e is IDeclarationExpressionOperation de) e = de.Expression;
-            switch (e)
-            {
-                case IDiscardOperation: break;
-                case ITupleOperation nested: Deconstruct(nested, part, owned); break;
-                case ILocalReferenceOperation l when declares || l.IsDeclaration:
-                    _vars.Remove(l.Local);
-                    int v = DeclareLocal(l.Local, take ? f.Type : Ty.ViewOf(f.Type));
-                    Assign(LocalPlace(v), take ? Take(part) : Borrow(part), true);
-                    break;
-                default:
-                    if (!take && !f.Type.IsCopy) Report("BS1007", e, Describe(e));
-                    Assign(MutPlaceOf(e), Take(part), false);
-                    break;
-            }
+            Receive(t, i, from.Field(f.Name, f.Type), owned, how?.Nested.ElementAtOrDefault(i));
+        }
+    }
+
+    /// <summary>One part of a deconstruction goes to its variable or place.</summary>
+    private void Receive(ITupleOperation t, int i, Place part, bool owned, DeconstructionInfo? how)
+    {
+        bool take = owned && part.Ty.Kind != TyKind.View;
+        var e = t.Elements[i];
+        bool declares = e is IDeclarationExpressionOperation || t.Syntax.Parent is DeclarationExpressionSyntax || t.Syntax is ParenthesizedVariableDesignationSyntax or DeclarationExpressionSyntax;
+        if (e is IDeclarationExpressionOperation de) e = de.Expression;
+        switch (e)
+        {
+            case IDiscardOperation: break;
+            case ITupleOperation nested: Deconstruct(nested, part, owned, how); break;
+            case ILocalReferenceOperation l when declares || l.IsDeclaration:
+                _vars.Remove(l.Local);
+                int v = DeclareLocal(l.Local, take ? part.Ty : Ty.ViewOf(part.Ty));
+                Assign(LocalPlace(v), take ? Take(part) : Borrow(part), true);
+                break;
+            default:
+                if (!take && !part.Ty.IsCopy) Report("BS1007", e, Describe(e));
+                Assign(MutPlaceOf(e), Take(part), false);
+                break;
         }
     }
 
@@ -957,6 +1015,8 @@ public sealed partial class Lowering
         return new RUse(Take(t));
     }
 
+    private static ITypeSymbol ElementOwner(IOperation array) => array.Type is INamedTypeSymbol { TypeArguments: [var held] } view && view.IsSystem("View", 1) ? held : array.Type!;
+
     private Rvalue Convert(IConversionOperation c, Ty want)
     {
         var ty = Ty.Of(c.Type);
@@ -1018,6 +1078,13 @@ public sealed partial class Lowering
         if (c.Conversion.IsReference || conv.IsBoxing || conv.IsUnboxing)
         {
             if (from.Kind == TyKind.Param && ty.Kind == TyKind.Param) return new RCast(Eval(c.Operand, from), true, ty);
+            if (from.Bare.Kind == TyKind.Array && ty.Kind == TyKind.Interface && ty.Args.Length == 1)
+            {
+                // An array that somebody owns is walked where it is; a new one goes with the object.
+                bool lent = Category(c.Operand) == Cat.Place;
+                var make = Frontend.Library.GetTypeByMetadataName("System.Linq.Enumerable")!.GetMembers(lent ? "Lend" : "Keep").OfType<IMethodSymbol>().Single().Construct(((IArrayTypeSymbol)ElementOwner(c.Operand)).ElementType);
+                return new RCast(Take(Hold(Call(make, null, [lent ? Borrowed(c.Operand, from.Bare) : Eval(c.Operand, from.Bare)], CallKind.Direct, null, c))), false, ty);
+            }
             if (!from.Bare.IsObject && ty.IsObject)
             {
                 bool borrow = Category(c.Operand) == Cat.Place && !from.IsCopy;

@@ -1,0 +1,22 @@
+[Flags] enum Perm : byte { None = 0, R = 1, W = 2, X = 4, All = R | W | X }
+var p = Perm.R | Perm.W; Console.WriteLine($"{p} {p.HasFlag(Perm.W)} {(int)p} {(Perm)4} {p & ~Perm.R} {Perm.All}");
+enum Color { Red, Green = 5, Blue } Console.WriteLine($"{Color.Blue} {(int)Color.Blue} {(Color)5} {Enum.Parse<Color>("Red")}");
+foreach (var c in Enum.GetValues<Color>()) Console.Write($"{c} "); Console.WriteLine();
+record Person(string Name, int Age) { public string Greet() => $"hi {Name}"; }
+var a = new Person("Ann", 3); var b = a with { Age = 4 }; Console.WriteLine($"{a} {b} {a == b} {a.Greet()} {a == new Person("Ann", 3)}");
+record Student(string Name, int Age, string School) : Person(move Name, Age); Person st = new Student("Bo", 9, "X"); Console.WriteLine(st);
+record struct Pt(int X, int Y); Console.WriteLine(new Pt(1, 2) == new Pt(1, 2)); readonly record struct RP(int X); Console.WriteLine(new RP(3) with { X = 4 });
+int[][] jag = [[1], [2, 3], []]; Console.WriteLine($"{jag[1][1]} {jag.Length} {jag[2].Length}");
+int[] arr = [5, 3, 1, 4]; Array.Sort(mut arr); Console.WriteLine(string.Join(",", arr)); Console.WriteLine($"{arr[^1]} {arr[1..3].Length} {arr[..2][0]}");
+var anon = new { A = 1, B = "x" }; Console.WriteLine($"{anon.A}{anon.B} {anon}");
+Func<int, Func<int, int>> add = x => y => x + y; Console.WriteLine(add(2)(3));
+Func<int, int> fact = null!; int Fact(int n) => n <= 1 ? 1 : n * Fact(n - 1); Console.WriteLine(Fact(5));
+Action act = () => Console.WriteLine("act"); act();
+string? nul = null; Console.WriteLine(nul?.Length ?? -1); Console.WriteLine(nul?.ToUpper() ?? "none");
+using (var d = new D("a")) { Console.WriteLine("body"); } class D(string n) : IDisposable { string n1 = n.Clone(); public mut void Dispose() => Console.WriteLine($"dispose {n1}"); }
+{ using var d2 = new D("b"); Console.WriteLine("in"); }
+var q = from x in arr where x > 1 orderby x descending select x * 2; Console.WriteLine(string.Join(" ", move q));
+string[] fruit = ["apple", "bob", "avocado"]; var gr = from w in fruit group w by w[0]; foreach (var g in gr) Console.WriteLine($"{(char)g.Key} {g.Count()}");
+var jn = from x in arr from y in arr where x + y == 6 let s = x * y select (x, y, s); foreach (var t in jn) Console.WriteLine(t);
+Console.WriteLine(nameof(Person.Name) + nameof(arr)); Console.WriteLine(sizeof(int)); Console.WriteLine(default(int)); Console.WriteLine(default(string) is null);
+try { throw new Exception("x"); } catch (Exception e) when (e.Message == "x") { Console.WriteLine("caught"); } finally { Console.WriteLine("fin"); }

@@ -43,7 +43,7 @@ public static class Frontend
     private static IEnumerable<string> LibraryFiles() => Directory.EnumerateFiles(Path.Combine(Root, "lib"), "*.bs", SearchOption.AllDirectories).Order(StringComparer.Ordinal);
 
     /// <summary>Namespaces every program sees without asking.</summary>
-    private static readonly SyntaxTree s_usings = Parse("global using System; global using System.Collections.Generic; global using System.Text; global using Dotnet; global using static Globals; internal static partial class Globals { }", "<usings>");
+    private static readonly SyntaxTree s_usings = Parse("global using System; global using System.Collections.Generic; global using System.IO; global using System.Linq; global using System.Text; global using System.Threading; global using System.Threading.Tasks; global using Dotnet; global using static Globals; internal static partial class Globals { }", "<usings>");
 
     public static CSharpCompilation Create(string name, IEnumerable<SyntaxTree> trees, OutputKind kind = OutputKind.ConsoleApplication, IReadOnlyList<CSharpCompilation>? references = null)
         => CSharpCompilation.Create(name, [.. trees, s_usings], [Core.ToMetadataReference(), .. (references ?? []).Select(r => r.ToMetadataReference())], Options.WithOutputKind(kind));

@@ -22,6 +22,34 @@ public record struct Array4<T>
     public override string ToString() => ArrayDimensions.Show(Items, [N0, N1, N2, N3]);
 }
 
+public record struct Array5<T>
+{
+    public T[] Items;
+    public int N0, N1, N2, N3, N4;
+    public override string ToString() => ArrayDimensions.Show(Items, [N0, N1, N2, N3, N4]);
+}
+
+public record struct Array6<T>
+{
+    public T[] Items;
+    public int N0, N1, N2, N3, N4, N5;
+    public override string ToString() => ArrayDimensions.Show(Items, [N0, N1, N2, N3, N4, N5]);
+}
+
+public record struct Array7<T>
+{
+    public T[] Items;
+    public int N0, N1, N2, N3, N4, N5, N6;
+    public override string ToString() => ArrayDimensions.Show(Items, [N0, N1, N2, N3, N4, N5, N6]);
+}
+
+public record struct Array8<T>
+{
+    public T[] Items;
+    public int N0, N1, N2, N3, N4, N5, N6, N7;
+    public override string ToString() => ArrayDimensions.Show(Items, [N0, N1, N2, N3, N4, N5, N6, N7]);
+}
+
 /// What the compiler calls for the sizes and positions of arrays.
 public static class ArrayDimensions
 {
@@ -30,6 +58,10 @@ public static class ArrayDimensions
     public static int Total(int a, int b) => Checked((long)Side(a) * Side(b));
     public static int Total(int a, int b, int c) => Checked((long)Total(a, b) * Side(c));
     public static int Total(int a, int b, int c, int d) => Checked((long)Total(a, b, c) * Side(d));
+    public static int Total(int a, int b, int c, int d, int e) => Checked((long)Total(a, b, c, d) * Side(e));
+    public static int Total(int a, int b, int c, int d, int e, int f) => Checked((long)Total(a, b, c, d, e) * Side(f));
+    public static int Total(int a, int b, int c, int d, int e, int f, int g) => Checked((long)Total(a, b, c, d, e, f) * Side(g));
+    public static int Total(int a, int b, int c, int d, int e, int f, int g, int h) => Checked((long)Total(a, b, c, d, e, f, g) * Side(h));
 
     /// Position in the block: each index follows the size of its dimension.
     public static int At(int a, int i, int b, int j)
@@ -47,12 +79,41 @@ public static class ArrayDimensions
         if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d) Rt.Panic($"index [{i}, {j}, {k}, {l}] is outside an array of [{a}, {b}, {c}, {d}]");
         return ((i * b + j) * c + k) * d + l;
     }
+    public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m)
+    {
+        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}] is outside an array of [{a}, {b}, {c}, {d}, {e}]");
+        return (((i * b + j) * c + k) * d + l) * e + m;
+    }
+    public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n)
+    {
+        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e || (uint)n >= (uint)f) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}]");
+        return ((((i * b + j) * c + k) * d + l) * e + m) * f + n;
+    }
+    public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n, int g, int o)
+    {
+        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e || (uint)n >= (uint)f || (uint)o >= (uint)g) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}, {o}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}, {g}]");
+        return (((((i * b + j) * c + k) * d + l) * e + m) * f + n) * g + o;
+    }
+    public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n, int g, int o, int h, int p)
+    {
+        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e || (uint)n >= (uint)f || (uint)o >= (uint)g || (uint)p >= (uint)h) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}, {o}, {p}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}, {g}, {h}]");
+        return ((((((i * b + j) * c + k) * d + l) * e + m) * f + n) * g + o) * h + p;
+    }
 
-    public static int GetLength(int dimension, int a) => GetLength(dimension, a, 1, 1, 1, 1);
-    public static int GetLength(int dimension, int a, int b) => GetLength(dimension, a, b, 1, 1, 2);
-    public static int GetLength(int dimension, int a, int b, int c) => GetLength(dimension, a, b, c, 1, 3);
-    public static int GetLength(int dimension, int a, int b, int c, int d) => GetLength(dimension, a, b, c, d, 4);
-    private static int GetLength(int dimension, int a, int b, int c, int d, int rank)
+    public static int GetLength(int dimension, int a) => Pick(dimension, a, 1, 1, 1, 1);
+    public static int GetLength(int dimension, int a, int b) => Pick(dimension, a, b, 1, 1, 2);
+    public static int GetLength(int dimension, int a, int b, int c) => Pick(dimension, a, b, c, 1, 3);
+    public static int GetLength(int dimension, int a, int b, int c, int d) => Pick(dimension, a, b, c, d, 4);
+    public static int GetLength(int dimension, int a, int b, int c, int d, int e) => GetLength(dimension, [a, b, c, d, e]);
+    public static int GetLength(int dimension, int a, int b, int c, int d, int e, int f) => GetLength(dimension, [a, b, c, d, e, f]);
+    public static int GetLength(int dimension, int a, int b, int c, int d, int e, int f, int g) => GetLength(dimension, [a, b, c, d, e, f, g]);
+    public static int GetLength(int dimension, int a, int b, int c, int d, int e, int f, int g, int h) => GetLength(dimension, [a, b, c, d, e, f, g, h]);
+    private static int GetLength(int dimension, int[] sizes)
+    {
+        if (dimension < 0 || dimension >= sizes.Length) Rt.Panic($"an array of {sizes.Length} dimensions has no dimension {dimension}");
+        return sizes[dimension];
+    }
+    private static int Pick(int dimension, int a, int b, int c, int d, int rank)
     {
         if (dimension < 0 || dimension >= rank) Rt.Panic($"an array of {rank} dimension{(rank == 1 ? "" : "s")} has no dimension {dimension}");
         return dimension switch { 0 => a, 1 => b, 2 => c, _ => d };

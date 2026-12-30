@@ -1,0 +1,27 @@
+// What a method needs must be known to everyone who can call it, and nothing may outlive the layer that it borrows.
+using System.Threading;
+
+service Log { void W(string s); view string N(); }
+layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+
+service Sum { int G(); }
+layer Quiet : Sum { public int G() needs Log { Log.W("hi"); return 1; } } //! BS2003
+interface IGive { int G(); }
+class Give : IGive { public int G() needs Log { Log.W("hi"); return 1; } } //! BS2003
+class Closes : IDisposable { public mut void Dispose() needs Log { Log.W("bye"); } } //! BS2003
+class Compares : IComparable<Compares> { public int CompareTo(Compares o) needs Log { Log.W("cmp"); return 0; } } //! BS2003
+abstract class Base { public abstract int F(); }
+class Derived : Base { public override int F() needs Log { Log.W("hi"); return 1; } } //! BS2003
+
+static int Slow() needs Log { Log.W("m"); return 1; }
+static int Forked() { Task<int>? t = null; provide (new Con()) { t = fork Slow(); } return (move t)!.Join(); } //! BS1006
+static void Viewed() { view string v = ""; provide (new Con()) { v = Log.N(); } Console.WriteLine(v); } //! BS1006
+static Seq<int> Lazy() needs Log { Log.W("it"); yield return 1; }
+static void Iterated() { Seq<int> s; provide (new Con()) { s = Lazy(); } foreach (var x in s) Console.WriteLine(x); } //! BS1006
+static void Listed() { List<view string> l = []; provide (new Con()) { l.Add(Log.N()); } Console.WriteLine(l[0]); } //! BS1006
+static void Stored() { Action? a = null; provide (new Con()) { a = move () => Log.W("x"); } a!(); } //! BS1006
+static void Inner() { view string v = ""; provide (new Con()) { provide (new Con()) { v = Log.N(); } Console.WriteLine(v); } } //! BS1006
+static view string Through() needs Log => Log.N();
+static void Returned() { view string v = ""; provide (new Con()) { v = Through(); } Console.WriteLine(v); } //! BS1006
+// Any call may change a service that is not shareable.
+static void Changed() { provide (new Con()) { view string v = Log.N(); Log.W("k"); Console.WriteLine(v); } } //! BS1004

@@ -1,0 +1,12 @@
+// An implementation may need fewer services than its declaration, and in any order.
+service Log { void W(string s); } service Out { void P(string s); }
+layer Logs : Log { public void W(string s) { Console.WriteLine("log " + s); } }
+layer Outs : Out { public void P(string s) { Console.WriteLine("out " + s); } }
+interface I { int G(int x) needs Log, Out; int H<T>(T x) needs Out, Log; }
+class A : I { public int G(int x) needs Out { Out.P("A"); return x; } public int H<T>(T x) needs Log { Log.W($"A{x}"); return 1; } }
+class B : I { public int G(int x) => x; public int H<T>(T x) => 2; }
+struct S(int k) : I { int K = k; public int G(int x) needs Log { Log.W($"S{K}"); return x + K; } public int H<T>(T x) needs Out { Out.P($"S{K}{x}"); return 3; } }
+static int Use(I i) needs Log, Out => i.G(1) + i.H("q");
+static int Gen<T>(T i) needs Log, Out where T : I => i.G(1) + i.H("q");
+abstract class V { public abstract int F() needs Log, Out; } class V1 : V { public override int F() needs Out { Out.P("v"); return 4; } }
+provide (new Logs(), new Outs()) { Console.WriteLine($"{Use(new A())} {Use(new B())} {Use(new S(5))}"); Console.WriteLine($"{Gen(new A())} {Gen(new B())} {Gen(new S(5))}"); V v = new V1(); Console.WriteLine(v.F()); }

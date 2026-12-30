@@ -1,0 +1,10 @@
+class Pt(int x, int y) { public int X = x; public int Y = y; public void Deconstruct(out int a, out int b) { a = X; b = Y; } }
+Pt p = new(3, 4); var (a, b) = p; Console.WriteLine($"{a} {b}");
+Console.WriteLine(p is (3, var z) ? z : -1);
+Console.WriteLine(p switch { ( > 5, _) => "big", (var u, 4) => $"u{u}", _ => "no" });
+static class Ext { public static void Deconstruct(this string s, out int n, out char c) { n = s.Length; c = (char)s[0]; } public static int Twice(this int x) => x * 2; }
+var (n, c) = "hey"; Console.WriteLine($"{n}{c} {4.Twice()}");
+if (p is { X: > 1, Y: var w } q && q.X == 3) Console.WriteLine(w);
+object[] xs = [1, "two", 3.0, 'c', true, new Pt(1, 2), 5L];
+foreach (var o in xs) Console.WriteLine(o switch { int i => $"int {i}", string s => $"str {s}", double d => $"dbl {d}", char ch => $"chr {ch}", bool t => $"bool {t}", Pt { X: 1 } => "pt", long l => $"long {l}", _ => "?" });
+int? m = 5; if (m is > 3 and < 9) Console.WriteLine("in"); if (m is int k) Console.WriteLine(k); m = null; Console.WriteLine(m is null); Console.WriteLine(m ?? 7); m ??= 9; Console.WriteLine(m.Value + m);

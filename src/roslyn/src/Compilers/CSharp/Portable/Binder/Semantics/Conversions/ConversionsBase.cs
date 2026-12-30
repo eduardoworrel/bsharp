@@ -2505,28 +2505,6 @@ namespace Microsoft.CodeAnalysis.CSharp
             return Conversion.NoConversion;
         }
 
-        private bool HasCovariantArrayConversion(TypeSymbol source, TypeSymbol destination, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
-        {
-            Debug.Assert((object)source != null);
-            Debug.Assert((object)destination != null);
-            var s = source as ArrayTypeSymbol;
-            var d = destination as ArrayTypeSymbol;
-            if ((object)s == null || (object)d == null)
-            {
-                return false;
-            }
-
-            // * S and T differ only in element type. In other words, S and T have the same number of dimensions.
-            if (!s.HasSameShapeAs(d))
-            {
-                return false;
-            }
-
-            // * Both SE and TE are reference types.
-            // * An implicit reference conversion exists from SE to TE.
-            return HasImplicitReferenceConversion(s.ElementTypeWithAnnotations, d.ElementTypeWithAnnotations, ref useSiteInfo);
-        }
-
         public bool HasIdentityOrImplicitReferenceConversion(TypeSymbol source, TypeSymbol destination, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
         {
             Debug.Assert((object)source != null);
@@ -2595,6 +2573,15 @@ namespace Microsoft.CodeAnalysis.CSharp
             if (destination.SpecialType == SpecialType.System_Collections_IEnumerable)
             {
                 return true;
+            }
+
+            if (this.corLibrary.GetTypeByMetadataName("System.View`1") is { } view)
+            {
+                // B#: an array lends its items, so `S[]` is an `IEnumerable<view S>` and nothing else.
+                if (destination is not NamedTypeSymbol { Arity: 1 } lends || lends.OriginalDefinition.SpecialType != SpecialType.System_Collections_Generic_IEnumerable_T) return false;
+                var lent = source.ElementTypeWithAnnotations.LentAs(view);
+                var wanted = lends.TypeArgumentWithDefinitionUseSiteDiagnostics(0, ref useSiteInfo);
+                return HasIdentityConversionInternal(lent.Type, wanted.Type) || HasArgumentConversion(lent, wanted, ref useSiteInfo);
             }
 
             NamedTypeSymbol destinationAgg = (NamedTypeSymbol)destination;
@@ -2750,10 +2737,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             //   * S and T differ only in element type. In other words, S and T have the same number of dimensions.
             //   * Both SE and TE are reference types.
             //   * An implicit reference conversion exists from SE to TE.
-            if (HasCovariantArrayConversion(source, destination, ref useSiteInfo))
-            {
-                return true;
-            }
+            // B#: never. An `Animal[]` can receive any `Animal`, and the owner of a `Cat[]` counts on finding only cats.
 
             // * From any array type to System.Array or any interface implemented by System.Array.
             if (destination.GetSpecialTypeSafe() == SpecialType.System_Array)
@@ -3174,6 +3158,24 @@ namespace Microsoft.CodeAnalysis.CSharp
             return ThreeState.Unknown;
         }
 
+        /// <summary>B#: `View&lt;T>`, when the base library has it.</summary>
+        internal NamedTypeSymbol? LendsItems => this.corLibrary.GetTypeByMetadataName("System.View`1");
+
+        /// <summary>B#: `view Cat` stands for `view Animal`, but only between types whose values are the same pointer. A `string` or an array would need a box.</summary>
+        private bool HasArgumentConversion(TypeWithAnnotations source, TypeWithAnnotations destination, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
+        {
+            if (this.corLibrary?.GetTypeByMetadataName("System.View`1") is null)
+                return HasImplicitReferenceConversion(source, destination, ref useSiteInfo);
+            if (source.Type.IsView() != destination.Type.IsView()) return false;
+            if (source.Type.IsView())
+            {
+                source = ((NamedTypeSymbol)source.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
+                destination = ((NamedTypeSymbol)destination.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
+            }
+            return isObject(source.Type) && isObject(destination.Type) && HasImplicitReferenceConversion(source, destination, ref useSiteInfo);
+            static bool isObject(TypeSymbol t) => t.TypeKind is TypeKind.Class or TypeKind.Interface && t.SpecialType != SpecialType.System_String;
+        }
+
         private bool HasVariantConversionNoCycleCheck(NamedTypeSymbol source, NamedTypeSymbol destination, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
         {
             Debug.Assert((object)source != null);
@@ -3226,14 +3228,14 @@ namespace Microsoft.CodeAnalysis.CSharp
                             return false;
 
                         case VarianceKind.Out:
-                            if (!HasImplicitReferenceConversion(sourceTypeArgument, destinationTypeArgument, ref useSiteInfo))
+                            if (!HasArgumentConversion(sourceTypeArgument, destinationTypeArgument, ref useSiteInfo))
                             {
                                 return false;
                             }
                             break;
 
                         case VarianceKind.In:
-                            if (!HasImplicitReferenceConversion(destinationTypeArgument, sourceTypeArgument, ref useSiteInfo))
+                            if (!HasArgumentConversion(destinationTypeArgument, sourceTypeArgument, ref useSiteInfo))
                             {
                                 return false;
                             }
@@ -3753,14 +3755,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             // SPEC: An explicit reference conversion exists from SE to TE.
             if ((object)sourceArray != null && (object)destinationArray != null)
             {
-                // HasExplicitReferenceConversion checks that SE and TE are reference types so
-                // there's no need for that check here. Moreover, it's not as simple as checking
-                // IsReferenceType, at least not in the case of type parameters, since SE will be
-                // considered a reference type implicitly in the case of "where TE : class, SE" even
-                // though SE.IsReferenceType may be false. Again, HasExplicitReferenceConversion
-                // already handles these cases.
-                return sourceArray.HasSameShapeAs(destinationArray) &&
-                    HasExplicitReferenceConversion(sourceArray.ElementType, destinationArray.ElementType, ref useSiteInfo);
+                return false; // B#: an array only holds items of its own type
             }
 
             // SPEC: From System.Array and the interfaces it implements to any array-type.

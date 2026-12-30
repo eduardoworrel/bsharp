@@ -377,7 +377,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 
         private void ReduceJoin(JoinClauseSyntax join, QueryTranslationState state, BindingDiagnosticBag diagnostics)
         {
-            var inExpression = BindRValueWithoutTargetType(join.InExpression, diagnostics);
+            var inExpression = Walked(join.InExpression, BindRValueWithoutTargetType(join.InExpression, diagnostics), diagnostics);
 
             // If the from expression is of the type dynamic we can't infer the types for any lambdas that occur in the query.
             // Only if there are none we could bind the query but we report an error regardless since such queries are not useful.
@@ -580,6 +580,19 @@ namespace Microsoft.CodeAnalysis.CSharp
             state.fromExpression = MakeQueryClause(orderby, state.fromExpression);
         }
 
+        /// <summary>
+        /// B#: the second collection of a query is one walk over its items, `Seq&lt;T&gt;`. Any other collection starts one with `Iter()`.
+        /// </summary>
+        private BoundExpression Walked(ExpressionSyntax node, BoundExpression items, BindingDiagnosticBag diagnostics)
+        {
+            if (items.HasAnyErrors || items.Type is null || items.Type.IsDynamic() || items.Type is NamedTypeSymbol { Name: "Seq", Arity: 1 }) return items;
+            return MakeQueryInvocation(node, items, "Iter", ImmutableArray<BoundExpression>.Empty, diagnostics
+#if DEBUG
+                , expectedMethodName: null
+#endif
+                );
+        }
+
         private void ReduceFrom(FromClauseSyntax from, QueryTranslationState state, BindingDiagnosticBag diagnostics)
         {
             var x1 = state.rangeVariable;
@@ -587,7 +600,13 @@ namespace Microsoft.CodeAnalysis.CSharp
             BoundExpression collectionSelectorLambda;
             if (from.Type == null)
             {
-                collectionSelectorLambda = MakeQueryUnboundLambda(state.RangeVariableMap(), x1, from.Expression, diagnostics.AccumulatesDependencies);
+                LambdaBodyFactory walk = (LambdaSymbol lambdaSymbol, Binder lambdaBodyBinder, BindingDiagnosticBag d) =>
+                {
+                    lambdaBodyBinder = lambdaBodyBinder.GetRequiredBinder(from.Expression);
+                    var items = lambdaBodyBinder.Walked(from.Expression, lambdaBodyBinder.BindValue(from.Expression, d, BindValueKind.RValue), d);
+                    return lambdaBodyBinder.CreateLambdaBlockForQueryClause(from.Expression, items, d);
+                };
+                collectionSelectorLambda = MakeQueryUnboundLambda(from.Expression, new QueryUnboundLambdaState(this, state.RangeVariableMap(), ImmutableArray.Create(x1), walk), diagnostics.AccumulatesDependencies);
             }
             else
             {

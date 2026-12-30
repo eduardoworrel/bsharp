@@ -59,140 +59,6 @@ struct DictionaryEnumerator<K, V>
 }
 ```
 
-## Enumerable
-
-```csharp
-static class Enumerable
-{
-    /// `count` consecutive integers.
-    static Seq<int> Range(int start, int count);
-    static Seq<T> Repeat<T>(move T item, int count);
-    static Seq<T> Empty<T>();
-    static Seq<T> One<T>(move T item);
-    /// Items computed from a state: `Unfold(1, n => n > 100 ? None : Some((n, n * 2)))`.
-    static Seq<T> Unfold<S, T>(move S state, move Step<S, T> step);
-    static Seq<view T> Iter<T>(this T[] array);
-    /// Gives the items away, one by one.
-    static Seq<T> Drain<T>(move this T[] array);
-    static T Sum<T>(this Seq<T> xs) where T : struct, INumber<T>;
-    static double? Average<T>(this Seq<T> xs) where T : struct, INumber<T>;
-    static T Sum<T>(this Seq<view T> xs) where T : struct, INumber<T>;
-    static double? Average<T>(this Seq<view T> xs) where T : struct, INumber<T>;
-    static T Sum<T>(this IEnumerable<T> xs) where T : struct, INumber<T>;
-    static double? Average<T>(this IEnumerable<T> xs) where T : struct, INumber<T>;
-    static T Sum<T>(this IEnumerable<view T> xs) where T : struct, INumber<T>;
-    static double? Average<T>(this IEnumerable<view T> xs) where T : struct, INumber<T>;
-    static T Sum<T>(this T[] xs) where T : struct, INumber<T>;
-    static double? Average<T>(this T[] xs) where T : struct, INumber<T>;
-    static Seq<T> Where<T>(this IEnumerable<T> xs, move Func<T, bool> test);
-    static Seq<R> Select<T, R>(this IEnumerable<T> xs, move Mapper<T, R> map);
-    static Seq<R> SelectMany<T, R>(this IEnumerable<T> xs, move Mapper<T, Seq<R>> map);
-    static Seq<R> SelectMany<T, U, R>(this IEnumerable<T> xs, move Mapper<T, Seq<U>> map, move Pairing<T, U, R> pair);
-    static Seq<R> Join<T, U, K, R>(this IEnumerable<T> xs, move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, U, R> pair);
-    static Seq<T> Take<T>(this IEnumerable<T> xs, int count);
-    static Seq<T> Skip<T>(this IEnumerable<T> xs, int count);
-    static Seq<T> TakeWhile<T>(this IEnumerable<T> xs, move Func<T, bool> test);
-    static Seq<T> SkipWhile<T>(this IEnumerable<T> xs, move Func<T, bool> test);
-    static Seq<T> Concat<T>(this IEnumerable<T> xs, IEnumerable<T> then);
-    static Seq<T> Append<T>(this IEnumerable<T> xs, move T item);
-    static Seq<T> Prepend<T>(this IEnumerable<T> xs, move T item);
-    static Seq<(T First, U Second)> Zip<T, U>(this IEnumerable<T> xs, IEnumerable<U> other);
-    static Seq<(int Index, T Item)> Index<T>(this IEnumerable<T> xs);
-    static Seq<List<T>> Chunk<T>(this IEnumerable<T> xs, int size);
-    static Seq<T> Distinct<T>(this IEnumerable<T> xs);
-    static Seq<T> DistinctBy<T, K>(this IEnumerable<T> xs, move Mapper<T, K> key);
-    static Seq<T> Union<T>(this IEnumerable<T> xs, IEnumerable<T> other);
-    static Seq<T> Intersect<T>(this IEnumerable<T> xs, IEnumerable<T> other);
-    static Seq<T> Except<T>(this IEnumerable<T> xs, IEnumerable<T> other);
-    static OrderedSeq<T> Order<T>(this IEnumerable<T> xs);
-    static OrderedSeq<T> OrderDescending<T>(this IEnumerable<T> xs);
-    static OrderedSeq<T> OrderBy<T, K>(this IEnumerable<T> xs, move Func<T, K> key);
-    static OrderedSeq<T> OrderByDescending<T, K>(this IEnumerable<T> xs, move Func<T, K> key);
-    static Seq<Grouping<K, T>> GroupBy<T, K>(this IEnumerable<T> xs, move Mapper<T, K> key);
-    static Seq<(T Left, U Right)> Join<T, U, K>(this IEnumerable<T> xs, IEnumerable<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey);
-    static List<T> ToList<T>(this IEnumerable<T> xs);
-    static T[] ToArray<T>(this IEnumerable<T> xs);
-    static HashSet<T> ToHashSet<T>(this IEnumerable<T> xs);
-    static SortedSet<T> ToSortedSet<T>(this IEnumerable<T> xs);
-    static Dictionary<K, V> ToDictionary<T, K, V>(this IEnumerable<T> xs, Mapper<T, K> key, Mapper<T, V> value);
-    static SortedDictionary<K, V> ToSortedDictionary<T, K, V>(this IEnumerable<T> xs, Mapper<T, K> key, Mapper<T, V> value);
-    static int Count<T>(this IEnumerable<T> xs);
-    static int Count<T>(this IEnumerable<T> xs, Func<T, bool> test);
-    static bool Any<T>(this IEnumerable<T> xs);
-    static bool Any<T>(this IEnumerable<T> xs, Func<T, bool> test);
-    static bool All<T>(this IEnumerable<T> xs, Func<T, bool> test);
-    static bool Contains<T>(this IEnumerable<T> xs, T item);
-    static void ForEach<T>(this IEnumerable<T> xs, Action<T> action);
-    static Option<T> First<T>(this IEnumerable<T> xs);
-    static Option<T> First<T>(this IEnumerable<T> xs, Func<T, bool> test);
-    static Option<T> Last<T>(this IEnumerable<T> xs);
-    static Option<T> ElementAt<T>(this IEnumerable<T> xs, int index);
-    static Option<T> Single<T>(this IEnumerable<T> xs);
-    static Option<T> Min<T>(this IEnumerable<T> xs);
-    static Option<T> Max<T>(this IEnumerable<T> xs);
-    static Option<T> MinBy<T, K>(this IEnumerable<T> xs, Func<T, K> key);
-    static Option<T> MaxBy<T, K>(this IEnumerable<T> xs, Func<T, K> key);
-    static A Aggregate<T, A>(this IEnumerable<T> xs, move A seed, Folder<A, T> step);
-    static N Sum<T, N>(this IEnumerable<T> xs, Func<T, N> value) where N : struct, INumber<N>;
-    static double? Average<T, N>(this IEnumerable<T> xs, Func<T, N> value) where N : struct, INumber<N>;
-    static string Join<T>(this IEnumerable<T> xs, string separator);
-    static bool SequenceEqual<T>(this IEnumerable<T> xs, IEnumerable<T> other);
-    static Seq<view T> Where<T>(this T[] xs, move Func<view T, bool> test);
-    static Seq<R> Select<T, R>(this T[] xs, move Mapper<view T, R> map);
-    static Seq<R> SelectMany<T, R>(this T[] xs, move Mapper<view T, Seq<R>> map);
-    static Seq<R> SelectMany<T, U, R>(this T[] xs, move Mapper<view T, Seq<U>> map, move Pairing<view T, U, R> pair);
-    static Seq<R> Join<T, U, K, R>(this T[] xs, move Seq<U> right, move Mapper<view T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<view T, U, R> pair);
-    static Seq<view T> Take<T>(this T[] xs, int count);
-    static Seq<view T> Skip<T>(this T[] xs, int count);
-    static Seq<view T> TakeWhile<T>(this T[] xs, move Func<view T, bool> test);
-    static Seq<view T> SkipWhile<T>(this T[] xs, move Func<view T, bool> test);
-    static Seq<view T> Concat<T>(this T[] xs, IEnumerable<view T> then);
-    static Seq<view T> Append<T>(this T[] xs, move view T item);
-    static Seq<view T> Prepend<T>(this T[] xs, move view T item);
-    static Seq<(view T First, U Second)> Zip<T, U>(this T[] xs, IEnumerable<U> other);
-    static Seq<(int Index, view T Item)> Index<T>(this T[] xs);
-    static Seq<List<view T>> Chunk<T>(this T[] xs, int size);
-    static Seq<view T> Distinct<T>(this T[] xs);
-    static Seq<view T> DistinctBy<T, K>(this T[] xs, move Mapper<view T, K> key);
-    static Seq<view T> Union<T>(this T[] xs, IEnumerable<view T> other);
-    static Seq<view T> Intersect<T>(this T[] xs, IEnumerable<view T> other);
-    static Seq<view T> Except<T>(this T[] xs, IEnumerable<view T> other);
-    static OrderedSeq<view T> Order<T>(this T[] xs);
-    static OrderedSeq<view T> OrderDescending<T>(this T[] xs);
-    static OrderedSeq<view T> OrderBy<T, K>(this T[] xs, move Func<view T, K> key);
-    static OrderedSeq<view T> OrderByDescending<T, K>(this T[] xs, move Func<view T, K> key);
-    static Seq<Grouping<K, view T>> GroupBy<T, K>(this T[] xs, move Mapper<view T, K> key);
-    static Seq<(view T Left, U Right)> Join<T, U, K>(this T[] xs, IEnumerable<U> right, move Mapper<view T, K> leftKey, move Mapper<U, K> rightKey);
-    static List<view T> ToList<T>(this T[] xs);
-    static View<T>[] ToArray<T>(this T[] xs);
-    static HashSet<view T> ToHashSet<T>(this T[] xs);
-    static SortedSet<view T> ToSortedSet<T>(this T[] xs);
-    static Dictionary<K, V> ToDictionary<T, K, V>(this T[] xs, Mapper<view T, K> key, Mapper<view T, V> value);
-    static SortedDictionary<K, V> ToSortedDictionary<T, K, V>(this T[] xs, Mapper<view T, K> key, Mapper<view T, V> value);
-    static int Count<T>(this T[] xs);
-    static int Count<T>(this T[] xs, Func<view T, bool> test);
-    static bool Any<T>(this T[] xs);
-    static bool Any<T>(this T[] xs, Func<view T, bool> test);
-    static bool All<T>(this T[] xs, Func<view T, bool> test);
-    static bool Contains<T>(this T[] xs, view T item);
-    static void ForEach<T>(this T[] xs, Action<view T> action);
-    static Option<view T> First<T>(this T[] xs);
-    static Option<view T> First<T>(this T[] xs, Func<view T, bool> test);
-    static Option<view T> Last<T>(this T[] xs);
-    static Option<view T> ElementAt<T>(this T[] xs, int index);
-    static Option<view T> Single<T>(this T[] xs);
-    static Option<view T> Min<T>(this T[] xs);
-    static Option<view T> Max<T>(this T[] xs);
-    static Option<view T> MinBy<T, K>(this T[] xs, Func<view T, K> key);
-    static Option<view T> MaxBy<T, K>(this T[] xs, Func<view T, K> key);
-    static A Aggregate<T, A>(this T[] xs, move A seed, Folder<A, view T> step);
-    static N Sum<T, N>(this T[] xs, Func<view T, N> value) where N : struct, INumber<N>;
-    static double? Average<T, N>(this T[] xs, Func<view T, N> value) where N : struct, INumber<N>;
-    static string Join<T>(this T[] xs, string separator);
-    static bool SequenceEqual<T>(this T[] xs, IEnumerable<view T> other);
-}
-```
-
 ## Folder<A, T>
 
 Folds an item into a running value; both are owned.
@@ -266,7 +132,7 @@ struct HashSetEnumerator<T>
 Something that can be walked any number of times. `foreach` and every query method accept it.
 
 ```csharp
-interface IEnumerable<T> : System.Collections.IEnumerable
+interface IEnumerable<out T> : System.Collections.IEnumerable
 {
     /// Starts a new walk.
     Seq<T> Iter();
@@ -491,6 +357,18 @@ abstract class Seq<T>
     /// Every pair of items with the same key.
     move Seq<(T Left, U Right)> Join<U, K>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey);
     move Seq<R> Join<U, K, R>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, U, R> pair);
+    /// Each item with a list of all those that have its key, which may be empty.
+    move Seq<R> GroupJoin<U, K, R>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, List<U>, R> pair);
+    /// Groups of what a function makes of each item.
+    move Seq<Grouping<K, V>> GroupBy<K, V>(move Mapper<T, K> key, move Mapper<T, V> value);
+    /// How many items have each key.
+    move Seq<(K Key, int Count)> CountBy<K>(move Mapper<T, K> key);
+    /// All but the last items.
+    move Seq<T> SkipLast(int count);
+    /// Only the last items.
+    move Seq<T> TakeLast(int count);
+    /// The items, or one value when there are none.
+    move Seq<T> DefaultIfEmpty(move T item);
     mut List<T> ToList();
     mut T[] ToArray();
     mut HashSet<T> ToHashSet();

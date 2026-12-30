@@ -1,0 +1,30 @@
+// Zero is not a `Pos`, so nothing starts with it.
+type Pos = int where value > 0;
+type Natural = int where value >= 0;
+struct S { public Pos P; public int Q; }
+enum Maybe { A(Pos P), B }
+record struct RS(Pos P);
+class Unset { public Pos P; } //! BS4003
+struct Own { public Pos P; public Own() { } } //! BS4003
+class Sometimes { public Pos P; public Sometimes(bool b) { if (b) P = 3; } } //! BS4003
+class Early { public Pos P; public Early() { Show(); P = 3; } void Show() => Console.WriteLine(P); } //! BS4003
+class Base { public Base() { Show(); } public virtual void Show() { } }
+class Derived : Base { Pos _p; public Derived() { _p = 3; } public override void Show() => Console.WriteLine(_p); } //! BS4003
+class Required { public required Pos P { get; init; } public Required() { Console.WriteLine(P); } } //! BS4003
+class Param<T> { public T V = default!; }
+static class Shared { public static readonly Pos P; } //! BS4003
+
+static void A() { var s = new S(); } //! BS4003
+static void B() { var s = new S { Q = 1 }; } //! BS4003
+static void C() { Pos p = default; } //! BS4003
+static void D() { var a = new Pos[2]; } //! BS4003
+static void E() { var a = new Pos[2, 2]; } //! BS4003
+static void F() { Maybe m = default; } //! BS4003
+static void G() { RS r = default; } //! BS4003
+static void H() { (Pos, int) t = default; } //! BS4003
+static void I() { Pos[] a = [1]; Array.Resize(mut a, 3); } //! BS4003
+static void J() { Pos[] a = [1]; Array.Clear(mut a); } //! BS4003
+
+// These have a value, or say that they have none.
+class Always { public Pos P; Pos? _q; public Always(int x) { if (x > 0) P = x; else P = 1; } public Always() : this(4) { } }
+static void Fine() { var s = new S { P = 5 }; Pos? p = default; var a = new Pos[0]; var n = new Natural[3]; var r = new Required { P = 4 }; }

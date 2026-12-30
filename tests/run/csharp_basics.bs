@@ -1,0 +1,34 @@
+using System.Text;
+// partial, nested, static ctor, const, indexers, operators, conversions
+partial class P { public int X = 1; public partial int F(int a); } partial class P { public partial int F(int a) => a + X; }
+Console.WriteLine(new P().F(2));
+struct V2(double x, double y) { public double X = x, Y = y; public static V2 operator +(V2 a, V2 b) => new(a.X + b.X, a.Y + b.Y); public static V2 operator -(V2 a) => new(-a.X, -a.Y); public static bool operator ==(V2 a, V2 b) => a.X == b.X && a.Y == b.Y; public static bool operator !=(V2 a, V2 b) => !(a == b); public static explicit operator double(V2 v) => v.X; public static implicit operator V2(double d) => new(d, d); public override string ToString() => $"<{X},{Y}>"; }
+V2 v = 3.0; v += new V2(1, 2); Console.WriteLine($"{v} {-v} {(double)v} {v == new V2(4, 5)}");
+class Grid { int[] d = new int[9]; public int this[int r, int c] { get => d[r * 3 + c]; set => d[r * 3 + c] = value; } public string this[string s] => s; }
+var g = new Grid(); g[1, 2] = 7; g[1, 2] += 3; g[0, 0]++; Console.WriteLine($"{g[1, 2]} {g[0, 0]} {g["q"]}");
+class Counter { public static readonly int Start; static Counter() { Start = 42; } public Counter() {} }
+_ = new Counter(); _ = new Counter(); Console.WriteLine($"{Counter.Start}");
+// switch patterns
+static string Kind(object o) => o switch { int n when n > 10 => "big", int n => $"int{n}", string { Length: > 3 } s => $"long {s}", string s => s.Clone(), null => "null", int[] and var arr => $"arr{((int[])arr).Length}", _ => "other" };
+Console.WriteLine($"{Kind(50)} {Kind(5)} {Kind("abcd")} {Kind("ab")} {Kind(new int[] { 1, 2, 3 })} {Kind(1.5)}");
+static string Rel(int x) => x switch { < 0 => "neg", 0 => "zero", > 0 and < 10 => "small", 10 or 20 => "round", not 30 => "x", _ => "thirty" };
+Console.WriteLine($"{Rel(-1)} {Rel(0)} {Rel(5)} {Rel(10)} {Rel(11)} {Rel(30)}");
+// goto, labels, nested loops, do while
+int i = 0; do { i++; if (i == 3) continue; if (i > 5) break; } while (true); Console.WriteLine(i);
+for (int a = 0, b = 10; a < b; a++, b--) { if (a == 3) goto done; } done: Console.WriteLine("done");
+switch (i) { case 6: Console.WriteLine("six"); goto case 7; case 7: Console.WriteLine("seven"); goto default; default: Console.WriteLine("def"); break; }
+// checked, shifts, integers
+unchecked { int m = int.MaxValue; m++; Console.WriteLine(m); } Console.WriteLine($"{-7 / 2} {-7 % 2} {-7 >> 1} {-7 >>> 28} {1u << 31} {unchecked((byte)300)} {unchecked((sbyte)200)} {~5} {5 ^ 3}");
+Console.WriteLine($"{0x1F} {0b1010} {1_000_000} {1e3} {.5f} {'a' + 1} {(char)('a' + 1)}");
+// strings
+string s1 = """
+  raw "quoted"
+    text
+  """; Console.WriteLine(s1); Console.WriteLine($"{12.3456:F2}|{42,6}|{42,-6}|{255:X4}|{1234567:N0}|{0.256:P1}"); Console.WriteLine($$"""{{{i}}}"""); Console.WriteLine(@"c:\x ""y""");
+// tuples, deconstruct, swap
+(int, string) t = (1, "a"); var (n1, n2) = t; Console.WriteLine($"{n1}{n2} {t}"); int p = 1, q = 2; (p, q) = (q, p); Console.WriteLine($"{p}{q}");
+(int Count, string Name) named = (3, "z"); Console.WriteLine($"{named.Count} {named.Name} {named == (3, "z")}");
+// local functions, params, optional, named, out, ref
+static int Sum(params int[] xs) { int r = 0; foreach (var x in xs) r += x; return r; } Console.WriteLine($"{Sum()} {Sum(1)} {Sum(1, 2, 3)}");
+static string Opt(int a, int b = 2, string c = "c") => $"{a}{b}{c}"; Console.WriteLine($"{Opt(1)} {Opt(1, c: "z")} {Opt(b: 5, a: 4)}");
+static bool Try(string s, out int r) => (r = s.Length) == 2; if (Try("12", out var parsed)) Console.WriteLine(parsed); Console.WriteLine(Try("x", out _));

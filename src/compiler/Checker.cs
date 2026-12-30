@@ -245,7 +245,7 @@ public sealed class Checker
     {
         Liveness();
         var entry = new State(_b.Locals.Count);
-        for (int i = 1; i <= _b.ParamCount; i++)
+        for (int i = 1; i <= _b.ParamCount + _b.Needs.Length; i++)
         {
             var t = _b.Locals[i].Ty;
             var h = Held.None;
@@ -291,7 +291,7 @@ public sealed class Checker
         _ => [],
     };
 
-    private static IEnumerable<Place> Reads(Rvalue v) => v switch { RTag t => [t.Place], RArrayLength a => [a.Array], _ => [] };
+    internal static IEnumerable<Place> Reads(Rvalue v) => v switch { RTag t => [t.Place], RArrayLength a => [a.Array], _ => [] };
 
     /// <summary>Which locals are read later, per block.</summary>
     private void Liveness()
@@ -670,6 +670,12 @@ public sealed class Checker
             case Use.Mut or Use.RefMut:
                 if (!returnRef) Mutable(p, o.Use == Use.Mut);
                 Read(p, writing: true);
+                if (o.Use == Use.Mut && p is { Static: null, Ty.Kind: TyKind.View })
+                {
+                    // Lent again: what comes out may borrow what the first borrow points at, and the object is changing meanwhile.
+                    var at = p.With(new(ProjKind.Deref, "*", 0, p.Ty.Elem!));
+                    return new Held { Outer = (p.IsLocal ? root.Outer : root.Inner).Add(LoanId(at, !returnRef, index)), Inner = root.Inner };
+                }
                 return Borrow(p, !returnRef, index, root, false);
         }
         return Held.None;

@@ -1,0 +1,21 @@
+// deconstruct ownership
+class Person(move string first, move string last) { public string First = move first; public string Last = move last; public void Deconstruct(out string f, out string l) { f = First.Clone(); l = Last.Clone(); } }
+class Lent(move string first) { public string First = move first; public void Deconstruct(out view string f, out int n) { f = First; n = First.Length; } }
+static string Name(Person p) { var (f, _) = p; return f; }
+Console.WriteLine(Name(new("Ada".Clone(), "L".Clone())));
+var l = new Lent("abc".Clone()); var (q, k) = l; Console.WriteLine($"{q} {k}");
+List<Person> ps = [new("A".Clone(), "B".Clone()), new("C".Clone(), "D".Clone())];
+foreach (var (f, s) in ps) Console.WriteLine($"{f}{s}");
+if (ps[0] is ("A", var last)) Console.WriteLine(last);
+string o1 = "", o2 = ""; (o1, o2) = ps[1]; Console.WriteLine(o1 + o2);
+var ((x, y), z) = (new Person("A".Clone(), "B".Clone()), 3); Console.WriteLine($"{x}{y}{z}");
+// generic class w/ static & nested, inheritance, abstract, sealed, base call
+abstract class Shape { public abstract double Area { get; } public virtual string Describe() => $"{Kind()} {Area:F1}"; protected virtual string Kind() => "shape"; }
+sealed class Circle(double r) : Shape { public override double Area => Math.PI * r * r; protected override string Kind() => "circle"; }
+class Sq(double s) : Shape { public override double Area => s * s; public override string Describe() => "sq:" + base.Describe(); }
+Shape[] shapes = [new Circle(1), new Sq(2)]; foreach (var sh in shapes) Console.WriteLine(sh.Describe());
+class Outer<T> { public class Inner { public T? V; } public Inner Make(move T t) => new Inner { V = move t }; public static string Name => typeName(); static string typeName() => "outer"; }
+Console.WriteLine($"{new Outer<int>().Make(5).V} {Outer<string>.Name}");
+static T Max<T>(T a, T b) where T : struct, IComparable<T> => a.CompareTo(b) > 0 ? a.Clone() : b.Clone();
+Console.WriteLine($"{Max(3, 9)} {Max(2.5, 1.5)}");
+

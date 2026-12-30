@@ -112,7 +112,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             foreach (var parameter in parameters)
             {
                 bool isReceiverParameter = parameter.IsExtensionParameter();
-                if (parameter.RefKind != RefKind.None)
+                if (parameter.RefKind is not (RefKind.None or RefKind.Ref)) // B#: `mut` is a borrow the checker follows
                 {
                     var location = isReceiverParameter ? iterator.GetFirstLocation() : parameter.GetFirstLocation();
                     diagnostics.Add(ErrorCode.ERR_BadIteratorArgType, location);

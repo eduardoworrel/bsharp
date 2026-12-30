@@ -29,6 +29,9 @@ internal sealed unsafe class ArraySeq<T>(view T[] array) : Seq<view T>
     }
 }
 
+internal sealed class LentArray<T>(view T[] array) : IEnumerable<view T> { public Seq<view T> Iter() => array.Iter(); }
+internal sealed class KeptArray<T>(move T[] array) : IEnumerable<view T> { public Seq<view T> Iter() => array.Iter(); }
+
 /// Gives away the items of a list it owns.
 internal sealed unsafe class OwnedSeq<T>(move List<T> list) : Seq<T>
 {
@@ -333,7 +336,75 @@ internal sealed unsafe class JoinSeq<T, U, K>(move Seq<T> left, move Seq<U> righ
     }
 }
 
+internal sealed unsafe class GroupJoinSeq<T, U, K, R>(move Seq<T> left, move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, List<U>, R> pair) : Seq<R>
+{
+    private Dictionary<K, List<U>> _byKey = new();
+    private bool _started;
+    internal override mut bool Advance(R* slot)
+    {
+        if (!_started)
+        {
+            _started = true;
+            while (right.MoveNext()) _byKey.GetOrAdd(rightKey(Structural.Copy(right.Found)), new List<U>()).Add(right.TakeCurrent());
+        }
+        if (!left.MoveNext()) return false;
+        K key = leftKey(Structural.Copy(left.Found));
+        var matches = new List<U>();
+        if (_byKey.Get(key) is Some(var found)) matches = Structural.Clone(found);
+        Raw.Put(slot, pair(left.TakeCurrent(), move matches));
+        return true;
+    }
+}
+
 // ---- whole source first ----
+
+internal sealed unsafe class SkipLastSeq<T>(move Seq<T> source, int count) : Seq<T>
+{
+    private Queue<T> _held = new();
+    internal override mut bool Advance(T* slot)
+    {
+        while (source.Next() is Some(var item))
+        {
+            _held.Enqueue(move item);
+            if (_held.Count > count && _held.Dequeue() is Some(var first)) { Raw.Put(slot, move first); return true; }
+        }
+        return false;
+    }
+}
+
+internal sealed unsafe class TakeLastSeq<T>(move Seq<T> source, int count) : Seq<T>
+{
+    private Queue<T> _held = new();
+    private bool _started;
+    internal override mut bool Advance(T* slot)
+    {
+        if (!_started)
+        {
+            _started = true;
+            while (source.Next() is Some(var item))
+            {
+                _held.Enqueue(move item);
+                if (_held.Count > count) _held.Dequeue();
+            }
+        }
+        if (_held.Dequeue() is not Some(var first)) return false;
+        Raw.Put(slot, move first);
+        return true;
+    }
+}
+
+internal sealed unsafe class OrElseSeq<T>(move Seq<T> source, move T item) : Seq<T>
+{
+    private Option<T> _spare = Option<T>.Some(move item);
+    internal override mut bool Advance(T* slot)
+    {
+        if (source.Advance(slot)) { _spare = Option<T>.None; return true; }
+        if (Memory.Replace(mut _spare, Option<T>.None) is not Some(var only)) return false;
+        Raw.Put(slot, move only);
+        return true;
+    }
+}
+
 
 internal sealed unsafe class ReverseSeq<T>(move Seq<T> source) : Seq<T>
 {
@@ -370,6 +441,28 @@ internal sealed unsafe class GroupSeq<K, T>(move Seq<T> source, move Mapper<T, K
         if (_out.Next() is not Some(var pair)) return false;
         var (k2, items) = move pair;
         Raw.Put(slot, new Grouping<K, T>(move k2, move items));
+        return true;
+    }
+}
+
+internal sealed unsafe class GroupValueSeq<K, T, V>(move Seq<T> source, move Mapper<T, K> key, move Mapper<T, V> value) : Seq<Grouping<K, V>>
+{
+    private Dictionary<K, List<V>> _groups = new();
+    private Seq<(K Key, List<V> Value)>? _out;
+    internal override mut bool Advance(Grouping<K, V>* slot)
+    {
+        if (_out == null)
+        {
+            while (source.MoveNext())
+            {
+                K k = key(Structural.Copy(source.Found));
+                _groups.GetOrAdd(move k, new List<V>()).Add(value(source.TakeCurrent()));
+            }
+            _out = Memory.Replace(mut _groups, new()).Drain();
+        }
+        if (_out.Next() is not Some(var pair)) return false;
+        var (k2, items) = move pair;
+        Raw.Put(slot, new Grouping<K, V>(move k2, move items));
         return true;
     }
 }

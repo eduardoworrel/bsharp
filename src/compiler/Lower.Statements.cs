@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -339,7 +340,7 @@ public sealed partial class Lowering
     {
         if (local is null)
         {
-            if (f.LoopControlVariable is IDeclarationExpressionOperation { Expression: ITupleOperation t }) Deconstruct(t, item);
+            if (f.LoopControlVariable is IDeclarationExpressionOperation { Expression: ITupleOperation t }) Deconstruct(t, item, how: f.Syntax is ForEachVariableStatementSyntax each ? Model(each).GetDeconstructionInfo(each) : null);
             else Report("BS9001", f, "foreach variable");
             return;
         }
@@ -381,6 +382,7 @@ public sealed partial class Lowering
 
     private void Provide(ILockOperation l)
     {
+        if (l.Syntax is LockStatementSyntax { LockKeyword.Text: "lock" }) { Report("BS9002", l, "lock", "keep what it protects in a `Mutex<T>`: `var guard = mutex.Lock();`"); return; }
         PushScope();
         var layer = PlaceOf(l.LockedValue, hoist: true);
         var services = (l.LockedValue.Type as INamedTypeSymbol)?.AllInterfaces.Where(i => i.IsService()).ToList() ?? [];
@@ -555,6 +557,8 @@ internal static class Signature2
     public static (IMethodSymbol, IMethodSymbol, IPropertySymbol)? ForEach(IOperation source)
     {
         var type = source.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : source.Type;
+        // What a type parameter can do is written in its constraints.
+        if (type is ITypeParameterSymbol p) type = p.ConstraintTypes.FirstOrDefault(c => Find<IMethodSymbol>(c, "GetEnumerator", m => m.Parameters.IsEmpty) != null);
         var get = Find<IMethodSymbol>(type, "GetEnumerator", m => m.Parameters.IsEmpty);
         if (get is null) return null;
         var move = Find<IMethodSymbol>(get.ReturnType, "MoveNext", m => m.Parameters.IsEmpty);

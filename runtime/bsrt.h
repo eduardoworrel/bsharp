@@ -138,6 +138,8 @@ static inline uint64_t bs_mix(uint64_t x) {
 // ---- objects ----
 
 bool bs_is(bs_obj* o, const bs_type* t);
+// Slots 1 and 2 of every type: `Equals(object)` and `GetHashCode()`.
+static inline bool bs_dynamic_equal(bs_obj* a, bs_obj* b) { return a == b || (a && b && ((bool (*)(bs_obj*, bs_obj*))a->type->vt[1])(a, b)); }
 void** bs_itab(bs_obj* o, const bs_type* iface);
 bs_obj* bs_cast(bs_obj* o, const bs_type* t);
 static inline bs_obj* bs_as(bs_obj* o, const bs_type* t) { return bs_is(o, t) ? o : 0; }
@@ -145,6 +147,7 @@ bs_str bs_obj_show(bs_obj* o);
 bs_str bs_type_name(bs_obj* o);
 static inline bool bs_same_object(bs_obj* a, bs_obj* b) { return a == b; }
 static inline int32_t bs_object_hash(bs_obj* o) { return (int32_t)bs_mix((uint64_t)(uintptr_t)o); }
+static inline uint64_t bs_dynamic_hash(bs_obj* o) { return o ? bs_mix((uint32_t)((int32_t (*)(bs_obj*))o->type->vt[2])(o)) : 7; }
 
 // ---- text ----
 

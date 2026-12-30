@@ -174,6 +174,7 @@ public sealed partial class Lowering
     {
         var ret = Signature.ReturnTy(m);
         TypeArguments(m, at);
+        NeedsDefaults(m, at);
         ImmutableArray<Operand> all = recv is null ? args : [recv, .. args];
         // A number read through a borrow is read before the call can change where it lives.
         if (all.Any(o => o.Use is Use.Mut or Use.RefMut))
@@ -446,13 +447,9 @@ public sealed partial class Lowering
     // ---- statics ----
 
     /// <summary>Static field initialisers and static constructor of a type, in declaration order.</summary>
-    public static MirBody? LowerStatics(INamedTypeSymbol type, List<Diag> diags)
+    /// <returns>One body for each static with an initializer, then one for the static constructor.</returns>
+    public static IEnumerable<(IFieldSymbol? Field, MirBody Body)> LowerStatics(INamedTypeSymbol type, List<Diag> diags)
     {
-        var l = new Lowering(null!, type.ToDisplayString() + ".$statics", diags, null, ClosureMode.Borrowed);
-        l.NewLocal("$ret", Ty.Void, LocalKind.Return);
-        l._exit = l.NewBlock();
-        l.PushScope();
-        bool any = false;
         foreach (var m in type.GetMembers())
         {
             if (!m.IsStatic) continue;
@@ -461,23 +458,28 @@ public sealed partial class Lowering
             if (field is { IsConst: false } && SymbolFacts.Syntax(field) is VariableDeclaratorSyntax v) value = v.Initializer;
             else if (m is IPropertySymbol p && SymbolFacts.Syntax(p) is PropertyDeclarationSyntax { Initializer: { } pi }) { value = pi; field = Signature.Kept(p); }
             if (value is null || field is null || Model(value).GetOperation(value) is not ISymbolInitializerOperation iv) continue;
-            any = true;
-            l.WithTemps(value, () =>
+            yield return (field, Alone(l => l.WithTemps(value, () =>
             {
                 l.ScanLocals(iv.Value);
                 var fty = Ty.Of(field.Type);
                 l.Assign(new Place(-1, [], fty, field), l.Eval(iv.Value, fty), init: true);
-            });
+            })));
         }
         if (type.StaticConstructors.FirstOrDefault(c => !c.IsImplicitlyDeclared) is { } cctor)
+            yield return (null, Alone(l => l.Emit(null, new RCall(MethodRef.Of(cctor), CallKind.Direct, [], null, [], Ty.Void))));
+
+        MirBody Alone(Action<Lowering> write)
         {
-            any = true;
-            l.Emit(null, new RCall(MethodRef.Of(cctor), CallKind.Direct, [], null, [], Ty.Void));
+            var l = new Lowering(null!, type.ToDisplayString() + ".$statics", diags, null, ClosureMode.Borrowed);
+            l.NewLocal("$ret", Ty.Void, LocalKind.Return);
+            l._exit = l.NewBlock();
+            l.PushScope();
+            write(l);
+            l.PopScope();
+            l.Goto(l._exit);
+            l._cur = l._exit;
+            l.Terminate(new TReturn());
+            return l._body;
         }
-        l.PopScope();
-        l.Goto(l._exit);
-        l._cur = l._exit;
-        l.Terminate(new TReturn());
-        return any ? l._body : null;
     }
 }

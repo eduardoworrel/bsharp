@@ -5,11 +5,11 @@ using System.Runtime.CompilerServices;
 
 public static class Console
 {
-    public static void Write(string text) => Rt.Write(1, text);
+    public static void Write(string? text) { if (text != null) Rt.Write(1, text); }
     public static void Write<T>(T value) => Rt.Write(1, $"{value}");
     public static void WriteLine<T>(T value) => WriteLine($"{value}");
     public static void WriteLine() => Rt.Write(1, "\n");
-    public static void WriteLine(string text) { Rt.Write(1, text); Rt.Write(1, "\n"); }
+    public static void WriteLine(string? text) { if (text != null) Rt.Write(1, text); Rt.Write(1, "\n"); }
 
     /// The next line of the input without its end, or null after the last one.
     public static string? ReadLine() { string line = ""; if (!Rt.ReadLine(mut line)) return null; return line; }

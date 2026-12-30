@@ -8,6 +8,8 @@ namespace BSharp;
 /// <summary>Monomorphises MIR and writes one C translation unit. This half covers types: layouts, drop, display, equality, hashing, cloning and dispatch tables.</summary>
 public sealed partial class CGen
 {
+    private readonly List<Action> _late = [];
+    private readonly List<Ty> _variant = [];
     private readonly StringBuilder _protos = new(), _data = new(), _code = new();
     private readonly HashSet<string> _made = [];
     private readonly Queue<Action> _work = new();
@@ -218,12 +220,34 @@ public sealed partial class CGen
             if (DefOf(c) is not { } def) return null;
             foreach (var i in def.AllInterfaces)
             {
-                if (Ty.Of(i).Subst(c.Map) != iface) continue;
+                if (!Stands(Ty.Of(i).Subst(c.Map), iface)) continue;
                 var m = i.GetMembers(member.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, member.OriginalDefinition));
-                return def.FindImplementationForInterfaceMember(m) is IMethodSymbol impl ? MethodRef.Of(impl).Subst(c.Map) : null;
+                return def.FindImplementationForInterfaceMember(m) is IMethodSymbol impl ? Overriding(t, impl) ?? MethodRef.Of(impl).Subst(c.Map) : null;
             }
         }
         return null;
+    }
+
+    /// <summary>The interface is the other one, or converts to it by variance: `IEnumerable&lt;view Cat>` stands for `IEnumerable&lt;view Animal>`.</summary>
+    private static bool Stands(Ty from, Ty to)
+    {
+        if (from == to) return true;
+        if (from.Def is null || !SymbolEqualityComparer.Default.Equals(from.Def.OriginalDefinition, to.Def?.OriginalDefinition) || from.Args.Length != from.Def.TypeParameters.Length) return false;
+        for (int i = 0; i < from.Args.Length; i++)
+        {
+            var (a, b) = (from.Args[i], to.Args[i]);
+            if (a == b) continue;
+            var variance = from.Def.OriginalDefinition.TypeParameters[i].Variance;
+            if (variance == VarianceKind.None || (a.Kind == TyKind.View) != (b.Kind == TyKind.View) || !(variance == VarianceKind.Out ? Is(a.Bare, b.Bare) : Is(b.Bare, a.Bare))) return false;
+        }
+        return true;
+        static bool Is(Ty t, Ty wanted)
+        {
+            if (!t.IsObject || !wanted.IsObject) return false;
+            if (wanted.Def?.SpecialType == SpecialType.System_Object) return true;
+            for (var c = t; c != null; c = c.BaseClass) if (c == wanted) return true;
+            return wanted.Kind == TyKind.Interface && (Stands(t, wanted) || InterfacesOf(t).Any(i => Stands(i, wanted)));
+        }
     }
 
     private static IEnumerable<Ty> InterfacesOf(Ty t)
@@ -236,6 +260,17 @@ public sealed partial class CGen
     }
 
     private static List<IMethodSymbol> InterfaceSlots(Ty iface) => iface.Def!.GetMembers().OfType<IMethodSymbol>().Where(m => !m.IsStatic).ToList();
+
+    /// <summary>What `t` has in place of a virtual method that a base class gave to an interface.</summary>
+    private static MethodRef? Overriding(Ty t, IMethodSymbol impl)
+    {
+        if (!(impl.IsVirtual || impl.IsAbstract || impl.IsOverride) || !t.IsObject) return null;
+        var root = RootOf(impl);
+        for (var b = t; b != null; b = b.BaseClass)
+            if (b.Def!.GetMembers(impl.Name).OfType<IMethodSymbol>().FirstOrDefault(x => x.IsOverride && !x.IsAbstract && SymbolEqualityComparer.Default.Equals(RootOf(x), root)) is { } x)
+                return new MethodRef(x, [.. b.Args, .. x.TypeParameters.Select(Ty.Of)]);
+        return null;
+    }
 
     private static MethodRef? OverrideOf(Ty t, string name, int parameters)
     {
@@ -275,12 +310,14 @@ public sealed partial class CGen
         var name = (t.IsObject ? "ti" : "tb") + t.Stamp;
         if (!_made.Add(name)) return "&" + name;
         _protos.Append($"extern const bs_type {name};\n");
+        if (t.Kind == TyKind.Interface && t.Def!.TypeParameters.Any(p => p.Variance != VarianceKind.None)) _variant.Add(t);
         if (t.Kind != TyKind.Interface && t.Def is not { IsAbstract: true }) _described.Add(t);
         _work.Enqueue(() =>
         {
             if (t.Kind == TyKind.Interface) { _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())} }};\n"); return; }
             var size = t.IsObject ? $"sizeof({ObjectStruct(t)})" : $"sizeof({Box(t)})";
             var ifaces = new List<string>();
+            var tables = new List<(Ty Interface, string Methods)>();
             if (t.Def is not { IsAbstract: true } || !t.IsObject)
             {
                 foreach (var i in InterfacesOf(t))
@@ -290,16 +327,24 @@ public sealed partial class CGen
                     foreach (var m in slots)
                     {
                         var impl = m.TypeParameters.Length > 0 || m.Name == "Clone" && !t.Args.All(CanClone) ? null : Implementation(t, i, m);
-                        entries.Add(impl is null ? "0" : t.IsObject && impl.Def.IsImplicitlyDeclared && m.Name == "Equals" ? "(void*)" + Fn("req", t, "bool $(bs_obj* a, bs_obj* b)", () => $"  return {Equal(t, "a", "b")};\n") : "(void*)" + (t.IsObject ? Function(impl) : BoxThunk(t, impl)));
+                        entries.Add(impl is null ? "0" : t.IsObject && impl.Def.IsImplicitlyDeclared && m.Name == "Equals" ? "(void*)" + Fn("req", t, "bool $(bs_obj* a, bs_obj* b)", () => $"  return {Equal(t, "a", "b")};\n") : "(void*)" + Adapted(t.IsObject ? Function(impl) : BoxThunk(t, impl), impl, m, "bs_obj*"));
                     }
-                    ifaces.Add($"{{ {TypeInfo(i)}, (void*[]){{ {string.Join(", ", entries.DefaultIfEmpty("0"))} }} }}");
+                    tables.Add((i, $"(void*[]){{ {string.Join(", ", entries.DefaultIfEmpty("0"))} }}"));
+                    ifaces.Add($"{{ {TypeInfo(i)}, {tables[^1].Methods} }}");
                 }
             }
-            IEnumerable<string> vt = t.IsObject
-                ? Slots(t).Select(s => s.Impl is { } m && !(s.Root.Name == "ToString" && m.Def.ContainingType.SpecialType == SpecialType.System_Object && (t.Def!.IsRecord || t.Derives("Show"))) ? "(void*)" + Function(m) : s.Root.Name == "ToString" && s.Root.ContainingType.SpecialType == SpecialType.System_Object ? "(void*)" + ObjectShow(t) : "0")
-                : ["(void*)" + BoxShow(t), "0", "0"];
+            List<string> vt = [.. t.IsObject
+                ? Slots(t).Select(s => s.Impl is { } m && !(m.Def.ContainingType.SpecialType == SpecialType.System_Object && (s.Root.Name != "ToString" || t.Def!.IsRecord || t.Derives("Show"))) ? "(void*)" + Function(m) : s.Root.Name == "ToString" && s.Root.ContainingType.SpecialType == SpecialType.System_Object ? "(void*)" + ObjectShow(t) : s.Root.ContainingType.SpecialType == SpecialType.System_Object ? s.Root.Name : "0")
+                : ["(void*)" + BoxShow(t), "Equals", "GetHashCode"]];
             var b = t.BaseClass is { } bc ? TypeInfo(bc) : "0";
-            _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, {size}, {(t.IsObject ? ObjectDrop(t) : BoxDrop(t))}, {b}, {ifaces.Count}, {(ifaces.Count == 0 ? "0" : $"(const bs_itable[]){{ {string.Join(", ", ifaces)} }}")}, {{ {string.Join(", ", vt.DefaultIfEmpty("0"))} }} }};\n");
+            var drop = t.IsObject ? ObjectDrop(t) : BoxDrop(t);
+            // Which interfaces the program uses is known at the end; the ones that stand for others by variance share their tables.
+            _late.Add(() =>
+            {
+            foreach (var other in _variant)
+                if (!tables.Any(x => x.Interface == other) && tables.FirstOrDefault(x => Stands(x.Interface, other)) is { Interface: not null } own) ifaces.Add($"{{ {TypeInfo(other)}, {own.Methods} }}");
+            _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, {size}, {drop}, {b}, {ifaces.Count}, {(ifaces.Count == 0 ? "0" : $"(const bs_itable[]){{ {string.Join(", ", ifaces)} }}")}, {{ {string.Join(", ", vt.Select(x => Dynamic(t, x)).DefaultIfEmpty("0"))} }} }};\n");
+            });
         });
         return "&" + name;
     }
@@ -343,6 +388,57 @@ public sealed partial class CGen
         }
         return name;
     }
+
+    // ---- equality and hash of a value whose type is known only while the program runs ----
+
+    /// <summary>The program compares or hashes something through `object`, an interface or a base class.</summary>
+    private bool _dynamicEquality;
+    private readonly Dictionary<(Ty, string), string> _dynamic = [];
+    /// <summary>What goes in the table of the type for `Equals` and `GetHashCode`; another entry is what it already was.</summary>
+    private string Dynamic(Ty t, string entry) => entry is "Equals" or "GetHashCode" ? _dynamicEquality && _dynamic.TryGetValue((t, entry), out var f) ? "(void*)" + f : "0" : entry;
+
+    private bool FillDynamic()
+    {
+        if (!_dynamicEquality) return false;
+        bool more = false;
+        foreach (var t in _described.ToList())
+        {
+            if (_dynamic.ContainsKey((t, "Equals"))) continue;
+            more = true;
+            _dynamic[(t, "Equals")] = DynamicEqual(t);
+            _dynamic[(t, "GetHashCode")] = DynamicHash(t);
+        }
+        return more;
+    }
+
+    private string DynamicEqual(Ty t)
+    {
+        if (t.IsObject && OverrideOf(t, "Equals", 1) is { } own && own.Def.Parameters[0].Type.SpecialType == SpecialType.System_Object) return Function(own);
+        return Fn("dq", t, "bool $(bs_obj* a, bs_obj* b)", () =>
+        {
+            if (!t.IsObject) return $"  return b && bs_is(b, {TypeInfo(t)}) && {Equal(t, $"(({Box(t)}*)a)->v", $"(({Box(t)}*)b)->v")};\n";
+            if (Via(t, SystemInterface("IEquatable", t), "Equals") is { } m) return $"  return a == b || b && bs_is(b, {TypeInfo(t)}) && {Function(m)}(a, b);\n";
+            if (!t.Def!.IsRecord && !t.Derives("Eq")) return "  return a == b;\n";
+            var o = ObjectStruct(t);
+            return "  if (a == b) return true; if (!b || a->type != b->type) return false;\n  return " + string.Join(" && ", Fields(t).Select(f => Equal(f.Type, $"(({o}*)a)->{f.Name}", $"(({o}*)b)->{f.Name}")).DefaultIfEmpty("true")) + ";\n";
+        });
+    }
+
+    private string DynamicHash(Ty t)
+    {
+        if (t.IsObject && OverrideOf(t, "GetHashCode", 0) is { } own) return Function(own);
+        return Fn("dh", t, "int32_t $(bs_obj* a)", () =>
+        {
+            if (!t.IsObject) return $"  return (int32_t){Hash(t, $"(({Box(t)}*)a)->v")};\n";
+            if (Via(t, SystemInterface("IHashable"), "Hash") is { } m) return $"  return (int32_t){Function(m)}(a);\n";
+            if (!t.Def!.IsRecord && !t.Derives("Eq")) return "  return bs_object_hash(a);\n";
+            var o = ObjectStruct(t);
+            return "  uint64_t h = 7;\n" + string.Concat(Fields(t).Select(f => $"  h = bs_mix(h ^ {Hash(f.Type, $"(({o}*)a)->{f.Name}")});\n")) + "  return (int32_t)h;\n";
+        });
+    }
+
+    /// <summary>Whether a value of this static type may be of another type with an equality of its own.</summary>
+    private bool ComparesDynamically(Ty t) => t.Kind == TyKind.Interface || t.Kind == TyKind.Class && (OverrideOf(t, "Equals", 1) is { } own && own.Def.Parameters[0].Type.SpecialType == SpecialType.System_Object || !IsExact(t) && !IsSequence(t));
 
     // ---- display, equality, hashing, cloning ----
 
@@ -421,12 +517,12 @@ public sealed partial class CGen
         t = t.Bare;
         if (t.IsNumeric || t.Kind is TyKind.Bool or TyKind.Pointer or TyKind.Delegate) return $"({a} == {b})";
         if (t.Kind == TyKind.String) return $"bs_string_equal({a}, {b})";
-        if (t.Kind == TyKind.Interface) return $"({a} == {b})";
         if (Via(t, SystemInterface("IEquatable", t), "Equals") is { } m)
         {
             if (t.Kind != TyKind.Class) return $"{Function(m)}({Self(m, a)}, {b})";
             return Fn("eqn", t, "bool $(bs_obj** a, bs_obj** b)", () => $"  return *a && *b ? {Function(m)}(*a, *b) : *a == *b;\n") + $"(&{a}, &{b})";
         }
+        if (ComparesDynamically(t)) { _dynamicEquality = true; return $"bs_dynamic_equal({a}, {b})"; }
         return Fn("eq", t, $"bool $({C(t)}* a, {C(t)}* b)", () =>
         {
             string All(IEnumerable<(string Name, Ty Type)> fs, string x, string y) => "  return " + string.Join(" && ", fs.Select(f => Equal(f.Type, x + f.Name, y + f.Name)).DefaultIfEmpty("true")) + ";\n";
@@ -448,10 +544,11 @@ public sealed partial class CGen
     {
         t = t.Bare;
         if (t.Kind == TyKind.String) return $"bs_string_hash({a})";
-        if (t.Kind is TyKind.Pointer or TyKind.Delegate or TyKind.Interface) return $"bs_mix((uint64_t)(uintptr_t){a})";
+        if (t.Kind is TyKind.Pointer or TyKind.Delegate) return $"bs_mix((uint64_t)(uintptr_t){a})";
         if (t.Kind == TyKind.Enum) return $"bs_mix((uint64_t){a})";
         if (Via(t, SystemInterface("IHashable"), "Hash") is { } m)
             return t.Kind != TyKind.Class ? $"{Function(m)}({Self(m, a)})" : Fn("hashn", t, "uint64_t $(bs_obj** a)", () => $"  return *a ? {Function(m)}(*a) : 7;\n") + $"(&{a})";
+        if (ComparesDynamically(t)) { _dynamicEquality = true; return $"bs_dynamic_hash({a})"; }
         return Fn("hash", t, $"uint64_t $({C(t)}* a)", () =>
         {
             string All(IEnumerable<(string Name, Ty Type)> fs, string x) => string.Concat(fs.Select(f => $"  h = bs_mix(h ^ {Hash(f.Type, x + f.Name)});\n"));

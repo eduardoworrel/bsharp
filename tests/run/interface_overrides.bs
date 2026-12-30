@@ -1,0 +1,12 @@
+interface I<T> { string M(T x); string G<U>(U u); string D() => "default"; string P { get; } }
+class A<T> : I<T> { public virtual string M(T x) => $"A{x}"; public virtual string G<U>(U u) => $"A{u}"; public virtual string P => "A"; }
+class B : A<int> { public override string M(int x) => $"B{x}"; public override string G<U>(U u) => $"B{u}"; }
+class C : B { public override string M(int x) => "C" + base.M(x); public override string P => "C"; }
+abstract class S : I<int> { public abstract string M(int x); public string G<U>(U u) => "S"; public abstract string P { get; } }
+class S1 : S { public override string M(int x) => "S1"; public override string P => "S1"; }
+class N : A<int> { public new string P => "N"; }
+class R : A<int>, I<int> { public new string P => "R"; }
+static void Show(I<int> i) => Console.WriteLine($"{i.M(1)} {i.G("g")} {i.D()} {i.P}");
+static void Gen<T>(T i) where T : I<int> => Console.WriteLine($"{i.M(1)} {i.G("g")} {i.D()} {i.P}");
+Show(new A<int>()); Show(new B()); Show(new C()); Show(new S1()); Show(new N()); Show(new R());
+Gen(new A<int>()); Gen(new B()); Gen(new C()); Gen(new S1()); Gen(new N()); Gen(new R());

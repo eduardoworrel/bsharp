@@ -1,0 +1,24 @@
+// Types without a default value, and the order in which statics get theirs.
+type Pos = int where value > 0;
+type Natural = int where value >= 0;
+type Name = string where value.Length > 0;
+struct S { public Pos P; public Natural N; }
+class Base { public Base() { } }
+class Derived : Base { public Pos P; public Derived(int x) { if (x > 0) P = x; else P = 1; } public Derived() : this(4) { } }
+class Required { public required Pos P { get; init; } }
+class Box { public int V = 7; }
+static class Late { public static readonly int A = Early.B.V; public static readonly Pos P = Early.P; }
+static class Early { public static readonly Box B = new Box(); public static readonly int C = Late.A; public static readonly Pos P = 5; public static readonly int D; static Early() { D = C * 2; } }
+
+Console.WriteLine($"{(int)new S { P = 5 }.P} {(int)new Derived(-1).P} {(int)new Derived().P} {(int)new Required { P = 9 }.P}");
+Console.WriteLine($"{Late.A} {Early.C} {(int)Late.P} {Early.D}");
+List<Pos> l = [3, 1, 2];
+Console.WriteLine(l.Where(v => v > 1).Sum(v => (int)v));
+foreach (var x in l.OrderBy(v => v)) Console.Write($"{x} ");
+Pos[] a = l.Clone().ToArray();
+Array.Sort(mut a);
+Pos? none = default;
+Console.WriteLine($"{(int)a[0]} {none is null} {new Pos[0].Length} {new Natural[2].Length}");
+List<Name> names = ["b", "a"];
+foreach (var n in names.OrderBy(x => x)) Console.Write(n);
+Console.WriteLine();

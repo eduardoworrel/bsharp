@@ -1,0 +1,22 @@
+// `Cat` where `Animal` is expected: `out` and `in` interfaces, collections and arrays.
+abstract class Animal { public abstract string Name { get; } public virtual int Legs => 4; }
+class Cat : Animal { public string N = "cat".Clone(); public override string Name => N; }
+class Bird : Animal { public override string Name => "bird"; public override int Legs => 2; }
+interface ISource<out T> { T Make(); }
+interface ISink<in T> { int Weigh(T x); }
+class Cats : ISource<Cat>, ISink<Animal> { public Cat Make() => new Cat(); public int Weigh(Animal a) => a.Legs; }
+static int Legs(IEnumerable<view Animal> xs) { int n = 0; foreach (var x in xs) n += x.Legs; return n; }
+static string Names(IEnumerable<view Animal> xs) => string.Join(",", xs.Select(x => x.Name.Clone()));
+static int Gen<T>(T xs) where T : IEnumerable<view Animal> { int n = 0; foreach (var x in xs) n += x.Legs; return n; }
+List<Cat> cats = [new Cat(), new Cat()];
+Bird[] birds = [new Bird()];
+Console.WriteLine($"{Legs(cats)} {Legs(birds)} {Names(cats)} {Gen(cats)}");
+IEnumerable<view Animal> some = cats; Console.WriteLine(some.Count());
+ISource<Animal> src = new Cats(); Animal made = src.Make(); Console.WriteLine(made.Name);
+ISink<Cat> sink = new Cats(); Console.WriteLine(sink.Weigh(cats[0]));
+object o = new List<Cat>(); Console.WriteLine($"{o is IEnumerable<view Animal>} {o is IEnumerable<view Bird>}");
+var d = new Dictionary<string, Cat>(); d["x"] = new Cat(); Console.WriteLine(d.Values().Sum(x => x.Legs));
+
+Animal[] zoo = [new Cat(), new Bird()]; IEnumerable<view Animal> kept = [new Bird()]; IEnumerable<view int> nums = new[] { 1, 2, 3 }; Console.WriteLine($"{Legs(zoo)} {Legs(kept)} {nums.Sum()}");
+static int Total<T>(IEnumerable<view T> xs) { int n = 0; foreach (var x in xs) n++; return n; } Console.WriteLine($"{Total(zoo)} {Total(birds)} {Total(new[] { "a" })} {Total(cats)}");
+foreach (var (a, b) in new[] { (1, 2), (3, 4) }) Console.WriteLine(a + b);

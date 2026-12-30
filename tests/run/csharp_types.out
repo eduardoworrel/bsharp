@@ -1,0 +1,32 @@
+R, W true 3 X W All
+Blue 6 Green Red
+Red Green Blue 
+Person { Name = Ann, Age = 3 } Person { Name = Ann, Age = 4 } false hi Ann true
+Student { Name = Bo, Age = 9, School = X }
+true
+RP { X = 4 }
+3 3 0
+1,3,4,5
+5 2 1
+1x (1, x)
+5
+120
+act
+-1
+none
+body
+dispose a
+in
+dispose b
+10 8 6
+a 2
+b 1
+(1, 5, 5)
+(3, 3, 9)
+(5, 1, 5)
+Namearr
+4
+0
+true
+caught
+fin

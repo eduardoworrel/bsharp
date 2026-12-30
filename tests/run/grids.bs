@@ -37,3 +37,10 @@ Console.WriteLine($"{grid[1, 1]} {grid[2, 2]} {grid[2, 1]}");
 int[,][] lists = new int[1, 2][];
 lists[0, 1] = [1, 2];
 Console.WriteLine($"{lists[0, 1]} {new int[2].GetLength(0)}");
+// Up to eight dimensions.
+int[,,,,] five = new int[2, 1, 2, 1, 2];
+for (int a = 0; a < 2; a++) for (int c = 0; c < 2; c++) for (int e = 0; e < 2; e++) five[a, 0, c, 0, e] = a * 100 + c * 10 + e;
+Console.WriteLine($"{five} {five.Rank} {five.Length} {five.GetLength(2)}");
+var eight = new string[1, 1, 1, 1, 1, 1, 2, 2];
+eight[0, 0, 0, 0, 0, 0, 1, 0] = "here";
+Console.WriteLine($"{eight[0, 0, 0, 0, 0, 0, 1, 0]} {eight.GetLength(7)}");

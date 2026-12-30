@@ -1,0 +1,9 @@
+namespace System.Diagnostics;
+
+using System.Runtime.CompilerServices;
+
+public static class Debug
+{
+    /// Ends the program when something that has to be true is not. For what a caller can get wrong, use `fails`.
+    public static void Assert(bool condition, string message = "an assertion failed") { if (!condition) Rt.Panic(message); }
+}

@@ -1,0 +1,9 @@
+int[] arr = [5, 3, 1, 4]; List<string> ws = ["a", "bb"];
+var jn = from x in arr from y in arr where x + y == 6 let xy = x * y select (x, y, xy); foreach (var t in jn) Console.WriteLine($"{t}");
+foreach (var t in from w in ws from n in Enumerable.Range(0, 2) from z in ws select $"{w}{n}{z}") Console.Write(t + " "); Console.WriteLine();
+class Dept { public string Name = "d".Clone(); public List<int> Ids = [1, 2]; }
+List<Dept> ds = [new Dept(), new Dept()];
+Console.WriteLine((from d in ds from i in d.Ids select i).Sum());
+foreach (var t in from x in arr join y in arr on x equals y select x + y) Console.Write($"{t} "); Console.WriteLine();
+foreach (var t in from x in arr join y in ws on x equals y.Length into g select g.Count()) Console.Write($"{t} "); Console.WriteLine();
+int[] a = [5, 3, 1, 4]; Array.Sort(mut a); foreach (var x in a) Console.Write(x); Console.WriteLine(a.Length); Array.Reverse(mut a); Console.WriteLine(string.Join(",", a)); Array.Resize(mut a, 6);  Console.WriteLine(string.Join(",", a)); string[] s = ["b".Clone(), "a".Clone()]; Array.Sort(mut s); Console.WriteLine($"{s[0]} {Array.IndexOf(s, "b")} {Array.BinarySearch(s, "b")}"); Array.Resize(mut s, 1); Array.Fill(mut s, "zz"); Console.WriteLine(s[0]); Array.Resize(mut s, 0); Console.WriteLine(s.Length);

@@ -391,7 +391,9 @@ namespace Microsoft.CodeAnalysis.CSharp.Symbols
                     bool requireOut;
                     bool requireIn;
 
-                    switch (typeParam.Variance)
+                    // B#: these only give their value away.
+                    var variance = namedType.IsView() || namedType.IsResultOrOption() || namedType.IsSequence() || namedType is { Name: "SeqOwner", Arity: 1, ContainingNamespace.Name: "Generic" } ? VarianceKind.Out : typeParam.Variance;
+                    switch (variance)
                     {
                         case VarianceKind.Out:
                             // a) X_i is covariant and A_i is output-unsafe [input-unsafe]

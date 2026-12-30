@@ -3,7 +3,7 @@ namespace System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 /// Something that can be walked any number of times. `foreach` and every query method accept it.
-public interface IEnumerable<T> : System.Collections.IEnumerable
+public interface IEnumerable<out T> : System.Collections.IEnumerable
 {
     /// Starts a new walk.
     Seq<T> Iter();
@@ -12,6 +12,8 @@ public interface IEnumerable<T> : System.Collections.IEnumerable
 
 /// Transforms an item it owns. What it returns cannot borrow from an owned item.
 public delegate R Mapper<T, R>(move T item);
+/// One step of `Enumerable.Unfold`: the next item and the state after it, or None to stop.
+public delegate Option<(T, S)> Step<S, T>(move S state);
 /// Makes one value of two.
 public delegate R Pairing<A, B, R>(move A first, move B second);
 
@@ -107,6 +109,20 @@ public abstract unsafe class Seq<T>
         => new JoinSeq<T, U, K>(move this, move right, move leftKey, move rightKey);
     public move Seq<R> Join<U, K, R>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, U, R> pair)
         => new PairSeq<T, U, R>(new JoinSeq<T, U, K>(move this, move right, move leftKey, move rightKey), move pair);
+
+    /// Each item with a list of all those that have its key, which may be empty.
+    public move Seq<R> GroupJoin<U, K, R>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, List<U>, R> pair)
+        => new GroupJoinSeq<T, U, K, R>(move this, move right, move leftKey, move rightKey, move pair);
+    /// Groups of what a function makes of each item.
+    public move Seq<Grouping<K, V>> GroupBy<K, V>(move Mapper<T, K> key, move Mapper<T, V> value) => new GroupValueSeq<K, T, V>(move this, move key, move value);
+    /// How many items have each key.
+    public move Seq<(K Key, int Count)> CountBy<K>(move Mapper<T, K> key) => (move this).GroupBy(move key).Select<(K Key, int Count)>((move Grouping<K, T> g) => (Structural.Clone(g.Key), g.Items.Count));
+    /// All but the last items.
+    public move Seq<T> SkipLast(int count) => new SkipLastSeq<T>(move this, count);
+    /// Only the last items.
+    public move Seq<T> TakeLast(int count) => new TakeLastSeq<T>(move this, count);
+    /// The items, or one value when there are none.
+    public move Seq<T> DefaultIfEmpty(move T item) => new OrElseSeq<T>(move this, move item);
 
     // ---- results ----
     // These run the sequence. They borrow it, so what they leave unread can still be read.

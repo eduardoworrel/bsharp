@@ -52,6 +52,10 @@ internal static class Shards
         }
     }
 
+    /// <summary>What each function and piece of data names. A function that is only in a table (a virtual method) is reached through data.</summary>
+    public static Dictionary<string, (bool Table, string[] Names)> Uses(string c) => Link(c, new()).Where(i => i.Kind is Kind.Function or Kind.Inline or Kind.Data)
+        .GroupBy(i => i.Name).ToDictionary(g => g.Key, g => (g.All(i => i.Kind == Kind.Data) || g.Key.StartsWith("any_"), g.SelectMany(i => i.Uses).Select(u => u.Name).Distinct().ToArray()));
+
     /// <summary>The items of the program, each with those it names.</summary>
     private static List<Item> Link(string c, StringBuilder prologue)
     {

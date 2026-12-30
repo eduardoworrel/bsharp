@@ -1,0 +1,10 @@
+// `Func` and `Action` convert between classes and interfaces.
+interface IAnimal { int V { get; } }
+class A : IAnimal { public virtual int V => 1; } class B : A { public override int V => 2; } class C : A { public string Name = "c"; public override int V => 3; }
+Func<B> mk = () => new B();
+Func<IAnimal> ma = mk; Console.WriteLine(ma().V);
+Action<IAnimal> show = a => Console.WriteLine(a.V); Action<B> sb = show; sb(new B());
+Func<A, A, C> two = (x, y) => new C(); Func<B, C, A> tw = two; Console.WriteLine(tw(new B(), new C()).V);
+static int Apply(Func<B, int> f) => f(new B());
+Func<A, int> f1 = a => a.V * 10; Console.WriteLine(Apply(f1));
+IEnumerable<view IAnimal> xs = new List<C> { new C(), new C() }; foreach (var x in xs) Console.WriteLine(x.V);

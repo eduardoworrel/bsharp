@@ -1,0 +1,3 @@
+// `mut` parameters of an iterator are borrowed until the last item.
+static Seq<int> Fill(mut List<int> log, mut int n) { for (int i = 0; i < 3; i++) { log.Add(i); n += i; yield return i; } }
+List<int> l = []; int n = 5; foreach (var x in Fill(mut l, mut n)) Console.WriteLine(x); Console.WriteLine($"{l.Count} {n}");

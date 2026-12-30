@@ -1,5 +1,15 @@
 # System.Diagnostics
 
+## Debug
+
+```csharp
+static class Debug
+{
+    /// Ends the program when something that has to be true is not. For what a caller can get wrong, use `fails`.
+    static void Assert(bool condition, string message = "an assertion failed");
+}
+```
+
 ## ExitStatus
 
 How a process ended. `Signal` is 0 unless a signal ended it, and then the code is 128 plus the signal, as shells show it.

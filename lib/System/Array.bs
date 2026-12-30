@@ -1,0 +1,71 @@
+// What the `Array` class does to a one-dimensional array.
+namespace System;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+public abstract unsafe partial class Array
+{
+    public static T[] Empty<T>() => [];
+
+    /// Smallest first. Equal items keep their order.
+    public static void Sort<T>(mut T[] array) { int count = array.Length; if (count > 1) MergeSort.Sort<T, ByValue<T>>(Raw.AddressOf(mut array[0]), count, new ByValue<T>()); }
+    /// By a function that returns a negative number when the first item goes before the second.
+    public static void Sort<T>(mut T[] array, Func<T, T, int> compare) { int count = array.Length; if (count > 1) MergeSort.Sort<T, ByFunction<T>>(Raw.AddressOf(mut array[0]), count, new ByFunction<T>(compare)); }
+
+    public static void Reverse<T>(mut T[] array)
+    {
+        for (int i = 0, j = array.Length - 1; i < j; i++, j--) Swap(mut array, i, j);
+    }
+    public static void Swap<T>(mut T[] array, int i, int j)
+    {
+        if (i == j) return;
+        T held = Raw.Take(Raw.AddressOf(mut array[i]));
+        T other = Raw.Take(Raw.AddressOf(mut array[j]));
+        Raw.Put(Raw.AddressOf(mut array[i]), move other);
+        Raw.Put(Raw.AddressOf(mut array[j]), move held);
+    }
+
+    /// Puts a clone of the value in every position.
+    public static void Fill<T>(mut T[] array, T value) { for (int i = 0; i < array.Length; i++) array[i] = value.Clone(); }
+    /// Puts the default value in every position.
+    [NeedsDefault] public static void Clear<T>(mut T[] array) { for (int i = 0; i < array.Length; i++) array[i] = default!; }
+    /// Clones `count` items over those of another array.
+    public static void Copy<T>(T[] from, int start, mut T[] to, int at, int count) { for (int i = 0; i < count; i++) to[at + i] = from[start + i].Clone(); }
+    public static void Copy<T>(T[] from, mut T[] to, int count) => Copy(from, 0, mut to, 0, count);
+    /// The same items in an array of another size: those that do not fit are freed, new positions get the default value.
+    [NeedsDefault] public static void Resize<T>(mut T[] array, int size)
+    {
+        var next = new T[size];
+        for (int i = 0; i < size && i < array.Length; i++)
+        {
+            T* p = Raw.AddressOf(mut array[i]);
+            Raw.Put(Raw.AddressOf(mut next[i]), Raw.Take(p));
+            Raw.Put(p, default!);
+        }
+        array = move next;
+    }
+
+    /// First position of an item, or -1.
+    public static int IndexOf<T>(T[] array, T item) { for (int i = 0; i < array.Length; i++) if (Structural.Same(array[i], item)) return i; return -1; }
+    public static int LastIndexOf<T>(T[] array, T item) { for (int i = array.Length - 1; i >= 0; i--) if (Structural.Same(array[i], item)) return i; return -1; }
+    public static int FindIndex<T>(T[] array, Func<T, bool> test) { for (int i = 0; i < array.Length; i++) if (test(array[i])) return i; return -1; }
+    public static bool Exists<T>(T[] array, Func<T, bool> test) => FindIndex(array, test) >= 0;
+    public static bool TrueForAll<T>(T[] array, Func<T, bool> test) { for (int i = 0; i < array.Length; i++) if (!test(array[i])) return false; return true; }
+    public static void ForEach<T>(T[] array, Action<T> action) { for (int i = 0; i < array.Length; i++) action(array[i]); }
+    public static R[] ConvertAll<T, R>(T[] array, Func<T, R> map) { var all = new R[array.Length]; for (int i = 0; i < array.Length; i++) all[i] = map(array[i]); return all; }
+    /// Position of an item in a sorted array, or the complement (`~`) of where it would go.
+    public static int BinarySearch<T>(T[] array, T item)
+    {
+        int lo = 0;
+        int hi = array.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            int c = Structural.CompareTo(array[mid], item);
+            if (c == 0) return mid;
+            if (c < 0) lo = mid + 1; else hi = mid - 1;
+        }
+        return ~lo;
+    }
+}

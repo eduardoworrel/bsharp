@@ -78,7 +78,7 @@ public sealed class Ty
     public static Ty PointerTo(Ty e) => Intern($"*{e.Id}", () => new Ty { Kind = TyKind.Pointer, Elem = e, HasParams = e.HasParams });
     public static Ty RefTo(Ty e, bool mut) => e.Kind == TyKind.Ref ? e : Intern($"&{(mut ? "m" : "")}{e.Id}", () => new Ty { Kind = TyKind.Ref, Elem = e, Mut = mut, HasParams = e.HasParams });
     public static Ty ViewOf(Ty e, bool mut = false)
-        => e.Kind is TyKind.View or TyKind.Ref or TyKind.Bool or TyKind.Char or TyKind.Int or TyKind.Float or TyKind.Pointer or TyKind.Void or TyKind.Enum ? e
+        => e.Kind is TyKind.View or TyKind.Ref or TyKind.Bool or TyKind.Char or TyKind.Int or TyKind.Float or TyKind.Pointer or TyKind.Void or TyKind.Enum || e.Kind == TyKind.Struct && e.Def.IsRefinement() && ViewOf(e.OwnFields[0].Type).Kind != TyKind.View ? e
             : Intern($"v{(mut ? "m" : "")}{e.Id}", () => new Ty { Kind = TyKind.View, Elem = e, Mut = mut, HasParams = e.HasParams });
 
     public static Ty Named(TyKind kind, INamedTypeSymbol def, ImmutableArray<Ty> args)
@@ -106,7 +106,7 @@ public sealed class Ty
         switch (type)
         {
             case null: return Void;
-            case IArrayTypeSymbol { Rank: > 1 and <= 4 } grid: return Named(TyKind.Struct, Frontend.Library.GetTypeByMetadataName($"System.Runtime.CompilerServices.Array{grid.Rank}`1")!, [Of(grid.ElementType)]);
+            case IArrayTypeSymbol { Rank: > 1 and <= 8 } grid: return Named(TyKind.Struct, Frontend.Library.GetTypeByMetadataName($"System.Runtime.CompilerServices.Array{grid.Rank}`1")!, [Of(grid.ElementType)]);
             case IArrayTypeSymbol a: return ArrayOf(Of(a.ElementType));
             case IPointerTypeSymbol p: return PointerTo(Of(p.PointedAtType));
             case ITypeParameterSymbol tp: return ParamOf(tp);
@@ -382,7 +382,7 @@ public sealed class Ty
     }
 
     /// <summary>Dimensions of an array, 0 for other types.</summary>
-    public int Rank => Kind == TyKind.Array ? 1 : Kind == TyKind.Struct && Def is { Name: "Array2" or "Array3" or "Array4", Arity: 1 } && Def.ContainingNamespace.Name == "CompilerServices" ? Def.Name[^1] - '0' : 0;
+    public int Rank => Kind == TyKind.Array ? 1 : Kind == TyKind.Struct && Def is { Name: ['A', 'r', 'r', 'a', 'y', >= '2' and <= '8'], Arity: 1 } && Def.ContainingNamespace.Name == "CompilerServices" ? Def.Name[^1] - '0' : 0;
 
     public override string ToString() => Kind switch
     {

@@ -24,6 +24,9 @@ public sealed class OwnedAttribute : global::System.Attribute { }
 /// Method or property: the view it returns lives as long as the program, whatever the arguments are.
 [global::System.AttributeUsage(global::System.AttributeTargets.All)]
 public sealed class StaticAttribute : global::System.Attribute { }
+/// Method: it fills some positions with the default value of its type parameters, so they need one.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class NeedsDefaultAttribute : global::System.Attribute { }
 /// Type parameter: the type must derive this trait.
 [global::System.AttributeUsage(global::System.AttributeTargets.All)]
 public sealed class DerivesAttribute : global::System.Attribute { public DerivesAttribute(global::System.Type trait) { } }

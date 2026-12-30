@@ -2139,6 +2139,11 @@ namespace Microsoft.CodeAnalysis.CSharp
                 return false;
             }
 
+            if (!target.IsArray() && _conversions.LendsItems is { } view)
+            {
+                elementSource = elementSource.LentAs(view);
+            }
+
             if (elementSource.Type.IsReferenceType)
             {
                 LowerBoundInference(elementSource, elementTarget, ref useSiteInfo);

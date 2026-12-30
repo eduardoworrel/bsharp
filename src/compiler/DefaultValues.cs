@@ -1,0 +1,150 @@
+using System.Numerics;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace BSharp;
+
+/// <summary>
+/// A type whose zero breaks a refinement (`type Port = int where value > 0`) has no default value. Nothing may start with one:
+/// not `default`, not the items of `new Port[8]`, not a member that no constructor sets.
+/// </summary>
+internal static class DefaultValues
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Ty, Ty?> s_broken = new();
+
+    /// <summary>The refinement that the default of this type would break; null when the default is fine or the type is a parameter.</summary>
+    public static Ty? Broken(Ty t) => t.Kind is TyKind.Struct or TyKind.Sum or TyKind.Case ? s_broken.GetOrAdd(t, Find) : null;
+
+    private static Ty? Find(Ty t)
+    {
+        if (t.Kind == TyKind.Sum) return t.IsRecursiveSum || t.Cases.IsEmpty ? null : Broken(t.Cases[0]);
+        if (t.Def is { } d && (d.IsSystem("Nullable", 1) || d.IsSystem("Option", 1))) return null;
+        if (!t.Def.IsRefinement()) return t.OwnFields.Select(f => Broken(f.Type)).FirstOrDefault(b => b != null);
+        var inner = t.OwnFields[0].Type;
+        if (Broken(inner) is { } deeper) return deeper;
+        object? zero = inner.Kind switch { TyKind.Int => 0, TyKind.Float => 0.0, TyKind.Bool => false, TyKind.Char => '\0', _ => null };
+        var check = t.Def!.GetMembers("Check").OfType<IMethodSymbol>().FirstOrDefault();
+        return zero is null || check is null || ConstantPredicate.Holds(check, zero) != true ? t : null;
+    }
+}
+
+public sealed partial class Lowering
+{
+    /// <summary>Something starts with the default of a type. A type parameter is looked at for each type that takes its place.</summary>
+    private void StartsAsDefault(Ty t, IOperation at, string what)
+    {
+        if (DefaultValues.Broken(t) is { } broken) Report("BS4003", at, what, broken);
+        else if (t.HasParams) _body.Defaults.Add((t, at.Syntax));
+    }
+
+    /// <summary>`[NeedsDefault]` on a library method: it fills with defaults what it returns or changes.</summary>
+    private void NeedsDefaults(IMethodSymbol m, IOperation at)
+    {
+        if (!m.HasAttribute("NeedsDefaultAttribute")) return;
+        foreach (var t in m.ContainingType.TypeArguments.Concat(m.TypeArguments)) StartsAsDefault(Ty.Of(t), at, $"what `{m.Name}` leaves empty");
+    }
+
+    /// <summary>`new S { P = 5 }` of a struct without a constructor of its own.</summary>
+    private void StartsAsDefault(IObjectCreationOperation o, Ty ty)
+    {
+        var given = o.Initializer?.Initializers.OfType<ISimpleAssignmentOperation>().Select(a => a.Target switch
+        {
+            IFieldReferenceOperation f => Ty.FieldName(f.Field),
+            IPropertyReferenceOperation p when Signature.BackingField(p.Property) is { } bf => Ty.FieldName(bf),
+            _ => null,
+        }).ToHashSet() ?? [];
+        foreach (var f in ty.OwnFields)
+            if (!given.Contains(f.Name)) StartsAsDefault(f.Type, o, $"`{Shown(f.Name)}`");
+    }
+
+    private static string Shown(string field) => field.StartsWith("f_") || field.StartsWith("a_") ? field[2..] : field;
+
+    /// <summary>Each constructor sets the members whose types have no default value, before anything can see the object.</summary>
+    private void SetsMembers()
+    {
+        var type = Ty.Of(_method.ContainingType.OriginalDefinition);
+        var missing = type.OwnFields.Where(f => DefaultValues.Broken(f.Type) != null).ToList();
+        if (missing.Count == 0) return;
+        var all = (BigInteger.One << missing.Count) - 1;
+        // Whoever creates the object sets the required ones. One more bit says that the constructor failed, so there is no object.
+        bool sets = _method.HasAttribute("SetsRequiredMembersAttribute");
+        var later = BigInteger.Zero;
+        for (int i = 0; i < missing.Count; i++) if (!sets && Declared(missing[i].Name) is IFieldSymbol { IsRequired: true } or IPropertySymbol { IsRequired: true }) later |= BigInteger.One << i;
+        var failed = all + 1;
+
+        var set = new BigInteger?[_body.Blocks.Count];
+        set[0] = 0;
+        var work = new Queue<Block>([_body.Blocks[0]]);
+        var told = new HashSet<string>();
+        while (work.TryDequeue(out var block))
+        {
+            var now = set[block.Id]!.Value;
+            foreach (var s in block.Stmts)
+            {
+                if (s is not SAssign a) continue;
+                var call = a.Value as RCall;
+                int first = call is null ? 0 : call.Args.Length - call.Method.Def.Parameters.Length, index = -1;
+                var given = BigInteger.Zero;
+                foreach (var o in Checker.Operands(a.Value))
+                {
+                    index++;
+                    if (o.Place is not { } p || p.Local != _this || p.Static != null) continue;
+                    if (call != null && index >= first && index < call.Args.Length && call.Method.Def.Parameters[index - first].RefKind == RefKind.Out && Member(p) is (var o1, false)) { given |= Bit(o1); continue; }
+                    // A constructor of a base class knows only the members of that class, unless it hands the object to someone.
+                    if (call?.Method.Def is { MethodKind: MethodKind.Constructor } super && index == 0 && Member(p) is null && !ShowsItself(super, [])) continue;
+                    Seen(p, now);
+                }
+                foreach (var p in Checker.Reads(a.Value)) if (p.Local == _this && p.Static == null) Seen(p, now);
+                now |= given;
+                if (a.To is not { } to || to.Static != null) continue;
+                if (to.Local == _this) now |= Member(to) switch { null => all, (var bit, false) => Bit(bit), _ => 0 };
+                else if (to.Local == 0 && to.Projs is [{ Kind: ProjKind.Field, Name: "f_failed" }]) now |= failed;
+            }
+            if (block.Term is TReturn && (now & failed) == 0) Miss(all & ~now & ~later);
+            foreach (var next in block.Successors)
+            {
+                var meet = set[next.Id] is { } before ? before & now : now;
+                if (set[next.Id] == meet) continue;
+                set[next.Id] = meet;
+                work.Enqueue(next);
+            }
+        }
+
+        BigInteger Bit(int i) => i < 0 ? 0 : BigInteger.One << i;
+        void Seen(Place p, BigInteger now) => Miss((Member(p) is { } m ? Bit(m.Bit) : all) & ~now);
+        void Miss(BigInteger which)
+        {
+            for (int i = 0; i < missing.Count; i++)
+                if (!(which >> i).IsEven && told.Add(missing[i].Name))
+                    _diags.Add(Diag.Create("BS4003", Declared(missing[i].Name) is { IsImplicitlyDeclared: false } at ? at.Locations[0] : _method.Locations[0], $"`{Declared(missing[i].Name)?.Name ?? Shown(missing[i].Name)}`", DefaultValues.Broken(missing[i].Type)!));
+        }
+        // The member that a place of the object goes through (-1: one that may start empty), and whether the place is inside it.
+        (int Bit, bool Inside)? Member(Place p)
+        {
+            int i = 0;
+            while (i < p.Projs.Length && p.Projs[i].Kind == ProjKind.Deref) i++;
+            if (i >= p.Projs.Length || p.Projs[i].Kind != ProjKind.Field) return null;
+            return (missing.FindIndex(f => f.Name == p.Projs[i].Name), i + 1 < p.Projs.Length);
+        }
+        ISymbol? Declared(string name) => type.Def!.GetMembers().Where(m => m is IFieldSymbol f && Ty.FieldName(f) == name || m is IPropertySymbol p && Signature.BackingField(p) is { } bf && Ty.FieldName(bf) == name).OrderBy(m => m.IsImplicitlyDeclared).FirstOrDefault();
+    }
+
+    /// <summary>The constructor uses the object for more than its own members: it may reach a method that a derived class overrides.</summary>
+    private static bool ShowsItself(IMethodSymbol ctor, HashSet<IMethodSymbol> seen)
+    {
+        ctor = ctor.OriginalDefinition;
+        if (IsTrivialBase(ctor) || !seen.Add(ctor)) return false;
+        if (SymbolFacts.Syntax(ctor) is not { } syntax) return ctor.ContainingType.BaseType is { } up && up.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty) is { } b && ShowsItself(b, seen);
+        if (syntax is TypeDeclarationSyntax { BaseList: { } bases })
+            return bases.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault() is { } pb && Model(pb).GetSymbolInfo(pb).Symbol is IMethodSymbol to && ShowsItself(to, seen);
+        if (Model(syntax).GetOperation(syntax) is not { } op) return false;
+        return op.DescendantsAndSelf().OfType<IInstanceReferenceOperation>().Any(i => i.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance && i.Parent switch
+        {
+            IFieldReferenceOperation => false,
+            IPropertyReferenceOperation p => p.Property.IsVirtual || p.Property.IsOverride || p.Property.IsAbstract || Signature.BackingField(p.Property) is null,
+            IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor } next } => ShowsItself(next, seen),
+            _ => true,
+        });
+    }
+}

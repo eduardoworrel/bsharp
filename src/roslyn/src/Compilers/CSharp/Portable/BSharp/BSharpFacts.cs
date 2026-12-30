@@ -1,5 +1,6 @@
 // B#: queries over the syntactic shape produced by BSharpTokenRewriter.
 #nullable enable
+using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis.CSharp.Symbols;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -52,7 +53,21 @@ namespace Microsoft.CodeAnalysis.CSharp
 
         /// <summary>`view T` adds nothing to these types: they already borrow, or copying them costs the same.</summary>
         internal static bool IsPlainView(this TypeSymbol type) => type.IsView() || type.TypeKind == TypeKind.Enum
-            || type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_Double and not SpecialType.System_Decimal;
+            || type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_Double and not SpecialType.System_Decimal
+            || type.RefinedType() is { } inner && inner.IsPlainView();
+
+        /// <summary>`int` of `type Port = int where ...`; null for other types.</summary>
+        internal static TypeSymbol? RefinedType(this TypeSymbol type)
+        {
+            if (type is not NamedTypeSymbol { TypeKind: TypeKind.Struct, Arity: 0 } n || n.DeclaringSyntaxReferences is not [var r, ..]) return null;
+            if (r.GetSyntax() is not StructDeclarationSyntax { Keyword.Text: "type" }) return null;
+            foreach (var m in n.GetMembers()) if (m is FieldSymbol { IsStatic: false } f) return f.Type;
+            return null;
+        }
+
+        /// <summary>The type of an item that a collection lends.</summary>
+        internal static TypeWithAnnotations LentAs(this TypeWithAnnotations item, NamedTypeSymbol view)
+            => item.Type.IsPlainView() ? item : TypeWithAnnotations.Create(view.Construct(ImmutableArray.Create(item)));
 
         /// <summary>T of Option&lt;T&gt; and Result&lt;T, E&gt;, the types that `??` unwraps.</summary>
         internal static TypeSymbol? CarrierValueType(this TypeSymbol? type) => IsSystemType(type, "Option", 1) || IsSystemType(type, "Result", 2)

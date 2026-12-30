@@ -12,13 +12,23 @@ public interface ICloneable<T> { T Clone(); }
 public abstract class Delegate { }
 public abstract class MulticastDelegate : Delegate { }
 public delegate void Action();
-public delegate void Action<T>(T a);
-public delegate void Action<T1, T2>(T1 a, T2 b);
-public delegate void Action<T1, T2, T3>(T1 a, T2 b, T3 c);
-public delegate R Func<R>();
-public delegate R Func<T, R>(T a);
-public delegate R Func<T1, T2, R>(T1 a, T2 b);
-public delegate R Func<T1, T2, T3, R>(T1 a, T2 b, T3 c);
+public delegate void Action<in T>(T a);
+public delegate void Action<in T1, in T2>(T1 a, T2 b);
+public delegate void Action<in T1, in T2, in T3>(T1 a, T2 b, T3 c);
+public delegate void Action<in T1, in T2, in T3, in T4>(T1 a, T2 b, T3 c, T4 d);
+public delegate void Action<in T1, in T2, in T3, in T4, in T5>(T1 a, T2 b, T3 c, T4 d, T5 e);
+public delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f);
+public delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6, in T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g);
+public delegate void Action<in T1, in T2, in T3, in T4, in T5, in T6, in T7, in T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h);
+public delegate R Func<out R>();
+public delegate R Func<in T, out R>(T a);
+public delegate R Func<in T1, in T2, out R>(T1 a, T2 b);
+public delegate R Func<in T1, in T2, in T3, out R>(T1 a, T2 b, T3 c);
+public delegate R Func<in T1, in T2, in T3, in T4, out R>(T1 a, T2 b, T3 c, T4 d);
+public delegate R Func<in T1, in T2, in T3, in T4, in T5, out R>(T1 a, T2 b, T3 c, T4 d, T5 e);
+public delegate R Func<in T1, in T2, in T3, in T4, in T5, in T6, out R>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f);
+public delegate R Func<in T1, in T2, in T3, in T4, in T5, in T6, in T7, out R>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g);
+public delegate R Func<in T1, in T2, in T3, in T4, in T5, in T6, in T7, in T8, out R>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h);
 
 public struct Nullable<T> where T : struct
 {
@@ -33,7 +43,7 @@ public struct Nullable<T> where T : struct
     public static extern explicit operator T(Nullable<T> value);
 }
 
-public abstract class Array
+public abstract partial class Array
 {
     public extern int Length { get; }
     /// Number of dimensions: 2 for `T[,]`.
@@ -49,7 +59,15 @@ public abstract class Type { }
 public struct RuntimeTypeHandle { }
 public struct RuntimeMethodHandle { }
 public struct RuntimeFieldHandle { }
-public class Exception { public string Message => ""; }
+/// An error with a message. Any type can be an error in B#; this is the base that C# programs expect.
+public class Exception
+{
+    private readonly string _message;
+    public Exception() { _message = ""; }
+    public Exception(move string message) { _message = move message; }
+    public virtual string Message => _message;
+    public override string ToString() => Message.Clone();
+}
 
 public readonly struct Index
 {

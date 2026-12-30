@@ -1,0 +1,16 @@
+using System.Diagnostics;
+var d = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 }; d["c"] = 3; Console.WriteLine($"{d.Count} {d["a"]} {d.ContainsKey("z")}");
+if (d.Get("b") is Some(var bv)) Console.WriteLine(bv);
+foreach (var kv in d) Console.Write($"{kv.Key}={kv.Value};"); Console.WriteLine();
+foreach (var (k, v) in d) Console.Write($"{k}{v} "); Console.WriteLine();
+var d2 = new Dictionary<int, string> { { 1, "x" }, { 2, "y" } }; Console.WriteLine(d2[2]); d.Remove("a"); Console.WriteLine(d.Count);
+var hs = new HashSet<int> { 1, 2, 2 }; Console.WriteLine($"{hs.Count} {hs.Add(3)} {hs.Contains(2)}");
+var st = new Stack<int>(); st.Push(1); st.Push(2); Console.WriteLine($"{st.Pop()} {st.Count}"); var qu = new Queue<int>(); qu.Enqueue(5); Console.WriteLine(qu.Dequeue());
+Console.WriteLine($"{"Hello World".Substring(6).ToUpper()}{" ".Trim()}{"a,b,c".Split(',').Count}{"abc".Contains("b")}{"abc".IndexOf("c")}{"abc".Replace("b", "x")}{"abc".StartsWith("ab")}");
+Console.WriteLine($"{"ab".PadLeft(4)}|{"ab".PadRight(4)}|{string.IsNullOrEmpty("")}|{string.IsNullOrWhiteSpace("  ")}|{"a" == "a"}|{string.Compare("a", "b")}|{"b".CompareTo("a")}");
+Console.WriteLine($"{Math.Max(1, 2)} {Math.Abs(-3)} {Math.Sqrt(16)} {Math.Pow(2, 10)} {Math.Round(2.5)} {Math.Floor(-1.5)} {Math.Clamp(5, 1, 3)} {int.MaxValue} {double.IsNaN(double.NaN)} {Math.PI:F4}");
+Console.WriteLine(string.Format("{0} {1:F1} {0}", 1, 2.55)); Console.WriteLine(string.Concat("a", "b", "c")); Console.WriteLine(new string('x', 3)); Console.WriteLine(new string(['h', 'é'])); Console.WriteLine("abc"[1..]); Console.WriteLine(char.IsDigit('5') && char.IsLetter('a') && char.ToUpper('a') == 'A');
+object o = 5; int i = (int)o; Console.WriteLine(i + 1); string? s = o as string; Console.WriteLine(s == null); Console.WriteLine(o is int); Console.WriteLine(o.ToString()); Console.WriteLine(o.Equals(5));
+Console.WriteLine(TimeSpan.FromSeconds(90.0)); Console.WriteLine(new DateTime(2024, 2, 29).AddYears(1).ToString("yyyy-MM-dd"));
+provide (new HostRandom(), new HostClock()) { Console.WriteLine($"{Guid.NewGuid().ToString().Length} {Guid.NewGuid().Version} {Guid.CreateVersion7().Version}"); }
+var g = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e")?; Console.WriteLine($"{g} {g:N} {g == Guid.Parse("{0F8FAD5BD9CB469FA16570867728950E}")?} {Guid.Empty}"); Console.WriteLine(Guid.Parse("x").IsError); Debug.Assert(true);

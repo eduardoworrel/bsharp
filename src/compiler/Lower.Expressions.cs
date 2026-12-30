@@ -93,7 +93,7 @@ public sealed partial class Lowering
                 var arr = Strip(PlaceOf(a.ArrayReference, hoist));
                 var ix = Hold(new RUse(FromEnd(a.Indices[0], () => Operand.Of(Use.Copy, Hold(new RArrayLength(arr))))));
                 return arr.Index(ix.Local, Ty.Of(a.Type));
-            case IArrayElementReferenceOperation { Indices.Length: > 1 and <= 4 } a:
+            case IArrayElementReferenceOperation { Indices.Length: > 1 and <= 8 } a:
             {
                 var grid = Strip(PlaceOf(a.ArrayReference, hoist));
                 var parts = new List<Operand>();
@@ -503,7 +503,9 @@ public sealed partial class Lowering
             case IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.And } b:
             {
                 var mid = NewBlock();
-                Test(p, b.LeftPattern, mid, no, binds); _cur = mid; Test(p, b.RightPattern, yes, no, binds);
+                Test(p, b.LeftPattern, mid, no, binds); _cur = mid;
+                var known = Ty.Of(b.RightPattern.InputType); // `Cat and var c`: the left side said what it is
+                Test(known.Bare == p.Ty.Bare ? p : Narrow(p, known, no), b.RightPattern, yes, no, binds);
                 return;
             }
             case IBinaryPatternOperation b:
@@ -517,7 +519,9 @@ public sealed partial class Lowering
                 var at = Narrow(p, Ty.Of(r.MatchedType), no);
                 Bind(r.DeclaredSymbol, at);
                 var subs = new List<(Place, IPatternOperation)>();
-                if (r.DeconstructionSubpatterns.Length > 0)
+                if (r.DeconstructionSubpatterns.Length > 0 && PartsOf(at, r.DeconstructSymbol as IMethodSymbol, r) is { } given)
+                    for (int i = 0; i < given.Count; i++) subs.Add((given[i], r.DeconstructionSubpatterns[i]));
+                else if (r.DeconstructionSubpatterns.Length > 0)
                 {
                     var def = at.Ty.Bare.Def!;
                     var names = def.IsTupleType || def.Name == "ValueTuple"

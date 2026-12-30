@@ -12,7 +12,7 @@ public sealed partial class CGen
     private readonly List<Diag> _diags;
     private readonly bool _lines;
     private readonly Dictionary<MethodRef, string> _functions = [];
-    private readonly List<(INamedTypeSymbol Type, string? Init)> _statics = [];
+    private readonly List<StaticInit> _statics = [];
     private readonly HashSet<ISymbol> _staticTypes = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, Ty> _staticFields = new(SymbolEqualityComparer.Default);
 
@@ -41,7 +41,7 @@ public sealed partial class CGen
     private void Drain()
     {
         do while (_work.TryDequeue(out var a)) a();
-        while (FindOverrides());
+        while (FindOverrides() | FillDynamic() || _work.Count > 0);
     }
 
     // ---- generic methods that types override ----
@@ -81,7 +81,7 @@ public sealed partial class CGen
                 else if (t.IsObject)
                     for (var b = t; b != null && impl is null; b = b.BaseClass)
                         if (b.Def!.GetMembers(c.Method.Def.Name).OfType<IMethodSymbol>().FirstOrDefault(x => !x.IsAbstract && SymbolEqualityComparer.Default.Equals(RootOf(x), RootOf(c.Method.Def))) is { } x) impl = new(x, [.. b.Args, .. own]);
-                c.Cases[t] = impl is null ? "" : t.IsObject ? Function(impl) : BoxThunk(t, impl);
+                c.Cases[t] = impl is null ? "" : Adapted(t.IsObject ? Function(impl) : BoxThunk(t, impl), impl, c.Method.Def, "bs_obj*");
             }
         return _work.Count > 0;
     }
@@ -109,15 +109,14 @@ public sealed partial class CGen
 
     private string Finish(string main)
     {
-        var order = _statics.OrderBy(s => s.Type.ContainingAssembly.Name == "bsharp.core" ? 0 : 1)
-            .ThenBy(s => s.Type.DeclaringSyntaxReferences[0].SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(s => s.Type.DeclaringSyntaxReferences[0].Span.Start).ToList();
         var drops = _staticFields.Where(f => f.Value.NeedsDrop).Select(f => $"  {Drop(f.Value, "&s" + Stamps.Of(Stamps.Key(f.Key)))};\n").ToList();
         Drain();
         WriteChoices();
+        foreach (var write in _late) write();
         var fields = string.Concat(_staticFields.Select(f => $"static {C(f.Value)} s{Stamps.Of(Stamps.Key(f.Key))}; // {f.Key.ToDisplayString()}\n"));
         var layouts = Layouts();
-        return "#include \"bsrt.h\"\n" + layouts + _protos + fields + _data + _code
-            + $"static void bs_statics_init(void) {{\n{string.Concat(order.Where(s => s.Init != null).Select(s => $"  {s.Init}();\n"))}}}\nstatic void bs_statics_drop(void) {{\n{string.Concat(drops)}}}\n" + main;
+        var text = "#include \"bsrt.h\"\n" + layouts + _protos + fields + _data + _code;
+        return text + $"static void bs_statics_init(void) {{\n{string.Concat(StaticOrder(text).Select(s => $"  {s}();\n"))}}}\nstatic void bs_statics_drop(void) {{\n{string.Concat(drops)}}}\n" + main;
     }
 
     // ---- functions ----
@@ -130,6 +129,33 @@ public sealed partial class CGen
         ps.AddRange(m.Def.Parameters.Select(p => Signature.ParamTy(p).Subst(map)));
         ps.AddRange(Signature.Needs(m.Def).Select(n => n.Subst(map)));
         return (Signature.ReturnTy(m.Def).Subst(map), ps);
+    }
+
+    /// <summary>
+    /// A method that needs fewer services than the declaration it stands for: who calls through the declaration passes all of those.
+    /// `target` is the function to call, `first` what it takes before the services.
+    /// </summary>
+    private string Adapted(string target, MethodRef impl, IMethodSymbol declared, string? self = null)
+    {
+        if (Picks(impl.Def, declared) is not { } picks) return target;
+        var name = "ad_" + target;
+        if (!_made.Add(name)) return name;
+        var (ret, ps) = Shape(impl);
+        var own = ps.Take(ps.Count - picks.Count).Select((p, i) => i == 0 && self != null ? self : C(p)).ToList();
+        var all = own.Select((p, i) => $"{p} a{i}").Concat(Signature.Needs(declared).Select((n, i) => $"{C(n)} s{i}")).DefaultIfEmpty("void");
+        var head = $"static {C(ret)} {name}({string.Join(", ", all)})";
+        _protos.Append(head + ";\n");
+        _code.Append($"{head} {{ {(ret.Kind == TyKind.Void ? "" : "return ")}{target}({string.Join(", ", own.Select((_, i) => "a" + i).Concat(picks.Select(i => "s" + i)))}); }}\n");
+        return name;
+    }
+
+    /// <summary>Which of the services of the declaration the method takes; null when both take the same.</summary>
+    private static List<int>? Picks(IMethodSymbol impl, IMethodSymbol declared)
+    {
+        var all = Signature.Needs(declared.OriginalDefinition);
+        var some = Signature.Needs(impl.OriginalDefinition);
+        if (all.Length == some.Length) return null;
+        return [.. some.Select(n => all.IndexOf(n)).Where(i => i >= 0)];
     }
 
     public string Function(MethodRef m)
@@ -166,12 +192,75 @@ public sealed partial class CGen
     {
         type = type.OriginalDefinition;
         if (!_staticTypes.Add(type)) return;
-        var body = Lowering.LowerStatics(type, _diags);
-        if (body is null) return;
-        var name = "statics_" + Stamps.Of(Stamps.Key(type), !Stamps.InLibrary(type));
-        _statics.Add((type, name));
-        _protos.Append($"static void {name}(void);\n");
-        _work.Enqueue(() => new Body(this, body, TyMap.Empty, name).Write($"void {name}(void)"));
+        foreach (var (field, body) in Lowering.LowerStatics(type, _diags))
+        {
+            var name = "statics_" + Stamps.Of(field is null ? Stamps.Key(type) : Stamps.Key(field), !Stamps.InLibrary(type));
+            _statics.Add(new(type, field, name, field != null && body.Blocks.SelectMany(b => b.Stmts).OfType<SAssign>().SelectMany(a => Checker.Operands(a.Value).Select(o => o.Place).Concat(Checker.Reads(a.Value)))
+                .Any(p => SymbolEqualityComparer.Default.Equals(p?.Static, field))));
+            _protos.Append($"static void {name}(void);\n");
+            _work.Enqueue(() => new Body(this, body, TyMap.Empty, name).Write($"void {name}(void)"));
+        }
+    }
+
+    /// <summary>Gives a static its first value. Field is null for a static constructor.</summary>
+    private sealed record StaticInit(INamedTypeSymbol Type, IFieldSymbol? Field, string Name, bool ReadsItself);
+
+    /// <summary>
+    /// Statics get their values in the order they are written, except that one always comes after those that its initializer reads,
+    /// itself or through the functions it calls.
+    /// </summary>
+    private List<string> StaticOrder(string text)
+    {
+        var left = _statics.OrderBy(s => s.Type.ContainingAssembly.Name == "bsharp.core" ? 0 : 1)
+            .ThenBy(s => s.Type.DeclaringSyntaxReferences[0].SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(s => s.Type.DeclaringSyntaxReferences[0].Span.Start).ToList();
+        if (left.All(s => s.Type.ContainingAssembly.Name == "bsharp.core")) return [.. left.Select(s => s.Name)];
+
+        var uses = Shards.Uses(text);
+        // The one that gives each static its value: its initializer or, without one, the static constructor of the type.
+        var makers = new Dictionary<string, StaticInit>();
+        foreach (var f in _staticFields.Keys)
+            if (left.Find(s => SymbolEqualityComparer.Default.Equals(s.Field, f)) is { } own) makers["s" + Stamps.Of(Stamps.Key(f))] = own;
+            else if (left.Find(s => s.Field is null && SymbolEqualityComparer.Default.Equals(s.Type, f.ContainingType.OriginalDefinition)) is { } all) makers["s" + Stamps.Of(Stamps.Key(f))] = all;
+        // Through a table, the program may reach a method without ever calling it: that decides the order, but it is no error.
+        var surely = left.ToDictionary(s => s, s => Reach(s, false));
+        var maybe = left.ToDictionary(s => s, s => Reach(s, true));
+        var order = new List<string>();
+        while (left.Count > 0)
+        {
+            var next = left.Find(s => !s.ReadsItself && maybe[s].All(d => d == s && !surely[s].Contains(s) || !left.Contains(d) || maybe[d].Contains(s) && !surely[s].Contains(d)));
+            if (next is null)
+            {
+                var stuck = left.Find(s => s.ReadsItself || surely[s].Contains(s)) ?? left[0];
+                ISymbol shown = stuck.Field is { } f ? f.AssociatedSymbol ?? f : stuck.Type;
+                _diags.Add(Diag.Create("BS4004", shown.Locations[0], shown.Name));
+                return [];
+            }
+            left.Remove(next);
+            order.Add(next.Name);
+        }
+        return order;
+
+        HashSet<StaticInit> Reach(StaticInit from, bool tables)
+        {
+            var found = new HashSet<StaticInit>();
+            var seen = new HashSet<string> { from.Name };
+            var work = new Stack<string>([from.Name]);
+            while (work.TryPop(out var n))
+            {
+                if (!uses.TryGetValue(n, out var u) || u.Table && !tables) continue;
+                foreach (var x in u.Names)
+                {
+                    if (makers.TryGetValue(x, out var by))
+                    {
+                        // What gives the value names the static too, to write it.
+                        if (by.Name != n && !(by == from && from.Field is null)) found.Add(by);
+                        if (seen.Add(by.Name)) work.Push(by.Name);
+                    }
+                    else if (seen.Add(x)) work.Push(x);
+                }
+            }
+            return found;
+        }
     }
 
     // ---- bodies ----
@@ -185,11 +274,20 @@ public sealed partial class CGen
         private readonly Dictionary<MirBody, string> _closures = [];
 
         private Ty T(Ty t) => t.Subst(map);
+
+        /// <summary>A body with type parameters cannot make the default of a type that has none. The library says it with `[NeedsDefault]`.</summary>
+        private void Defaults()
+        {
+            if (body.Method?.ContainingAssembly.Name == "bsharp.core") return;
+            foreach (var (t, at) in body.Defaults)
+                if (DefaultValues.Broken(T(t)) is { } broken) g._diags.Add(Diag.Create("BS4003", at.GetLocation(), "this", broken));
+        }
         private string C(Ty t) => g.C(T(t));
 
         public void Write(string head)
         {
             g._emitted.Add((name, body, map));
+            Defaults();
             Position(BodySyntax());
             _sb.Append("static ").Append(head).Append(" {\n");
             int declarations = _sb.Length;
@@ -240,6 +338,7 @@ public sealed partial class CGen
         public void WriteIterator(string head, Ty seq)
         {
             g._emitted.Add((name + "_next", body, map));
+            Defaults();
             var item = T(body.ReturnTy);
             var (frame, next) = ("struct fr_" + name, name + "_next");
             var locals = body.Locals.Where(l => l.Ty.Kind != TyKind.Void).ToList();
@@ -469,7 +568,21 @@ public sealed partial class CGen
                 {
                     var from = T(b.A.Ty).Bare;
                     var t = "k" + _tmp++;
-                    _sb.Append($"  bs_obj* {t} = bs_new({(b.A.Use == Use.Share && from.NeedsDrop ? g.BorrowedBox(from) : g.TypeInfo(from))}); (({g.Box(from)}*){t})->v = {Op(b.A)};\n");
+                    string value = Op(b.A), present = "";
+                    // Nothing in a box is `null`, not a box with nothing.
+                    if (from is { Kind: TyKind.Struct } && from.Def!.IsSystem("Nullable", 1))
+                    {
+                        _sb.Append($"  {g.C(from)} {t}n = {value};\n");
+                        (present, value, from) = ($"{t}n.f_hasValue", $"{t}n.f_value", T(from.Args[0]).Bare);
+                    }
+                    else if (from.Kind is TyKind.String or TyKind.Array && b.A.Use != Use.Const)
+                    {
+                        _sb.Append($"  {g.C(from)} {t}n = {value};\n");
+                        (present, value) = ($"{t}n.p", $"{t}n");
+                    }
+                    var make = $"bs_new({(b.A.Use == Use.Share && from.NeedsDrop ? g.BorrowedBox(from) : g.TypeInfo(from))})";
+                    var fill = $"(({g.Box(from)}*){t})->v = {value};";
+                    _sb.Append(present == "" ? $"  bs_obj* {t} = {make}; {fill}\n" : $"  bs_obj* {t} = 0; if ({present}) {{ {t} = {make}; {fill} }}\n");
                     return t;
                 }
                 case RIsType i: return $"bs_is({Op(i.A)}, {g.TypeInfo(T(i.Target))})";
@@ -510,14 +623,30 @@ public sealed partial class CGen
             if (from == to) return a;
             if (from.IsObject)
             {
+                bool owns = c.A.Use == Use.Move;
+                // `as` of something else gives null, and what was given is freed.
+                string Try(Ty target)
+                {
+                    if (c.Checked) return $"bs_cast({a}, {g.TypeInfo(target)})";
+                    if (!owns) return $"bs_as({a}, {g.TypeInfo(target)})";
+                    var all = "k" + _tmp++;
+                    _sb.Append($"  bs_obj* {all} = {a}; bs_obj* {all}r = bs_as({all}, {g.TypeInfo(target)}); if (!{all}r) bs_obj_drop(&{all});\n");
+                    return all + "r";
+                }
                 if (to.IsObject)
                 {
                     bool up = to.Kind == TyKind.Class && Bases(from).Contains(to) || to.Kind == TyKind.Interface && (from.Kind == TyKind.Interface ? from.Def!.AllInterfaces.Any(i => Ty.Of(i).Subst(from.Map) == to) : InterfacesOf(from).Contains(to));
-                    return up ? a : $"{(c.Checked ? "bs_cast" : "bs_as")}({a}, {g.TypeInfo(to)})";
+                    return up ? a : Try(to);
                 }
                 var o = "k" + _tmp++;
-                _sb.Append($"  bs_obj* {o} = {(c.Checked ? "bs_cast" : "bs_as")}({a}, {g.TypeInfo(to)}); {g.C(to)} {o}v = (({g.Box(to)}*){o})->v;\n");
-                if (c.A.Use == Use.Move) _sb.Append($"  bs_free({o});\n");
+                bool maybe = to.Kind == TyKind.Struct && to.Def!.IsSystem("Nullable", 1);
+                var inside = maybe ? T(to.Args[0]).Bare : to;
+                var got = Try(inside);
+                _sb.Append($"  bs_obj* {o} = {got}; {g.C(to)} {o}v = {{0}}; ");
+                if (maybe) _sb.Append($"if ({o}) {{ {o}v.f_hasValue = true; {o}v.f_value = (({g.Box(inside)}*){o})->v; }}\n");
+                else if (c.Checked && inside.Kind is not (TyKind.String or TyKind.Array)) _sb.Append($"if (!{o}) bs_fail(\"cannot cast `null` to `{to}`\"); {o}v = (({g.Box(inside)}*){o})->v;\n");
+                else _sb.Append($"if ({o}) {o}v = (({g.Box(inside)}*){o})->v;\n");
+                if (owns) _sb.Append($"  bs_free({o});\n");
                 return o + "v";
             }
             if (from.Kind == TyKind.Sum && to.Kind == TyKind.Sum)
@@ -565,6 +694,7 @@ public sealed partial class CGen
                     var impl = iface is null ? OverrideOf(recv, m.Def.Name, m.Def.Parameters.Length) : Implementation(recv, iface, m.Def);
                     if (impl is null || impl.Def.IsExtern) return Intrinsic(m.Def.Name, recv, [self, .. c.Args.Skip(1).Select(Lvalue)], ret);
                     if (m.Def.TypeParameters.Length > 0) impl = new MethodRef(impl.Def.OriginalDefinition, [.. impl.Args.Take(impl.Args.Length - impl.Def.TypeParameters.Length), .. m.Args.Skip(m.Args.Length - m.Def.TypeParameters.Length)]);
+                    if (Picks(impl.Def, m.Def) is { } picks) args = [.. c.Args, .. picks.Select(i => c.Services[i])];
                     if (impl.Def.ContainingType.TypeKind == TypeKind.Interface)
                     {
                         var k = "k" + _tmp++;
@@ -583,6 +713,7 @@ public sealed partial class CGen
                 var iface = Ty.Of(m.Def.ContainingType).Subst(m.Map);
                 if (Implementation(recv!, iface, m.Def) is not { } impl) { g.Errors.Add($"`{recv}` does not implement `{m.Def.ToDisplayString()}`"); return ZeroValue(ret); }
                 if (m.Def.TypeParameters.Length > 0) impl = new MethodRef(impl.Def.OriginalDefinition, [.. impl.Args.Take(impl.Args.Length - impl.Def.TypeParameters.Length), .. m.Args.Skip(m.Args.Length - m.Def.TypeParameters.Length)]);
+                if (Picks(impl.Def, m.Def) is { } picks) args = [.. c.Args, .. picks.Select(i => c.Services[i])];
                 return $"{g.Function(impl)}({Join(args.Select(Op))})";
             }
             if (kind == CallKind.Direct) return $"{g.Function(m)}({Join(args.Select(Op))})";
@@ -606,8 +737,9 @@ public sealed partial class CGen
                 var root = m.Def;
                 while (root.OverriddenMethod is { } o) root = o;
                 root = root.OriginalDefinition;
-                if (g.IsExact(recv) && g.Slots(recv).FirstOrDefault(s => SymbolEqualityComparer.Default.Equals(s.Root, root)) is { Impl: { } known } && !(root.Name == "ToString" && root.ContainingType.SpecialType == SpecialType.System_Object))
+                if (g.IsExact(recv) && g.Slots(recv).FirstOrDefault(s => SymbolEqualityComparer.Default.Equals(s.Root, root)) is { Impl: { } known } && !(root.ContainingType.SpecialType == SpecialType.System_Object && (root.Name == "ToString" || known.Def.ContainingType.SpecialType == SpecialType.System_Object)))
                     return $"{g.Function(known)}({string.Join(", ", args.Select(a => a.Value).Prepend(self))})";
+                if (root.ContainingType.SpecialType == SpecialType.System_Object && root.Name != "ToString") g._dynamicEquality = true;
                 slot = $"{self}->type->vt[{g.Slots(Ty.Of(m.Def.ContainingType).Subst(m.Map)).FindIndex(s => SymbolEqualityComparer.Default.Equals(s.Root, root))}]";
             }
             return $"(({g.C(ret)}(*)({string.Join(", ", args.Select(a => a.Type).Prepend("bs_obj*"))})){slot})({string.Join(", ", args.Select(a => a.Value).Prepend(self))})";
@@ -818,7 +950,8 @@ public sealed partial class CGen
             TypeInfo(t);
             Box(t);
             _protos.Append($"extern const bs_type {name};\n");
-            _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, sizeof(struct b{t.Stamp}), 0, &tb{t.Stamp}, 0, 0, {{ (void*){BoxShow(t)}, 0, 0 }} }};\n");
+            var show = BoxShow(t);
+            _late.Add(() => _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, sizeof(struct b{t.Stamp}), 0, &tb{t.Stamp}, 0, 0, {{ (void*){show}, {Dynamic(t, "Equals")}, {Dynamic(t, "GetHashCode")} }} }};\n"));
         }
         return "&" + name;
     }

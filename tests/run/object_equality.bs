@@ -1,0 +1,12 @@
+interface I { } record P(string N) : I; record S(string N, int K) : P(move N); struct V(int x) { public int X = x; }
+class C(int x) : I { public int X = x; public override bool Equals(object? o) => o is C c && c.X == X; public override int GetHashCode() => X; }
+class E(int x) : I, IEquatable<E> { public int X = x; public bool Equals(E other) => other.X == X; }
+class N : I { }
+P a = new S("x", 1); P b = new S("x", 2); P c = new S("x", 1); P d = new P("x"); Console.WriteLine($"{a == b} {a == c} {a == d} {a.Equals(b)} {a.GetHashCode() == c.GetHashCode()}");
+object o1 = "ab"; object o2 = "ab".Clone(); object o3 = 5; object o4 = 5L; object o5 = new V(3); object o6 = new V(3); object n1 = new N();
+Console.WriteLine($"{o1.Equals(o2)} {o1.Equals(o3)} {o3.Equals(5)} {o3.Equals(o4)} {o5.Equals(o6)} {n1.Equals(n1)} {o1.GetHashCode() == o2.GetHashCode()} {o3.Equals(null)} {object.Equals(o1, o2)}");
+I i1 = new C(4), i2 = new C(4), i3 = new E(1), i4 = new E(1), i5 = new N(); Console.WriteLine($"{i1.Equals(i2)} {i3.Equals(i4)} {i1.Equals(i3)} {i5.Equals(i5)} {i1 == i2}");
+var set = new HashSet<object>(); set.Add("k"); set.Add("k".Clone()); set.Add(1); set.Add(1); set.Add(new P("z")); set.Add(new P("z")); set.Add(new C(1)); set.Add(new C(1)); Console.WriteLine(set.Count);
+var di = new Dictionary<I, int>(); di.Add(new P("q"), 1); Console.WriteLine($"{di.ContainsKey(new P("q"))} {di.ContainsKey(new S("q", 1))}");
+List<I> l = [new P("1"), new C(2)]; Console.WriteLine($"{l.IndexOf(new C(2))} {l.Contains(new P("1"))}");
+C c1 = new(1), c2 = new(1); Console.WriteLine($"{c1.Equals(c2)} {c1 == c2} {Structural.Same(c1, c2)}");

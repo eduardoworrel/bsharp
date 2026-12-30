@@ -9,6 +9,7 @@ public class Object
     public Object() { }
     public virtual string ToString() => Rt.TypeName(this);
     public virtual bool Equals(object? other) => Rt.SameObject(this, other);
+    public static bool Equals(object? a, object? b) => a == null ? b == null : a.Equals(b);
     public virtual int GetHashCode() => Rt.ObjectHash(this);
 }
 

@@ -1,0 +1,9 @@
+// A lambda that returns a part of what it was lent returns a view: nothing is copied or taken.
+class P(move string n) { public string Name = move n; }
+List<P> ps = [new("b".Clone()), new("a".Clone())];
+foreach (var p in ps.OrderBy(p => p.Name)) Console.WriteLine(p.Name);
+foreach (var p in ps.Select(p => p.Name)) Console.WriteLine(p);
+List<string> w = ["b".Clone(), "a".Clone()];
+foreach (var p in w.OrderBy(p => p)) Console.WriteLine(p);
+foreach (var p in w.Select(p => p.ToUpper()).OrderBy(p => p)) Console.WriteLine(p);
+foreach (var p in w.Select(p => p.ToUpper()).OrderBy(p => p.Length).ThenBy(p => p)) Console.WriteLine(p);

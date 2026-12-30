@@ -1,10 +1,9 @@
 // Query methods on collections and arrays. Each starts a walk and hands over to Seq<T>, where they are described.
-namespace System.Collections.Generic;
+global using System.Linq;
+namespace System.Linq;
 
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-
-/// One step of `Enumerable.Unfold`: the next item and the state after it, or None to stop.
-public delegate Option<(T, S)> Step<S, T>(move S state);
 
 public static unsafe class Enumerable
 {
@@ -18,6 +17,9 @@ public static unsafe class Enumerable
     /// Items computed from a state: `Unfold(1, n => n > 100 ? None : Some((n, n * 2)))`.
     public static Seq<T> Unfold<S, T>(move S state, move Step<S, T> step) => new UnfoldSeq<S, T>(move state, move step);
     public static Seq<view T> Iter<T>(this T[] array) => new ArraySeq<T>(array);
+    // What the compiler calls when an array goes where an `IEnumerable<view T>` is expected.
+    internal static IEnumerable<view T> Lend<T>(view T[] array) => new LentArray<T>(array);
+    internal static IEnumerable<view T> Keep<T>(move T[] array) => new KeptArray<T>(move array);
     /// Gives the items away, one by one.
     public static unsafe Seq<T> Drain<T>(move this T[] array)
     {
@@ -106,6 +108,12 @@ public static unsafe class Enumerable
     public static OrderedSeq<T> OrderBy<T, K>(this IEnumerable<T> xs, move Func<T, K> key) => xs.Iter().OrderBy(move key);
     public static OrderedSeq<T> OrderByDescending<T, K>(this IEnumerable<T> xs, move Func<T, K> key) => xs.Iter().OrderByDescending(move key);
     public static Seq<Grouping<K, T>> GroupBy<T, K>(this IEnumerable<T> xs, move Mapper<T, K> key) => xs.Iter().GroupBy(move key);
+    public static Seq<Grouping<K, V>> GroupBy<T, K, V>(this IEnumerable<T> xs, move Mapper<T, K> key, move Mapper<T, V> value) => xs.Iter().GroupBy(move key, move value);
+    public static Seq<R> GroupJoin<T, U, K, R>(this IEnumerable<T> xs, move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, List<U>, R> pair) => xs.Iter().GroupJoin(move right, move leftKey, move rightKey, move pair);
+    public static Seq<(K Key, int Count)> CountBy<T, K>(this IEnumerable<T> xs, move Mapper<T, K> key) => xs.Iter().CountBy(move key);
+    public static Seq<T> SkipLast<T>(this IEnumerable<T> xs, int count) => xs.Iter().SkipLast(count);
+    public static Seq<T> TakeLast<T>(this IEnumerable<T> xs, int count) => xs.Iter().TakeLast(count);
+    public static Seq<T> DefaultIfEmpty<T>(this IEnumerable<T> xs, move T item) => xs.Iter().DefaultIfEmpty(move item);
     public static Seq<(T Left, U Right)> Join<T, U, K>(this IEnumerable<T> xs, IEnumerable<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey) => xs.Iter().Join(right.Iter(), move leftKey, move rightKey);
     public static List<T> ToList<T>(this IEnumerable<T> xs) => xs.Iter().ToList();
     public static T[] ToArray<T>(this IEnumerable<T> xs) => xs.Iter().ToArray();
@@ -162,6 +170,12 @@ public static unsafe class Enumerable
     public static OrderedSeq<view T> OrderBy<T, K>(this T[] xs, move Func<view T, K> key) => xs.Iter().OrderBy(move key);
     public static OrderedSeq<view T> OrderByDescending<T, K>(this T[] xs, move Func<view T, K> key) => xs.Iter().OrderByDescending(move key);
     public static Seq<Grouping<K, view T>> GroupBy<T, K>(this T[] xs, move Mapper<view T, K> key) => xs.Iter().GroupBy(move key);
+    public static Seq<Grouping<K, V>> GroupBy<T, K, V>(this T[] xs, move Mapper<view T, K> key, move Mapper<view T, V> value) => xs.Iter().GroupBy(move key, move value);
+    public static Seq<R> GroupJoin<T, U, K, R>(this T[] xs, move Seq<U> right, move Mapper<view T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<view T, List<U>, R> pair) => xs.Iter().GroupJoin(move right, move leftKey, move rightKey, move pair);
+    public static Seq<(K Key, int Count)> CountBy<T, K>(this T[] xs, move Mapper<view T, K> key) => xs.Iter().CountBy(move key);
+    public static Seq<view T> SkipLast<T>(this T[] xs, int count) => xs.Iter().SkipLast(count);
+    public static Seq<view T> TakeLast<T>(this T[] xs, int count) => xs.Iter().TakeLast(count);
+    public static Seq<view T> DefaultIfEmpty<T>(this T[] xs, move view T item) => xs.Iter().DefaultIfEmpty(move item);
     public static Seq<(view T Left, U Right)> Join<T, U, K>(this T[] xs, IEnumerable<U> right, move Mapper<view T, K> leftKey, move Mapper<U, K> rightKey) => xs.Iter().Join(right.Iter(), move leftKey, move rightKey);
     public static List<view T> ToList<T>(this T[] xs) => xs.Iter().ToList();
     public static View<T>[] ToArray<T>(this T[] xs) => xs.Iter().ToArray();
