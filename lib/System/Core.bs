@@ -37,7 +37,7 @@ public struct Nullable<T> where T : struct
     public Nullable(move T value) { this.value = move value; this.hasValue = true; }
     public bool HasValue => hasValue;
     public T Value { get { if (!hasValue) Rt.Panic("T? has no value"); return value; } }
-    public view T GetValueOrDefault() => value;
+    [NeedsDefault] public view T GetValueOrDefault() => value;
     public view T GetValueOrDefault(T other) => hasValue ? value : other;
     public static implicit operator Nullable<T>(move T value) => new Nullable<T>(move value);
     public static extern explicit operator T(Nullable<T> value);

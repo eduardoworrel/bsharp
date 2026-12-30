@@ -938,6 +938,13 @@ namespace Microsoft.CodeAnalysis.CSharp
         {
             BinaryOperatorKind kind = SyntaxKindToBinaryOperatorKind(node.Kind());
 
+            // B#: views compare like what they borrow.
+            if (kind is BinaryOperatorKind.Equal or BinaryOperatorKind.NotEqual)
+            {
+                left = UnwrapView(left, diagnostics);
+                right = UnwrapView(right, diagnostics);
+            }
+
             // If either operand is bad, don't try to do binary operator overload resolution; that would just
             // make cascading errors.
 

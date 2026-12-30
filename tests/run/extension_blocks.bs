@@ -1,0 +1,18 @@
+// Members written in `extension` blocks, and extensions that change an object.
+static class Ext
+{
+    extension(int x) { public int Thrice => x * 3; public int Plus(int y) => x + y; public static int Best => 42; public static int Twice(int z) => z * 2; }
+    extension(string s) { public view string FirstWord => s; public string Loud() => s.ToUpper() + "!"; }
+    extension<T>(List<T> xs) { public int Size => xs.Count; public bool IsEmpty() => xs.Count == 0; }
+    extension(mut List<int> xs) { public void AddTwice(int v) { xs.Add(v); xs.Add(v); } public int Last { get => xs[^1]; set { xs[^1] = value; } } }
+    public static int Old(this int x) => x - 1;
+}
+struct P { public int X; }
+static class X { public static void Two(this mut List<int> xs, int v) { xs.Add(v); xs.Add(v); } }
+static class PExt { extension(mut P p) { public void Move(int d) { p.X += d; } } extension(P p) { public int Double => p.X * 2; } }
+Console.WriteLine($"{4.Thrice} {4.Plus(5)} {int.Best} {int.Twice(8)} {3.Old()}");
+string w = "ab".Clone(); Console.WriteLine($"{w.FirstWord} {w.Loud()} {"lit".Loud()}");
+List<int> l = [1]; l.AddTwice(7); Console.WriteLine($"{l.Size} {l.IsEmpty()} {l.Last}"); l.Last = 9; l.Last += 3; Console.WriteLine(l.Last);
+var p = new P { X = 2 }; p.Move(3); Console.WriteLine(p.Double);
+Console.WriteLine(new List<string>().Size);
+l.Two(4); Console.WriteLine(l.Count);

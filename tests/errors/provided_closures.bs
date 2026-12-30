@@ -1,0 +1,21 @@
+// What a provided service lends stays inside `provide`, also through a closure; other holes that an audit found.
+service Log { view string N(); void W(string s); }
+layer Con : Log { private string _n = "nm" + 1; public view string N() => _n; public void W(string s) { } }
+static void Call(Action f) { f(); }
+static void Direct() { view string v = ""; provide (new Con()) { Action f = () => { v = Log.N(); }; f(); } Console.WriteLine(v); } //! BS1006
+static void Passed() { view string v = ""; provide (new Con()) { Call(() => { v = Log.N(); }); } Console.WriteLine(v); } //! BS1006
+static void Listed() { List<view string> l = []; provide (new Con()) { Action f = () => { l.Add(Log.N()); }; f(); } Console.WriteLine(l.Count); } //! BS1006
+interface I { int G(); }
+interface J : I { int I.G() needs Log { Log.W("x"); return 2; } } //! BS2003
+type Pos = int where value > 0;
+static Pos Zero(Pos? n) => n.GetValueOrDefault(); //! BS4003
+class B { public B() needs Log { Log.W("b"); } }
+class D : B { }
+static void Bare() { var d = new D(); } //! BS2001
+class G : B { public G() { } } //! BS2001
+type Name = string where value.Length > 0;
+static Name Make() => (Name)("ab" + 1);
+static string Lent(Name n) => n; //! BS1003
+static void Twice() { Name n = Make(); string s = n; string t = move n; Console.WriteLine(s); } //! BS1004
+static void After() { Name n = Make(); string s = move n; Console.WriteLine(n); } //! BS1001
+static void Kept(mut List<string> l) { Name n = Make(); l.Add(n); } //! BS1007

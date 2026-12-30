@@ -97,7 +97,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Symbols
                     {
                         diagnostics.Add(ErrorCode.ERR_BadTypeforThis, parameterTypeSyntax, parameterType);
                     }
-                    else if (parameterRefKind == RefKind.Ref && !parameterType.IsValueType)
+                    else if (parameterRefKind == RefKind.Ref && !parameterType.IsValueType && !Syntax.InternalSyntax.BSharpTokenRewriter.IsEnabled((CSharpParseOptions)parameterTypeSyntax.SyntaxTree.Options)) // B#: `mut` on an object
                     {
                         diagnostics.Add(ErrorCode.ERR_RefExtensionParameterMustBeValueTypeOrConstrainedToOne, parameterTypeSyntax);
                     }

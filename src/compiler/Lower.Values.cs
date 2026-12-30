@@ -66,6 +66,13 @@ public sealed partial class Lowering
             case IAnonymousObjectCreationOperation o: return Anonymous(o, ty.Bare);
             case ITupleBinaryOperation t: return SameTuples(t);
             case IUtf8StringOperation u: return new RUse(Operand.Const(System.Text.Encoding.UTF8.GetBytes(u.Value), Ty.Of(u.Type)));
+            case ITypeParameterObjectCreationOperation o:
+            {
+                var made = Hold(new RRaw("New", ty = Ty.Of(o.Type), [], ty));
+                _body.Defaults.Add((ty, o.Syntax));
+                if (o.Initializer != null) Initialize(made, o.Initializer);
+                return new RUse(Take(made));
+            }
             case ISizeOfOperation s: return new RRaw("SizeOf", Ty.Of(s.TypeOperand), [], Ty.I32);
             case IThrowOperation t: Fail(t); return new RDefault(ty);
             case IAddressOfOperation a: return new RCast(Operand.Of(Use.RefMut, MutPlaceOf(a.Reference)), false, Ty.Of(a.Type));
@@ -1038,7 +1045,8 @@ public sealed partial class Lowering
         if (from.Bare.Def.IsRefinement())
         {
             var p = Strip(PlaceOf(c.Operand));
-            return new RUse(Borrow(p.Field("f_Value", ty)));
+            var value = p.Field("f_Value", ty);
+            return new RUse(IsWholeLocal(p) && !ty.IsCopy ? Take(value) : Borrow(value));
         }
         var check = m.ContainingType.GetMembers("Check").OfType<IMethodSymbol>().First();
         bool? known = c.Operand.ConstantValue is { HasValue: true, Value: { } k } ? ConstantPredicate.Holds(check, k) : null;

@@ -1,0 +1,10 @@
+// `new T()` runs the constructor of the type that takes the place of T.
+class A { public int V = 7; public string S = "s".Clone(); }
+class B : A { public B() { V = 8; } }
+struct S { public int Q; public S() { Q = 5; } }
+struct Z { public int Q; }
+class Pool<T> where T : new() { public List<T> Items = []; public mut void Grow() { Items.Add(new T()); } }
+static T Mk<T>() where T : new() => new T();
+static T Set<T>() where T : A, new() => new T { V = 99 };
+Console.WriteLine($"{Mk<A>().V} {Mk<B>().V} {Mk<B>().S} {Mk<S>().Q} {Mk<Z>().Q} {Mk<int>()} {Set<B>().V}");
+var p = new Pool<A>(); p.Grow(); p.Grow(); Console.WriteLine(p.Items.Count + p.Items[1].V);

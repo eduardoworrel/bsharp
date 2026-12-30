@@ -1,0 +1,29 @@
+// Null does not get in through a part of a type, a view, an override or `fail`.
+class Node { public int V; public Node? Next; }
+static void Take(view Node n) { Console.WriteLine(n.V); }
+static void All(List<string> l) { }
+static void Argument(List<string?> l) { All(l); } //! CS8620
+static List<string> Returned(move List<string?> l) { return move l; } //! CS8619
+static view Node Lent(Node? h) { view Node? n = h; return n; } //! CS8619
+static void Passed(view Node? n) { Take(n); } //! CS8620
+static void Kept(view Node? h) { List<view Node> l = []; l.Add(h); } //! CS8620
+static int After(Node h) { view Node? n = h; n = h.Next; return n.V; } //! CS8602
+static int InLoop(Node h) { view Node? n = h; int s = 0; while (n != null) { n = n.Next; s += n.V; } return s; } //! CS8602
+static int Fails(move string? s) fails string { fail move s; } //! CS8597
+static int FailsAny<E>(move E? e) fails E { fail move e; } //! CS8597
+abstract class Shape { public abstract string Name(string s); }
+class Square : Shape { public override string? Name(string s) => null; } //! CS8764
+struct Holder { public view Node Item; public Holder(view Node? n) { Item = n; } } //! CS8619
+static void Sorts() { string[] n = ["b"]; n.Sort(); } //! CS1501
+
+// What a test proved is over when something else may have changed the value.
+class Kept
+{
+    public List<int>? X = [1];
+    public mut void Clear() { X = null; }
+    public mut int InMethod() { if (X != null) { Clear(); return X.Count; } return 0; } //! CS8602
+}
+static void ByMethod(mut Kept c) { if (c.X != null) { c.Clear(); Console.WriteLine(c.X.Count); } } //! CS8602
+static void ByBorrow() { string? n = "a".Clone(); if (n != null) { mut string? p = ref n; p = null; Console.WriteLine(n.Length); } } //! CS8602
+static void ByInner() { List<int>? n = [1]; void Z() { n = null; } if (n != null) { Z(); Console.WriteLine(n.Count); } } //! CS8602
+static void InnerVar() { var n = "a"; void Z() { n = null; } Z(); Console.WriteLine(n.Length); } //! CS8600

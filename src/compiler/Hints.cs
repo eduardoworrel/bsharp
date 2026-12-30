@@ -54,9 +54,30 @@ internal static class Hints
         ["ElapsedMilliseconds"] = "`watch.Elapsed().TotalMilliseconds`",
     };
 
+    /// <summary>The text of a C# error with the words of B#: `view T` and `mut`.</summary>
+    public static string InWords(string text)
+    {
+        text = text.Replace("with the 'ref' keyword", "with `mut`");
+        for (int at; (at = text.IndexOf("View<", StringComparison.Ordinal)) >= 0 && (at == 0 || !char.IsLetterOrDigit(text[at - 1]));)
+        {
+            int depth = 1, end = at + 5;
+            while (end < text.Length && depth > 0) depth += text[end++] switch { '<' => 1, '>' => -1, _ => 0 };
+            if (depth > 0) break;
+            text = $"{text[..at]}view {text[(at + 5)..(end - 1)]}{text[end..]}";
+        }
+        const string lending = ".implicit operator view ";
+        if (text.StartsWith("Possible null reference argument for parameter 'value' in 'view ") && text.IndexOf(lending, StringComparison.Ordinal) is > 0 and var to)
+            text = $"This value may be null, and `view {text[(to + lending.Length)..text.LastIndexOf('(')]}` always has one.";
+        return text;
+    }
+
     public static string? For(Diagnostic d, string message)
     {
         if (d.Id is "CS0029" or "CS0266" or "CS1503" && message.Contains("to 'System.Collections.Generic.IEnumerable<") && !message.Contains("IEnumerable<System.View<")) return "collections lend their items: write `IEnumerable<view T>`";
+        // The functions of `Array` are visible through an array, where they do nothing but confuse.
+        if ((d.Id == "CS1501" && message.Contains(" 0 ") || d.Id == "CS7036" && message.Contains("'Array.")) && d.Location.SourceTree is { } at && at.GetRoot().FindNode(d.Location.SourceSpan) is { } node
+            && node.FirstAncestorOrSelf<Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax>() is { Name.Identifier.Text: ("Sort" or "Reverse" or "Fill" or "Clear" or "IndexOf" or "BinarySearch" or "Resize") and var f } access)
+            return $"for an array, write `Array.{f}({(f is "IndexOf" or "BinarySearch" ? "" : "mut ")}{access.Expression}{(f is "Sort" or "Reverse" or "Clear" ? "" : ", …")})`";
         if (d.Id is not ("CS1061" or "CS0117" or "CS0103" or "CS0246" or "CS0144" or "CS0234") || d.Location.SourceTree is not { } tree) return null;
         var name = tree.GetText().ToString(d.Location.SourceSpan);
         if (d.Id == "CS0144") return name.StartsWith("new Random") ? "`Random` is a service: say `needs Random` and call `Random.Next(1, 7)`; `new SeededRandom(1)` gives a repeatable one" : null;

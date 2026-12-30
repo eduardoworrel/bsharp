@@ -119,6 +119,15 @@ public sealed partial class CGen
         return text + $"static void bs_statics_init(void) {{\n{string.Concat(StaticOrder(text).Select(s => $"  {s}();\n"))}}}\nstatic void bs_statics_drop(void) {{\n{string.Concat(drops)}}}\n" + main;
     }
 
+    /// <summary>`new T()` for one type.</summary>
+    private string Make(Ty t) => Fn("make", t, C(t) + " $(void)", () =>
+    {
+        var ctor = t.Def?.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty);
+        bool calls = t.Kind is TyKind.Class or TyKind.Struct && ctor != null && !(ctor.IsImplicitlyDeclared && (!t.IsObject || _bodies(ctor.OriginalDefinition) is null));
+        if (calls && Signature.Needs(ctor!.OriginalDefinition) is [var service, ..]) Errors.Add($"`new T()` cannot make `{t}`: its constructor needs service `{service}`");
+        return $"  {C(t)} r = {(t.Kind == TyKind.Class ? $"bs_new({TypeInfo(t)})" : Body.Zero(t))};\n" + (calls ? $"  {Function(new MethodRef(ctor!.OriginalDefinition, t.Args))}({(t.IsObject ? "r" : "&r")});\n" : "") + "  return r;\n";
+    });
+
     // ---- functions ----
 
     private static (Ty Ret, List<Ty> Params) Shape(MethodRef m)
@@ -280,7 +289,7 @@ public sealed partial class CGen
         {
             if (body.Method?.ContainingAssembly.Name == "bsharp.core") return;
             foreach (var (t, at) in body.Defaults)
-                if (DefaultValues.Broken(T(t)) is { } broken) g._diags.Add(Diag.Create("BS4003", at.GetLocation(), "this", broken));
+                if (DefaultValues.Broken(T(t)) is { } broken && !(at is Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax && T(t).Def!.InstanceConstructors.Any(c => c.Parameters.IsEmpty && !c.IsImplicitlyDeclared))) g._diags.Add(Diag.Create("BS4003", at.GetLocation(), "this", broken));
         }
         private string C(Ty t) => g.C(T(t));
 
@@ -827,6 +836,7 @@ public sealed partial class CGen
                 case "AtomicAdd":
                     if (e.Kind != TyKind.Int) g.Errors.Add($"`Atomic<{e}>` cannot add: `{e}` is not an integer");
                     return $"__atomic_fetch_add({A(0)}, {A(1)}, __ATOMIC_SEQ_CST)";
+                case "New": return g.Make(e) + "()";
                 case "TypeOf": return $"((void*){g.TypeInfo(e)})";
                 case "EnumTo": return $"((int64_t)*{A(0)})";
                 case "EnumFrom": return $"(({c}){A(0)})";

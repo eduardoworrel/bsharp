@@ -12525,6 +12525,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             var receiver = BindRValueWithoutTargetType(receiverSyntax, diagnostics);
             receiver = MakeMemberAccessValue(receiver, diagnostics);
             if (CanPropagate(receiver, out var propagated, diagnostics)) return propagated;
+            receiver = UnwrapView(receiver, diagnostics);
 
             if (receiver.HasAnyErrors)
             {
