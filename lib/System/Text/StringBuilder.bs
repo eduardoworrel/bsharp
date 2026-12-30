@@ -1,5 +1,6 @@
 namespace System.Text;
 
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 public sealed unsafe class StringBuilder
@@ -15,11 +16,44 @@ public sealed unsafe class StringBuilder
 
     public mut void Append(string? text) { if (text != null) Ops.Append(this, text); }
     public mut void Append(char c) => Ops.AppendChar(this, c);
+    /// Byte at a position.
     public byte this[int index] { get { if ((uint)index >= (uint)_length) Rt.Panic($"index {index} is outside a text of {_length} bytes"); return _data[index]; } }
     /// One byte of UTF-8 text; whole characters may arrive in pieces.
     public mut void AppendByte(byte value) => Ops.AppendByte(this, value);
     public mut void Append(int value) => Append(value.ToString());
+    public mut void Append(long value) => Append(value.ToString());
+    public mut void Append(double value) => Append(value.ToString());
+    public mut void Append(bool value) => Append(value ? "true" : "false");
+    public mut void AppendLine() => Append('\n');
     public mut void AppendLine(string text) { Append(text); Append('\n'); }
+    /// Every item as text, with a separator between them.
+    public mut void AppendJoin<T>(string separator, IEnumerable<T> items)
+    {
+        bool first = true;
+        foreach (var item in items)
+        {
+            if (!first) Append(separator);
+            Append($"{item}");
+            first = false;
+        }
+    }
+
+    /// The bytes must be valid UTF-8.
+    internal mut void AppendBytes(byte[] bytes)
+    {
+        if (bytes.Length > 0) { string text = Ops.ToText(StringOps.Data(bytes), bytes.Length); Append(text); }
+    }
+
+    // Positions and lengths count bytes, as in `string`.
+    public mut void Insert(int index, string text) => Ops.Splice(this, index, 0, text);
+    public mut void Remove(int index, int length) => Ops.Splice(this, index, length, "");
+    public mut void Truncate(int length) { if (length < _length) Ops.Splice(this, length, _length - length, ""); }
+    public mut void Replace(string old, string with)
+    {
+        string text = ToString().Replace(old, with);
+        Clear();
+        Append(text);
+    }
     public mut void Clear() { _length = 0; }
     public override string ToString() => Ops.ToText(_data, _length);
 
@@ -27,6 +61,7 @@ public sealed unsafe class StringBuilder
     {
         [Native("bs_sb_append")] internal static extern void Append(StringBuilder sb, string text);
         [Native("bs_sb_append_char")] internal static extern void AppendChar(StringBuilder sb, char c);
+        [Native("bs_sb_splice")] internal static extern void Splice(StringBuilder sb, int at, int remove, string text);
         [Native("bs_sb_append_byte")] internal static extern void AppendByte(StringBuilder sb, byte value);
         [Native("bs_sb_to_string")] internal static extern string ToText(byte* data, int length);
     }

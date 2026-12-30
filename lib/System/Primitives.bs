@@ -32,12 +32,20 @@ public struct Char : IEquatable<char>, IHashable, IComparable<char>
     public bool Equals(char other) => m_value == other;
     public ulong Hash() => (ulong)m_value;
     public int CompareTo(char other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    // Categories in the order of eng/unicode_categories.py: letters 1-5, marks 6-8, numbers 9-11, punctuation 12-18, symbols 19-22, separators 23-25, control 26.
+    private static bool In(char c, int first, int last) { int k = Rt.CharCategory(c); return k >= first && k <= last; }
+    /// 0 to 9 only, the digits number parsing accepts. `IsNumber` covers every script.
     public static bool IsDigit(char c) => c >= '0' && c <= '9';
-    public static bool IsLetter(char c) => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c > '\u007f' && Rt.IsUnicodeLetter(c);
-    public static bool IsLetterOrDigit(char c) => IsDigit(c) || IsLetter(c);
-    public static bool IsWhiteSpace(char c) => c == ' ' || c >= '\t' && c <= '\r' || c == '\u00a0' || c == '\u3000';
-    public static bool IsUpper(char c) => c >= 'A' && c <= 'Z';
-    public static bool IsLower(char c) => c >= 'a' && c <= 'z';
-    public static char ToUpper(char c) => IsLower(c) ? (char)(c - 32) : c;
-    public static char ToLower(char c) => IsUpper(c) ? (char)(c + 32) : c;
+    public static bool IsNumber(char c) => In(c, 9, 11);
+    public static bool IsLetter(char c) => c < '\u0080' ? c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' : In(c, 1, 5);
+    public static bool IsLetterOrDigit(char c) => IsDigit(c) || IsLetter(c) || c > '\u007f' && In(c, 9, 9);
+    public static bool IsUpper(char c) => c < '\u0080' ? c >= 'A' && c <= 'Z' : In(c, 1, 1);
+    public static bool IsLower(char c) => c < '\u0080' ? c >= 'a' && c <= 'z' : In(c, 2, 2);
+    public static bool IsPunctuation(char c) => In(c, 12, 18);
+    public static bool IsSymbol(char c) => In(c, 19, 22);
+    public static bool IsControl(char c) => In(c, 26, 26);
+    public static bool IsWhiteSpace(char c) => c < '\u0080' ? c == ' ' || c >= '\t' && c <= '\r' : c == '\u0085' || In(c, 23, 25);
+    /// One character to one character: `ß` has no single upper case and stays as it is.
+    public static char ToUpper(char c) => Rt.CharUpper(c);
+    public static char ToLower(char c) => Rt.CharLower(c);
 }
