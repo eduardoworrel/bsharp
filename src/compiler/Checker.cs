@@ -109,6 +109,15 @@ public sealed class Checker
         }
     }
 
+    /// <summary>What a function may keep, in a variable that it changes, of the values it is given: those its type shows as borrows (`Action<view T>`) and the borrows inside them. The rest is BS1018.</summary>
+    private static (bool Outer, bool Inner) Receives(Ty t)
+    {
+        if (t.Kind != TyKind.Delegate || t.Def?.DelegateInvokeMethod is not { } invoke) return (false, false);
+        var map = new TyMap(Ty.FlatParams(t.Def.OriginalDefinition), t.Args);
+        var given = invoke.Parameters.Select(p => Ty.Of(p.Type).Subst(map)).ToList();
+        return (given.Any(g => g.IsBorrow && !IsPlainNumber(g.Bare)), given.Any(g => g.HoldsViews));
+    }
+
     /// <summary>What a call may do when only its types are known: virtual calls, closures and native code.</summary>
     private static Summary ByTypes(ImmutableArray<Ty> args, Ty ret)
     {
@@ -122,9 +131,14 @@ public sealed class Checker
                 if (args[i].Bare.HoldsViews) { r.Add(new(i, true, !Points(ret))); r.Add(new(i, true, true)); }
             }
             for (int j = 0; j < args.Length; j++)
-                if (i != j && args[j] is { IsBorrow: true, Mut: true } && args[j].Bare.HoldsViews && args[j].Bare.Kind != TyKind.Delegate)
+                if (i != j && (args[j] is { IsBorrow: true, Mut: true } && args[j].Bare.HoldsViews && args[j].Bare.Kind != TyKind.Delegate))
                 {
                     if (args[i].IsBorrow) s.Add((i, false, j));
+                    if (args[i].Bare.HoldsViews) s.Add((i, true, j));
+                }
+                else if (i != j && Receives(args[j].Bare) is { Inner: true } keeps)
+                {
+                    if (args[i].IsBorrow && keeps.Outer) s.Add((i, false, j));
                     if (args[i].Bare.HoldsViews) s.Add((i, true, j));
                 }
         }
@@ -180,7 +194,7 @@ public sealed class Checker
     private HashSet<int> _live = [];
     private State _s = null!;
     private Stmt? _stmt;
-    private SyntaxNode? _returnAt;
+    private SyntaxNode? _returnAt, _keptAt;
     private int _operand;
     private bool _reporting;
 
@@ -192,7 +206,7 @@ public sealed class Checker
         owner ??= body.Method;
         var c0 = new Checker(body, summaries, diags) { _owner = owner };
         c0.Conforms(c0.Run());
-        foreach (var c in body.Closures) Check(c, summaries, diags, owner);
+        foreach (var c in body.Closures.Concat(body.Functions)) Check(c, summaries, diags, owner);
     }
     private IMethodSymbol? _owner;
 
@@ -200,21 +214,29 @@ public sealed class Checker
     private void Conforms(Summary s)
     {
         var m = _b.Method;
+        if (_b.IsClosure && m != null)
+        {
+            _reporting = true;
+            foreach (var f in s.Stores)
+                if (f is { FromInner: false, From: > 0, To: 0 } && f.From <= m.Parameters.Length && m.Parameters[f.From - 1] is { } p && !Ty.Of(p.Type).IsBorrow) Report("BS1018", _b.Locals[f.From + 1].Symbol is { } ? _keptAt : null, null, p.Name);
+        }
         if (m is null || _b.IsClosure || m.IsStatic || m.MethodKind is MethodKind.Constructor or MethodKind.LocalFunction || SymbolFacts.Syntax(m) is not { } at) return;
         var bases = m.OverriddenMethod is { } o ? [o] : m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>()).Where(x => SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(x), m)).ToArray();
         _reporting = true;
         foreach (var b in bases)
         {
             var allowed = Declared(b.OriginalDefinition);
-            if (s.Returns.Any(f => !f.FromInner && !allowed.Return(f.From)) || s.Stores.Any(f => !f.FromInner && !allowed.Store(f.From))) { Report("BS1014", at, null, m.Name); return; }
+            if (s.Returns.Any(f => !f.FromInner && !allowed.Return(f.From)) || s.Stores.Any(f => !f.FromInner && !ByPointer(m, f.From) && !ByPointer(m, f.To) && !allowed.Store(f.From, f.To))) { Report("BS1014", at, null, m.Name); return; }
         }
     }
 
+    private static bool ByPointer(IMethodSymbol m, int param) => param > 0 && param <= m.Parameters.Length && m.Parameters[param - 1].Type.TypeKind == TypeKind.Pointer;
+
     /// <summary>Which borrows a virtual method may return or store, read from its declaration.</summary>
-    private static (Func<int, bool> Return, Func<int, bool> Store) Declared(IMethodSymbol def)
+    private static (Func<int, bool> Return, Func<int, int, bool> Store) Declared(IMethodSymbol def)
     {
         bool shows = Signature.ReturnTy(def).ShowsBorrow;
-        return (i => i > 0 || shows, i => i > 0 && i <= def.Parameters.Length && (def.Parameters[i - 1].RefKind != RefKind.None || def.Parameters[i - 1].Type is INamedTypeSymbol n && n.IsSystem("View", 1)));
+        return (i => i > 0 || shows, (i, to) => to > 0 && to <= def.Parameters.Length && def.Parameters[to - 1].Type.TypeKind == TypeKind.Delegate || i > 0 && i <= def.Parameters.Length && (def.Parameters[i - 1].RefKind != RefKind.None || def.Parameters[i - 1].Type is INamedTypeSymbol n && n.IsSystem("View", 1)));
     }
 
     // ---- driver ----
@@ -381,6 +403,13 @@ public sealed class Checker
         {
             case RCall or RInvoke or RNative or RRaw: result = Call(a.Value, ops, held); break;
             case RClosure or RMethodGroup or RSum or RBox: foreach (var h in held) result = result.Union(h.Sunk);
+                if (a.Value is RClosure made)
+                    for (int i = 0; i < ops.Count; i++)
+                        if (ops[i] is { Use: Use.Mut or Use.RefMut, Place: { } kept } && Keeps(kept))
+                        {
+                            var others = held.Where((_, j) => j != i && !IsService(made, j)).Aggregate(ImmutableHashSet<int>.Empty, (all, h) => all.Union(h.All));
+                            if (others.Count > 0) Store(kept, others);
+                        }
                 if (a.Value is RClosure { Frame: { } frame })
                 {
                     Write(frame);
@@ -408,8 +437,26 @@ public sealed class Checker
         if (!a.Init || a.To.Projs.Any(p => p.Kind == ProjKind.Deref)) { Mutable(a.To, false); Write(a.To); }
         if (a.To.Projs.Any(p => p.Kind is ProjKind.Deref or ProjKind.Field) && !a.Init) ParentInitialised(a.To);
         _s.Moved = _s.Moved.RemoveRange(_s.Moved.Keys.Where(k => IsPrefix(Path(a.To), k)));
-        if (a.To.Static is null && result.All.Count > 0) Store(a.To, result.All);
+        if (a.To.Static is null && result.All.Count > 0)
+        {
+            BorrowsItself(a.To, result.All);
+            Store(a.To, result.All);
+        }
     }
+
+    /// <summary>A value that borrows from itself would be left behind when that part changes.</summary>
+    private void BorrowsItself(Place to, ImmutableHashSet<int> loans)
+    {
+        if (!_reporting || to.Static != null) return;
+        foreach (int id in loans)
+            if (_loans[id] is { Mut: false, Place: { Static: null } own } && own.Ty.Bare.Kind != TyKind.Delegate && own.Local == to.Local && !to.IsLocal) { Report("BS1006", _stmt?.At, null, Name(own)); return; }
+    }
+
+    /// <summary>Services are used and never kept.</summary>
+    private static bool IsService(RClosure c, int capture) => capture < c.Body.Captures.Count && c.Body.Captures[capture].Symbol is INamedTypeSymbol { TypeKind: TypeKind.Interface };
+
+    /// <summary>A borrow can be put in this place.</summary>
+    private static bool Keeps(Place p) => p.Ty.Bare.HoldsViews || p.Ty is { Kind: TyKind.View, Mut: false };
 
     private void ParentInitialised(Place p)
     {
@@ -424,12 +471,20 @@ public sealed class Checker
         if (to.Static != null) return;
         int l = to.Local;
         var before = _s.Held[l];
+        if (to.Ty.Bare.Kind == TyKind.Delegate)
+        {
+            // The function may keep them in what it changes.
+            foreach (int id in before.All)
+                if (_loans[id] is { Param: >= 0 } given) { if (_b.Locals[given.Param + 1].Ty is var held && !held.Bare.HoldsViews && !held.Mut) continue; foreach (int x in loans) if (_loans[x].Param >= 0 && _loans[x].Param != given.Param) _stores.Add((_loans[x].Param, _loans[x].Inner, given.Param)); else if (_loans[x].Param < 0) Escapes(_loans[x]); }
+                else if (_loans[id] is { Mut: true, Place: { } kept } && Keeps(kept) && kept.Local != l && depth <= 8) Store(kept, loans, depth + 1);
+            return;
+        }
         _s.Held[l] = before with { Inner = before.Inner.Union(loans) };
         if (!_b.Locals[l].Ty.IsBorrow || depth > 8) return;
         foreach (int id in before.Outer)
         {
             var loan = _loans[id];
-            if (loan.Param >= 0) { foreach (int x in loans) if (_loans[x].Param >= 0 && _loans[x].Param != loan.Param) _stores.Add((_loans[x].Param, _loans[x].Inner, loan.Param)); else if (_loans[x].Param < 0) Escapes(_loans[x]); }
+            if (loan.Param >= 0) { foreach (int x in loans) if (_loans[x].Param >= 0 && _loans[x].Param != loan.Param) { _stores.Add((_loans[x].Param, _loans[x].Inner, loan.Param)); if (loan.Param == 0 && !_loans[x].Inner) _keptAt = _stmt?.At; } else if (_loans[x].Param < 0) Escapes(_loans[x]); }
             else if (loan.Place != null && loan.Place.Local != l) Store(loan.Place, loans, depth + 1);
         }
     }
@@ -483,7 +538,7 @@ public sealed class Checker
             case RCall { Method.Def: var def }:
                 s = ByTypes(args, v.Ty);
                 var allowed = Declared(def);
-                s = new([.. s.Returns.Where(f => f.FromInner || allowed.Return(f.From))], [.. s.Stores.Where(f => f.FromInner || allowed.Store(f.From))]);
+                s = new([.. s.Returns.Where(f => f.FromInner || allowed.Return(f.From))], [.. s.Stores.Where(f => f.FromInner || allowed.Store(f.From, f.To))]);
                 break;
             case RNative { Name: "$clone" }:
                 // A clone owns everything except the borrows the original already held.
@@ -494,10 +549,10 @@ public sealed class Checker
         }
         if (v is RCall called) Escaping(called, held);
         foreach (var (from, inner, to) in s.Stores)
-            if (from < held.Length && to < held.Length && ops[to].Place is { } p && ops[to].Ty.Bare.HoldsViews)
+            if (from < held.Length && to < held.Length && ops[to].Place is { } p && (ops[to].Use == Use.RefMut ? p.Ty : ops[to].Ty.Bare).HoldsViews)
             {
                 var loans = inner ? held[from].Inner : held[from].Outer;
-                if (loans.Count > 0) Store(p, loans);
+                if (loans.Count > 0) { BorrowsItself(p, loans); Store(p, loans); }
             }
         var r2 = Held.None;
         if (!v.Ty.HoldsViews) return r2;
@@ -654,7 +709,20 @@ public sealed class Checker
             t = x.Ty;
         }
         var through = crossesField ? root.Inner : root.Outer;
-        return new Held { Outer = mut ? through.Add(id) : through, Inner = root.Inner };
+        // Behind a `mut` borrow the value can still change here, so this borrow counts too.
+        return new Held { Outer = mut || Changes(p) ? through.Add(id) : through, Inner = root.Inner };
+    }
+
+    private bool Changes(Place p)
+    {
+        var t = _b.Locals[p.Local].Ty;
+        bool any = false;
+        foreach (var x in p.Projs)
+        {
+            if (t.IsBorrow && x.Kind != ProjKind.Capture) { if (!t.Mut) return false; any = true; }
+            t = x.Ty;
+        }
+        return any;
     }
 
     private int LoanId(Place p, bool mut, int index)

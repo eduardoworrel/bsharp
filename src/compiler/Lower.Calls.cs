@@ -175,6 +175,9 @@ public sealed partial class Lowering
         var ret = Signature.ReturnTy(m);
         TypeArguments(m, at);
         ImmutableArray<Operand> all = recv is null ? args : [recv, .. args];
+        // A number read through a borrow is read before the call can change where it lives.
+        if (all.Any(o => o.Use is Use.Mut or Use.RefMut))
+            all = [.. all.Select(o => o is { Use: Use.Copy, Place: { Static: null, IsLocal: false } p } && !p.Ty.HoldsViews ? Operand.Of(Use.Copy, Hold(new RUse(o))) : o)];
         var def = m.OriginalDefinition;
         if (def.IsExtern || def.AssociatedSymbol is { IsExtern: true })
         {
@@ -368,7 +371,12 @@ public sealed partial class Lowering
         {
             switch (op)
             {
-                case IAssignmentOperation a: Note(a.Target); break;
+                case IAssignmentOperation a:
+                    Note(a.Target);
+                    foreach (var t in a.Target.DescendantsAndSelf().Where(t => t == a.Target || t.Parent is ITupleOperation))
+                        if (t is ILocalReferenceOperation tl) _assigned.Add(tl.Local);
+                        else if (t is IParameterReferenceOperation tp) _assigned.Add(tp.Parameter);
+                    break;
                 case IIncrementOrDecrementOperation i: Note(i.Target); break;
                 case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } a: Note(a.Value); break;
                 case IInvocationOperation { Instance: { } inst } i when i.TargetMethod.MethodKind != MethodKind.DelegateInvoke && Signature.IsMut(i.TargetMethod): Note(inst); break;

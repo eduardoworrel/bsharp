@@ -147,6 +147,8 @@ public sealed class MirBody
     /// <summary>Services received as hidden parameters, in order.</summary>
     public ImmutableArray<Ty> Needs = [];
     public readonly List<MirBody> Closures = [];
+    /// <summary>Local functions that use nothing from around them. They are compiled as functions of their own and checked with this one.</summary>
+    public readonly List<MirBody> Functions = [];
     /// <summary>Closure captures: name, type in the environment.</summary>
     public List<(ISymbol Symbol, Ty Ty)> Captures = [];
     public bool IsClosure;

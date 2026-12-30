@@ -136,7 +136,7 @@ public sealed class Refinements
     public static void Check(MirBody body, List<Diag> diags)
     {
         if (body.Blocks.Any(b => b.Stmts.Any(s => s is SRefine))) new Refinements(body, diags).Run();
-        foreach (var c in body.Closures) Check(c, diags);
+        foreach (var c in body.Closures.Concat(body.Functions)) Check(c, diags);
     }
 
     private static string? Key(MirBody b, Place p)

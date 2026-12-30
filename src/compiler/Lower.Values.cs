@@ -756,7 +756,7 @@ public sealed partial class Lowering
             Emit(null, Call(set, recv, [.. Arguments(set, p.Arguments), value], p.Instance is null ? CallKind.Direct : KindOf(set, p.Instance), p.Instance is null ? null : Ty.Of(p.Instance.Type).Bare, a));
             return value.Place ?? Hold(new RDefault(Ty.ViewOf(ty)));
         }
-        if (target is ILocalReferenceOperation lr && Variable(lr.Local) is { Ty.Kind: TyKind.View } view && !ty.IsBorrow)
+        if (target is ILocalReferenceOperation lr && Strip(Variable(lr.Local)) is { Ty.Kind: TyKind.View } view && !ty.IsBorrow)
         {
             if (Category(a.Value) is Cat.Own or Cat.Neutral && !a.Value.ConstantValue.HasValue)
             {
@@ -774,7 +774,7 @@ public sealed partial class Lowering
             else HoistTemps(() => Assign(view, Borrowed(a.Value, ty), true));
             return view;
         }
-        var v = Snapshot(Eval(a.Value, ty), HasEffects(target));
+        var v = Snapshot(Eval(a.Value, ty), HasEffects(target) || target.DescendantsAndSelf().Any(o => o is IPropertyReferenceOperation q && !IsAuto(q)));
         var to = MutPlaceOf(target);
         Assign(to, v, false);
         return to;

@@ -1,0 +1,15 @@
+// A function may give another value to a variable that borrows, and the variable outside sees it.
+List<string> words = ["a".Clone(), "ccc".Clone(), "bb".Clone()];
+string longest = words[0];
+words.ForEach(w => { if (w.Length > longest.Length) longest = w; });
+Console.WriteLine(longest);
+view string picked = "";
+void Pick(int i) { picked = words[i]; }
+Pick(2);
+Console.WriteLine(picked);
+string a = "a".Clone(), b = "bb".Clone();
+static void Shout(mut string s) { s += "!"; }
+Shout(mut (a.Length > 1 ? ref a : ref b));
+(a.Length > 0 ? ref a : ref b) = "zz".Clone();
+{ ref string r = ref (b.Length > 0 ? ref b : ref a); r += "?"; }
+Console.WriteLine($"{a} {b}");

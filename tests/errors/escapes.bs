@@ -1,0 +1,54 @@
+// Each of these programs once read memory that was already free, or could have.
+using System.Collections.Generic;
+
+class Shelf
+{
+    public List<string> Books = ["a".Clone()];
+    public List<view string> Seen = [];
+    public view string First = "";
+    public Shelf() { }
+    public Shelf(int _) { First = Books[0]; } //! BS1006
+    mut void Burn() { Books.Clear(); }
+    // A borrow of what `this` holds counts while `this` can change.
+    public mut void Walk() { foreach (var b in Books) { Burn(); Console.WriteLine(b); } } //! BS1004
+    public mut void Reset() { var b = Books[0]; Books = []; Console.WriteLine(b); } //! BS1004
+    // An object cannot keep a borrow of itself.
+    public mut void Mark() { Seen.Add(Books[0]); } //! BS1006
+}
+static void Mark(mut Shelf s) { s.Seen.Add(s.Books[0]); } //! BS1006
+
+// `out view` lends what the arguments hold.
+static void Get(List<string> l, out view string s) { s = l[0]; }
+static void Lent() { List<string> l = ["a".Clone()]; Get(l, out var s); l.Clear(); Console.WriteLine(s); } //! BS1004
+
+// References to what ends here.
+static ref string Local() { var s = "a".Clone(); return ref s; } //! BS1006
+static void Outer()
+{
+    view string Inner() { var s = "a".Clone(); return s; } //! BS1006
+    static ref string Own() { var l = new List<string>(); return ref l[0]; } //! BS1006
+    string a = "a".Clone(), b = "b".Clone();
+    ref string r = ref (a.Length > 0 ? ref a : ref b);
+    a = "c".Clone(); //! BS1004
+    Console.WriteLine(r);
+}
+
+// A function that keeps what it gets in a variable from outside.
+static void Each(List<string> l, Action<view string> f) { foreach (var x in l) f(x); }
+interface IEach { void Go(List<string> l, Action<view string> f); }
+static void Keeps(IEach each)
+{
+    view string k = "";
+    { List<string> l = ["a".Clone()]; Each(l, x => { k = x; }); } //! BS1006
+    { List<string> l = ["a".Clone()]; each.Go(l, x => { k = x; }); } //! BS1006
+    { List<string> l = ["a".Clone()]; Action f = () => { k = l[0]; }; f(); } //! BS1006
+    Console.WriteLine(k);
+}
+static void KeepsPlain()
+{
+    List<view string> k = [];
+    Action<string> f = s => k.Add(s); //! BS1018
+    f("a");
+    Console.WriteLine(k.Count);
+}
+Console.WriteLine("x");

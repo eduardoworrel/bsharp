@@ -402,7 +402,8 @@ public sealed partial class Lowering
         var outer = OuterPlace(s);
         Ty ty;
         bool mutated = _mutated.Contains(s);
-        if (outer.Ty.IsBorrow) ty = outer.Ty is { Kind: TyKind.View, Mut: true } && !mutated && s is not INamedTypeSymbol ? Ty.ViewOf(outer.Ty.Elem!) : outer.Ty;
+        if (outer.Ty.Kind == TyKind.View && _assigned.Contains(s)) ty = Ty.RefTo(outer.Ty, true);
+        else if (outer.Ty.IsBorrow) ty = outer.Ty is { Kind: TyKind.View, Mut: true } && !mutated && s is not INamedTypeSymbol ? Ty.ViewOf(outer.Ty.Elem!) : outer.Ty;
         else if (_owned || _movedOut.Contains(s)) ty = outer.Ty;
         else if (outer.Ty.IsCopy && !mutated) ty = outer.Ty;
         else ty = Ty.RefTo(outer.Ty, mutated);
@@ -413,6 +414,8 @@ public sealed partial class Lowering
 
     private readonly HashSet<ISymbol> _movedOut = new(SymbolEqualityComparer.Default);
     private HashSet<ISymbol> _mutated = new(SymbolEqualityComparer.Default);
+    /// <summary>Variables from outside that get another value here.</summary>
+    private readonly HashSet<ISymbol> _assigned = new(SymbolEqualityComparer.Default);
 
     // ---- services ----
 

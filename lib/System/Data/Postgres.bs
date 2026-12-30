@@ -529,7 +529,9 @@ internal sealed class PostgresCursor : SqlCursor
             if (!_more) return false;
             _rows.Clear();
             _at = 0;
-            var g = _wire.Value.Lock();
+            // The lock lives while this object changes, so it cannot come from a field of it.
+            var wire = _wire.Share();
+            var g = wire.Value.Lock();
             if (g.Value.Status == 0) fail new SqlError(SqlErrorKind.Connection, "", "the connection to the database was lost");
             g.Value.More(_portal, Part, !_open);
             try { g.Value.Send()?; } catch (IoError e) { fail PostgresWire.Lost(e); }

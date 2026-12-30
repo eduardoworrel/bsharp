@@ -15,12 +15,12 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 | `BS1009` | `mut` needs something that can be changed: a variable, field or element. | Put the value in a variable first. |
 | `BS1010` | An element cannot be taken out and leave a hole. | Use `RemoveAt`, `Memory.Replace`, or clone the element. |
 | `BS1011` | A `move` closure owns what it uses, and this value is only borrowed. | Clone into a local first, or drop `move`. |
-| `BS1012` | The value must be closed or handed over on every path. | Do it before each `return`, or with `defer`. |
 | `BS1013` | The result may borrow what a lock or another guard protects. | Return an owned value with `.Clone()`. |
 | `BS1014` | An implementation keeps or returns a borrow that its base does not mention. | Return an owned value, or write `view` in the base. |
 | `BS1015` | A generic function receives a borrow, or a service that may hold one, for a type parameter that does not say so. | Mark the parameter `[HoldsBorrows] T`, or pass an owned value. |
 | `BS1016` | A property computes a new value, and the base class or interface that declares it gives a borrow. | Mark the declaration `[Owned]`: `[Owned] string Title { get; }`. |
 | `BS1017` | `get;` lends the value that the object keeps, and the base class or interface asks for a new one with `[Owned]`. | Write the getter: `get => field.Clone();`. |
+| `BS1018` | A function keeps an argument that its type only lends for the call, such as `Action<string>`. | Keep a `.Clone()`, or use a type that shows the borrow: `Action<view string>`. |
 | `BS2001` | The function uses a service that it does not declare. | Add it to `needs`, or `provide` it. |
 | `BS2002` | The object given to `provide` is not a layer. | Declare the class as `layer Name : Service`. |
 | `BS2003` | An implementation needs a service that the base method does not declare. | Add `needs` to the base method, or keep the service out. |

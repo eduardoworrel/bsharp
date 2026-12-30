@@ -42,7 +42,10 @@ public sealed partial class Lowering
                 PopScope();
                 break;
             case IUsingDeclarationOperation u: Statement(u.DeclarationGroup); RegisterDispose(u.DeclarationGroup); break;
-            case ILocalFunctionOperation: break; // compiled when called
+            case ILocalFunctionOperation f:
+                // One that captures is compiled when called.
+                if (!CapturesOf(f.Symbol) && Lower(f.Symbol, _diags) is { } alone) _body.Functions.Add(alone);
+                break;
             case IThrowOperation t: WithTemps(t.Syntax, () => Fail(t)); break;
             default: WithTemps(op.Syntax, () => Discard(op, true)); break;
         }
@@ -112,9 +115,9 @@ public sealed partial class Lowering
         var ty = Ty.Of(v.Symbol.Type);
         if (v.Symbol.IsRef)
         {
-            var place = Strip(PlaceOf(init));
-            int r = DeclareLocal(v.Symbol);
             bool mut = v.Symbol.RefKind != RefKind.RefReadOnly;
+            var place = mut ? MutPlaceOf(init) : Strip(PlaceOf(init));
+            int r = DeclareLocal(v.Symbol);
             Assign(LocalPlace(r), Operand.Of(mut ? Use.RefMut : Use.RefShare, place), true);
         }
         else if (_cats.GetValueOrDefault(v.Symbol) == Cat.Place)

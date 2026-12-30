@@ -35,7 +35,7 @@ public sealed partial class Lowering
         ISimpleAssignmentOperation => true,
         IDeclarationExpressionOperation d => IsPlace(d.Expression),
         IConversionOperation c => PassThrough(c) && IsPlace(c.Operand),
-        IDiscardOperation => true,
+        IDiscardOperation or IConditionalOperation { IsRef: true } => true,
         _ => op.Kind == OperationKind.None && (op.ChildOperations.Count == 1 || op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2), // *p, p[i]
     };
 
@@ -69,6 +69,18 @@ public sealed partial class Lowering
                 var owner = Strip(PlaceOf(f.Instance!, hoist));
                 if (owner.Ty.Bare.Kind is TyKind.Int or TyKind.Bool or TyKind.Char or TyKind.Float) return owner; // m_value of the primitives
                 return owner.Field(Ty.FieldName(f.Field), Ty.Of(f.Field.Type));
+            case IConditionalOperation { IsRef: true } c:
+            {
+                // `ref (test ? ref a : ref b)` is one of the two places.
+                var chosen = Temp(Ty.RefTo(Ty.Of(c.Type), _wantMut), block: hoist);
+                Block yes = NewBlock(), no = NewBlock(), end = NewBlock();
+                Condition(c.Condition, yes, no);
+                void Point(IOperation at) { Assign(chosen, Operand.Of(_wantMut ? Use.RefMut : Use.RefShare, Strip(PlaceOf(at, hoist))), true); Goto(end); }
+                _cur = yes; Point(c.WhenTrue);
+                _cur = no; Point(c.WhenFalse!);
+                _cur = end;
+                return Strip(chosen);
+            }
             case IPropertyReferenceOperation p when AnonymousItem(p.Property) is >= 0 and var item:
                 var whole = Strip(PlaceOf(p.Instance!, hoist));
                 return whole.Field(whole.Ty.Bare.OwnFields[item].Name, whole.Ty.Bare.OwnFields[item].Type);
