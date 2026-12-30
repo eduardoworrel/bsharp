@@ -93,13 +93,34 @@ public static class Driver
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         if (o.Wasm) args.AddRange([.. platform, "-L/usr/lib/wasm32-wasi", "-Wl,-z,stack-size=1048576"]);
         else args.AddRange(["-fuse-ld=lld", "-lm", "-pthread"]);
+        bool fibers = o.Wasm && (c.Contains("bs_task_start(") || c.Contains("bs_scope_spawn("));
+        if (fibers) args.Add("-DBS_FIBERS");
+        // With -O2, clang runs wasm-opt by itself after linking, which would inline the functions that switch stacks before
+        // the Asyncify pass sees them. So clang gets -O0, and its two halves get their real level.
+        if (fibers && o.Release) args.AddRange(["-O0", "-Xclang", "-O2", "-Wl,-O2,--lto-O2"]);
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();
         if (p.ExitCode != 0) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
+        if (fibers && !Asyncify(target, o.Release, log)) return false;
         if (!o.KeepC) { File.Delete(cfile); if (program.Dotnet != null) File.Delete(Path.Combine(o.Output + ".dotnet", "stubs.c")); }
         if (o.Web) WebBundle.WritePage(o.Output);
         return true;
+    }
+
+    /// <summary>Lets the program suspend a stack and resume another, which is how tasks take turns on WebAssembly.</summary>
+    private static bool Asyncify(string file, bool release, TextWriter log)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("wasm-opt", ["--asyncify", .. release ? ["-O2"] : new[] { "-g" }, "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", file, "-o", file]) { RedirectStandardError = true })!;
+            var err = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            if (p.ExitCode == 0) return true;
+            log.WriteLine("internal error: wasm-opt failed\n" + err);
+        }
+        catch (System.ComponentModel.Win32Exception) { log.WriteLine("error: programs with tasks need wasm-opt to run on WebAssembly; install binaryen"); }
+        return false;
     }
 
     private static bool UsesVendor(string c) => c.Contains("bscrypto_") || c.Contains("bstls_");
