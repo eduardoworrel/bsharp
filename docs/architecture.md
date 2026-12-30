@@ -93,6 +93,7 @@ its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `
 
 - `CGen.Loops.cs` writes an innermost counted loop twice when it indexes arrays. A guard tries the first and the last value of the counter in every index and sum that moves in a straight line with it; when both ends are right, the copy without checks runs, which clang can turn into vector instructions. Otherwise the usual loop runs and stops at the exact step.
 - Blocks up to 512 bytes come from an allocator in `bsrt.c`: spans of 64 KB of one size, a free list per thread, and batches shared between threads. Debug builds, sanitizers, the profiler and WebAssembly use malloc.
+- A generic virtual or interface method cannot have a slot in the type table, because its instances are not known there. A call goes through a function `any_*`, written last, that compares the type of the object with every type the program creates.
 - A class that no other extends is freed, and its virtual methods called, without its type table (`IsExact`).
 - `runtime/pow10.h`, written by `eng/pow10.py`, has the powers of ten that writing and reading floating-point numbers need.
 

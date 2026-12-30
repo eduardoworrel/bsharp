@@ -1,0 +1,27 @@
+// Generic methods reached through an interface, a base class or a local function that captures.
+IP[] all = [new P(), new Q(), new P2()];
+foreach (var a in all) Console.WriteLine(a.Id(7));
+IP p = new P();
+Console.WriteLine($"{p.Id(4)} {p.Id("a")}");
+Shape s = new Sq();
+Console.WriteLine($"{s.Map<int>(x => x * 2)} {s.Map<string>(x => $"<{x}>")}");
+V v = new W();
+Console.WriteLine(v.Do(5));
+
+int n = 3;
+T Pick<T>(T a, T b) where T : unmanaged => n > 2 ? a : b;
+Console.WriteLine($"{Pick(1, 2)} {Pick(1.5, 2.5)}");
+var log = new List<string>();
+void Log<T>(T x, int left) { log.Add($"{x}/{left}/{n}"); if (left > 0) Log(x, left - 1); }
+Log("a", 1);
+Log(2.5, 0);
+Console.WriteLine(log);
+
+interface IP { T Id<T>(move T x); }
+class P : IP { public T Id<T>(move T x) => x; }
+struct Q : IP { public T Id<T>(move T x) => x; }
+class P2 : P { }
+abstract class Shape { public virtual T Map<T>(Func<int, T> f) => f(1); }
+class Sq : Shape { public override T Map<T>(Func<int, T> f) => f(4); }
+abstract class V { public abstract int Do<T>(T x) where T : IFormattable; }
+sealed class W : V { public override int Do<T>(T x) => x.ToString("D3").Length; }

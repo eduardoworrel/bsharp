@@ -92,3 +92,12 @@ test "bytes are base64"
     Assert.Equal(0, Json.Parse<Photo>("{\"Data\":\"\"}")?.Data.Length);
     Assert.Equal("this is not base64 at line 1, column 9", Json.Parse<Photo>("{\"Data\":\"A\"}").Error.ToString());
 }
+
+@derive(Json) record Shuffled(int A, [JsonName("b\"q")] int B, string Long, int D);
+test "members are read in any order, with escapes in keys and long texts"
+{
+    var x = Json.Parse<Shuffled>("{\"D\":4,\"Long\":\"0123456789\\n0123456789\\u00e9\",\"\\u0041\":1,\"b\\\"q\":2,\"other\":[1,{\"A\":9}]}").Value;
+    Assert.True(x.A == 1 && x.B == 2 && x.D == 4 && x.Long == "0123456789\n0123456789é");
+    Assert.True(Json.Write(x) == "{\"A\":1,\"b\\\"q\":2,\"Long\":\"0123456789\\n0123456789é\",\"D\":4}");
+    Assert.True(Json.Write("tab\there and a \\ after sixteen") == "\"tab\\there and a \\\\ after sixteen\"");
+}

@@ -273,58 +273,63 @@ public sealed partial class Lowering
         var source = f.Collection;
         while (source is IConversionOperation { IsImplicit: true, OperatorMethod: null } c) source = c.Operand;
         var local = f.LoopControlVariable switch { IVariableDeclaratorOperation d => d.Symbol, _ => null };
+        Block next = NewBlock(), exit = NewBlock();
+        _labels[f.ContinueLabel] = (next, _scopes.Count);
+        _labels[f.ExitLabel] = (exit, _scopes.Count);
+        Walk(source, f, item => { BindLoopVariable(f, local, item); Statement(f.Body); }, local?.IsRef == true, next, exit);
+        PopScope();
+    }
+
+    /// <summary>Runs code for each item of a collection, which is borrowed meanwhile.</summary>
+    private void Walk(IOperation source, IOperation at, Action<Place> each, bool mut = false, Block? next = null, Block? exit = null)
+    {
+        next ??= NewBlock();
+        exit ??= NewBlock();
         if (source.Type is IArrayTypeSymbol)
         {
             var arr = Strip(PlaceOf(source, hoist: true));
-            var held = Temp(Ty.ViewOf(arr.Ty, local?.IsRef ?? false), block: true);
-            Assign(held, local?.IsRef == true ? Operand.Of(Use.Mut, arr) : Borrow(arr), true);
+            if (arr.Ty.Bare.Rank > 1) arr = ItemsOf(arr);
+            var held = Temp(Ty.ViewOf(arr.Ty, mut), block: true);
+            Assign(held, mut ? Operand.Of(Use.Mut, arr) : Borrow(arr), true);
             int ix = NewLocal("$i", Ty.I32, LocalKind.Var);
             Assign(LocalPlace(ix), Operand.Const(0, Ty.I32), true);
-            Loop(f, (next, exit) =>
-            {
-                Block head = NewBlock(), body = NewBlock();
-                Goto(head); _cur = head;
-                var len = Hold(new RArrayLength(held));
-                var cond = Hold(new RBin("<", Operand.Of(Use.Copy, LocalPlace(ix)), Operand.Of(Use.Copy, len), Ty.I32, false, Ty.Bool));
-                Branch(Operand.Of(Use.Copy, cond), body, exit);
-                _cur = body;
-                PushScope();
-                BindLoopVariable(f, local, held.Index(ix, held.Ty.Bare.Elem!));
-                Statement(f.Body);
-                PopScope();
-                Goto(next); _cur = next;
-                Emit(LocalPlace(ix), new RBin("+", Operand.Of(Use.Copy, LocalPlace(ix)), Operand.Const(1, Ty.I32), Ty.I32, false, Ty.I32));
-                Goto(head);
-            });
+            Block head = NewBlock(), body = NewBlock();
+            Goto(head); _cur = head;
+            var len = Hold(new RArrayLength(held));
+            var cond = Hold(new RBin("<", Operand.Of(Use.Copy, LocalPlace(ix)), Operand.Of(Use.Copy, len), Ty.I32, false, Ty.Bool));
+            Branch(Operand.Of(Use.Copy, cond), body, exit);
+            _cur = body;
+            PushScope();
+            each(held.Index(ix, held.Ty.Bare.Elem!));
             PopScope();
+            Goto(next); _cur = next;
+            Emit(LocalPlace(ix), new RBin("+", Operand.Of(Use.Copy, LocalPlace(ix)), Operand.Const(1, Ty.I32), Ty.I32, false, Ty.I32));
+            Goto(head);
+            _cur = exit;
             return;
         }
 
-        var info = Signature2.ForEach(f, source);
-        if (info is null) { Report("BS9001", f, "foreach over " + f.Collection.Type); PopScope(); return; }
+        var info = Signature2.ForEach(source);
+        if (info is null) { Report("BS9001", at, "a walk over " + source.Type); _cur = exit; return; }
         var (get, moveNext, current) = info.Value;
         var recv = Receiver(source, get, hoist: true);
         var en = Temp(Signature.ReturnTy(get).Subst(MethodRef.Of(get).Map), block: true);
         Emit(en, new RCall(MethodRef.Of(get), KindOf(get, source), [recv], Ty.Of(source.Type).Bare, [], en.Ty));
-        Loop(f, (next, exit) =>
-        {
-            var body = NewBlock();
-            Goto(next); _cur = next;
-            var more = Hold(new RCall(MethodRef.Of(moveNext), KindOf(moveNext, en.Ty.Bare), [ReceiverOf(en, moveNext, true)], en.Ty.Bare, [], Ty.Bool));
-            Branch(Operand.Of(Use.Copy, more), body, exit);
-            _cur = body;
-            PushScope();
-            var getter = current.GetMethod!;
-            var gm = MethodRef.Of(getter);
-            var cty = Signature.ReturnTy(getter).Subst(gm.Map);
-            var item = Temp(cty);
-            Emit(item, new RCall(gm, KindOf(getter, en.Ty.Bare), [ReceiverOf(en, getter)], en.Ty.Bare, [], cty));
-            BindLoopVariable(f, local, Strip(item));
-            Statement(f.Body);
-            PopScope();
-            Goto(next);
-        });
+        var step = NewBlock();
+        Goto(next); _cur = next;
+        var more = Hold(new RCall(MethodRef.Of(moveNext), KindOf(moveNext, en.Ty.Bare), [ReceiverOf(en, moveNext, true)], en.Ty.Bare, [], Ty.Bool));
+        Branch(Operand.Of(Use.Copy, more), step, exit);
+        _cur = step;
+        PushScope();
+        var getter = current.GetMethod!;
+        var gm = MethodRef.Of(getter);
+        var cty = Signature.ReturnTy(getter).Subst(gm.Map);
+        var item = Temp(cty);
+        Emit(item, new RCall(gm, KindOf(getter, en.Ty.Bare), [ReceiverOf(en, getter)], en.Ty.Bare, [], cty));
+        each(Strip(item));
         PopScope();
+        Goto(next);
+        _cur = exit;
     }
 
     private void BindLoopVariable(IForEachLoopOperation f, ILocalSymbol? local, Place item)
@@ -342,18 +347,19 @@ public sealed partial class Lowering
             Assign(LocalPlace(r), Operand.Of(_body.Locals[r].Ty.Mut ? Use.RefMut : Use.RefShare, item), true);
             return;
         }
-        var ty = Ty.Of(local.Type);
+        // The symbol of `var x` over a `T[,]` has the type of the whole array.
+        var ty = f.Syntax is ForEachStatementSyntax { Type.IsVar: true } ? item.Ty : Ty.Of(local.Type);
         // foreach (view/var x): borrows; Copy types are copied.
         int i = DeclareLocal(local, Ty.ViewOf(ty));
-        Assign(LocalPlace(i), ConvertPlace(item, ty), true);
+        Assign(LocalPlace(i), ConvertPlace(item, ty, f), true);
     }
 
     /// <summary>Reads a borrowed place into a variable of the given type (with a numeric or base conversion if needed).</summary>
-    private Operand ConvertPlace(Place p, Ty ty)
+    private Operand ConvertPlace(Place p, Ty ty, IOperation at)
     {
         var o = Borrow(p);
         if (o.Ty.Bare == ty.Bare || ty.Bare.IsObject) return o;
-        return Operand.Of(Use.Copy, Hold(new RCast(o, false, ty)));
+        return Operand.Of(Use.Copy, Hold(Cast(o, o.Ty, false, ty, at)));
     }
 
     private Block Label(ILabelSymbol l)
@@ -543,7 +549,7 @@ internal static class Signature2
     }
 
     /// <summary>GetEnumerator, MoveNext and Current of a pattern-based foreach.</summary>
-    public static (IMethodSymbol, IMethodSymbol, IPropertySymbol)? ForEach(IForEachLoopOperation f, IOperation source)
+    public static (IMethodSymbol, IMethodSymbol, IPropertySymbol)? ForEach(IOperation source)
     {
         var type = source.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : source.Type;
         var get = Find<IMethodSymbol>(type, "GetEnumerator", m => m.Parameters.IsEmpty);

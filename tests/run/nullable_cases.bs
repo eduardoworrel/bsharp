@@ -1,0 +1,10 @@
+// Patterns over an enum with payloads that may be missing.
+enum Shot { Ball(double Size), Rope }
+static Shot? Throw(int i) => i switch { 0 => Shot.Ball(2.5), 1 => Shot.Rope, _ => null };
+static string Tell(Shot? s) => s switch { Ball(var size) when size > 9.0 => "big", Ball(var size) => $"ball {size}", Rope => "rope", null => "nothing" };
+static string Some(Shot? s) => s is { } t ? $"{t}" : "none";
+for (int i = 0; i < 3; i++) Console.WriteLine($"{Tell(Throw(i))} {Some(Throw(i))} {(Throw(i) is Ball(var size) ? size : 0.0)} {Throw(i) is null} {Throw(i) is not Rope}");
+if (Throw(0) is { } s) { Shot t = s; Console.WriteLine(t is Ball); }
+enum Op { Up, Down }
+static int F(Op o) => o switch { Op.Up => 1, Op.Down => 2 };
+Console.WriteLine(F(Op.Up));

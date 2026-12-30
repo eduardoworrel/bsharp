@@ -109,6 +109,13 @@ struct ArgsReader : IShapeReader<ArgsError>
 abstract class Array
 {
     int Length { get; }
+    /// Number of dimensions: 2 for `T[,]`.
+    int Rank { get; }
+    /// Size of one dimension.
+    int GetLength(int dimension);
+    int GetLowerBound(int dimension);
+    /// Last index of one dimension.
+    int GetUpperBound(int dimension);
 }
 ```
 
@@ -493,6 +500,16 @@ struct Double : IEquatable<double>, IComparable<double>, INumber<double>, IForma
     /// The smallest number above zero.
     const double Epsilon = 5e-324;
     static double Parse(string text) fails FormatError;
+}
+```
+
+## EnumExtensions
+
+```csharp
+static class EnumExtensions
+{
+    /// True when every bit of `flag` is set.
+    static bool HasFlag<T>(this T value, T flag) where T : struct, Enum;
 }
 ```
 
@@ -1526,6 +1543,51 @@ struct Unit : IEquatable<Unit>
 
 ```csharp
 struct ValueTuple { }
+```
+
+## ValueTuple<T1, T2, T3, T4, T5, T6, T7>
+
+```csharp
+struct ValueTuple<T1, T2, T3, T4, T5, T6, T7>
+{
+    T1 Item1;
+    T2 Item2;
+    T3 Item3;
+    T4 Item4;
+    T5 Item5;
+    T6 Item6;
+    T7 Item7;
+    ValueTuple(move T1 a, move T2 b, move T3 c, move T4 d, move T5 e, move T6 f, move T7 g);
+}
+```
+
+## ValueTuple<T1, T2, T3, T4, T5, T6>
+
+```csharp
+struct ValueTuple<T1, T2, T3, T4, T5, T6>
+{
+    T1 Item1;
+    T2 Item2;
+    T3 Item3;
+    T4 Item4;
+    T5 Item5;
+    T6 Item6;
+    ValueTuple(move T1 a, move T2 b, move T3 c, move T4 d, move T5 e, move T6 f);
+}
+```
+
+## ValueTuple<T1, T2, T3, T4, T5>
+
+```csharp
+struct ValueTuple<T1, T2, T3, T4, T5>
+{
+    T1 Item1;
+    T2 Item2;
+    T3 Item3;
+    T4 Item4;
+    T5 Item5;
+    ValueTuple(move T1 a, move T2 b, move T3 c, move T4 d, move T5 e);
+}
 ```
 
 ## ValueTuple<T1, T2, T3, T4>

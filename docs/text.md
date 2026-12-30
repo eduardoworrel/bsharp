@@ -17,7 +17,7 @@ Methods that only choose a part of a text return a `view string`, which copies n
 
 ```csharp
 if (line.SplitOnce("=") is Some(var (key, value))) config.Set(key.Trim().Clone(), value.Trim().Clone());
-foreach (var word in text.Words()) counts.GetOrAdd(word.Clone(), 0)++;
+foreach (var word in text.Words()) counts.GetOrAddClone(word, 0)++;
 ```
 
 `Lines` and `Words` read as they go; `Split` returns a list. A range that cuts a character in half gives a view that is not valid text on its own, so take positions from `IndexOf` or the methods above.

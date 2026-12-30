@@ -1,0 +1,39 @@
+// Arrays with more than one dimension.
+var grid = new int[3, 4];
+for (int i = 0; i < grid.GetLength(0); i++)
+    for (int j = 0; j < grid.GetLength(1); j++) grid[i, j] = i * 10 + j;
+grid[1, 2] += 100;
+Console.WriteLine($"{grid.Length} {grid.Rank} {grid.GetUpperBound(1)} {grid.GetLowerBound(0)} {grid[1, 2]}");
+Console.WriteLine($"{grid}");
+int sum = 0;
+foreach (var x in grid) sum += x;
+Console.WriteLine(sum);
+
+string[,] words = { { "a", "b" }, { "c", "d" }, { "e", "f" } };
+words[1, 1] = "D" + words[0, 0];
+foreach (var w in words) Console.Write(w + " ");
+Console.WriteLine();
+var copy = words.Clone();
+Console.WriteLine($"{copy == words}");
+copy[0, 0] = "z";
+Console.WriteLine($"{copy == words} {copy.GetHashCode() == words.GetHashCode()}");
+
+var cube = new double[2, 2, 2] { { { 1, 2 }, { 3, 4 } }, { { 5, 6 }, { 7, 8.5 } } };
+Console.WriteLine($"{cube} {cube[1, 1, 1]}");
+var deep = new byte[2, 3, 4, 5];
+deep[1, 2, 3, 4] = 7;
+Console.WriteLine($"{deep.Length} {deep[1, 2, 3, 4]} {deep.GetLength(3)}");
+
+static T[,] Turn<T>(T[,] g) where T : unmanaged
+{
+    var t = new T[g.GetLength(1), g.GetLength(0)];
+    for (int i = 0; i < g.GetLength(0); i++) for (int j = 0; j < g.GetLength(1); j++) t[j, i] = g[i, j];
+    return t;
+}
+Console.WriteLine($"{Turn(new[,] { { 1, 2, 3 }, { 4, 5, 6 } })}");
+static void Clear(mut int[,] g) { for (int i = 0; i < g.GetLength(0); i++) g[i, i] = 0; }
+Clear(mut grid);
+Console.WriteLine($"{grid[1, 1]} {grid[2, 2]} {grid[2, 1]}");
+int[,][] lists = new int[1, 2][];
+lists[0, 1] = [1, 2];
+Console.WriteLine($"{lists[0, 1]} {new int[2].GetLength(0)}");

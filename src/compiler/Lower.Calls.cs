@@ -105,7 +105,7 @@ public sealed partial class Lowering
                     if (p.Instance is null) return Call(get, null, Arguments(get, p.Arguments), CallKind.Direct, null, op);
                     bool byRef = p.Property.ReturnsByRef;
                     var bare = Ty.Of(p.Instance.Type).Bare;
-                    if (bare.Kind == TyKind.Array && get.Name == "get_Length") return new RArrayLength(Strip(PlaceOf(p.Instance)));
+                    if (ArrayMember(get.Name, p.Instance, null, op) is { } known) return known;
                     var recv = Snapshot(Receiver(p.Instance, get, mut: wantMut && byRef), p.Arguments.Any(a => HasEffects(a.Value)));
                     var v = Call(get, recv, Arguments(get, p.Arguments), KindOf(get, p.Instance), bare, op);
                     return byRef && !wantMut ? Narrowed(v) : v;
@@ -113,6 +113,7 @@ public sealed partial class Lowering
                 case IInvocationOperation i:
                 {
                     var m = i.TargetMethod;
+                    if (i.Instance != null && m.ContainingType?.SpecialType == SpecialType.System_Array && ArrayMember(m.Name, i.Instance, i.Arguments.FirstOrDefault()?.Value, op) is { } known) return known;
                     if (m.MethodKind == MethodKind.DelegateInvoke)
                     {
                         var fn = Snapshot(Borrowed(i.Instance!, Ty.Of(i.Instance!.Type).Bare), i.Arguments.Any(a => HasEffects(a.Value)));
@@ -141,16 +142,28 @@ public sealed partial class Lowering
     /// <summary>Reference used only for reading.</summary>
     private static Rvalue Narrowed(Rvalue v) => v is RCall c ? c with { Ty = Ty.RefTo(c.Ty.Elem!, false) } : v;
 
+    /// <summary>What a method asks of the types it is used with, beyond what C# checks.</summary>
+    private void TypeArguments(IMethodSymbol m, IOperation at)
+    {
+        for (int i = 0; i < m.TypeArguments.Length; i++)
+        {
+            var p = m.OriginalDefinition.TypeParameters[i];
+            // The service that a proxy becomes says whether it may hold borrows.
+            bool owned = p.HasAttribute("OwnedAttribute") || i == 1 && m is { Name: "Proxy", ContainingType.Name: "Shape" } && !SaysItBorrows(m.TypeArguments[0]);
+            if (owned && Ty.Of(m.TypeArguments[i]) is { HoldsViews: true } held) Report("BS1013", at, held, m.Name);
+            if (p.HasAttribute("HoldsBorrowsAttribute") && !SaysItBorrows(m.TypeArguments[i])) Report("BS1015", at, m.Name, Ty.Of(m.TypeArguments[i]));
+            if (Deriving.Required(p) is { } trait && Deriving.WhyNot(Ty.Of(m.TypeArguments[i]), trait) is { } why) Report("BS7002", at, Ty.Of(m.TypeArguments[i]), trait.Name, why);
+        }
+    }
+
+    /// <summary>Whether everybody who has the value knows that it may borrow. A type parameter of a method says it with `[HoldsBorrows]`, which callers have to meet.</summary>
+    private static bool SaysItBorrows(ITypeSymbol t)
+        => t is ITypeParameterSymbol p ? p.TypeParameterKind == TypeParameterKind.Method && p.OriginalDefinition.HasAttribute("HoldsBorrowsAttribute") : Ty.Of(t).HoldsViews;
+
     private Rvalue Call(IMethodSymbol m, Operand? recv, ImmutableArray<Operand> args, CallKind kind, Ty? recvTy, IOperation at)
     {
         var ret = Signature.ReturnTy(m);
-        for (int i = 0; i < m.TypeArguments.Length; i++)
-        {
-            // The service that a proxy becomes says whether it may hold borrows.
-            bool owned = m.OriginalDefinition.TypeParameters[i].HasAttribute("OwnedAttribute") || i == 1 && m is { Name: "Proxy", ContainingType.Name: "Shape" } && !Ty.Of(m.TypeArguments[0]).HoldsViews;
-            if (owned && Ty.Of(m.TypeArguments[i]) is { HoldsViews: true } held) Report("BS1013", at, held, m.Name);
-            if (Deriving.Required(m.OriginalDefinition.TypeParameters[i]) is { } trait && Deriving.WhyNot(Ty.Of(m.TypeArguments[i]), trait) is { } why) Report("BS7002", at, Ty.Of(m.TypeArguments[i]), trait.Name, why);
-        }
+        TypeArguments(m, at);
         ImmutableArray<Operand> all = recv is null ? args : [recv, .. args];
         var def = m.OriginalDefinition;
         if (def.IsExtern || def.AssociatedSymbol is { IsExtern: true })
@@ -219,9 +232,10 @@ public sealed partial class Lowering
             case IAnonymousFunctionOperation f:
                 return MakeClosure(f.Symbol, f.Body, invoke, ty, mode, moves, d);
             case IMethodReferenceOperation { Method.MethodKind: MethodKind.LocalFunction } l when CapturesOf(l.Method):
-                return MakeClosure(l.Method.OriginalDefinition, LocalFunctionBody(l.Method), invoke, ty, mode, moves, d);
+                return MakeClosure(l.Method.OriginalDefinition, LocalFunctionBody(l.Method), invoke, ty, mode, moves, d, MethodRef.Of(l.Method));
             case IMethodReferenceOperation m:
             {
+                TypeArguments(m.Method, m);
                 ImmutableArray<Operand> recv = [];
                 if (m.Instance != null && !m.Method.IsStatic && m.Method.MethodKind != MethodKind.LocalFunction)
                 {
@@ -237,7 +251,7 @@ public sealed partial class Lowering
         }
     }
 
-    private Operand MakeClosure(IMethodSymbol symbol, IOperation body, IMethodSymbol? invoke, Ty ty, ClosureMode mode, bool moves, IOperation at)
+    private Operand MakeClosure(IMethodSymbol symbol, IOperation body, IMethodSymbol? invoke, Ty ty, ClosureMode mode, bool moves, IOperation at, MethodRef? instance = null)
     {
         bool owned = mode == ClosureMode.Owned, heap = owned || mode is ClosureMode.Task or ClosureMode.Stored;
         var c = new Lowering(symbol, _body.Name + ".closure" + _body.Closures.Count, _diags, this, mode) { _at = body.Syntax };
@@ -297,7 +311,7 @@ public sealed partial class Lowering
             frame = LocalPlace(NewLocal("$frame", Ty.I32, LocalKind.Temp));
             (_scopes.FindLast(x => !x.Temp) ?? Top).Items.Add(new DropLocal(frame.Local));
         }
-        Emit(t, new RClosure(c._body, ops.ToImmutable(), mode, frame, t.Ty));
+        Emit(t, new RClosure(c._body, ops.ToImmutable(), mode, frame, t.Ty) { Instance = symbol.TypeParameters.Length > 0 ? instance : null });
         return heap ? Operand.Of(Use.Move, t) : Operand.Of(Use.Copy, t);
     }
 
@@ -390,8 +404,13 @@ public sealed partial class Lowering
     {
         if (!CapturesOf(m)) return Call(m, null, Arguments(m, i.Arguments), CallKind.Direct, null, i);
         var def = m.OriginalDefinition;
-        if (def.TypeParameters.Length > 0) { Report("BS9001", i, "generic local function with captures"); return new RDefault(Ty.Of(i.Type)); }
-        Operand fn = Knows(def) ? Operand.Of(Use.Mut, Variable(def)) : MakeClosure(def, LocalFunctionBody(def), null, FunctionTy, ClosureMode.Borrowed, false, i);
+        // Inside itself, a generic function calls the instance it is.
+        if (def.TypeParameters.Length > 0 && Knows(def) && !m.TypeArguments.Zip(def.TypeParameters).All(p => SymbolEqualityComparer.Default.Equals(p.First, p.Second)))
+        {
+            Report("BS9001", i, "a generic local function that captures and calls itself with other types");
+            return new RDefault(Ty.Of(i.Type));
+        }
+        Operand fn = Knows(def) ? Operand.Of(Use.Mut, Variable(def)) : MakeClosure(def, LocalFunctionBody(def), null, FunctionTy, ClosureMode.Borrowed, false, i, MethodRef.Of(m));
         return new RInvoke(fn, Arguments(m, i.Arguments), Signature.ReturnTy(m));
     }
 

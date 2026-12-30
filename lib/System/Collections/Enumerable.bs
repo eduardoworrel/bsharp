@@ -18,6 +18,18 @@ public static unsafe class Enumerable
     /// Items computed from a state: `Unfold(1, n => n > 100 ? None : Some((n, n * 2)))`.
     public static Seq<T> Unfold<S, T>(move S state, move Step<S, T> step) => new UnfoldSeq<S, T>(move state, move step);
     public static Seq<view T> Iter<T>(this T[] array) => new ArraySeq<T>(array);
+    /// Gives the items away, one by one.
+    public static unsafe Seq<T> Drain<T>(move this T[] array)
+    {
+        var items = new List<T>(array.Length);
+        for (int i = 0; i < array.Length; i++) 
+        {
+            T* p = Raw.AddressOf(mut array[i]);
+            items.Add(Raw.Take(p));
+            Raw.Put(p, default!);
+        }
+        return (move items).Drain();
+    }
 
     // ---- numbers ----
     // `Seq<T>` itself cannot say that T is a number, so these are extensions.
@@ -72,6 +84,8 @@ public static unsafe class Enumerable
     public static Seq<T> Where<T>(this IEnumerable<T> xs, move Func<T, bool> test) => xs.Iter().Where(move test);
     public static Seq<R> Select<T, R>(this IEnumerable<T> xs, move Mapper<T, R> map) => xs.Iter().Select(move map);
     public static Seq<R> SelectMany<T, R>(this IEnumerable<T> xs, move Mapper<T, Seq<R>> map) => xs.Iter().SelectMany(move map);
+    public static Seq<R> SelectMany<T, U, R>(this IEnumerable<T> xs, move Mapper<T, Seq<U>> map, move Pairing<T, U, R> pair) => xs.Iter().SelectMany(move map, move pair);
+    public static Seq<R> Join<T, U, K, R>(this IEnumerable<T> xs, move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, U, R> pair) => xs.Iter().Join(move right, move leftKey, move rightKey, move pair);
     public static Seq<T> Take<T>(this IEnumerable<T> xs, int count) => xs.Iter().Take(count);
     public static Seq<T> Skip<T>(this IEnumerable<T> xs, int count) => xs.Iter().Skip(count);
     public static Seq<T> TakeWhile<T>(this IEnumerable<T> xs, move Func<T, bool> test) => xs.Iter().TakeWhile(move test);
@@ -126,6 +140,8 @@ public static unsafe class Enumerable
     public static Seq<view T> Where<T>(this T[] xs, move Func<view T, bool> test) => xs.Iter().Where(move test);
     public static Seq<R> Select<T, R>(this T[] xs, move Mapper<view T, R> map) => xs.Iter().Select(move map);
     public static Seq<R> SelectMany<T, R>(this T[] xs, move Mapper<view T, Seq<R>> map) => xs.Iter().SelectMany(move map);
+    public static Seq<R> SelectMany<T, U, R>(this T[] xs, move Mapper<view T, Seq<U>> map, move Pairing<view T, U, R> pair) => xs.Iter().SelectMany(move map, move pair);
+    public static Seq<R> Join<T, U, K, R>(this T[] xs, move Seq<U> right, move Mapper<view T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<view T, U, R> pair) => xs.Iter().Join(move right, move leftKey, move rightKey, move pair);
     public static Seq<view T> Take<T>(this T[] xs, int count) => xs.Iter().Take(count);
     public static Seq<view T> Skip<T>(this T[] xs, int count) => xs.Iter().Skip(count);
     public static Seq<view T> TakeWhile<T>(this T[] xs, move Func<view T, bool> test) => xs.Iter().TakeWhile(move test);

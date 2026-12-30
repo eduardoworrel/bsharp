@@ -40,6 +40,7 @@ public static class Msg
         ["BS1012"] = ("`{0}` must be closed or moved on every path", null),
         ["BS1013"] = ("`{1}` cannot give back `{0}`: it may borrow what the call protects", "return an owned value with `.Clone()`"),
         ["BS1014"] = ("`{0}` keeps or returns a borrow that the method it implements does not show", "return an owned value, or declare the parameter or result as `view` in the base"),
+        ["BS1015"] = ("`{0}` gives back a value that may hold borrows, and `{1}` does not say so", "mark `{1}` with `[HoldsBorrows]`"),
         ["BS2001"] = ("`{0}` needs service `{1}`, which `{2}` does not declare", "add `needs {1}` to the signature or use `provide`"),
         ["BS2002"] = ("`{0}` does not implement any service", null),
         ["BS2003"] = ("`{0}` declares `needs {1}`, which the base method does not", null),

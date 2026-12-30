@@ -703,10 +703,10 @@ namespace Microsoft.CodeAnalysis.CSharp
             hasUnionMatching = false;
             // B#: a part that borrows matches like the value it borrows.
             if (inputType.IsView()) inputType = ((NamedTypeSymbol)inputType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type;
-            if (inputType.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, inputType)))
+            if (inputType.StrippedType() is { } sum && sum.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, sum)))
             {
                 // B#: inside the pattern, enum cases are visible without qualification.
-                return new SumTypePatternBinder((NamedTypeSymbol)inputType, this).BindPattern(node, ref unionType, inputType, permitDesignations, hasErrors, diagnostics, out hasUnionMatching, underIsPattern);
+                return new SumTypePatternBinder((NamedTypeSymbol)sum, this).BindPattern(node, ref unionType, inputType, permitDesignations, hasErrors, diagnostics, out hasUnionMatching, underIsPattern);
             }
 
             return node switch
@@ -983,9 +983,9 @@ namespace Microsoft.CodeAnalysis.CSharp
             BindingDiagnosticBag diagnostics,
             out bool hasUnionMatching)
         {
-            if (inputType.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, inputType)))
+            if (inputType.StrippedType() is { } sum && sum.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, sum)))
             {
-                return new SumTypePatternBinder((NamedTypeSymbol)inputType, this).BindConstantPatternWithFallbackToTypePattern(node, expression, ref unionType, inputType, hasErrors, diagnostics, out hasUnionMatching);
+                return new SumTypePatternBinder((NamedTypeSymbol)sum, this).BindConstantPatternWithFallbackToTypePattern(node, expression, ref unionType, inputType, hasErrors, diagnostics, out hasUnionMatching);
             }
 
             NamedTypeSymbol? unionTypeOnEntry = unionType;
@@ -1686,7 +1686,9 @@ namespace Microsoft.CodeAnalysis.CSharp
             BindingDiagnosticBag diagnostics,
             out bool hasUnionMatching)
         {
-            NamedTypeSymbol? unionMatchingInputType = PrepareForUnionMatchingIfAppropriateAndReturnUnionMatchingInputType(node, ref inputType, ref unionType, diagnostics);
+            // B#: `{ }` looks at the enum itself, not at the case inside.
+            NamedTypeSymbol? unionMatchingInputType = node.Type is null && node.PositionalPatternClause is null && inputType.StrippedType().IsSumType()
+                ? null : PrepareForUnionMatchingIfAppropriateAndReturnUnionMatchingInputType(node, ref inputType, ref unionType, diagnostics);
             bool isUnionMatching = unionMatchingInputType is not null;
             hasUnionMatching = isUnionMatching;
 

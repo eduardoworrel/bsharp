@@ -57,6 +57,9 @@ public static class Json
         return value;
     }
 
+    /// The key of a member when no letter of its name changes.
+    [Static] internal static view string DeclaredKey(Shape shape, int member) => shape.Attribute(member, "JsonName") ?? shape.MemberName(member);
+
     internal static string Key(Shape shape, int member, JsonNames names)
     {
         if (shape.Attribute(member, "JsonName") is { } name) return name.Clone();
@@ -124,7 +127,7 @@ public struct JsonWriter : IShapeWriter
         if (_pending < 0) return;
         int i = _pending;
         _pending = -1;
-        Name(Json.Key(_owner, i, _options.Names));
+        if (_options.Names == JsonNames.Declared) Name(Json.DeclaredKey(_owner, i)); else Name(Json.Key(_owner, i, _options.Names));
     }
 
     private mut void Open(char c) { Start(); _out.Append(c); _depth++; _first = true; }
@@ -147,10 +150,11 @@ public struct JsonWriter : IShapeWriter
     {
         to.Append('"');
         int start = 0;
-        for (int i = 0; i < s.Length; i++)
+        while (true)
         {
+            int i = Rt.PlainEnd(s, start);
+            if (i == s.Length) break;
             byte c = s[i];
-            if (c >= 32 && c != 34 && c != 92) continue;
             to.Append(s.Slice(start, i - start));
             start = i + 1;
             if (c == 34) to.Append("\\\"");
@@ -171,7 +175,12 @@ public struct JsonWriter : IShapeWriter
         Plain("null");
     }
     public mut void Bool(bool value) => Plain(value ? "true" : "false");
-    public mut void Int(long value) => Plain(value.ToString());
+    public mut void Int(long value)
+    {
+        if (_key) { Plain(value.ToString()); return; }
+        Start();
+        _out.Append(value);
+    }
     public mut void UInt(ulong value) => Plain(value.ToString());
     /// JSON has no infinities and no NaN: they become `null`.
     public mut void Float(double value) => Plain(value - value == 0.0 ? value.ToString() : "null");
@@ -238,6 +247,8 @@ public struct JsonReader : IShapeReader<JsonError>
     private bool _bare;
     // The record that opens next belongs to a tagged case.
     private view string? _tag;
+    // Member that comes next if they are in the order of the type.
+    private int _expected;
     // Where the last key started, for errors about it.
     private int _keyAt;
 
@@ -325,7 +336,7 @@ public struct JsonReader : IShapeReader<JsonError>
     {
         if (!Try(34)) fail Unexpected("text");
         int start = _at;
-        while (_at < _text.Length && _text[_at] != 34 && _text[_at] != 92 && _text[_at] >= 32) _at++;
+        _at = Rt.PlainEnd(_text, _at);
         if (At(34)) { _at++; return _text.Slice(start, _at - 1 - start).Clone(); }
         var sb = new StringBuilder();
         sb.Append(_text.Slice(start, _at - start));
@@ -337,7 +348,7 @@ public struct JsonReader : IShapeReader<JsonError>
             if (c < 32) fail Error("a control character has to be escaped", _at);
             if (c == 92) { _at++; sb.Append(Escape()?); continue; }
             start = _at;
-            while (_at < _text.Length && _text[_at] != 34 && _text[_at] != 92 && _text[_at] >= 32) _at++;
+            _at = Rt.PlainEnd(_text, _at);
             sb.Append(_text.Slice(start, _at - start));
         }
     }
@@ -542,6 +553,8 @@ public struct JsonReader : IShapeReader<JsonError>
         {
             Space();
             _keyAt = _at;
+            int found = Plainly(shape);
+            if (found >= 0) { Colon()?; _expected = found + 1; return found; }
             string key = Quoted()?;
             Colon()?;
             for (int i = 0; i < shape.Count; i++) if (Matches(shape, i, key)) return i;
@@ -552,8 +565,26 @@ public struct JsonReader : IShapeReader<JsonError>
         return -1;
     }
 
+    /// Position of the member whose key comes next, when the key has no escapes; otherwise -1, without taking anything.
+    /// Members usually come in order, so the search starts at the one after the last.
+    private mut int Plainly(Shape shape)
+    {
+        if (!At(34)) return -1;
+        int end = Rt.PlainEnd(_text, _at + 1);
+        if (end >= _text.Length || _text[end] != 34) return -1;
+        view string key = _text.Slice(_at + 1, end - _at - 1);
+        int count = shape.Count;
+        for (int n = 0; n < count; n++)
+        {
+            int i = _expected + n;
+            while (i >= count) i -= count;
+            if (Matches(shape, i, key)) { _at = end + 1; return i; }
+        }
+        return -1;
+    }
+
     private bool Matches(Shape shape, int i, string key)
-        => _options.Names == JsonNames.Declared && shape.Attribute(i, "JsonName") == null ? shape.MemberName(i) == key : Json.Key(shape, i, _options.Names) == key;
+        => _options.Names == JsonNames.Declared ? Json.DeclaredKey(shape, i) == key : Json.Key(shape, i, _options.Names) == key;
 
     public mut int BeginCase(Shape sum) fails JsonError
     {
