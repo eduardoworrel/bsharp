@@ -343,3 +343,94 @@ test "a field that reads from right to left is edited where the letters are"
     app.Type("X");
     Assert.True(app.Shows("אXבג"));
 }
+
+// ---- input methods ----
+
+class Notes : App<string>
+{
+    public string Text = "";
+    public void View(mut Ui<string> ui)
+    {
+        ui.Input("note", Text, t => t.Clone(), "", focus: true, new Style { Height = 5 });
+        ui.Password("secret", "", t => t.Clone());
+    }
+    public mut void On(move string m, mut Commands<string> commands) { Text = move m; commands.SetTitle(Text); }
+}
+static Area CaretOf(FakeWindow w) => w.Caret is Some(var a) ? a : default;
+static void Write(mut FakeWindow screen)
+{
+    screen.Pause(100);
+    provide (screen) { WindowApp.RunOn(new Notes(), "Notes", 300, 200); }
+}
+
+test "text being composed shows in the field and is not part of it"
+{
+    var plain = new FakeWindow(300, 200);
+    plain.Type("ab");
+    Write(mut plain);
+    var composing = new FakeWindow(300, 200);
+    composing.Type("ab");
+    composing.Send(Key.Left);
+    composing.Compose("한");
+    Write(mut composing);
+    Assert.Equal("ab", composing.Title);
+    // The cursor stands after the character being built, which is underlined.
+    Assert.True(CaretOf(composing).X > 0);
+    int line = CaretOf(composing).Y + CaretOf(composing).Height - 1;
+    int marked = 0;
+    for (int x = 0; x < 300; x++) if (composing.Last.At(x, line) != plain.Last.At(x, line)) marked++;
+    Assert.True(marked >= 8 && marked < 40);
+
+    var done = new FakeWindow(300, 200);
+    done.Type("ab");
+    done.Send(Key.Left);
+    done.Compose("하");
+    done.Pause(50);
+    done.Compose("한");
+    done.Type("한");
+    done.Compose("");
+    done.Type("글");
+    Write(mut done);
+    Assert.Equal("a한글b", done.Title);
+}
+
+test "composing replaces the selection only when it ends"
+{
+    var screen = new FakeWindow(300, 200);
+    screen.Type("old");
+    screen.Send(Key.Ctrl('a'));
+    screen.Compose("ne");
+    screen.Pause(50);
+    screen.Compose("");
+    screen.Pause(50);
+    screen.Send(Key.Of(KeyCode.End));
+    screen.Type("er");
+    Write(mut screen);
+    Assert.Equal("older", screen.Title);
+    screen = new FakeWindow(300, 200);
+    screen.Type("old");
+    screen.Send(Key.Ctrl('a'));
+    screen.Compose("ne");
+    screen.Type("new");
+    screen.Compose("");
+    Write(mut screen);
+    Assert.Equal("new", screen.Title);
+}
+
+test "the system knows where people type, except in secret fields"
+{
+    var screen = new FakeWindow(300, 200);
+    Write(mut screen);
+    int first = CaretOf(screen).X;
+    screen = new FakeWindow(300, 200);
+    screen.Type("wide");
+    Write(mut screen);
+    Assert.True(CaretOf(screen).X > first + 10);
+    screen = new FakeWindow(300, 200);
+    screen.Type("a");
+    screen.Compose("한");
+    screen.Send(Key.Tab);
+    Write(mut screen);
+    Assert.True(screen.Caret.IsNone);
+    Assert.Equal("a", screen.Title);
+}

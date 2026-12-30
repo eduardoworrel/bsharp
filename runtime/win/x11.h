@@ -100,6 +100,9 @@ static uint8_t* answer(uint16_t seq) {
     return found;
 }
 
+#include "dbus.h"
+#include "ibus.h"
+
 static uint32_t new_id(void) { return s_id_base | (s_id_next++ & s_id_mask); }
 static uint32_t atom(const char* name) {
     uint8_t* r = answer(request(16, 0, (uint32_t[]){ (uint32_t)strlen(name) }, 1, name, strlen(name)));
@@ -240,9 +243,11 @@ static void type_char(uint32_t c) {
     push((event){ .kind = EV_KEY, .c = (int32_t)c });
 }
 
-static void on_key(int code, uint32_t state) {
+static bool is_accent(uint32_t sym) { return sym >= 0xfe50 && sym <= 0xfe5c; }
+static uint32_t cased(uint32_t sym, bool shift) { uint32_t c = unicode_of(sym), d = shift ? lower(c) : upper(c); return c < 256 && d < 256 ? d : sym; }
+
+static void on_key(int code, uint32_t state, bool down) {
     if (code < s_least_key || code >= s_least_key + s_keys || !s_map) return;
-    int32_t mods = mods_of(state);
     int group = (state >> 13 & 3) || (state & s_group2) ? 2 : 0;
     if (group && !sym_at(code, group)) group = 0;
     bool shift = state & 1, third = (state & s_level3) && s_per_key > 4;
@@ -253,7 +258,14 @@ static void on_key(int code, uint32_t state) {
         bool keypad = high >= 0xff80 && high <= 0xffbd;
         if (keypad ? shift != ((state & s_num) != 0) : shift) sym = high ? high : base;
     }
-    int32_t key = -1;
+    // The input method sees every key first. Accents go together here, unless it is composing something.
+    bool own = !s_preedit_len && (is_accent(sym) || s_accent);
+    if (!own && ime_key(code, state, state & 2 ? cased(sym, shift) : sym, down)) return;
+    if (down) on_symbol(code, state, sym, shift);
+}
+// What a key does once no input method wants it.
+static void on_symbol(int code, uint32_t state, uint32_t sym, bool shift) {
+    int32_t mods = mods_of(state), key = -1;
     switch (sym) {
         case 0xff0d: case 0xff8d: key = K_ENTER; break;
         case 0xff09: case 0xfe20: key = K_TAB; break;
@@ -289,7 +301,7 @@ static void on_key(int code, uint32_t state) {
         push((event){ .kind = EV_KEY, .c = (int32_t)c, .mods = mods });
         return;
     }
-    if (sym >= 0xfe50 && sym <= 0xfe5c) {
+    if (is_accent(sym)) {
         if (s_accent == sym - 0xfe50 + 1) { type_char(' '); return; }
         s_accent = sym - 0xfe50 + 1;
         return;
@@ -351,11 +363,19 @@ static void take_paste(void) {
 
 static void on_event(const uint8_t* e) {
     switch (e[0] & 127) {
-        case 2: s_time = get32(e + 4); on_key(e[1], get16(e + 28)); break;
+        case 2: case 3: s_time = get32(e + 4); on_key(e[1], get16(e + 28), (e[0] & 127) == 2); break;
+        case 9: case 10:
+            // Grabs, and moves among the window's own parts, are not the person going to another window.
+            if (e[8] == 1 || e[8] == 2 || e[1] == 2 || e[1] == 5) break;
+            s_focused = (e[0] & 127) == 9;
+            if (!s_focused) ime_finish(true);
+            ime_focus(); ime_place();
+            break;
         case 4: case 5: {
             int b = e[1]; bool down = (e[0] & 127) == 4; int32_t mods = mods_of(get16(e + 28));
             s_time = get32(e + 4);
             if (b >= 4 && b <= 7) { if (down) push((event){ .kind = EV_WHEEL, .code = (int16_t)get16(e + 24) | (int32_t)get16(e + 26) << 16, .mods = mods, .x = b == 6 ? -1 : b == 7, .y = b == 4 ? -1 : b == 5 }); break; }
+            if (down) ime_finish(true);
             if (b <= 3) push((event){ .kind = down ? EV_DOWN : EV_UP, .code = b, .mods = mods, .x = (int16_t)get16(e + 24), .y = (int16_t)get16(e + 26) });
             if (b == 2 && down) want_paste(true);
             break;
@@ -372,6 +392,7 @@ static void on_event(const uint8_t* e) {
         case 22: {
             int32_t w = get16(e + 20), h = get16(e + 22);
             if (get32(e + 8) == s_win && (w != s_w || h != s_h)) { s_w = w; s_h = h; push((event){ .kind = EV_RESIZED }); }
+            ime_place(); // it may have moved
             break;
         }
         case 28: if (s_incoming && get32(e + 8) == s_atoms[A_PASTE] && e[16] == 0) take_paste(); break;
@@ -400,6 +421,12 @@ static void handle_all(void) {
 static void sys_wait(int32_t ms) {
     handle_all();
     if (s_first != s_last || s_fd < 0) { if (s_fd < 0 && s_first == s_last) push((event){ .kind = EV_CLOSE }); return; }
+    if (s_ime.fd >= 0) {
+        struct pollfd f[2] = { { s_fd, POLLIN, 0 }, { s_ime.fd, POLLIN, 0 } };
+        if (poll(f, 2, ms) <= 0) return;
+        if (f[1].revents) ime_arrived();
+        ms = 0;
+    }
     if (fill(ms)) handle_all();
 }
 
@@ -476,7 +503,7 @@ static bool sys_open(const char* title, int32_t w, int32_t h) {
 
     s_win = new_id(); s_gc = new_id();
     // No background: the server would paint it before every picture. Contents stay put while the size changes.
-    uint32_t events = 0x1 | 0x4 | 0x8 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x400000;
+    uint32_t events = 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000 | 0x400000;
     REQ(1, 24, s_win, s_root, 0, two((uint32_t)s_w, (uint32_t)s_h), two(0, 1), visual, 0x1 | 0x8 | 0x10 | 0x800 | 0x2000, 0, 0, 1, events, map);
     REQ(55, 0, s_gc, s_win, 0);
     uint32_t font = new_id();
@@ -494,6 +521,7 @@ fail:
     return false;
 }
 static void sys_close(void) {
+    ime_close();
     if (s_fd >= 0) close(s_fd);
     s_fd = -1; s_in_len = s_later_len = 0; s_accent = 0; s_incoming = false;
     free(s_in); free(s_later); free(s_map); free(s_clip); free(s_paste);

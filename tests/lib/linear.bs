@@ -40,15 +40,15 @@ test "a channel keeps its promises under any order" (mut Tape t)
     Linear.Check(new QueueSpec(), h.Take()).AssertProved();
 }
 enum QueueOp { Send(int V), Take }
-class QueueSpec : Sequential<string, QueueOp, int>
+class QueueSpec : Sequential<List<int>, QueueOp, int>
 {
-    public override string Start() => "";
-    public override int Apply(mut string q, QueueOp op)
+    public override List<int> Start() => new List<int>();
+    public override int Apply(mut List<int> q, QueueOp op)
     {
-        if (op is QueueOp.Send(var v)) { q = $"{q}{v}"; return 0; }
-        if (q.Length == 0) return -1;
-        int first = q[0] - 48;
-        q = q.Substring(1).Clone();
+        if (op is QueueOp.Send(var v)) { q.Add(v); return 0; }
+        if (q.Count == 0) return -1;
+        int first = q[0];
+        q.RemoveAt(0);
         return first;
     }
 }

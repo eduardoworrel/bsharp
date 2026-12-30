@@ -62,6 +62,11 @@ public sealed class Node
     public int Offset;
     public int Caret;
     public int Anchor;
+    /// Part of the text that an input method is still building, and the part of it being converted.
+    public int ComposedFrom;
+    public int ComposedTo;
+    public int ConvertedFrom;
+    public int ConvertedTo;
     internal int MeasuredFor = -1;
     internal int MeasuredW;
     internal int MeasuredH;

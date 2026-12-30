@@ -79,6 +79,14 @@ class AppTester<[Owned] M>
 }
 ```
 
+## Area
+
+A rectangle of the window, in pixels.
+
+```csharp
+record struct Area(int X, int Y, int Width, int Height);
+```
+
 ## BorderKind
 
 ```csharp
@@ -185,6 +193,21 @@ class Commands<[Owned] M>
 }
 ```
 
+## Composition
+
+Text that an input method is still building. Positions count bytes of the text.
+
+```csharp
+struct Composition
+{
+    string Text;
+    int Caret;
+    /// The part being converted; empty when there is none.
+    int From;
+    int To;
+}
+```
+
 ## Content<M>
 
 ```csharp
@@ -252,6 +275,8 @@ layer FakeWindow : Window
     string Clipboard;
     string Opened;
     PointerShape Shape { get; }
+    /// Where the program says that the person types.
+    Option<Area> Caret { get; }
     /// How many pictures the program showed.
     int Shown { get; }
     FakeWindow(int width = 800, int height = 600, double scale = 1.0);
@@ -260,6 +285,8 @@ layer FakeWindow : Window
     mut void Send(Key key);
     mut void Type(string text);
     mut void Send(move WindowEvent e);
+    /// An input method shows text that is not finished, with the cursor after it.
+    mut void Compose(string text);
     mut void Click(int x, int y);
     /// Nothing happens for a while: the program can draw and work.
     mut void Pause(int milliseconds);
@@ -273,6 +300,7 @@ layer FakeWindow : Window
     mut void Copy(string text);
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
+    mut void SetCaret(Option<Area> caret);
     long Now();
     mut Option<WindowEvent> Read(int timeout);
 }
@@ -376,6 +404,11 @@ class Node
     int Offset;
     int Caret;
     int Anchor;
+    /// Part of the text that an input method is still building, and the part of it being converted.
+    int ComposedFrom;
+    int ComposedTo;
+    int ConvertedFrom;
+    int ConvertedTo;
     bool IsContainer { get; }
     bool IsEditor { get; }
     bool CanFocus { get; }
@@ -595,6 +628,7 @@ layer SystemWindow : Window
     mut void Copy(string text);
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
+    mut void SetCaret(Option<Area> caret);
     long Now();
     mut Option<WindowEvent> Read(int timeout);
 }
@@ -828,6 +862,8 @@ service Window
     /// Opens an address in the program that the system uses for it.
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
+    /// Where the person types, so that input methods show their candidates beside it. None when no field takes text: the keys are commands then.
+    mut void SetCaret(Option<Area> caret);
     /// Next event, or none after `timeout` milliseconds (-1 waits forever).
     mut Option<WindowEvent> Read(int timeout);
     /// Milliseconds of a clock that only moves forward.
@@ -859,6 +895,8 @@ enum WindowEvent
     Paste(string Text),
     Mouse(Pointer Pointer),
     Resized,
+    /// An input method is building text, as people do to write Chinese or Japanese: it shows at the cursor and is not part of the field yet. Empty when it ends.
+    Compose(Composition Text),
     /// The system changed between light and dark.
     ThemeChanged,
     /// The person asked to close the window.

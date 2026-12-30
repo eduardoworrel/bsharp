@@ -20,5 +20,7 @@ bsharp test examples/ownership.bs
 | Code generated for JSON and command lines | [json_tool.bs](json_tool.bs) |
 | An HTTP API with typed JSON, tested without a socket | [http_api.bs](http_api.bs) |
 | Typed SQL: an API with a database, concurrent orders and tests | [shop_api.bs](shop_api.bs) |
+| Property tests that cut a failure down to the simplest case | [properties.bs](properties.bs) |
+| Model checking of a finite design | [model.bs](model.bs) |
 | One app for terminal, window and browser | [ui/tasks.bs](ui/tasks.bs), [ui/counter.bs](ui/counter.bs), [ui/gallery.bs](ui/gallery.bs) |
 | Mistakes found before the program runs | [rejected/](rejected/) |
