@@ -72,9 +72,16 @@ static void fault(uintptr_t at, uintptr_t stack_top, uintptr_t stack_size) {
 void bs_guard_thread(int64_t stack_size) { (void)stack_size; (void)fault; }
 #elif defined _WIN32
 static _Thread_local uintptr_t t_top, t_size;
+static _Thread_local _Alignas(16) char t_stack[64 << 10];
+static void stack_is_full(void) { fault(t_top - 1, t_top, t_size); }
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
     EXCEPTION_RECORD* r = e->ExceptionRecord;
-    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) fault(t_top - 1, t_top, t_size);
+    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        // Too little is left here to print a message, so the thread goes on in a function with a stack of its own, aligned as after a call.
+        e->ContextRecord->Rsp = (DWORD64)(t_stack + sizeof t_stack - 40);
+        e->ContextRecord->Rip = (DWORD64)stack_is_full;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) fault((uintptr_t)r->ExceptionInformation[1], t_top, t_size);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -83,8 +90,6 @@ void bs_guard_thread(int64_t stack_size) {
     char here;
     t_top = (uintptr_t)&here;
     t_size = (uintptr_t)stack_size;
-    ULONG room = 64 << 10;
-    SetThreadStackGuarantee(&room);
     if (!installed) { installed = true; AddVectoredExceptionHandler(1, on_fault); }
 }
 #else
