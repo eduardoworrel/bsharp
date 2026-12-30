@@ -1,0 +1,247 @@
+namespace System.Net.Http;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// Sending HTTP requests as a service. `HttpClient` uses the network; `LoopbackHttp` gives them to a function,
+/// so that code that calls an API can be tested against it without a network.
+public shareable service Http
+{
+    /// Sends a request and waits for the headers of the answer. The body arrives while it is read. Any status is
+    /// a normal answer; `EnsureSuccess` turns the others into errors.
+    HttpResponse Send(move HttpRequest request) fails IoError;
+
+    HttpResponse Get(string url) fails IoError => Send(HttpRequest.Create("GET", url)?)?;
+    HttpResponse Delete(string url) fails IoError => Send(HttpRequest.Create("DELETE", url)?)?;
+    HttpResponse Post(string url, string type, move HttpBody body) fails IoError => Send("POST", url, type, move body)?;
+    HttpResponse Put(string url, string type, move HttpBody body) fails IoError => Send("PUT", url, type, move body)?;
+    HttpResponse Send(string method, string url, string type, move HttpBody body) fails IoError
+    {
+        var r = HttpRequest.Create(method, url)?;
+        r.SetContent(type, move body);
+        return Send(move r)?;
+    }
+}
+
+public sealed class HttpClientOptions
+{
+    public TimeSpan? ConnectTimeout = TimeSpan.FromSeconds(30.0);
+    /// Longest wait for the headers of the answer, and for each piece of its body. To limit a whole exchange use `Task.WithTimeout`.
+    public TimeSpan? ReadTimeout = TimeSpan.FromSeconds(100.0);
+    public TimeSpan? WriteTimeout = TimeSpan.FromSeconds(100.0);
+    /// Zero returns redirects as they are.
+    public int MaxRedirects = 10;
+    /// Connections kept open for each server, and for how long.
+    public int IdlePerServer = 8;
+    public TimeSpan IdleTimeout = TimeSpan.FromSeconds(60.0);
+    public int MaxHeaderBytes = 65536;
+    /// Sent when the request does not say another; empty sends none.
+    public string UserAgent = "bsharp";
+    public HttpClientOptions() { }
+}
+
+/// HTTP/1.1 over the network, reusing connections. One client serves any number of tasks.
+[Host]
+[Shareable]
+public layer HttpClient : Http
+{
+    private readonly Network _network;
+    private readonly HttpClientOptions _options;
+    private readonly HttpPool _pool;
+
+    public HttpClient() : this(new HostNetwork(), new HttpClientOptions()) { }
+    public HttpClient(move HttpClientOptions options) : this(new HostNetwork(), move options) { }
+    public HttpClient(move Network network) : this(move network, new HttpClientOptions()) { }
+    public HttpClient(move Network network, move HttpClientOptions options)
+    {
+        _network = move network;
+        _pool = new HttpPool(options.IdlePerServer, options.IdleTimeout);
+        _options = move options;
+    }
+
+    /// Connections waiting for another request.
+    public int IdleConnections => _pool.Count;
+
+    public HttpResponse Send(move HttpRequest request) fails IoError
+    {
+        var url = request.Url.Clone();
+        for (int hops = 0; ; hops++)
+        {
+            // What a redirect may need to send again.
+            var again = new HttpRequest(request.Method, url.Clone());
+            again.Headers = request.Headers.Clone();
+            bool replay = request.Body.InMemory;
+            if (replay) again.Body = request.Body.Copy();
+
+            var response = Exchange(move request)?;
+            response.Url = url.Clone();
+            if (hops >= _options.MaxRedirects && _options.MaxRedirects > 0 && IsRedirect(response.Status)) fail new IoError(IoErrorKind.InvalidData, "request", url.ToString(), "too many redirects");
+            if (hops >= _options.MaxRedirects || !IsRedirect(response.Status)) return response;
+            var link = response.Headers.Get("Location");
+            if (link == null) return response;
+            var next = url.Resolve(link);
+            if (next.IsError || next.Value.Scheme != "http" && next.Value.Scheme != "https") return response;
+            if (url.Scheme == "https" && next.Value.Scheme == "http") return response;
+            bool change = response.Status == 303 && again.Method != "HEAD" || (response.Status == 301 || response.Status == 302) && again.Method == "POST";
+            if (change)
+            {
+                again.Method = again.Method == "HEAD" ? "HEAD" : "GET";
+                again.Body = new HttpBody();
+                again.Headers.Remove("Content-Type");
+            }
+            else if (!replay) return response;
+            // Secrets stay with the server they were meant for.
+            if (next.Value.Origin() != url.Origin()) { again.Headers.Remove("Authorization"); again.Headers.Remove("Cookie"); again.Headers.Remove("Host"); }
+            url = next.Value.Clone();
+            again.Url = url.Clone();
+            // A short body is read so that the connection can be used again.
+            Discard(mut response.Body, 65536);
+            request = move again;
+        }
+    }
+    private static bool IsRedirect(int status) => status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    internal static bool Discard(mut HttpBody body, int limit)
+    {
+        var buffer = new byte[8192];
+        int total = 0;
+        while (total <= limit)
+        {
+            int n = body.Read(mut buffer, 0, buffer.Length) ?? -1;
+            if (n <= 0) return n == 0;
+            total += n;
+        }
+        return false;
+    }
+
+    /// One request and its answer.
+    private HttpResponse Exchange(move HttpRequest request) fails IoError
+    {
+        if (request.Url.Scheme != "http") fail new IoError(IoErrorKind.Unsupported, "request", request.Url.ToString(), $"unknown scheme {request.Url.Scheme}");
+        var key = request.Url.Origin();
+        // The server may close an idle connection just as it is used. Then nothing was processed, and trying again is safe
+        // for methods that change nothing or give the same result twice.
+        bool safe = request.Body.InMemory && request.Method is "GET" or "HEAD" or "PUT" or "DELETE" or "OPTIONS" or "TRACE";
+        if (_pool.Take(key) is Shared<Mutex<HttpWire>> idle)
+        {
+            var first = Try(move idle, mut request, key, safe);
+            if (first.IsOk || !safe || !(first.Error.Kind is IoErrorKind.ConnectionReset or IoErrorKind.BrokenPipe or IoErrorKind.UnexpectedEnd)) return (move first)?;
+        }
+        var link = _network.Connect(request.Url.Host, request.Url.Port, _options.ConnectTimeout)?;
+        link.WriteTimeout = _options.WriteTimeout;
+        return Try(new Shared<Mutex<HttpWire>>(new Mutex<HttpWire>(new HttpWire(move link))), mut request, key, false)?;
+    }
+
+    private HttpResponse Try(move Shared<Mutex<HttpWire>> wire, mut HttpRequest request, string key, bool keepBody) fails IoError
+    {
+        var output = new HttpOutput(wire.Value.Lock().Value.Link.Share());
+        var sent = SendRequest(mut output, mut request, keepBody);
+        // A server may answer before it reads the whole body, to refuse it for example.
+        if (sent.IsError && !(sent.Error.Kind is IoErrorKind.BrokenPipe or IoErrorKind.ConnectionReset)) return Failure(move sent)?;
+        bool complete = sent.IsOk;
+        var got = ReceiveResponse(move wire, request.Method, key, complete);
+        if (got.IsError && !complete) return Failure(move sent)?;
+        return (move got)?;
+    }
+    private static HttpResponse Failure(move Result<Unit, IoError> r) fails IoError { (move r)?; return new HttpResponse(500); }
+
+    private void SendRequest(mut HttpOutput output, mut HttpRequest request, bool keepBody) fails IoError
+    {
+        var head = new StringBuilder();
+        head.Append($"{request.Method} {request.Url.Target()} HTTP/1.1\r\n");
+        if (!request.Headers.Contains("Host")) head.Append($"Host: {request.Url.Authority()}\r\n");
+        if (_options.UserAgent.Length > 0 && !request.Headers.Contains("User-Agent")) head.Append($"User-Agent: {_options.UserAgent}\r\n");
+        if (request.Url.UserInfo.Length > 0 && !request.Headers.Contains("Authorization")) head.Append($"Authorization: Basic {Base64.Encode(Utf8.View(Url.Decode(request.Url.UserInfo)))}\r\n");
+        HttpMessages.WriteHeaders(mut head, request.Headers);
+        var framing = Framing.None;
+        long length = 0;
+        if (request.Body.Length is long known)
+        {
+            length = known;
+            if (known > 0) framing = Framing.Fixed;
+            if (known > 0 || request.Method is "POST" or "PUT" or "PATCH") head.Append($"Content-Length: {known}\r\n");
+        }
+        else { framing = Framing.Chunked; head.Append("Transfer-Encoding: chunked\r\n"); }
+        head.Append("\r\n");
+        output.Begin(head.ToString(), framing, length);
+        if (keepBody) output.Write(request.Body.Data)?;
+        else request.Body.SendTo(mut output)?;
+        output.End()?;
+    }
+
+    private HttpResponse ReceiveResponse(move Shared<Mutex<HttpWire>> wire, string method, string key, bool complete) fails IoError
+    {
+        while (true)
+        {
+            var g = wire.Value.Lock();
+            var head = g.Value.ReadHead(_options.MaxHeaderBytes, _options.ReadTimeout)?;
+            if (head == null) fail new IoError(IoErrorKind.UnexpectedEnd, "read from", key, "the server closed the connection without an answer");
+            g.Value.Link.ReadTimeout = _options.ReadTimeout;
+            var headers = new HttpHeaders();
+            // HTTP/1.1 200 OK
+            if (!HttpWire.ParseHead(head, out string first, mut headers) || first.Length < 12 || !first.StartsWith("HTTP/1.") || first[8] != ' ' || first.Length > 12 && first[12] != ' ') fail g.Value.Broken("this is not an HTTP answer");
+            int status = HttpText.Number(first.Slice(9, 3), 999);
+            if (status < 100) fail g.Value.Broken("this is not an HTTP answer");
+            if (status < 200 && status != 101) continue;
+            var response = new HttpResponse(status);
+            bool keep = complete && first[7] != '0' && !headers.HasItem("Connection", "close");
+            var framing = HttpWire.FrameOf(headers, out long length, out string problem);
+            if (method == "HEAD" || status == 204 || status == 304 || status == 101) framing = Framing.Fixed;
+            else if (problem.Length > 0) fail g.Value.Broken(problem);
+            else if (framing == Framing.None) framing = Framing.Close;
+            if (method == "HEAD" || status == 204 || status == 304) length = 0;
+            response.Headers = move headers;
+            g.Value.BeginBody(framing, length, -1);
+            bool empty = g.Value.BodyDone;
+            { var release = move g; }
+            if (empty) { if (keep && status != 101) _pool.Give(key, move wire); return response; }
+            HttpPool? pool = null;
+            if (keep && framing != Framing.Close) pool = _pool.Share();
+            long? known = null;
+            if (framing == Framing.Fixed) known = length;
+            response.Body = HttpBody.From(new WireBody(move wire, move pool, key), known);
+            return response;
+        }
+    }
+}
+
+internal static class HttpMessages
+{
+    /// Everything but the headers that say how the message is framed: those are ours.
+    internal static void WriteHeaders(mut StringBuilder to, HttpHeaders headers)
+    {
+        for (int i = 0; i < headers.Count; i++)
+        {
+            if (HttpText.Same(headers[i].Name, "Content-Length") || HttpText.Same(headers[i].Name, "Transfer-Encoding")) continue;
+            to.Append(headers[i].Name);
+            to.Append(": ");
+            to.Append(headers[i].Value);
+            to.Append("\r\n");
+        }
+    }
+}
+
+/// Answers a request; it owns the request, so it can send its body back or pass it on.
+public delegate HttpResponse HttpHandler(move HttpRequest request);
+public delegate HttpResponse FallibleHandler<E>(move HttpRequest request) fails E;
+
+/// `Http` answered by a function of the same program, such as the routes of the API being tested.
+[Shareable]
+public layer LoopbackHttp : Http
+{
+    private readonly view HttpHandler _handler;
+    public LoopbackHttp([Concurrent] HttpHandler handler) { _handler = handler; }
+    public HttpResponse Send(move HttpRequest request) fails IoError
+    {
+        HttpHandler handler = _handler;
+        var url = request.Url.Clone();
+        bool head = request.Method == "HEAD";
+        var response = handler(move request);
+        if (head) response.Body = new HttpBody();
+        response.Url = move url;
+        return response;
+    }
+}

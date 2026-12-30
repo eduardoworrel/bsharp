@@ -1,0 +1,323 @@
+namespace System.Net.Http;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+/// An absolute address such as `https://user@host:8443/a/b?x=1#top`. Kept in the form that goes on the wire:
+/// scheme and host in lower case, other characters percent-encoded, no `.` or `..` segments.
+public sealed class Url : IEquatable<Url>, IHashable, ICloneable<Url>
+{
+    public readonly string Scheme;
+    /// `user` or `user:password`, still encoded; empty when absent. `ToString` leaves it out.
+    public readonly string UserInfo;
+    /// A name or an address; IPv6 addresses have no brackets here.
+    public readonly string Host;
+    /// The port in the text, or the usual one of the scheme.
+    public readonly int Port;
+    /// Encoded, starting with `/`.
+    public readonly string Path;
+    /// Encoded, without the `?`.
+    public readonly string Query;
+    public readonly string Fragment;
+
+    private Url(move string scheme, move string user, move string host, int port, move string path, move string query, move string fragment)
+    {
+        Scheme = move scheme; UserInfo = move user; Host = move host; Port = port;
+        Path = move path; Query = move query; Fragment = move fragment;
+    }
+
+    public static Url Parse(string text) fails FormatError
+    {
+        int colon = text.IndexOf("://");
+        if (colon <= 0) fail Bad(text);
+        for (int i = 0; i < colon; i++)
+            if (!(HttpText.IsAlpha(text[i]) || i > 0 && (HttpText.IsDigit(text[i]) || text[i] == '+' || text[i] == '-' || text[i] == '.'))) fail Bad(text);
+        for (int i = 0; i < text.Length; i++) if (text[i] < 32 || text[i] == 127) fail Bad(text);
+        var scheme = text.Slice(0, colon).ToLower();
+        int start = colon + 3;
+        int end = start;
+        while (end < text.Length && text[end] != '/' && text[end] != '?' && text[end] != '#' && text[end] != '\\') end++;
+        var authority = text.Slice(start, end - start);
+        int at = -1;
+        for (int i = 0; i < authority.Length; i++) if (authority[i] == '@') at = i;
+        var user = Escape(authority.Slice(0, Math.Max(at, 0)), Allowed.User);
+        if (!SplitHost(authority.Substring(at + 1), DefaultPort(scheme), out string host, out int port)) fail Bad(text);
+        return Assemble(move scheme, move user, move host, port, text.Substring(end));
+    }
+    private static FormatError Bad(string text) => new FormatError(text.Clone(), "URL");
+
+    /// The usual port of a scheme, or 0.
+    public static int DefaultPort(string scheme) => scheme switch { "http" or "ws" => 80, "https" or "wss" => 443, "ftp" => 21, _ => 0 };
+
+    /// Reads `host`, `host:port` or `[v6]:port`.
+    internal static bool SplitHost(string text, int usual, out string host, out int port)
+    {
+        host = "";
+        port = usual;
+        int end;
+        if (text.Length > 0 && text[0] == '[')
+        {
+            end = text.IndexOf("]");
+            if (end < 0 || !(IpAddress.Read(text.Slice(1, end - 1)) is IpAddress a && a.IsV6)) return false;
+            host = text.Slice(1, end - 1).ToLower();
+            end++;
+        }
+        else
+        {
+            end = text.IndexOf(":");
+            if (end < 0) end = text.Length;
+            for (int i = 0; i < end; i++)
+                if (!(HttpText.IsAlpha(text[i]) || HttpText.IsDigit(text[i]) || text[i] == '-' || text[i] == '.' || text[i] == '_')) return false;
+            host = text.Slice(0, end).ToLower();
+        }
+        if (host.Length == 0) return false;
+        if (end == text.Length) return true;
+        if (text[end] != ':') return false;
+        if (end + 1 == text.Length) return true;
+        int p = HttpText.Number(text.Substring(end + 1), 65535);
+        if (p < 0) return false;
+        port = p;
+        return true;
+    }
+
+    /// `rest` is everything after the host.
+    private static Url Assemble(move string scheme, move string user, move string host, int port, string rest)
+    {
+        int hash = rest.IndexOf("#");
+        var fragment = hash < 0 ? "" : Escape(rest.Substring(hash + 1), Allowed.Query);
+        var head = rest.Slice(0, hash < 0 ? rest.Length : hash);
+        int question = head.IndexOf("?");
+        var query = question < 0 ? "" : Escape(head.Substring(question + 1), Allowed.Query);
+        var path = Normalize(head.Slice(0, question < 0 ? head.Length : question));
+        return new Url(move scheme, move user, move host, port, move path, move query, move fragment);
+    }
+
+    /// Encodes what cannot be there and removes `.` and `..`.
+    private static string Normalize(string path)
+    {
+        var kept = new List<view string>();
+        var clean = Escape(path, Allowed.Path);
+        var parts = clean.Split("/");
+        for (int i = clean.StartsWith("/") ? 1 : 0; i < parts.Count; i++)
+        {
+            bool last = i == parts.Count - 1;
+            if (IsDots(parts[i], 1)) { if (last) kept.Add(""); }
+            else if (IsDots(parts[i], 2)) { _ = kept.Pop(); if (last) kept.Add(""); }
+            else kept.Add(parts[i]);
+        }
+        var sb = new StringBuilder();
+        foreach (var p in kept) { sb.Append('/'); sb.Append(p); }
+        return sb.Length == 0 ? "/" : sb.ToString();
+    }
+    private static bool IsDots(string part, int count)
+    {
+        int found = 0;
+        int i = 0;
+        while (i < part.Length)
+        {
+            if (part[i] == '.') i++;
+            else if (part[i] == '%' && i + 2 < part.Length && part[i + 1] == '2' && (part[i + 2] | 32) == 'e') i += 3;
+            else return false;
+            found++;
+        }
+        return found == count;
+    }
+
+    /// The address that a link found at this one points to.
+    public Url Resolve(string link) fails FormatError
+    {
+        int i = 0;
+        while (i < link.Length && (HttpText.IsAlpha(link[i]) || i > 0 && (HttpText.IsDigit(link[i]) || link[i] == '+' || link[i] == '-' || link[i] == '.'))) i++;
+        if (i > 0 && i < link.Length && link[i] == ':')
+        {
+            if (!link.Substring(i).StartsWith("://")) fail Bad(link);
+            return Parse(link)?;
+        }
+        if (link.StartsWith("//")) return Parse($"{Scheme}:{link}")?;
+        for (i = 0; i < link.Length; i++) if (link[i] < 32 || link[i] == 127) fail Bad(link);
+        string rest;
+        if (link.Length == 0) rest = Query.Length == 0 ? Path.Clone() : $"{Path}?{Query}";
+        else if (link[0] == '/') rest = link.Clone();
+        else if (link[0] == '?') rest = Path + link;
+        else if (link[0] == '#') rest = Query.Length == 0 ? Path + link : $"{Path}?{Query}{link}";
+        else
+        {
+            int slash = Path.Length - 1;
+            while (Path[slash] != '/') slash--;
+            rest = Path.Slice(0, slash + 1) + link;
+        }
+        return Assemble(Scheme.Clone(), UserInfo.Clone(), Host.Clone(), Port, rest);
+    }
+
+    /// What a request line carries: the path and the query.
+    public string Target() => Query.Length == 0 ? Path.Clone() : $"{Path}?{Query}";
+    /// Host with brackets where needed, and the port when it is not the usual one.
+    public string Authority()
+    {
+        var host = Host.Contains(":") ? $"[{Host}]" : Host.Clone();
+        return Port == DefaultPort(Scheme) ? move host : $"{host}:{Port}";
+    }
+    /// Scheme, host and port: two URLs with the same origin belong to the same server.
+    public string Origin() => $"{Scheme}://{Authority()}";
+    /// The whole URL, without `UserInfo`, so that passwords do not end up in messages.
+    public override string ToString() => Fragment.Length == 0 ? Origin() + Target() : $"{Origin()}{Target()}#{Fragment}";
+    public bool Equals(Url other) => ToString() == other.ToString() && UserInfo == other.UserInfo;
+    public ulong Hash() => ToString().Hash();
+    public Url Clone() => new Url(Scheme.Clone(), UserInfo.Clone(), Host.Clone(), Port, Path.Clone(), Query.Clone(), Fragment.Clone());
+
+    /// Decoded parts of the path: `/a/b%2Fc` gives `a` and `b/c`; `/` gives none.
+    public List<string> Segments()
+    {
+        var all = new List<string>();
+        if (Path.Length < 2) return all;
+        foreach (var part in Path.Substring(1).Split("/")) all.Add(Decode(part));
+        return all;
+    }
+
+    /// The names and values of the query, decoded and in order.
+    public List<(string Name, string Value)> QueryValues() => FormData.Read(Query);
+    /// First value with this name in the query.
+    public string? GetQuery(string name)
+    {
+        var all = QueryValues();
+        for (int i = 0; i < all.Count; i++) if (all[i].Name == name) return all[i].Value.Clone();
+        return null;
+    }
+    /// The same URL with one more value in its query.
+    public Url WithQuery(string name, string value)
+    {
+        var more = $"{EncodeForm(name)}={EncodeForm(value)}";
+        return new Url(Scheme.Clone(), UserInfo.Clone(), Host.Clone(), Port, Path.Clone(), Query.Length == 0 ? move more : $"{Query}&{more}", Fragment.Clone());
+    }
+
+    /// Encodes text to be one segment of a path or one value of a query.
+    public static string Encode(string text) => Escape(text, Allowed.Nothing, true);
+    /// Decodes `%41`. A `%` that is not followed by two digits stays; bytes that are not UTF-8 become U+FFFD.
+    public static string Decode(string text) => Unescape(text, false);
+
+    internal static string EncodeForm(string text) => Encode(text).Replace("%20", "+");
+    internal static string DecodeForm(string text) => Unescape(text, true);
+
+    private enum Allowed { Nothing, User, Path, Query }
+
+    /// With `all`, also encodes `%`; without it, text that is already encoded stays as it is.
+    private static string Escape(string text, Allowed allowed, bool all = false)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < text.Length; i++)
+        {
+            byte c = text[i];
+            if (HttpText.IsAlpha(c) || HttpText.IsDigit(c) || IsPlain(c, allowed) || c == '%' && !all && i + 2 < text.Length && HttpText.Hex(text[i + 1]) >= 0 && HttpText.Hex(text[i + 2]) >= 0) sb.AppendByte(c);
+            else { sb.Append('%'); sb.AppendByte(HttpText.HexDigit(c >> 4)); sb.AppendByte(HttpText.HexDigit(c & 15)); }
+        }
+        return sb.ToString();
+    }
+    private static bool IsPlain(byte c, Allowed allowed)
+    {
+        if (c == '-' || c == '.' || c == '_' || c == '~') return true;
+        if (allowed == Allowed.Nothing) return false;
+        if (c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' || c == '=' || c == ':') return true;
+        if (allowed == Allowed.User) return false;
+        return c == '@' || c == '/' || allowed == Allowed.Query && c == '?';
+    }
+    private static string Unescape(string text, bool form)
+    {
+        var data = new ByteBuffer();
+        data.Reserve(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            byte c = text[i];
+            if (c == '%' && i + 2 < text.Length && HttpText.Hex(text[i + 1]) >= 0 && HttpText.Hex(text[i + 2]) >= 0)
+            {
+                data.Add((byte)(HttpText.Hex(text[i + 1]) * 16 + HttpText.Hex(text[i + 2])));
+                i += 2;
+            }
+            else data.Add(form && c == '+' ? (byte)' ' : c);
+        }
+        return HttpText.ToText(data.Take());
+    }
+}
+
+/// `a=1&b=two+words`: the format of queries and of simple HTML forms.
+public static class FormData
+{
+    public static List<(string Name, string Value)> Read(string text)
+    {
+        var all = new List<(string Name, string Value)>();
+        foreach (var pair in text.Split("&"))
+        {
+            if (pair.Length == 0) continue;
+            int eq = pair.IndexOf("=");
+            if (eq < 0) all.Add((Url.DecodeForm(pair), ""));
+            else all.Add((Url.DecodeForm(pair.Slice(0, eq)), Url.DecodeForm(pair.Substring(eq + 1))));
+        }
+        return all;
+    }
+    public static string Write(List<(string Name, string Value)> values)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (i > 0) sb.Append('&');
+            sb.Append(Url.EncodeForm(values[i].Name));
+            sb.Append('=');
+            sb.Append(Url.EncodeForm(values[i].Value));
+        }
+        return sb.ToString();
+    }
+}
+
+internal static class HttpText
+{
+    internal static bool IsAlpha(byte c) => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+    internal static bool IsDigit(byte c) => c >= '0' && c <= '9';
+    internal static int Hex(byte c) => IsDigit(c) ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    internal static byte HexDigit(int v) => (byte)(v < 10 ? '0' + v : 'A' + v - 10);
+
+    /// Characters allowed in methods and header names.
+    internal static bool IsToken(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            byte c = s[i];
+            if (IsAlpha(c) || IsDigit(c) || c == '-' || c == '_' || c == '.' || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*' || c == '+' || c == '^' || c == '`' || c == '|' || c == '~') continue;
+            return false;
+        }
+        return s.Length > 0;
+    }
+
+    internal static bool Same(string a, string b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++) if (Lower(a[i]) != Lower(b[i])) return false;
+        return true;
+    }
+    private static byte Lower(byte c) => c >= 'A' && c <= 'Z' ? (byte)(c + 32) : c;
+
+    /// Digits only, or -1 when it is something else or more than `max`.
+    internal static int Number(string s, int max) { long n = LongNumber(s); return n > max ? -1 : (int)n; }
+    internal static long LongNumber(string s)
+    {
+        if (s.Length == 0 || s.Length > 18) return -1;
+        long n = 0;
+        for (int i = 0; i < s.Length; i++) { if (!IsDigit(s[i])) return -1; n = n * 10 + (s[i] - '0'); }
+        return n;
+    }
+
+    /// Whether a list such as `gzip, chunked` has this item.
+    internal static bool HasItem(string list, string item)
+    {
+        foreach (var part in list.Split(",")) if (Same(part.Trim(), item)) return true;
+        return false;
+    }
+
+    /// Text from outside, with what is not UTF-8 replaced.
+    internal static string ToText(byte[] data)
+    {
+        if (Utf8.IsValid(data)) return Utf8.GetString(data);
+        var sb = new StringBuilder();
+        foreach (var b in data) if (b < 128) sb.AppendByte(b); else sb.Append('\ufffd');
+        return sb.ToString();
+    }
+}
