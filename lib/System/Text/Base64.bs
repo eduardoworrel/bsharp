@@ -1,0 +1,60 @@
+namespace System.Text;
+
+using System.Collections.Generic;
+
+/// Bytes as text, 6 bits per character (RFC 4648).
+public static class Base64
+{
+    private const string Standard = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    private const string Url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    public static string Encode(byte[] data) => Encode(data, Standard, true);
+    /// With `-` and `_`, and without `=`: safe in URLs and file names.
+    public static string EncodeUrl(byte[] data) => Encode(data, Url, false);
+
+    /// Reads both alphabets, with or without the `=` at the end. Spaces and line breaks are not accepted.
+    public static byte[] Decode(string text) fails FormatError
+    {
+        int n = text.Length;
+        while (n > 0 && text.Length - n < 2 && text[n - 1] == '=') n--;
+        if (n % 4 == 1 || n < text.Length && text.Length % 4 != 0) fail Bad(text);
+        var data = new byte[(int)((long)n * 3 / 4)];
+        int bits = 0;
+        int count = 0;
+        int at = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int v = Value(text[i]);
+            if (v < 0) fail Bad(text);
+            bits = (bits << 6 | v) & 0xffff;
+            count += 6;
+            if (count >= 8) { count -= 8; data[at] = (byte)(bits >> count & 255); at++; }
+        }
+        if ((bits & ((1 << count) - 1)) != 0) fail Bad(text);
+        return data;
+    }
+    private static FormatError Bad(string text) => new FormatError(text.Length > 60 ? text.Slice(0, 60) + "…" : text.Clone(), "Base64");
+
+    private static int Value(byte c)
+    {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        return c == '+' || c == '-' ? 62 : c == '/' || c == '_' ? 63 : -1;
+    }
+
+    private static string Encode(byte[] data, string alphabet, bool pad)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < data.Length; i += 3)
+        {
+            int left = data.Length - i;
+            int v = data[i] << 16 | (left > 1 ? data[i + 1] << 8 : 0) | (left > 2 ? data[i + 2] : 0);
+            sb.AppendByte(alphabet[v >> 18]);
+            sb.AppendByte(alphabet[v >> 12 & 63]);
+            if (left > 1) sb.AppendByte(alphabet[v >> 6 & 63]); else if (pad) sb.Append('=');
+            if (left > 2) sb.AppendByte(alphabet[v & 63]); else if (pad) sb.Append('=');
+        }
+        return sb.ToString();
+    }
+}

@@ -1,0 +1,61 @@
+namespace System.Security.Cryptography;
+
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// The numbers are shared with runtime/bscrypto.h.
+public enum CryptoErrorKind
+{
+    /// The key does not fit the algorithm, or is not a key at all.
+    InvalidKey = 1,
+    /// Wrong key, password or signature, or changed data. Nothing tells which.
+    NotAuthentic,
+    InvalidData, Unsupported, Other,
+}
+
+public sealed class CryptoError
+{
+    public readonly CryptoErrorKind Kind;
+    /// What was being done, as in "decrypt".
+    public readonly string Operation;
+    public CryptoError(CryptoErrorKind kind, string operation) { Kind = kind; Operation = operation.Clone(); }
+    public override string ToString()
+    {
+        var why = Kind switch
+        {
+            CryptoErrorKind.InvalidKey => "the key is not valid",
+            CryptoErrorKind.NotAuthentic => "wrong key or changed data",
+            CryptoErrorKind.InvalidData => "invalid data",
+            CryptoErrorKind.Unsupported => "not supported by this kind of key",
+            _ => "the cryptography library failed",
+        };
+        return $"cannot {Operation}: {why}";
+    }
+
+    internal static void Check(int code, string operation) fails CryptoError { if (code != 0) fail new CryptoError((CryptoErrorKind)code, operation); }
+}
+
+/// Comparison that takes the same time whatever the contents, so that the time does not reveal where two secrets differ.
+public static class FixedTime
+{
+    [Native("bscrypto_same")] public static extern bool Equal(byte[] a, byte[] b);
+    public static bool Equal(string a, string b) => Equal(Utf8.View(a), Utf8.View(b));
+}
+
+/// Bytes that must not leak: they are erased when the owner's scope ends and never appear in text.
+public sealed class Secret
+{
+    private byte[] _data;
+    /// Takes over the array; no copy of it is left behind.
+    public Secret(move byte[] data) { _data = move data; }
+    public Secret(string text) { _data = Utf8.GetBytes(text); }
+    public int Length => _data.Length;
+    public view byte[] Reveal() => _data;
+    public Secret Clone() => new Secret(Bytes.Clone(_data));
+    public bool Equals(Secret other) => FixedTime.Equal(_data, other._data);
+    public override string ToString() => "[secret]";
+    ~Secret() { Wipe(mut _data); }
+
+    /// Erases bytes in a way that the optimizer does not remove.
+    [Native("bscrypto_wipe")] public static extern void Wipe(mut byte[] data);
+}
