@@ -27,6 +27,7 @@ public static class Msg
         ["BS1010"] = ("cannot move an element out of `{0}`", "use `RemoveAt`, `Memory.Replace` or `.Clone()`"),
         ["BS1011"] = ("stored closure captures `{0}` by borrow", "use `move () => ...` to move the captures"),
         ["BS1012"] = ("`{0}` must be closed or moved on every path", null),
+        ["BS1013"] = ("`{1}` cannot give back `{0}`: it may borrow what the call protects", "return an owned value with `.Clone()`"),
         ["BS2001"] = ("`{0}` needs service `{1}`, which `{2}` does not declare", "add `needs {1}` to the signature or use `provide`"),
         ["BS2002"] = ("`{0}` does not implement any service", null),
         ["BS2003"] = ("`{0}` declares `needs {1}`, which the base method does not", null),
@@ -35,8 +36,13 @@ public static class Msg
         ["BS3003"] = ("`?` only works on Option and Result", null),
         ["BS4001"] = ("{0} does not satisfy refinement `{1}`", null),
         ["BS5001"] = ("missing cases: {0}", null),
-        ["BS6001"] = ("package `{0}` uses `{1}`, which needs the service `{2}`, and the project does not grant it", "add \"{2}\" to `services` of `{0}` in bsharp.toml, or to `{0}` in [grants], if you trust it"),
-        ["BS6002"] = ("package `{0}` uses `{1}`: only the base library may use native code and raw memory", null),
+        ["BS6001"] = ("this task is not kept, so it needs a `scope` that waits for it", "put the `fork` inside a `scope`, or write `var task = fork ...`"),
+        ["BS6002"] = ("`{0}` cannot be shared between tasks: {1}", "give each task its own value, or use `Mutex<T>`, `Atomic<T>` or `Channel<T>`"),
+        ["BS6003"] = ("several tasks call this function at once, so it cannot change `{0}`", "use `Mutex<T>` or `Atomic<T>`, or return a value from each call"),
+        ["BS6004"] = ("static `{0}` can be changed by any task", "make it `readonly`, use `Mutex<T>` or `Atomic<T>`, or pass the state as a service"),
+        ["BS6005"] = ("`{0}` implements shareable service `{1}`, so it cannot be `mut`", "keep the changing state in `Mutex<T>` or `Atomic<T>`"),
+        ["BS7001"] = ("package `{0}` uses `{1}`, which needs the service `{2}`, and the project does not grant it", "add \"{2}\" to `services` of `{0}` in bsharp.toml, or to `{0}` in [grants], if you trust it"),
+        ["BS7002"] = ("package `{0}` uses `{1}`: only the base library may use native code and raw memory", null),
         ["BS9001"] = ("not implemented in code generation yet: {0}", null),
     };
 

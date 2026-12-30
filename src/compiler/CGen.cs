@@ -94,6 +94,7 @@ public sealed partial class CGen
         {
             C(Ty.Of(f.Type));
             UseStatics(f.ContainingType);
+            if (f.ContainingAssembly.Name != "bsharp.core" && Ty.Of(f.Type).WhyNotShareable() is { } why) _diags.Add(Diag.Create("BS6002", f.Locations[0], f.Name, why));
         }
         return "s" + Ty.SymbolId(f);
     }
@@ -527,6 +528,14 @@ public sealed partial class CGen
                 case "Move": return $"memmove({A(0)}, {A(1)}, (size_t)({A(2)}) * sizeof({c}))";
                 case "NeedsDrop": return e.NeedsDrop ? "true" : "false";
                 case "AddressOf": return A(0);
+                case "AtomicLoad": return $"({{ {c} v_; __atomic_load({A(0)}, &v_, __ATOMIC_SEQ_CST); v_; }})";
+                case "AtomicStore": return $"({{ {c} v_ = {A(1)}; __atomic_store({A(0)}, &v_, __ATOMIC_SEQ_CST); }})";
+                case "AtomicExchange": return $"({{ {c} v_ = {A(1)}, o_; __atomic_exchange({A(0)}, &v_, &o_, __ATOMIC_SEQ_CST); o_; }})";
+                case "AtomicCompareExchange": return $"({{ {c} e_ = {A(1)}, v_ = {A(2)}; __atomic_compare_exchange({A(0)}, &e_, &v_, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }})";
+                case "AtomicAdd":
+                    if (e.Kind != TyKind.Int) g.Errors.Add($"`Atomic<{e}>` cannot add: `{e}` is not an integer");
+                    return $"__atomic_fetch_add({A(0)}, {A(1)}, __ATOMIC_SEQ_CST)";
+                case "TypeOf": return $"((void*){g.TypeInfo(e)})";
                 case "SizeOf": return $"((int64_t)sizeof({c}))";
             }
             g.Errors.Add("unknown Raw operation: " + r.Name);
@@ -537,6 +546,7 @@ public sealed partial class CGen
 
         private string Closure(RClosure c)
         {
+            if (c.Mode is ClosureMode.Task or ClosureMode.Concurrent) Shared(c);
             if (!_closures.TryGetValue(c.Body, out var fn))
             {
                 _closures[c.Body] = fn = "closure_" + ++g._next;
@@ -547,7 +557,7 @@ public sealed partial class CGen
                 // Emitted before the function that creates the closure, so the layout is known to both.
                 g._data.Append($"struct env_{fn} {{ bs_fn h; {string.Concat(c.Body.Captures.Select((x, i) => $"{C(x.Ty)} c{i}; "))}}};\n");
                 new Body(g, c.Body, map, fn).Write(head);
-                if (c.Owned && c.Body.Captures.Count > 0)
+                if (c.OnHeap && c.Body.Captures.Count > 0)
                     g._code.Append($"static void drop_{fn}(bs_fn* f) {{ struct env_{fn}* e = (void*)f; (void)e; {string.Concat(c.Body.Captures.Select((x, i) => T(x.Ty).NeedsDrop ? g.Drop(T(x.Ty), "&e->c" + i) + "; " : ""))}}}\n");
             }
             if (c.Captures.IsEmpty)
@@ -557,13 +567,26 @@ public sealed partial class CGen
             }
             var t = "k" + _tmp++;
             var init = string.Concat(c.Captures.Select((o, i) => $" {t}->c{i} = {Op(o)};"));
-            if (c.Owned) _sb.Append($"  struct env_{fn}* {t} = bs_alloc(sizeof *{t}); {t}->h = (bs_fn){{ (void*){fn}, drop_{fn} }};{init}\n");
+            if (c.OnHeap) _sb.Append($"  struct env_{fn}* {t} = bs_alloc(sizeof *{t}); {t}->h = (bs_fn){{ (void*){fn}, drop_{fn} }};{init}\n");
             else
             {
                 _decls.Append($"  struct env_{fn} {t}f;\n");
                 _sb.Append($"  struct env_{fn}* {t} = &{t}f; {t}->h = (bs_fn){{ (void*){fn}, 0 }};{init}\n");
             }
             return $"(&{t}->h)";
+        }
+
+        /// <summary>What a task borrows while others may use it too must be safe to share.</summary>
+        private void Shared(RClosure c)
+        {
+            foreach (var (o, (symbol, _)) in c.Captures.Zip(c.Body.Captures))
+            {
+                if (o.Use is Use.Move or Use.Mut or Use.RefMut || o.Place is null) continue;
+                var ty = T(o.Place.Ty).Bare;
+                if (ty.Kind == TyKind.Pointer && body.Method?.ContainingAssembly.Name == "bsharp.core") continue;
+                if (symbol is IParameterSymbol p && p.HasAttribute("ConcurrentAttribute")) continue;
+                if (ty.WhyNotShareable() is { } why) g._diags.Add(Diag.Create("BS6002", (c.Body.Method is { } m ? SymbolFacts.Syntax(m) : null)?.GetLocation() ?? Location.None, symbol is INamedTypeSymbol t ? t.IsService() ? t.Name : "this" : symbol.Name, why));
+            }
         }
 
         private string MethodGroup(RMethodGroup m)

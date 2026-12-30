@@ -23,6 +23,12 @@ public sealed class Arguments
             int eq = a.StartsWith("--") ? a.IndexOf('=') : -1;
             var name = eq > 0 ? a[..eq] : a;
             if (eq < 0 && Find(flags, name) is { } f) { _options.TryAdd(f, []); continue; }
+            // A name ending in `?` may be followed by a number.
+            if (Find(values, name + "?") is { } maybe)
+            {
+                _options[maybe[..^1]] = eq > 0 ? [a[(eq + 1)..]] : q.TryPeek(out var n) && n.Length > 0 && n.All(char.IsAsciiDigit) ? [q.Dequeue()] : [];
+                continue;
+            }
             if (Find(values, name) is not { } v) throw new CliError(Find(flags, name) != null ? $"`{name}` takes no value" : $"unknown option `{name}`");
             var value = eq > 0 ? a[(eq + 1)..] : q.TryDequeue(out var next) ? next : throw new CliError($"`{name}` needs a value");
             if (!_options.TryGetValue(v, out var l)) _options[v] = l = [];
@@ -30,7 +36,7 @@ public sealed class Arguments
         }
     }
     public bool Has(string name) => _options.ContainsKey(name);
-    public string? Get(string name) => _options.TryGetValue(name, out var l) ? l[^1] : null;
+    public string? Get(string name) => _options.TryGetValue(name, out var l) && l.Count > 0 ? l[^1] : null;
     public List<string> All(string name) => _options.GetValueOrDefault(name) ?? [];
     public int Number(string name, int otherwise, int min = 1) => Get(name) is not { } s ? otherwise
         : int.TryParse(s, out var n) && n >= min ? n : throw new CliError($"`{name}` needs a whole number of at least {min}");
@@ -49,6 +55,7 @@ public static partial class Cli
           --release            optimise; without it, builds check for memory leaks
           --wasm               build for WebAssembly (WASI)
           --sanitize           build with Clang's address and undefined behaviour checks
+          --sanitize-threads   build with Clang's data race checks
           --keep-c             keep the generated C file
           --offline            do not use the network
           --locked             fail if bsharp.lock would change
@@ -64,7 +71,13 @@ public static partial class Cli
         new("check", "check [FILES]", "find errors without building", a => Compile("check", a), TargetHelp),
         new("build", "build [FILES] [-o OUT]", "build a program", a => Compile("build", a), TargetHelp + "\n  -o, --output PATH    where to write the program (default: .bsharp/debug or .bsharp/release)"),
         new("run", "run [FILES] [-- ARGS]", "build and run a program", a => Compile("run", a), TargetHelp),
-        new("test", "test [FILES] [-k TEXT]", "run `test` blocks", a => Compile("test", a), TargetHelp + "\n  -k, --filter TEXT    only tests whose name contains TEXT"),
+        new("test", "test [FILES] [-k TEXT]", "run `test` blocks", a => Compile("test", a), TargetHelp + "\n" + """
+          -k, --filter TEXT    only tests whose name contains TEXT
+          --seed N             order in which concurrent tasks run (default 0)
+          --seeds N            try N orders
+          --explore [N]        try every order with at most N interruptions (default 2)
+          --threads            use real threads instead of the deterministic scheduler
+        """),
         new("pkg", "pkg COMMAND", "manage dependencies", Pkg, PkgHelp),
         new("corlib", "corlib", "check the base library", _ => CheckLibrary()),
     ];
@@ -124,7 +137,7 @@ public static partial class Cli
 
     // ---- what a command works on ----
 
-    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--sanitize", "--keep-c", "--offline", "--locked"];
+    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
     private static readonly string[] s_targetValues = ["-p|--package"];
 
     /// <summary>Loose files compiled as one program, or packages of a project. Only names the files the user pointed at inside a package.</summary>
@@ -201,10 +214,17 @@ public static partial class Cli
 
     private static int Compile(string command, string[] args)
     {
-        var a = new Arguments(args, s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter"] : Array.Empty<string>()]);
-        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : null);
+        var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds", "--explore?"] : Array.Empty<string>()]);
+        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null);
         var t = Select(a);
-        var rest = command == "test" && a.Get("--filter") is { } k ? [k, .. a.Rest] : a.Rest;
+        var rest = a.Rest;
+        if (command == "test")
+        {
+            rest = a.Get("--filter") is { } k ? [k] : [];
+            foreach (var n in new[] { "--seed", "--seeds", "--explore", "--threads" })
+                if (a.Has(n)) rest.AddRange(a.Get(n) is { } v ? [n, v] : [n]);
+            rest.AddRange(a.Rest);
+        }
         if (t.Files is { } files) return Loose(command, files, a.Get("--output"), o, rest);
 
         var project = t.Project!;

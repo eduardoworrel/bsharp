@@ -44,6 +44,7 @@ public sealed partial class Lowering
     private Operand Argument(IParameterSymbol p, IOperation value)
     {
         var ty = Signature.ParamTy(p);
+        if (p.HasAttribute("TaskAttribute") || p.HasAttribute("ConcurrentAttribute")) return TaskFunction(p, value, ty);
         switch (ty.Kind)
         {
             case TyKind.Ref:
@@ -52,6 +53,17 @@ public sealed partial class Lowering
             case TyKind.View when !p.IsMoveParam(): return Borrowed(value, ty.Elem!);
             default: return Eval(value, ty);
         }
+    }
+
+    /// <summary>A function another task will run.</summary>
+    private Operand TaskFunction(IParameterSymbol p, IOperation value, Ty ty)
+    {
+        bool concurrent = p.HasAttribute("ConcurrentAttribute");
+        value = Unconverted(value);
+        if (value is IDelegateCreationOperation d) return Closure(d, concurrent ? ClosureMode.Concurrent : ClosureMode.Task);
+        if (!concurrent) return Eval(value, ty);
+        if (value is not IParameterReferenceOperation { Parameter: var q } || !q.HasAttribute("ConcurrentAttribute")) Report("BS6002", value, Describe(value), "a stored function may change what it captured");
+        return Borrowed(value, ty.Bare);
     }
 
     private ImmutableArray<Operand> Arguments(IMethodSymbol m, ImmutableArray<IArgumentOperation> args)
@@ -132,6 +144,8 @@ public sealed partial class Lowering
     private Rvalue Call(IMethodSymbol m, Operand? recv, ImmutableArray<Operand> args, CallKind kind, Ty? recvTy, IOperation at)
     {
         var ret = Signature.ReturnTy(m);
+        for (int i = 0; i < m.TypeArguments.Length; i++)
+            if (m.OriginalDefinition.TypeParameters[i].HasAttribute("OwnedAttribute") && Ty.Of(m.TypeArguments[i]) is { HoldsViews: true } held) Report("BS1013", at, held, m.Name);
         ImmutableArray<Operand> all = recv is null ? args : [recv, .. args];
         var def = m.OriginalDefinition;
         if (def.IsExtern || def.AssociatedSymbol is { IsExtern: true })
@@ -187,23 +201,27 @@ public sealed partial class Lowering
 
     // ---- closures ----
 
-    private Operand Closure(IDelegateCreationOperation d, bool owned)
+    private Operand Closure(IDelegateCreationOperation d, bool owned) => Closure(d, owned ? ClosureMode.Owned : ClosureMode.Borrowed);
+
+    private Operand Closure(IDelegateCreationOperation d, ClosureMode mode)
     {
+        bool owned = mode is ClosureMode.Owned or ClosureMode.Task;
         var ty = Ty.Of(d.Type);
         var invoke = ((INamedTypeSymbol)d.Type!).DelegateInvokeMethod!;
         bool moves = IsMoved(d) || IsMoved(d.Target);
         switch (d.Target)
         {
             case IAnonymousFunctionOperation f:
-                return MakeClosure(f.Symbol, f.Body, invoke, ty, owned, moves, d);
+                return MakeClosure(f.Symbol, f.Body, invoke, ty, mode, moves, d);
             case IMethodReferenceOperation { Method.MethodKind: MethodKind.LocalFunction } l when CapturesOf(l.Method):
-                return MakeClosure(l.Method.OriginalDefinition, LocalFunctionBody(l.Method), invoke, ty, owned, moves, d);
+                return MakeClosure(l.Method.OriginalDefinition, LocalFunctionBody(l.Method), invoke, ty, mode, moves, d);
             case IMethodReferenceOperation m:
             {
                 ImmutableArray<Operand> recv = [];
                 if (m.Instance != null && !m.Method.IsStatic && m.Method.MethodKind != MethodKind.LocalFunction)
                 {
                     var r = Receiver(m.Instance, m.Method);
+                    if (mode == ClosureMode.Concurrent && Signature.IsMut(m.Method)) Report("BS6003", m, Describe(m.Instance));
                     if (owned && !(r.Ty.IsCopy && !r.Ty.IsBorrow)) Report("BS1011", m, Describe(m.Instance));
                     recv = [r];
                 }
@@ -215,10 +233,12 @@ public sealed partial class Lowering
         }
     }
 
-    private Operand MakeClosure(IMethodSymbol symbol, IOperation body, IMethodSymbol? invoke, Ty ty, bool owned, bool moves, IOperation at)
+    private Operand MakeClosure(IMethodSymbol symbol, IOperation body, IMethodSymbol? invoke, Ty ty, ClosureMode mode, bool moves, IOperation at)
     {
-        var c = new Lowering(symbol, _body.Name + ".closure" + _body.Closures.Count, _diags, this, owned) { _at = body.Syntax };
+        bool owned = mode == ClosureMode.Owned, heap = owned || mode == ClosureMode.Task;
+        var c = new Lowering(symbol, _body.Name + ".closure" + _body.Closures.Count, _diags, this, mode) { _at = body.Syntax };
         c._body.IsClosure = true;
+        c._body.Once = mode == ClosureMode.Task;
         c.NewLocal("$ret", Signature.ReturnTy(invoke ?? symbol), LocalKind.Return);
         int env = c.NewLocal("$env", Ty.ViewOf(ty, true), LocalKind.Param);
         if (symbol.MethodKind == MethodKind.LocalFunction) c._vars[symbol] = env;
@@ -246,6 +266,7 @@ public sealed partial class Lowering
         foreach (var (s, cty) in c._body.Captures)
         {
             var o = c.OuterPlace(s);
+            if (mode == ClosureMode.Concurrent && cty is { IsBorrow: true, Mut: true }) Report("BS6003", at, s is INamedTypeSymbol { TypeKind: not TypeKind.Interface } ? "this" : s.Name);
             if (o.Ty.Kind == TyKind.Ref || cty.Kind == TyKind.Ref)
             {
                 if (owned) Report("BS1011", at, s.Name);
@@ -259,13 +280,21 @@ public sealed partial class Lowering
             }
             else
             {
-                if (!moves) Report("BS1011", at, s.Name);
+                if (!moves && owned) Report("BS1011", at, s.Name);
                 ops.Add(Operand.Of(Use.Move, o));
             }
         }
-        var t = Temp(owned ? ty : Ty.ViewOf(ty));
-        Emit(t, new RClosure(c._body, ops.ToImmutable(), owned, t.Ty));
-        return owned ? Operand.Of(Use.Move, t) : Operand.Of(Use.Copy, t);
+        var t = Temp(heap ? ty : Ty.ViewOf(ty));
+        Emit(t, new RClosure(c._body, ops.ToImmutable(), mode, t.Ty));
+        return heap ? Operand.Of(Use.Move, t) : Operand.Of(Use.Copy, t);
+    }
+
+    /// <summary>`move x` inside a task: the task takes the whole variable when it starts.</summary>
+    private void NoteMoved(IOperation op)
+    {
+        while (op is IConversionOperation or IParenthesizedOperation) op = op.ChildOperations.First();
+        ISymbol? s = op switch { ILocalReferenceOperation l => l.Local, IParameterReferenceOperation p => p.Parameter, _ => null };
+        if (s != null) _movedOut.Add(s);
     }
 
     /// <summary>Outer variables the body changes: captured with `mut`.</summary>
@@ -300,6 +329,11 @@ public sealed partial class Lowering
                 case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } a: Note(a.Value); break;
                 case IInvocationOperation { Instance: { } inst } i when i.TargetMethod.MethodKind != MethodKind.DelegateInvoke && Signature.IsMut(i.TargetMethod): Note(inst); break;
                 case ILockOperation l: Note(l.LockedValue); break;
+                case IInvocationOperation { TargetMethod.MethodKind: MethodKind.DelegateInvoke, Instance: { } fn } when _mode is ClosureMode.Task or ClosureMode.Concurrent:
+                    // Calling a function may change its captures, so only one task at a time may hold it.
+                    if (Unconverted(fn) is not IParameterReferenceOperation { Parameter: var fp } || !fp.HasAttribute("ConcurrentAttribute")) Note(fn);
+                    break;
+                case IOperation when _mode == ClosureMode.Task && IsMoved(op): NoteMoved(op); break;
                 case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.Ref } v: Note(v.GetVariableInitializer()?.Value); break;
             }
         }
@@ -345,7 +379,7 @@ public sealed partial class Lowering
         if (!CapturesOf(m)) return Call(m, null, Arguments(m, i.Arguments), CallKind.Direct, null, i);
         var def = m.OriginalDefinition;
         if (def.TypeParameters.Length > 0) { Report("BS9001", i, "generic local function with captures"); return new RDefault(Ty.Of(i.Type)); }
-        Operand fn = Knows(def) ? Operand.Of(Use.Mut, Variable(def)) : MakeClosure(def, LocalFunctionBody(def), null, FunctionTy, false, false, i);
+        Operand fn = Knows(def) ? Operand.Of(Use.Mut, Variable(def)) : MakeClosure(def, LocalFunctionBody(def), null, FunctionTy, ClosureMode.Borrowed, false, i);
         return new RInvoke(fn, Arguments(m, i.Arguments), Signature.ReturnTy(m));
     }
 
@@ -357,7 +391,7 @@ public sealed partial class Lowering
     /// <summary>Static field initialisers and static constructor of a type, in declaration order.</summary>
     public static MirBody? LowerStatics(INamedTypeSymbol type, List<Diag> diags)
     {
-        var l = new Lowering(null!, type.ToDisplayString() + ".$statics", diags, null, false);
+        var l = new Lowering(null!, type.ToDisplayString() + ".$statics", diags, null, ClosureMode.Borrowed);
         l.NewLocal("$ret", Ty.Void, LocalKind.Return);
         l._exit = l.NewBlock();
         l.PushScope();

@@ -135,4 +135,4 @@ public static class Use {{ public static void Go() {{ {body} }} }}
 def test_downloaded_packages_have_no_native_code(b):
     url, _ = b.repo("r", {"bsharp.toml": manifest("lib"), "src/L.bs": HOST.format(ns="Lib", body='Rt.Write(1, "x");')}, "v1.0.0")
     b.bsharp("new", "app"); b.bsharp("pkg", "add", url, cwd="app")
-    has(b.bsharp("check", cwd="app", code=1), "error BS6002: package `lib` uses `Rt`")
+    has(b.bsharp("check", cwd="app", code=1), "error BS7002: package `lib` uses `Rt`")

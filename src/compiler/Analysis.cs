@@ -46,6 +46,7 @@ public sealed class Analysis
             a._bodies[methods[i]] = results[i].Body;
         }
         foreach (var r in results) a.Diagnostics.AddRange(r.Diags);
+        a.SharedState(compilation, methods);
         var summaries = new Checker.Summaries(a.Body);
         for (int i = 0; i < results.Length; i++)
             if (results[i].Body is { } b && results[i].Diags.Count == 0) Checker.Check(b, summaries, a.Diagnostics);
@@ -70,6 +71,22 @@ public sealed class Analysis
         return i >= 0 && j > i ? m[(i + 1)..j] : m;
     }
 
+    /// <summary>State every task can reach: statics and shareable services.</summary>
+    private void SharedState(CSharpCompilation c, List<IMethodSymbol> methods)
+    {
+        foreach (var t in Types(((Compilation)c).Assembly.GlobalNamespace))
+            foreach (var m in t.GetMembers())
+                if (m is IFieldSymbol { IsStatic: true, IsConst: false, IsReadOnly: false, IsImplicitlyDeclared: false } or IPropertySymbol { IsStatic: true, SetMethod: not null })
+                    Diagnostics.Add(Diag.Create("BS6004", m.Locations[0], m.Name));
+        foreach (var m in methods)
+        {
+            if (m.MethodKind != MethodKind.Ordinary || !Signature.Modifier(m, "mut")) continue;
+            foreach (var i in m.ContainingType.AllInterfaces.Where(i => i.IsShareableService()))
+                foreach (var x in i.GetMembers().OfType<IMethodSymbol>())
+                    if (SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(x), m)) Diagnostics.Add(Diag.Create("BS6005", m.Locations[0], m.Name, i.Name));
+        }
+    }
+
     /// <summary>Runs the checker over the base library itself.</summary>
     public static List<Diag> CheckLibrary()
     {
@@ -82,17 +99,18 @@ public sealed class Analysis
         return [.. a.Late, .. diags];
     }
 
+    private static IEnumerable<INamedTypeSymbol> Types(INamespaceOrTypeSymbol s)
+    {
+        foreach (var m in s.GetMembers())
+        {
+            if (m is INamespaceSymbol n) foreach (var t in Types(n)) yield return t;
+            else if (m is INamedTypeSymbol t) { yield return t; foreach (var x in Types(t)) yield return x; }
+        }
+    }
+
     /// <summary>Every method with a body, in source order.</summary>
     public static IEnumerable<IMethodSymbol> Methods(CSharpCompilation c)
     {
-        IEnumerable<INamedTypeSymbol> Types(INamespaceOrTypeSymbol s)
-        {
-            foreach (var m in s.GetMembers())
-            {
-                if (m is INamespaceSymbol n) foreach (var t in Types(n)) yield return t;
-                else if (m is INamedTypeSymbol t) { yield return t; foreach (var x in Types(t)) yield return x; }
-            }
-        }
         foreach (var t in Types(((Compilation)c).Assembly.GlobalNamespace))
             foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
             {

@@ -29,13 +29,13 @@ public static class NativeToolchain
     {
         List<string> a = ["-std=gnu17", "-w", "-I" + RuntimeDir, "-fno-strict-aliasing"];
         a.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
-        if (o.Sanitize != null) a.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all"]);
+        if (o.Sanitize != null) a.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         // The sampler walks frame pointers and reads line tables.
         if (o.Measure >= Measure.Profile) a.AddRange(["-g", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls"]);
         if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup"]);
         if (o.Wasm) a.AddRange(Wasi());
         else if (OperatingSystem.IsWindows()) a.AddRange(["-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS"]);
-        else if (OperatingSystem.IsLinux()) a.Add("-D_GNU_SOURCE");
+        
         return a;
     }
 
@@ -44,7 +44,7 @@ public static class NativeToolchain
         if (o.Wasm) return ["-Wl,--gc-sections"];
         if (OperatingSystem.IsMacOS()) return ["-Wl,-dead_strip"];
         if (OperatingSystem.IsWindows()) return ["-fuse-ld=lld", "-Wl,/OPT:REF"];
-        List<string> a = ["-lm", "-lpthread", "-Wl,--gc-sections"];
+        List<string> a = ["-lm", "-pthread", "-Wl,--gc-sections"];
         // Link-time optimisation needs a linker that reads LLVM's format; without lld, GNU ld uses its plugin.
         if (Processes.Which("ld.lld") != null) a.Add("-fuse-ld=lld");
         return a;

@@ -79,7 +79,7 @@ public sealed partial class Lowering
             case IConversionOperation c when PassThrough(c) && IsPlace(c.Operand):
                 return PlaceOf(c.Operand, hoist);
         }
-        if (op.Kind == OperationKind.None && op.ChildOperations.Count == 1 && op.Syntax is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PointerIndirectionExpression }) return Pointee(op.ChildOperations.First());
+        if (op.Kind == OperationKind.None && op.ChildOperations.Count == 1 && op.ChildOperations.First().Type is IPointerTypeSymbol) return Pointee(op.ChildOperations.First());
         if (op.Kind == OperationKind.None && op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2)
         {
             var kids = op.ChildOperations.ToArray();
