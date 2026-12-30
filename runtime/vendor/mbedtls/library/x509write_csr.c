@@ -209,7 +209,10 @@ static int x509write_csr_der_internal(mbedtls_x509write_csr *ctx,
      * Sign the written CSR data into the sig buffer
      * Note: hash errors can happen only after an internal error
      */
-    if (psa_hash_compute(hash_alg,
+    const int is_ed25519 = mbedtls_pk_get_type(ctx->key) == MBEDTLS_PK_ED25519; /* B# */
+    const mbedtls_md_type_t md_alg = is_ed25519 ? MBEDTLS_MD_NONE : ctx->md_alg;
+    if (!is_ed25519 &&
+        psa_hash_compute(hash_alg,
                          c,
                          len,
                          hash,
@@ -218,7 +221,9 @@ static int x509write_csr_der_internal(mbedtls_x509write_csr *ctx,
         return MBEDTLS_ERR_PLATFORM_HW_ACCEL_FAILED;
     }
 
-    if (PSA_KEY_TYPE_IS_RSA(key_type)) {
+    if (is_ed25519) {
+        pk_alg = MBEDTLS_PK_SIGALG_ED25519;
+    } else if (PSA_KEY_TYPE_IS_RSA(key_type)) {
         pk_alg = MBEDTLS_PK_SIGALG_RSA_PKCS1V15;
     } else if (PSA_KEY_TYPE_IS_ECC(key_type)) {
         pk_alg = MBEDTLS_PK_SIGALG_ECDSA;
@@ -226,12 +231,12 @@ static int x509write_csr_der_internal(mbedtls_x509write_csr *ctx,
         return MBEDTLS_ERR_X509_INVALID_ALG;
     }
 
-    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->key, ctx->md_alg, hash, 0,
+    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->key, md_alg, is_ed25519 ? c : hash, is_ed25519 ? len : 0,
                                    sig, sig_size, &sig_len)) != 0) {
         return ret;
     }
 
-    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg(pk_alg, ctx->md_alg,
+    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg(pk_alg, md_alg,
                                                    &sig_oid, &sig_oid_len)) != 0) {
         return ret;
     }

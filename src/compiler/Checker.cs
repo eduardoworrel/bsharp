@@ -15,34 +15,65 @@ public sealed class Checker
 
     /// <summary>Outer: the borrow itself. Inner: borrows kept inside the value.</summary>
     public readonly record struct Flow(int From, bool FromInner, bool ToInner);
-    public sealed record Summary(ImmutableHashSet<Flow> Returns, ImmutableHashSet<(int From, bool FromInner, int To)> Stores);
+    public sealed record Summary(ImmutableHashSet<Flow> Returns, ImmutableHashSet<(int From, bool FromInner, int To)> Stores)
+    {
+        public static readonly Summary Nothing = new([], []);
+        public Summary Union(Summary o) => new(Returns.Union(o.Returns), Stores.Union(o.Stores));
+        public bool Same(Summary o) => Returns.SetEquals(o.Returns) && Stores.SetEquals(o.Stores);
+    }
 
     public sealed class Summaries(Func<IMethodSymbol, MirBody?> bodies)
     {
         private readonly ConcurrentDictionary<IMethodSymbol, Summary> _done = new(SymbolEqualityComparer.Default);
-        /// <summary>Methods being summarised, with their depth, and the shallowest of them that the current one asked about.</summary>
-        [ThreadStatic] private static Dictionary<IMethodSymbol, int>? s_active;
-        [ThreadStatic] private static int s_reached;
+
+        /// <summary>
+        /// The functions being summarized on this thread. Functions that call each other start from "nothing flows" and are summarized
+        /// again until no answer changes, so the result does not depend on which of them was asked for first.
+        /// </summary>
+        private sealed class Walk
+        {
+            public readonly Dictionary<IMethodSymbol, Entry> Entries = new(SymbolEqualityComparer.Default);
+            public readonly List<IMethodSymbol> Order = [];
+            public int Depth, Changes;
+            /// <summary>The outermost unfinished function that the current one depends on.</summary>
+            public int Low = int.MaxValue;
+        }
+        private sealed class Entry { public Summary Now = Summary.Nothing; public bool Seen, Running; public int Low; }
+        private readonly ThreadLocal<Walk> _walk = new(() => new());
 
         public Summary Of(IMethodSymbol m, ImmutableArray<Ty> args, Ty ret)
         {
             if (_done.TryGetValue(m, out var s)) return s;
-            var active = s_active ??= new(SymbolEqualityComparer.Default);
-            if (active.TryGetValue(m, out int at)) { s_reached = Math.Min(s_reached, at); return ByTypes(args, ret); } // recursion
-            int depth = active.Count, outside = depth == 0 ? int.MaxValue : s_reached;
-            active.Add(m, depth);
-            s_reached = int.MaxValue;
+            var w = _walk.Value!;
+            if (w.Entries.TryGetValue(m, out var e) && (e.Running || e.Seen)) { w.Low = Math.Min(w.Low, e.Low); return e.Now; }
+            // Hides its borrows from the types on purpose (tasks, guards).
+            if (m.IsIterator() || m.ContainingType.HasAttribute("HoldsBorrowsAttribute") || m.ReturnType.HasAttribute("HoldsBorrowsAttribute")) return ByTypes(args, ret);
+            if (bodies(m) is not { } body) return ByTypes(args, ret);
+
+            if (e == null) w.Entries[m] = e = new();
+            var (outer, depth, first) = (w.Low, w.Depth++, w.Order.Count);
+            w.Order.Add(m);
+            e.Running = true; e.Low = depth;
             try
             {
-                // Hides its borrows from the types on purpose (tasks, guards).
-                if (m.IsIterator() || m.ContainingType.HasAttribute("HoldsBorrowsAttribute") || m.ReturnType.HasAttribute("HoldsBorrowsAttribute")) return ByTypes(args, ret);
-                var body = bodies(m);
-                s = body is null ? ByTypes(args, ret) : new Checker(body, this, null).Run();
-                // A result that depended on an unfinished caller is right but coarse: do not keep it.
-                if (s_reached >= depth) _done[m] = s;
+                while (true)
+                {
+                    int changes = w.Changes;
+                    w.Low = int.MaxValue;
+                    s = e.Now.Union(new Checker(body, this, null).Run());
+                    if (!s.Same(e.Now)) { e.Now = s; w.Changes++; }
+                    e.Seen = true;
+                    if (w.Low < depth) { e.Low = w.Low; w.Low = Math.Min(outer, w.Low); return s; } // finished by the caller it depends on
+                    if (w.Low == int.MaxValue || w.Changes == changes) break;
+                    for (int i = first + 1; i < w.Order.Count; i++) w.Entries[w.Order[i]].Seen = false;
+                    w.Order.RemoveRange(first + 1, w.Order.Count - first - 1);
+                }
+                for (int i = first; i < w.Order.Count; i++) { _done[w.Order[i]] = w.Entries[w.Order[i]].Now; w.Entries.Remove(w.Order[i]); }
+                w.Order.RemoveRange(first, w.Order.Count - first);
+                w.Low = outer;
                 return s;
             }
-            finally { active.Remove(m); s_reached = Math.Min(outside, s_reached >= depth ? int.MaxValue : s_reached); }
+            finally { e.Running = false; w.Depth--; }
         }
     }
 

@@ -12,14 +12,11 @@ public static class NativeToolchain
     private static readonly Lazy<string> s_cc = new(() =>
     {
         if (Environment.GetEnvironmentVariable("BSHARP_CC") is { Length: > 0 } cc) return Processes.Which(cc) ?? (File.Exists(cc) ? cc : throw new CliError($"BSHARP_CC is `{cc}`, which does not exist"));
+        // The installer for Windows brings Clang with the libraries of MinGW-w64.
+        if (OperatingSystem.IsWindows() && Path.Combine(Toolchains.Home, "llvm-mingw", "bin", "clang.exe") is var own && File.Exists(own)) return own;
         if (Processes.Which("clang") is { } found) return found;
-        if (OperatingSystem.IsWindows())
-        {
-            var llvm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LLVM", "bin", "clang.exe");
-            if (File.Exists(llvm)) return llvm;
-        }
         throw new CliError("B# needs Clang 16 or newer to build programs. " + (OperatingSystem.IsMacOS() ? "Install it with: xcode-select --install"
-            : OperatingSystem.IsWindows() ? "Install it with: winget install LLVM.LLVM" : "Install it with your package manager, for example: sudo apt install clang lld"), 1);
+            : OperatingSystem.IsWindows() ? "The installer of B# brings it: https://github.com/" + Toolchains.Repository + "#install" : "Install it with your package manager, for example: sudo apt install clang lld"), 1);
     });
     public static string Compiler => s_cc.Value;
 

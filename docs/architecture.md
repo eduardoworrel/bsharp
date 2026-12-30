@@ -113,7 +113,7 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 
 - Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both).
 - Windows programs are built with the headers and libraries of MinGW-w64 and need nothing installed. `--windows` builds them from another system and runs them in Wine; `eng/test.sh` does so when both are there. `runtime/bswin.h` holds what that side of the runtime shares. A thread waits for sockets with `select` and for processes and pipes with kernel events (`bs_wait_fd` with no events), and either wait ends when the task is cancelled. Tests have no `fork` there: the program starts itself again for each one.
-- `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
+- `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`, the former with a patch that adds Ed25519. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
 - The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
 - TLS runs over memory. `lib/System/Net/Security/Tls.bs` moves the bytes between the engine and any `Connection`, so waits, timeouts and cancellation are those of the connection.
 - A client keeps what it needs to resume its last sessions with each host (`bstls.c`, up to four per host), and a server hands its state to the client in encrypted tickets, so it keeps nothing. A session is used once, and only while the certificate it was opened with is valid.
@@ -125,6 +125,8 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp run file.bs     build and run (debug builds count allocations and report leaks)
 ./bsharp test dir        run `test` blocks, one process per test
 ./bsharp corlib          check the base library
+eng/test.sh [SUITE]      every suite below, all at once, with a compiler built to machine code; CI runs it with the package
+eng/package.py           the package people install: out/bsharp-VERSION-SYSTEM-ARCH.tar.gz
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols

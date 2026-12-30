@@ -305,8 +305,9 @@ static int ssl_tls13_parse_certificate_verify(mbedtls_ssl_context *ssl,
         goto error;
     }
 
+    const int is_ed25519 = sig_alg == MBEDTLS_PK_SIGALG_ED25519; /* B# */
     hash_alg = mbedtls_md_psa_alg_from_type(md_alg);
-    if (hash_alg == 0) {
+    if (hash_alg == 0 && !is_ed25519) {
         goto error;
     }
 
@@ -328,7 +329,8 @@ static int ssl_tls13_parse_certificate_verify(mbedtls_ssl_context *ssl,
     p += 2;
     MBEDTLS_SSL_CHK_BUF_READ_PTR(p, end, signature_len);
 
-    status = psa_hash_compute(hash_alg,
+    status = is_ed25519 ? PSA_SUCCESS :
+             psa_hash_compute(hash_alg,
                               verify_buffer,
                               verify_buffer_len,
                               verify_hash,
@@ -343,7 +345,9 @@ static int ssl_tls13_parse_certificate_verify(mbedtls_ssl_context *ssl,
 
     ret = mbedtls_pk_verify_ext((mbedtls_pk_sigalg_t) sig_alg,
                                 &ssl->session_negotiate->peer_cert->pk,
-                                md_alg, verify_hash, verify_hash_len,
+                                md_alg,
+                                is_ed25519 ? verify_buffer : verify_hash,
+                                is_ed25519 ? verify_buffer_len : verify_hash_len,
                                 p, signature_len);
     if (ret == 0) {
         return ret;
@@ -877,6 +881,11 @@ int mbedtls_ssl_tls13_check_sig_alg_cert_key_match(uint16_t sig_alg,
     mbedtls_pk_type_t pk_type = (mbedtls_pk_type_t) mbedtls_ssl_sig_from_pk(key);
     size_t key_size = mbedtls_pk_get_bitlen(key);
 
+    /* B#: `pk_type` is a number of MBEDTLS_SSL_SIG_ */
+    if (mbedtls_ssl_sig_from_pk(key) == MBEDTLS_SSL_SIG_ED25519) {
+        return sig_alg == MBEDTLS_TLS1_3_SIG_ED25519;
+    }
+
     switch (pk_type) {
         case MBEDTLS_SSL_SIG_ECDSA:
             switch (key_size) {
@@ -994,7 +1003,9 @@ static int ssl_tls13_write_certificate_verify_body(mbedtls_ssl_context *ssl,
 
         /* Hash verify buffer with indicated hash function */
         psa_algorithm = mbedtls_md_psa_alg_from_type(md_alg);
-        status = psa_hash_compute(psa_algorithm,
+        const int is_ed25519 = pk_type == MBEDTLS_PK_SIGALG_ED25519; /* B# */
+        status = is_ed25519 ? PSA_SUCCESS :
+                 psa_hash_compute(psa_algorithm,
                                   verify_buffer,
                                   verify_buffer_len,
                                   verify_hash, sizeof(verify_hash),
@@ -1006,7 +1017,9 @@ static int ssl_tls13_write_certificate_verify_body(mbedtls_ssl_context *ssl,
         MBEDTLS_SSL_DEBUG_BUF(3, "verify hash", verify_hash, verify_hash_len);
 
         if ((ret = mbedtls_pk_sign_ext((mbedtls_pk_sigalg_t) pk_type, own_key,
-                                       md_alg, verify_hash, verify_hash_len,
+                                       md_alg,
+                                       is_ed25519 ? verify_buffer : verify_hash,
+                                       is_ed25519 ? verify_buffer_len : verify_hash_len,
                                        p + 4, (size_t) (end - (p + 4)), &signature_len)) != 0) {
             MBEDTLS_SSL_DEBUG_MSG(2, ("CertificateVerify signature failed with %s",
                                       mbedtls_ssl_sig_alg_to_str(*sig_alg)));

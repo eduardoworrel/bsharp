@@ -185,4 +185,8 @@ MBEDTLS_STATIC_TESTABLE int mbedtls_pk_parse_key_pkcs8_unencrypted_der(
 int mbedtls_pk_load_file(const char *path, unsigned char **buf, size_t *n);
 #endif
 
+/* B#: in pk_wrap.c */
+int mbedtls_pk_ed25519_set_pubkey(mbedtls_pk_context *pk, const unsigned char *key, size_t len);
+int mbedtls_pk_ed25519_set_key(mbedtls_pk_context *pk, const unsigned char *seed, size_t len);
+
 #endif /* TF_PSA_CRYPTO_PK_INTERNAL_H */
