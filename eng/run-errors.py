@@ -2,11 +2,12 @@
 """Checks tests/errors/*.bs and examples/rejected/*.bs: a line ending in `//! CODE...` must give exactly those codes; other lines none."""
 import glob, os, re, subprocess, sys
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+bsharp = os.environ.get("BSHARP") or root + "/bsharp"
 bad = 0
 for f in sorted(glob.glob(root + "/tests/errors/*.bs")) + sorted(glob.glob(root + "/examples/rejected/*.bs")):
     if sys.argv[1:] and os.path.basename(f)[:-3] not in sys.argv[1:]: continue
     text = open(f).read().split("\n")
-    out = subprocess.run([root + "/bsharp", "check", f], capture_output=True, text=True)
+    out = subprocess.run([bsharp, "check", f], capture_output=True, text=True)
     got = {}
     for m in re.finditer(re.escape(f) + r":(\d+):\d+: error (\w+): (.*)", out.stderr): got.setdefault(int(m[1]), {}).setdefault(m[2], m[3])
     n = 0

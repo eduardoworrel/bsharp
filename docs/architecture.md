@@ -125,6 +125,8 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp run file.bs     build and run (debug builds count allocations and report leaks)
 ./bsharp test dir        run `test` blocks, one process per test
 ./bsharp corlib          check the base library
+eng/test.sh [SUITE]      every suite below, all at once, with a compiler built to machine code; CI runs it with the package
+eng/package.py           the package people install: out/bsharp-VERSION-SYSTEM-ARCH.tar.gz
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols
