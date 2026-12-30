@@ -1,4 +1,4 @@
-// The pages of ../property_tests.bs with a mistake: the last page is lost when it is not full.
+// The pages of ../properties.bs with a mistake: the last page is lost when it is not full.
 using System.Testing;
 
 type PageSize = int where value >= 1 && value <= 50;

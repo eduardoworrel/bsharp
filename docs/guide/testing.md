@@ -87,7 +87,7 @@ panic: expected [0], got []
   replay: bsharp test examples/failing/pages.bs -k "the pages together are the whole list" --replay bs1_BAEAAAE
 ```
 
-[property_tests.bs](../../examples/property_tests.bs) has the correct program.
+[properties.bs](../../examples/properties.bs) has the correct program.
 
 ## Models
 
@@ -117,7 +117,7 @@ class Crossroads : Model<Crossing, Event>
 test "never green both ways" { Assert.Equal(3, Model.Check(new Crossroads()).Count); }
 ```
 
-[model_checking.bs](../../examples/model_checking.bs) proves that a payment over a network that loses messages is charged once, shows the steps to a double charge when the server forgets, and compares the server's real code with the design.
+[model.bs](../../examples/model.bs) proves that a payment over a network that loses messages is charged once, shows the steps to a double charge when the server forgets, and compares the server's real code with the design.
 
 [Testing and verification](../testing.md) has the rest: drawing your own types, progress and fairness, concurrent objects, and every option.
 

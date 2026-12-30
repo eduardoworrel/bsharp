@@ -1,0 +1,8 @@
+proved over 6 states and 8 transitions
+charged twice
+  start: Payment { Phase = Idle, Charges = 0 }
+  Send: Payment { Phase = Sent, Charges = 0 }
+  Receive: Payment { Phase = Charged, Charges = 1 }
+  Lose: Payment { Phase = Idle, Charges = 1 }
+  Send: Payment { Phase = Sent, Charges = 1 }
+  Receive: Payment { Phase = Charged, Charges = 2 }

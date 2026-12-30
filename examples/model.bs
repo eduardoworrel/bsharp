@@ -1,4 +1,5 @@
 // Model checking: every state a small design can reach is visited, so a rule that holds is proved for it.
+//   bsharp run examples/model.bs
 //   bsharp test examples/model.bs
 //
 // A shop charges a card over a network that loses messages. No answer? The client sends the request again.
@@ -33,6 +34,9 @@ class Checkout(bool remembers) : Model<Payment, Move>
     public override Fairness FairnessOf(Move m) => m switch { Move.Send => Fairness.Weak, Move.Lose => Fairness.None, _ => Fairness.Strong };
 }
 
+Console.WriteLine(Model.Explore(new Checkout(true)).Safety());
+Console.WriteLine(Model.Explore(new Checkout(false)).Safety());
+
 test "a card is charged once, and the client gets to know"
 {
     var space = Model.Check(new Checkout(true));
@@ -46,4 +50,35 @@ test "a server that forgets charges twice"
     var r = Model.Explore(new Checkout(false)).Safety();
     r.AssertViolated("charged twice");
     Assert.Equal(6, r.Steps.Count); // start, Send, Receive, Lose, Send, Receive
+}
+
+// The model proves the design. This is code that a server could run, behind the same unreliable network.
+class Server : IImplementation<Payment, Move>
+{
+    private Phase _phase;
+    private int _charges;
+    private HashSet<string> _seen = new();
+
+    private mut void Charge(string order) { if (_seen.Add(order.Clone())) _charges++; }
+
+    public mut void Reset() { _phase = Phase.Idle; _charges = 0; _seen.Clear(); }
+    public mut bool Apply(Move m)
+    {
+        if (m == Move.Send && _phase == Phase.Idle) _phase = Phase.Sent;
+        else if (m == Move.Receive && _phase == Phase.Sent) { Charge("order-1"); _phase = Phase.Charged; }
+        else if (m == Move.Confirm && _phase == Phase.Charged) _phase = Phase.Confirmed;
+        else if (m == Move.Lose && (_phase == Phase.Sent || _phase == Phase.Charged)) _phase = Phase.Idle;
+        else return false;
+        return true;
+    }
+    public Payment Observe() => new Payment(_phase, _charges);
+}
+
+// Every step of the design is tried on the code, and every step that the design refuses.
+test "the server follows the design"
+{
+    var design = new Checkout(true);
+    var space = Model.Check(design);
+    var server = new Server();
+    Model.Conforms(design, space, mut server).AssertProved();
 }
