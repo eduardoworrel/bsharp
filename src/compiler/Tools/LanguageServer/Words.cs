@@ -43,7 +43,7 @@ internal static class Words
         if (t.Text != t.ValueText) return true; // replaced by the rewriter
         return t.Text switch
         {
-            "move" or "test" => t.Parent is IdentifierNameSyntax { Parent: AttributeSyntax },
+            "move" or "test" or "shareable" => t.Parent is IdentifierNameSyntax { Parent: AttributeSyntax },
             "@derive" => true,
             _ => false,
         };

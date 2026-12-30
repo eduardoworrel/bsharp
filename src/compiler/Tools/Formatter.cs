@@ -101,13 +101,14 @@ public static class Formatter
         private int Indent(SyntaxToken t, bool starts, int item)
         {
             int line = LineOf(t.SpanStart);
-            // The brace that opens the body of the current item lines up with it.
-            if (t.Text == "{" && !starts && IsBody(t)) return IndentOf(item);
+            // The brace that opens a body lines up with the line where its owner starts, which may be nested in the current item.
+            if (t.Text == "{" && !starts && IsBody(t)) return IndentOf(Math.Max(item, LineOf((t.Parent is BlockSyntax or InitializerExpressionSyntax ? t.Parent.Parent! : t.Parent!).SpanStart)));
             int outer = _open.Count == 0 ? 0 : IndentOf(_open.Peek().Line) + Unit;
             if (starts && (_open.Count == 0 || _open.Peek().Token.Text == "{"))
             {
                 bool section = _open.Count > 0 && _open.Peek().Token.Parent is SwitchStatementSyntax && t.Parent?.AncestorsAndSelf().Any(a => a is SwitchLabelSyntax && a.GetFirstToken() == t) != true;
-                return section ? outer + Unit : outer;
+                // The block of a whole section lines up with its label.
+                return section && !(t.Text == "{" && t.Parent is BlockSyntax { Parent: SwitchSectionSyntax { Statements.Count: 1 } }) ? outer + Unit : outer;
             }
             if (t.Text is "else" or "catch" or "finally") return IndentOf(item);
             // Continuation: keep the author's alignment when it is at least one step deeper than where it hangs from.
@@ -190,7 +191,7 @@ public static class Formatter
             if (IsInfix(a) || IsInfix(b)) return " ";
             if (b.Text == "(")
             {
-                if (a.Text is "if" or "for" or "foreach" or "while" or "switch" or "catch" or "provide" or "using" or "is" or "in" or "return" or "fail" or "and" or "or" or "not" or "when") return " ";
+                if (a.Text is "scope" && Words.IsKeyword(a) || a.Text is "if" or "for" or "foreach" or "while" or "switch" or "catch" or "provide" or "using" or "is" or "in" or "return" or "fail" or "and" or "or" or "not" or "when") return " ";
                 if (b.Parent is ArgumentListSyntax || b.Parent is AttributeArgumentListSyntax || b.Parent is ParameterListSyntax { Parent: MemberDeclarationSyntax or LocalFunctionStatementSyntax }) return a.IsKind(SyntaxKind.StringLiteralToken) ? null : "";
             }
             if (b.Text == "[" && b.Parent is BracketedArgumentListSyntax) return "";
