@@ -120,9 +120,16 @@ public static partial class Cli
             (CSharpCompilation, Analysis)? Bind(Dictionary<string, string> texts, bool print)
             {
                 var trees = sources.Select(f => Frontend.Parse(texts[f], Projects.Display(f))).ToList();
-                var c = Frontend.Create(unit?.Name ?? "program", trees, references: unit is null ? null : [.. unit.Closure(true).Select(Projects.Compile)]);
+                var problems = new List<Diag>();
+                var net = unit is null ? null : Projects.Net(project!, unit, trees, true, problems);
+                if (problems.Count > 0)
+                {
+                    if (print) foreach (var d in problems) Console.Error.WriteLine(Driver.Render(d));
+                    return null;
+                }
+                var c = unit is null ? Frontend.Create("program", trees) : Projects.Compile(unit, trees, true, net?.Declarations);
                 if (!Projects.IsProgram(trees)) c = c.WithOptions(c.Options.WithOutputKind(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
-                var p = Analysis.Run(c);
+                var p = unit is null ? Analysis.Run(c) : Analysis.Run(c, net?.Bindings);
                 if (print) foreach (var d in p.Diagnostics) Console.Error.WriteLine(Driver.Render(d));
                 return p.HasErrors ? null : (p.Compilation, p);
             }
