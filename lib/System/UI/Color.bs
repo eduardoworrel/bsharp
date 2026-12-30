@@ -1,0 +1,104 @@
+namespace System.UI;
+
+/// What a colour is for. Each backend picks the actual value, in light and dark variants.
+public enum Role { Text, Muted, Accent, OnAccent, Surface, Raised, Border, Success, Warning, Danger }
+
+/// A colour: the default of its context, a theme role, a terminal palette entry or 24-bit RGB.
+public record struct Color(uint Bits)
+{
+    // Top byte: 0 default, 1 role, 2 palette, 3 RGB.
+    public static Color Default => new Color(0);
+    public static Color Of(Role role) => new Color(0x01000000u | (uint)role);
+    public static Color Palette(int index) => new Color(0x02000000u | (uint)index);
+    public static Color Rgb(int r, int g, int b) => new Color(0x03000000u | (uint)(Clamp(r) << 16 | Clamp(g) << 8 | Clamp(b)));
+    public static Color Hex(uint rgb) => new Color(0x03000000u | rgb & 0xffffffu);
+    private static int Clamp(int v) => v < 0 ? 0 : v > 255 ? 255 : v;
+
+    public static Color Text => Of(Role.Text);
+    public static Color Muted => Of(Role.Muted);
+    public static Color Accent => Of(Role.Accent);
+    public static Color OnAccent => Of(Role.OnAccent);
+    public static Color Surface => Of(Role.Surface);
+    public static Color Raised => Of(Role.Raised);
+    public static Color Border => Of(Role.Border);
+    public static Color Success => Of(Role.Success);
+    public static Color Warning => Of(Role.Warning);
+    public static Color Danger => Of(Role.Danger);
+
+    public static Color Black => Palette(0);
+    public static Color Red => Palette(1);
+    public static Color Green => Palette(2);
+    public static Color Yellow => Palette(3);
+    public static Color Blue => Palette(4);
+    public static Color Magenta => Palette(5);
+    public static Color Cyan => Palette(6);
+    public static Color White => Palette(7);
+    public static Color Gray => Palette(8);
+
+    public bool IsDefault => Bits >> 24 == 0;
+    public bool IsRole => Bits >> 24 == 1;
+    public bool IsPalette => Bits >> 24 == 2;
+    public bool IsRgb => Bits >> 24 == 3;
+    public Role Role => (Role)(int)(Bits & 0xffffffu);
+    public int Index => (int)(Bits & 0xffffffu);
+    public int R => (int)(Bits >> 16 & 255u);
+    public int G => (int)(Bits >> 8 & 255u);
+    public int B => (int)(Bits & 255u);
+
+    /// 24-bit value of a colour that is neither default nor a role.
+    public uint ToRgb()
+    {
+        if (!IsPalette) return Bits & 0xffffffu;
+        int i = Index;
+        if (i < 16)
+            return i switch
+            {
+                0 => 0x1b1f24u, 1 => 0xd1383du, 2 => 0x2f9e58u, 3 => 0xc99a1au, 4 => 0x3b7dd8u, 5 => 0xa65bd1u, 6 => 0x1f9fa8u, 7 => 0xd5d9e0u,
+                8 => 0x7a828eu, 9 => 0xf0666bu, 10 => 0x55c67du, 11 => 0xf0c24bu, 12 => 0x6ba4f0u, 13 => 0xc787ecu, 14 => 0x4fc7cfu, _ => 0xffffffu,
+            };
+        if (i >= 232) { uint v = (uint)(8 + (i - 232) * 10); return v << 16 | v << 8 | v; }
+        i -= 16;
+        return Cube(i / 36) << 16 | Cube(i / 6 % 6) << 8 | Cube(i % 6);
+    }
+    private static uint Cube(int step) => step == 0 ? 0u : (uint)(55 + step * 40);
+
+    /// Nearest entry of the 256-colour palette.
+    public int ToPalette256()
+    {
+        if (IsPalette) return Index;
+        int r = R; int g = G; int b = B;
+        int cr = Step(r); int cg = Step(g); int cb = Step(b);
+        int gray = (r + g + b) / 3;
+        int gi = gray < 8 ? 0 : gray > 238 ? 23 : (gray - 3) / 10;
+        int gv = 8 + gi * 10;
+        int cube = Distance(r, g, b, (int)Cube(cr), (int)Cube(cg), (int)Cube(cb));
+        return Distance(r, g, b, gv, gv, gv) < cube ? 232 + gi : 16 + 36 * cr + 6 * cg + cb;
+    }
+    private static int Step(int v) => v < 48 ? 0 : v < 115 ? 1 : (v - 35) / 40;
+
+    /// Nearest of the 16 basic colours.
+    public int ToPalette16()
+    {
+        if (IsPalette && Index < 16) return Index;
+        uint own = ToRgb();
+        int best = 0;
+        int least = int.MaxValue;
+        for (int i = 0; i < 16; i++)
+        {
+            uint c = Palette(i).ToRgb();
+            int d = Distance((int)(own >> 16 & 255u), (int)(own >> 8 & 255u), (int)(own & 255u), (int)(c >> 16 & 255u), (int)(c >> 8 & 255u), (int)(c & 255u));
+            if (d < least) { least = d; best = i; }
+        }
+        return best;
+    }
+    private static int Distance(int r1, int g1, int b1, int r2, int g2, int b2) => (r1 - r2) * (r1 - r2) + (g1 - g2) * (g1 - g2) + (b1 - b2) * (b1 - b2);
+
+    /// Mixes two RGB colours: 0 gives this one, 1 the other.
+    public Color Mix(Color other, double t)
+    {
+        uint a = ToRgb();
+        uint b = other.ToRgb();
+        return Hex(Lerp(a >> 16 & 255u, b >> 16 & 255u, t) << 16 | Lerp(a >> 8 & 255u, b >> 8 & 255u, t) << 8 | Lerp(a & 255u, b & 255u, t));
+    }
+    private static uint Lerp(uint a, uint b, double t) => (uint)((double)a + ((double)b - (double)a) * Math.Min(1.0, Math.Max(0.0, t)) + 0.5);
+}

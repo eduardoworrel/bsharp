@@ -1,0 +1,260 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+public delegate M TextMessage<M>(move string text);
+public delegate M NumberMessage<M>(double value);
+public delegate M IndexMessage<M>(int index);
+public delegate void Content<[Owned] M>(mut Ui<M> ui);
+public delegate void RowContent<[Owned] M>(mut Ui<M> ui, int index);
+public delegate void Drawing(mut Painter painter);
+
+/// Records what a `Canvas` shows. Coordinates go from 0 to the size given to the canvas.
+public struct Painter
+{
+    internal List<Shape> Shapes = new();
+    public Painter() { }
+    public mut void Line(double x1, double y1, double x2, double y2, Color color, double thickness = 1.0) => Shapes.Add(Shape.Line(x1, y1, x2, y2, thickness, color));
+    public mut void Box(double x, double y, double w, double h, Color color) => Shapes.Add(Shape.Box(x, y, w, h, color));
+    public mut void Circle(double x, double y, double radius, Color color) => Shapes.Add(Shape.Circle(x, y, radius, color));
+    public mut void Text(double x, double y, string text, Color color) => Shapes.Add(Shape.Label(x, y, text.Clone(), color));
+}
+
+/// Functions kept by a view. They may only run while the app has not changed since the view was made: they can refer to
+/// its state. `Host` guarantees that by asking for a new view after every message.
+internal sealed unsafe class TextHandlers<[Owned] M>
+{
+    private TextMessage<M>* _items;
+    private int _count;
+    public mut int Add(move TextMessage<M> handler)
+    {
+        _items = Raw.Realloc(_items, _count + 1);
+        Raw.Put(_items + _count, move handler);
+        _count++;
+        return _count - 1;
+    }
+    public M Call(int index, move string text)
+    {
+        if ((uint)index >= (uint)_count) Rt.Panic("unknown handler");
+        return _items[index](move text);
+    }
+    ~TextHandlers() { for (int i = 0; i < _count; i++) Raw.Drop(_items + i); Raw.Free(_items); }
+}
+internal sealed unsafe class NumberHandlers<[Owned] M>
+{
+    private NumberMessage<M>* _items;
+    private int _count;
+    public mut int Add(move NumberMessage<M> handler)
+    {
+        _items = Raw.Realloc(_items, _count + 1);
+        Raw.Put(_items + _count, move handler);
+        _count++;
+        return _count - 1;
+    }
+    public M Call(int index, double value)
+    {
+        if ((uint)index >= (uint)_count) Rt.Panic("unknown handler");
+        return _items[index](value);
+    }
+    ~NumberHandlers() { for (int i = 0; i < _count; i++) Raw.Drop(_items + i); Raw.Free(_items); }
+}
+
+internal record struct Timer(ulong Name, int Every, int Message);
+internal record struct Shortcut(Key Key, int Message);
+/// Where a keyed scroll area is, from the last time it was shown, in units.
+internal record struct ScrollPosition(ulong Key, int Offset, int Height);
+
+/// Describes what is on screen. An app's `View` calls it from top to bottom every time something changes.
+public struct Ui<[Owned] M>
+{
+    internal Tree Tree = new();
+    private List<int> _open = new();
+    internal List<Option<M>> Messages = new();
+    internal TextHandlers<M> Texts = new();
+    internal NumberHandlers<M> Numbers = new();
+    internal List<Shortcut> Shortcuts = new();
+    internal List<Timer> Timers = new();
+    internal List<ScrollPosition> Scrolls = new();
+    internal int LineUnits = 1;
+    /// Room available, in units, for views that adapt to it.
+    public int Width { get; internal set; }
+    public int Height { get; internal set; }
+
+    internal Ui(int width, int height)
+    {
+        Width = width;
+        Height = height;
+        Tree.Nodes.Add(new Node { Kind = NodeKind.Column, End = 1 });
+        _open.Add(0);
+    }
+
+    // ---- building blocks ----
+
+    private mut int Add(move Node node)
+    {
+        int at = Tree.Nodes.Count;
+        node.Parent = _open[_open.Count - 1];
+        node.End = at + 1;
+        Tree.Nodes.Add(move node);
+        for (int p = Tree.Nodes[at].Parent; p >= 0; p = Tree.Nodes[p].Parent) Tree.Nodes[p].End = at + 1;
+        return at;
+    }
+    private mut int Say(move M message) { Messages.Add(Option<M>.Some(move message)); return Messages.Count - 1; }
+    private mut int Container(NodeKind kind, string key, Style style, Content<M> content)
+    {
+        int at = Add(new Node { Kind = kind, Key = key.Clone(), Style = style });
+        _open.Add(at);
+        content(mut this);
+        _open.RemoveAt(_open.Count - 1);
+        return at;
+    }
+
+    // ---- containers ----
+
+    /// Children one below the other.
+    public mut void Column(Content<M> content, Style style = default, string key = "") { Container(NodeKind.Column, key, style, content); }
+    /// Children side by side.
+    public mut void Row(Content<M> content, Style style = default, string key = "") { Container(NodeKind.Row, key, style, content); }
+    /// A column with a border and a title.
+    public mut void Panel(string title, Content<M> content, Style style = default, string key = "")
+    {
+        Style s = style with { };
+        if (s.Border == BorderKind.None) s.Border = BorderKind.Rounded;
+        if (s.Padding == default) s.Padding = new Edges(0, 1);
+        int at = Container(NodeKind.Column, key, s, content);
+        Tree.Nodes[at].Extra = title.Clone();
+    }
+    /// A column that scrolls when its content does not fit. The key keeps its position between redraws.
+    public mut void Scroll(string key, Content<M> content, Style style = default) { Container(NodeKind.Scroll, key, style, content); }
+    /// Covers everything else and takes all input while it is shown.
+    public mut void Overlay(Content<M> content, Style style = default, string key = "") { Container(NodeKind.Overlay, key, style, content); }
+    /// A box in the middle of the screen, over everything else.
+    public mut void Dialog(string title, Content<M> content, Style style = default)
+    {
+        Style s = style with { };
+        if (s.Bg.IsDefault) s.Bg = Color.Raised;
+        if (s.Padding == default) s.Padding = new Edges(1, 2);
+        if (s.Gap == 0) s.Gap = 1;
+        Overlay((mut ui) => ui.Panel(title, content, s), default, title);
+    }
+
+    /// Long lists: only the rows in sight are described. `rowHeight` is in units; 0 is one line of text.
+    public mut void VirtualList(string key, int count, RowContent<M> row, int rowHeight = 0, Style style = default)
+    {
+        int high = rowHeight > 0 ? rowHeight : LineUnits;
+        ulong hash = key.Hash();
+        int offset = 0;
+        int view = Height;
+        foreach (var s in Scrolls) if (s.Key == hash) { offset = s.Offset; if (s.Height > 0) view = s.Height; }
+        int first = Math.Max(0, Math.Min(offset / high - 2, count - 1));
+        int last = Math.Min(count, (offset + view) / high + 3);
+        Scroll(key, (mut ui) =>
+        {
+            if (first > 0) ui.Space(first * high, "before");
+            for (int i = first; i < last; i++) ui.Column((mut ui) => row(mut ui, i), new Style { Height = high }, $"row{i}");
+            if (last < count) ui.Space((count - last) * high, "after");
+        }, style);
+    }
+
+    // ---- content ----
+
+    public mut void Text(string text, Style style = default) { Add(new Node { Kind = NodeKind.Text, Text = text.Clone(), Style = style }); }
+    public mut void Heading(string text) => Text(text, new Style { Bold = true, Scale = 1.5 });
+    public mut void Muted(string text) => Text(text, new Style { Fg = Color.Muted });
+    /// Opens an address, outside the app.
+    public mut void Link(string text, string address) { Add(new Node { Kind = NodeKind.Link, Text = text.Clone(), Extra = address.Clone(), Style = new Style { Fg = Color.Accent, Underline = true } }); }
+    /// Takes the spare room of its container.
+    public mut void Spacer() { Add(new Node { Kind = NodeKind.Spacer, Style = new Style { Grow = 1 } }); }
+    private mut void Space(int height, string key) { Add(new Node { Kind = NodeKind.Spacer, Key = key.Clone(), Style = new Style { Height = height } }); }
+    /// A line across its container.
+    public mut void Divider() { Add(new Node { Kind = NodeKind.Divider }); }
+    /// How much is done, from 0 to 1.
+    public mut void Progress(double part, Style style = default) { Add(new Node { Kind = NodeKind.Progress, Value = Math.Max(0.0, Math.Min(1.0, part)), Max = 1.0, Style = style }); }
+    /// Free drawing, `width` by `height` in its own coordinates and stretched to the size of the element.
+    public mut void Canvas(double width, double height, Drawing draw, Style style = default)
+    {
+        var p = new Painter();
+        draw(mut p);
+        Add(new Node { Kind = NodeKind.Canvas, Max = width, Step = height, Shapes = move p.Shapes, Style = style });
+    }
+
+    // ---- controls ----
+
+    public mut void Button(string text, move M press, Style style = default, bool disabled = false, string key = "")
+    {
+        int message = Say(move press);
+        Add(new Node { Kind = NodeKind.Button, Text = text.Clone(), Key = key.Clone(), Message = message, Style = style, Disabled = disabled });
+    }
+    /// The main action of its screen.
+    public mut void PrimaryButton(string text, move M press, bool disabled = false, string key = "")
+        => Button(text, move press, new Style { Bg = Color.Accent, Fg = Color.OnAccent, Bold = true }, disabled, key);
+
+    public mut void Checkbox(string text, bool on, move M toggle, bool disabled = false) => Toggle(NodeKind.Checkbox, text, on, move toggle, disabled);
+    public mut void Switch(string text, bool on, move M toggle, bool disabled = false) => Toggle(NodeKind.Switch, text, on, move toggle, disabled);
+    public mut void Radio(string text, bool selected, move M select, bool disabled = false) => Toggle(NodeKind.Radio, text, selected, move select, disabled);
+    /// One entry of a list, highlighted when selected.
+    public mut void Item(string text, bool selected, move M select) => Toggle(NodeKind.Item, text, selected, move select, false);
+    private mut void Toggle(NodeKind kind, string text, bool on, move M message, bool disabled)
+    {
+        int m = Say(move message);
+        Add(new Node { Kind = kind, Text = text.Clone(), Checked = on, Message = m, Disabled = disabled });
+    }
+    /// A row of names, one of them selected.
+    public mut void Tabs(string[] names, int selected, IndexMessage<M> select)
+    {
+        Row((mut ui) => { for (int i = 0; i < names.Length; i++) ui.Item(names[i], i == selected, select(i)); }, new Style { Gap = 1 });
+    }
+
+    /// A line of text the person can change. `change` receives the whole new text; the app keeps it and passes it back as `value`.
+    public mut void Input(string key, string value, move TextMessage<M> change, string placeholder = "", bool focus = false, Style style = default)
+        => Editor(NodeKind.Input, key, value, move change, placeholder, focus, style);
+    /// Text that is not shown as it is typed.
+    public mut void Password(string key, string value, move TextMessage<M> change, string placeholder = "")
+    {
+        Editor(NodeKind.Input, key, value, move change, placeholder, false, default);
+        Tree.Nodes[Tree.Nodes.Count - 1].Secret = true;
+    }
+    /// Several lines of text.
+    public mut void TextArea(string key, string value, move TextMessage<M> change, string placeholder = "", Style style = default)
+        => Editor(NodeKind.TextArea, key, value, move change, placeholder, false, style);
+    private mut void Editor(NodeKind kind, string key, string value, move TextMessage<M> change, string placeholder, bool focus, Style style)
+    {
+        int handler = Texts.Add(move change);
+        Add(new Node { Kind = kind, Key = key.Clone(), Text = value.Clone(), Extra = placeholder.Clone(), Change = handler, AutoFocus = focus, Style = style });
+    }
+    /// Sent when Enter is pressed in the input declared just before.
+    public mut void OnEnter(move M message)
+    {
+        int m = Say(move message);
+        Tree.Nodes[Tree.Nodes.Count - 1].Submit = m;
+    }
+
+    public mut void Slider(string key, double value, double min, double max, move NumberMessage<M> change, double step = 0.0, Style style = default)
+    {
+        int handler = Numbers.Add(move change);
+        Add(new Node { Kind = NodeKind.Slider, Key = key.Clone(), Value = value, Min = min, Max = max, Step = step, Change = handler, Style = style });
+    }
+
+    /// Columns of text with a header. `widths` are shares of the room.
+    public mut void Table(string[] header, int[] widths, List<string[]> rows)
+    {
+        Column((mut ui) =>
+        {
+            ui.TableRow(header, widths, new Style { Bold = true, NoWrap = true });
+            ui.Divider();
+            foreach (var row in rows) ui.TableRow(row, widths, new Style { NoWrap = true });
+        });
+    }
+    private mut void TableRow(string[] cells, int[] widths, Style style)
+    {
+        Row((mut ui) => { for (int i = 0; i < cells.Length; i++) ui.Text(cells[i], style with { Grow = i < widths.Length ? widths[i] : 1 }); }, new Style { Gap = 2 });
+    }
+
+    // ---- events that belong to no element ----
+
+    /// Sends a message when the key is pressed and nothing focused uses it.
+    public mut void Shortcut(Key key, move M message) { int m = Say(move message); Shortcuts.Add(new Shortcut(key, m)); }
+    /// Sends a message again and again, for as long as the view declares it. The name tells timers apart.
+    public mut void Every(string name, int milliseconds, move M message) { int m = Say(move message); Timers.Add(new Timer(name.Hash(), Math.Max(1, milliseconds), m)); }
+}
