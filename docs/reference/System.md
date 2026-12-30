@@ -687,12 +687,31 @@ interface IHashable
 ## INumber<T>
 
 What generic sums and averages need. Any value type can implement it.
+The numbers. A generic function writes `where T : unmanaged, INumber<T>` and then uses `T.Zero`, `a + b * c` and `a < b`.
 
 ```csharp
-interface INumber<T>
+interface INumber<T> where T : INumber<T>
 {
     T Plus(T other);
     double ToDouble();
+    static abstract T Zero { get; }
+    static abstract T One { get; }
+    /// The number with this value; the program ends if it does not fit.
+    static abstract T FromInt(int value);
+    static abstract T operator -(T value);
+    static abstract T operator ++(T value);
+    static abstract T operator --(T value);
+    static abstract T operator +(T a, T b);
+    static abstract T operator -(T a, T b);
+    static abstract T operator *(T a, T b);
+    static abstract T operator /(T a, T b);
+    static abstract T operator %(T a, T b);
+    static abstract bool operator ==(T a, T b);
+    static abstract bool operator !=(T a, T b);
+    static abstract bool operator <(T a, T b);
+    static abstract bool operator >(T a, T b);
+    static abstract bool operator <=(T a, T b);
+    static abstract bool operator >=(T a, T b);
 }
 ```
 
