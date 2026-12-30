@@ -44,7 +44,10 @@ public static class HttpApi
 {
     /// The API at an address, with the options and the network of this client.
     public static S Connect<[Derives(typeof(HttpApi))] S>(string address, move HttpClient http)
-        => Shape.Proxy<S, ApiProxy, ApiError>(new ApiProxy(address.Clone(), move http, ApiMethod.All(Shape.Of<S>())));
+        => Shape.Proxy<S, ApiProxy<HttpClient>, ApiError>(new ApiProxy<HttpClient>(address.Clone(), move http, ApiMethod.All(Shape.Of<S>())));
+    /// The API over any `Http`, such as `LoopbackHttp` in a test. That may borrow what is around it, so the service needs `[HoldsBorrows]`.
+    public static S Connect<[Derives(typeof(HttpApi)), HoldsBorrows] S>(string address, move Http http)
+        => Shape.Proxy<S, ApiProxy<Http>, ApiError>(new ApiProxy<Http>(address.Clone(), move http, ApiMethod.All(Shape.Of<S>())));
     /// The same, over the network.
     public static S Connect<[Derives(typeof(HttpApi))] S>(string address) => Connect<S>(address, new HttpClient());
 }
@@ -386,12 +389,12 @@ internal struct ApiWriter : IShapeWriter
 }
 
 [Shareable]
-internal sealed class ApiProxy : IProxy<ApiError>
+internal sealed class ApiProxy<H> : IProxy<ApiError> where H : Http
 {
     private readonly string _address;
-    private readonly HttpClient _http;
+    private readonly H _http;
     private readonly List<ApiMethod> _methods;
-    public ApiProxy(move string address, move HttpClient http, move List<ApiMethod> methods)
+    public ApiProxy(move string address, move H http, move List<ApiMethod> methods)
     {
         while (address.EndsWith("/")) address = address.Slice(0, address.Length - 1).Clone();
         _address = move address; _http = move http; _methods = move methods;

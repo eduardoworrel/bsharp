@@ -79,6 +79,7 @@ var ada = remote.Find(1)?;
 - A mistake in the declaration, such as two bodies or the same path twice, ends the program when the server or client is made.
 - To have other routes beside an API, ask `api.Takes(request)`.
 - `HttpApi.Connect<Users>(address, client)` uses an `HttpClient` with your options. Code that needs `Users` can be tested with any layer of it.
+- To test the client and the server together without a network, mark the service `[HoldsBorrows]` and connect with `new LoopbackHttp(r => api.Handle(users, move r))`.
 
 ## Tests
 
