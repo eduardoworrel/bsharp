@@ -14,6 +14,7 @@ public sealed partial class Lowering
         switch (op)
         {
             case IBlockOperation b: BlockStatement(b); break;
+            case IExpressionStatementOperation e when IsFork(e.Operation): WithTemps(e.Syntax, () => ForkStatement((IInvocationOperation)e.Operation)); break;
             case IExpressionStatementOperation e: WithTemps(e.Syntax, () => Discard(e.Operation, true)); break;
             case IVariableDeclarationGroupOperation g: foreach (var d in g.Declarations) foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
             case IVariableDeclarationOperation d: foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
@@ -67,10 +68,31 @@ public sealed partial class Lowering
         if (t is null) return;
         int i = NewLocal("$scope", t, LocalKind.Temp);
         Top.Items.Add(new DropLocal(i));
+        Top.TaskScope = i;
         var ctor = t.Def!.InstanceConstructors.First(c => c.Parameters.IsEmpty);
         Emit(LocalPlace(i), new RNew(t));
         Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(i))], null, [], Ty.Void));
     }
+
+    private void ScopeCall(string name, int scope, params Operand[] args)
+    {
+        var m = TaskScopeType()!.Def!.GetMembers(name).OfType<IMethodSymbol>().First();
+        Emit(null, new RCall(MethodRef.Of(m), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(scope)), .. args], null, [], Ty.Void));
+    }
+
+    /// <summary>`fork work();` as a statement: the innermost `scope` owns the task.</summary>
+    private void ForkStatement(IInvocationOperation i)
+    {
+        var scope = _scopes.FindLast(s => s.TaskScope >= 0);
+        if (scope is null) { Report("BS6001", i); return; }
+        if (i.TargetMethod.TypeArguments is [INamedTypeSymbol r] && r.IsSystem("Result", 2)) Report("BS3002", i);
+        var m = TaskScopeType()!.Def!.GetMembers("Spawn").OfType<IMethodSymbol>().First(x => x.Arity == i.TargetMethod.Arity);
+        if (m.Arity > 0) m = m.Construct([.. i.TargetMethod.TypeArguments]);
+        var body = Argument(m.Parameters[0], i.Arguments[0].Value);
+        Emit(null, new RCall(MethodRef.Of(m), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(scope.TaskScope)), body], null, [], Ty.Void));
+    }
+
+    private static bool IsFork(IOperation op) => op is IInvocationOperation { TargetMethod.Name: "Fork" } i && i.TargetMethod.ContainingType.IsIn("System.Threading.Tasks", "Task") && i.TargetMethod.ContainingType.Arity == 0;
 
     private static Ty? TaskScopeType() => Frontend.Library.GetTypeByMetadataName("System.Threading.Tasks.TaskScope") is { } t ? Ty.Of(t) : null;
 
@@ -354,7 +376,15 @@ public sealed partial class Lowering
         var services = (l.LockedValue.Type as INamedTypeSymbol)?.AllInterfaces.Where(i => i.IsService()).ToList() ?? [];
         if (l.LockedValue.Type.IsService()) services.Add((INamedTypeSymbol)l.LockedValue.Type!);
         if (services.Count == 0) Report("BS2002", l.LockedValue, l.LockedValue.Type?.Name);
-        Top.Provided = services.Select(s => (s, held.Local)).ToList();
+        Top.Provided = [];
+        foreach (var s in services)
+        {
+            if (!s.IsShareableService()) { Top.Provided.Add((s, held.Local)); continue; }
+            var shared = Temp(ServiceTy(s), block: true);
+            Assign(shared, Operand.Of(Use.Copy, held with { Ty = Ty.ViewOf(held.Ty.Elem!) }), true);
+            Top.Provided.Add((s, shared.Local));
+            if (Ty.Of(l.LockedValue.Type).Bare.WhyNotShareable() is { } why) Report("BS6002", l.LockedValue, l.LockedValue.Type!.Name, why);
+        }
         Statement(l.Body);
         PopScope();
     }

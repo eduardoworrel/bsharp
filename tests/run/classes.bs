@@ -1,3 +1,4 @@
+using System.Threading;
 interface IShape { double Area(); string Name => "shape"; }
 abstract class Animal(string name)
 {
@@ -11,7 +12,7 @@ class Square(double side) : IShape { public double Area() => side * side; public
 struct Point(int x, int y) : IShape { public int X = x; public int Y = y; public double Area() => 0.0; public override string ToString() => $"<{X},{Y}>"; public mut void Shift(int d) { X += d; Y += d; } }
 class Noisy(string id) { ~Noisy() { Console.WriteLine($"drop {id}"); } }
 record struct Pair(int A, string B);
-class Counter { public int Count { get; set; } private static int s_total = 10; public static int Total => s_total; public mut void Hit() { Count++; s_total++; } }
+class Counter { public int Count { get; set; } private static readonly Atomic<int> s_total = new(10); public static int Total => s_total.Load(); public mut void Hit() { Count++; s_total.Add(1); } }
 
 static void Show(Animal a) => Console.WriteLine(a.Describe());
 static double Twice<T>(T s) where T : IShape => s.Area() * 2.0;
