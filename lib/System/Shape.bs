@@ -77,7 +77,7 @@ public sealed class ShapeAttribute : Attribute { public ShapeAttribute(ShapeKind
 public interface IShaped<T>
 {
     void WriteShape<W>(mut W writer) where W : IShapeWriter;
-    static abstract T ReadShape<R, E>(mut R reader) fails E where R : IShapeReader<E>;
+    static abstract T ReadShape<R, [Owned] E>(mut R reader) fails E where R : IShapeReader<E>;
 }
 
 /// Answers the calls of a service made by `Shape.Proxy`. `A` has the shape of the method and `T` is its result: `Unit` when it has none,
@@ -99,6 +99,9 @@ public interface IShapeWriter
     mut void Text(string value);
     /// Value of a plain enum. `index` is -1 when no name has the value.
     mut void Choice(Shape shape, int index, long value);
+
+    /// Takes a `byte[]` whole. False, the default, leaves it to be written as a sequence of numbers.
+    mut bool Bytes(byte[] value) => false;
 
     mut void BeginSequence(int count);
     /// Comes before each item.
@@ -133,6 +136,9 @@ public interface IShapeReader<E>
     mut string ReadText() fails E;
     /// Position of the value among the names of a plain enum.
     mut int ReadChoice(Shape shape) fails E;
+
+    /// A whole `byte[]`. Null, the default, means that it has to be read as a sequence of numbers.
+    mut byte[]? ReadBytes() fails E => null;
 
     mut void BeginSequence() fails E;
     /// False after the last item.

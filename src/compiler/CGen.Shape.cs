@@ -96,6 +96,9 @@ public sealed partial class CGen
         return $"{Function(m)}({string.Join(", ", args.Prepend(Self(m, "(*w)")))})";
     }
 
+    /// <summary>The type has its own version of a method that the interface already gives.</summary>
+    private static bool Overrides(Ty t, Ty iface, string method) => Implementation(t, iface, iface.Def!.GetMembers(method).OfType<IMethodSymbol>().Single()) is { Def.ContainingType.TypeKind: not TypeKind.Interface };
+
     private string Shaped(Ty t, string method, params Ty[] args)
     {
         var iface = Ty.Named(TyKind.Interface, SystemType("IShaped", 1), [t]);
@@ -154,6 +157,7 @@ public sealed partial class CGen
                     break;
                 case Kind.Sequence:
                     sb.Append("  if (!p->p) { "); Do("Null"); sb.Append("  return; }\n");
+                    if (t.Elem == Ty.U8 && Overrides(writer, iface, "Bytes")) sb.Append($"  if ({Visit(writer, iface, "Bytes", "*p")}) return;\n");
                     Do("BeginSequence", "(int32_t)p->len");
                     sb.Append("  for (int64_t i = 0; i < p->len; i++) {\n"); Do("Item"); sb.Append($"  {ShapeWriter(t.Elem!, writer)}(&p->p[i], w);\n  }}\n");
                     Do("EndSequence"); break;
@@ -297,6 +301,7 @@ public sealed partial class CGen
                 {
                     Var(t, "v");
                     sb.Insert(0, "  int64_t cap = 0;\n");
+                    if (t.Elem == Ty.U8 && Overrides(reader, iface, "ReadBytes")) { var whole = Do("ReadBytes"); Put($"  if ({whole}.p) {{ ret.f_value = {whole}; goto done; }}\n"); }
                     Do("BeginSequence");
                     Put("  for (;;) {\n");
                     Put($"  if (!{Do("NextItem")}) break;\n");

@@ -265,11 +265,20 @@ public sealed class Ty
 
     /// <summary>The value may hold a borrow (view, closure with captures, raw pointer).</summary>
     public bool HoldsViews => _holds ??= ComputeHolds();
+    /// <summary>`[Owned]` on the parameter or on the one it stands for in an overridden or implemented method.</summary>
+    private static bool IsOwned(ITypeParameterSymbol p)
+    {
+        if (p.HasAttribute("OwnedAttribute")) return true;
+        if (p.DeclaringMethod is not { ContainingType: { } type } m) return false;
+        if (m.OverriddenMethod is { } o) return IsOwned(o.OriginalDefinition.TypeParameters[p.Ordinal]);
+        return type.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>()).Any(x => x.TypeParameters.Length > p.Ordinal && (m.Name == x.Name || m.Name.EndsWith("." + x.Name))
+            && SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(x)?.OriginalDefinition, m.OriginalDefinition) && x.OriginalDefinition.TypeParameters[p.Ordinal].HasAttribute("OwnedAttribute"));
+    }
     private bool ComputeHolds()
     {
         switch (Kind)
         {
-            case TyKind.Param: return !Param!.HasUnmanagedTypeConstraint && !Param.HasAttribute("OwnedAttribute");
+            case TyKind.Param: return !Param!.HasUnmanagedTypeConstraint && !IsOwned(Param);
             case TyKind.View or TyKind.Ref or TyKind.Pointer or TyKind.Delegate: return true;
             case TyKind.Array: return Elem!.HoldsViews;
             case TyKind.Interface: _holds = false; return Args.Any(a => a.HoldsViews) || ShowsBorrow;
