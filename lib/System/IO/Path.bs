@@ -98,6 +98,8 @@ public static class Path
         var text = new StringBuilder();
         string start = path.Substring(0, root).Clone();
         foreach (var c in start) text.Append(c == '\\' ? '/' : c);
+        // `\\server\share` is a root that does not end in a separator, unlike `/` and `C:/`; after `C:` alone the path is relative.
+        if (root > 3 && parts.Count > 0 && !IsSeparator(path[root - 1])) text.Append('/');
         for (int i = 0; i < parts.Count; i++) { if (i > 0) text.Append('/'); text.Append(parts[i]); }
         if (text.Length == 0) return ".";
         return text.ToString();

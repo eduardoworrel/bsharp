@@ -1,0 +1,27 @@
+[a b]
+[]
+["q" \"]
+[c:\dir\]
+[c:\my dir\]
+[%PATH% $HOME *]
+[três ✓]
+2 x=y ção path
+2 none ção path
+2 none ção clean
+true
+NotFound
+7 true true
+early 0
+discard 0
+<one>
+<two>
+<three>
+end
+talked 0
+TimedOut
+ExitStatus { Code = 143, Signal = 15 }
+143
+ExitStatus { Code = 137, Signal = 9 }
+true
+NotFound
+InvalidInput
