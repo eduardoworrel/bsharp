@@ -18,7 +18,8 @@ public enum Shape
 }
 
 /// Bytes [Start, Start + Length) of a text, shown on one line `Width` wide.
-public record struct TextLine(int Start, int Length, int Width);
+/// `Right`: the line belongs to a text that goes from right to left.
+public record struct TextLine(int Start, int Length, int Width, bool Right = false);
 
 /// One element, described by the app and placed by the layout.
 public sealed class Node
@@ -79,6 +80,12 @@ public interface TextMetrics
     int BorderSize { get; }
     int TextWidth(string text, Style style);
     int LineHeight(Style style);
+    /// Whether the text goes from right to left.
+    bool FromRight(string text);
+    /// How far from the left the caret stands before the character at `at` of a line. `right`: the direction of the line.
+    int CaretX(string line, int at, Style style, bool right);
+    /// The place in a line nearest to `x`.
+    int OffsetAt(string line, int x, Style style, bool right);
     /// Room a control needs around its text.
     int ControlWidth(NodeKind kind);
     int ControlHeight(NodeKind kind);
@@ -480,17 +487,17 @@ public sealed class Tree
         while (true)
         {
             int end = TextUnits.LineEnd(text, start);
-            WrapLine(m, text, start, end, width, style, mut lines);
+            WrapLine(m, text, start, end, width, style, m.FromRight(text.Slice(start, end - start)), mut lines);
             if (end >= text.Length) break;
             start = end + 1;
         }
         return lines;
     }
 
-    private static void WrapLine(TextMetrics m, string text, int from, int end, int width, Style style, mut List<TextLine> lines)
+    private static void WrapLine(TextMetrics m, string text, int from, int end, int width, Style style, bool right, mut List<TextLine> lines)
     {
         int whole = m.TextWidth(text.Slice(from, end - from), style);
-        if (whole <= width || style.NoWrap) { lines.Add(new TextLine(from, end - from, whole)); return; }
+        if (whole <= width || style.NoWrap) { lines.Add(new TextLine(from, end - from, whole, right)); return; }
         // Pieces are measured from the start of the line: in a window, widths do not add up exactly.
         int start = from;
         while (start < end)
@@ -510,10 +517,10 @@ public sealed class Tree
                 width1 = w;
                 at = stop;
             }
-            if (fit >= end) { lines.Add(new TextLine(start, end - start, width1)); return; }
+            if (fit >= end) { lines.Add(new TextLine(start, end - start, width1, right)); return; }
             if (fit > start)
             {
-                lines.Add(new TextLine(start, fit - start, width1));
+                lines.Add(new TextLine(start, fit - start, width1, right));
                 start = fit + 1;
                 continue;
             }
@@ -528,7 +535,7 @@ public sealed class Tree
                 width1 = w;
                 if (w > width) break;
             }
-            lines.Add(new TextLine(start, at - start, width1));
+            lines.Add(new TextLine(start, at - start, width1, right));
             start = at;
         }
     }

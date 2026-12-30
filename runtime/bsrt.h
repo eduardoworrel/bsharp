@@ -239,6 +239,10 @@ void bs_gfx_box(int64_t picture, double x, double y, double w, double h, double 
 void bs_gfx_line(int64_t picture, double x1, double y1, double x2, double y2, double thickness, int32_t color);
 void bs_gfx_text(int64_t picture, double x, double y, bs_str text, double size, int32_t style, int32_t color);
 double bs_gfx_text_width(bs_str text, double size, int32_t style);
+bool bs_gfx_text_right(bs_str t);
+double bs_gfx_text_caret(bs_str t, double size, int32_t style, int32_t at);
+int32_t bs_gfx_text_at(bs_str t, double size, int32_t style, double x);
+bool bs_gfx_text_span(bs_str t, double size, int32_t style, int32_t from, int32_t to, int32_t k, double* l, double* r);
 bool bs_gfx_save(int64_t picture, bs_str path);
 
 bool bs_win_open(bs_str title, int32_t w, int32_t h);

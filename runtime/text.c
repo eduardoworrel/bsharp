@@ -40,6 +40,7 @@ int32_t bs_text_cluster(bs_str s, int32_t at, int32_t* width) {
         }
         else if (c == 0xfe0f) { i = next; if (pictographic(base)) w = 2; }
         else if ((c >= 0x1f3fb && c <= 0x1f3ff && pictographic(base)) || (c >= 0x300 && WITHIN(c, s_zero_width) && c != 0x200b)) i = next;
+        else if (c >= 0x900 && WITHIN(c, s_spacing_marks)) { i = next; w = 2; }
         else break;
     }
     *width = w;

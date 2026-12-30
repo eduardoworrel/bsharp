@@ -96,6 +96,10 @@ Focus, scroll position and cursor belong to an element. Without a key, an elemen
 
 `ui.Width` and `ui.Height` tell the room there is, for views that adapt to it.
 
+## Scripts and directions
+
+Windows and pages show any script the system has fonts for. Letters that join (Arabic), marks and the syllables of Indic scripts take the form their font gives them, and text that mixes directions is put in order. A text that begins with a letter of a right-to-left script starts at the right side, in fields too. In a terminal, that is up to the terminal.
+
 ## Commands
 
 `On` receives `Commands<M>` to ask for more than a change of state:
@@ -144,11 +148,11 @@ test "counts"
 
 `Ui` records a flat `Tree` of nodes. `Tree.Layout` places them with a few rules of flexbox, measuring text with the backend (`TextMetrics`). `Scene` keeps focus, scrolling and text editing for terminals and windows. `TerminalPainter` and `WindowPainter` draw the scene; `WebApp` turns the same tree into changes to the page. `Host` turns input into messages and keeps timers, tasks and movements.
 
-In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts), `runtime/win.c` with one file for each system in `runtime/win/`, and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`.
+In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning), `runtime/win.c` with one file for each system in `runtime/win/`, and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
 
-Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen) and `eng/run-web.mjs` (Chromium).
+Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen), `eng/run-text.py` (compares shaping with HarfBuzz and order with ICU) and `eng/run-web.mjs` (Chromium).
 
 ## Not there yet
 
-- Windows: right-to-left text and scripts whose letters change shape (Arabic, Devanagari), colour emoji, input methods on Linux (needed to write Chinese, Japanese and Korean), and screen readers.
+- Windows: colour emoji, input methods on Linux (needed to write Chinese, Japanese and Korean), screen readers, and the letter rules of Khmer, Burmese and Tibetan.
 - The macOS window has not been tried on a Mac.

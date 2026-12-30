@@ -22,6 +22,7 @@ suite library ./bsharp test tests/lib
 suite cli python3 tests/cli/run.py
 [ -e /dev/ptmx ] && [ -f eng/run-tty.py ] && suite tty python3 eng/run-tty.py
 if [ "$(uname)" = Linux ] && ! for t in Xvfb xdotool xclip setxkbmap xrdb import; do command -v $t || echo missing; done | grep -q missing; then suite window python3 eng/run-window.py; fi
+suite text python3 eng/run-text.py
 # WebAssembly needs the WASI libraries.
 if [ -d /usr/include/wasm32-wasi ] || [ -n "${WASI_SDK_PATH:-}" ]; then suite wasm eng/run-tests.sh -w; fi
 if dotnet --list-runtimes 2>/dev/null | grep -q '^Microsoft.AspNetCore.App 10'; then
