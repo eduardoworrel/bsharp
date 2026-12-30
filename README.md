@@ -5,3 +5,7 @@ A C# with what sets the [Blood](https://github.com/anomalyco/blood) language apa
 **Status:** under construction. This README only describes as done what already has tests.
 
 The compiler is derived from [Roslyn](https://github.com/dotnet/roslyn) (`src/roslyn`, tag `Visual-Studio-2026-Version-18.9.3`, commit `35d9211b`), MIT license.
+
+## Using it with .NET
+
+A B# program can call .NET, NuGet packages and C# projects without writing bindings. See [docs/dotnet.md](docs/dotnet.md).
