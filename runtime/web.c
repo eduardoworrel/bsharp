@@ -40,7 +40,6 @@ __attribute__((export_name("bs_web_event"))) int32_t event(int32_t kind, int32_t
     return c.result;
 }
 
-bool bs_web_available(void) { return true; }
 void bs_web_create(int32_t id, bs_str t) { js_create(id, t.p, t.len); }
 void bs_web_insert(int32_t p, int32_t id, int32_t b) { js_insert(p, id, b); }
 void bs_web_remove(int32_t id) { js_remove(id); }
@@ -55,7 +54,6 @@ int32_t bs_web_size(bool height) { return js_size(height); }
 
 #else
 
-bool bs_web_available(void) { return false; }
 void bs_web_loop(bs_fn* handler) { (void)handler; bs_fail("this app runs in a browser: build it with --web"); }
 void bs_web_create(int32_t id, bs_str t) { (void)id; (void)t; }
 void bs_web_insert(int32_t p, int32_t id, int32_t b) { (void)p; (void)id; (void)b; }

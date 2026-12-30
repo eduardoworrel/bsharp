@@ -82,14 +82,18 @@ public static class NativeToolchain
         if (fibers) flags.AddRange(["-DBS_FIBERS", .. o.Release ? ["-O0", "-Xclang", "-O2"] : Array.Empty<string>()]);
         var vendor = c.Contains("bscrypto_") || c.Contains("bstls_");
         if (vendor) flags.AddRange(Vendor.Includes(RuntimeDir));
+        var sqlite = c.Contains("bsql_");
+        if (sqlite) flags.Add("-I" + Path.Combine(RuntimeDir, "vendor", "sqlite"));
         var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
         var (objects, error) = Runtime(flags, sources);
         if (error != null) return error;
         if (vendor) objects.AddRange(Vendor.Objects(RuntimeDir, Platform(o)));
 
+        if (sqlite) objects.AddRange(Vendor.Sqlite(RuntimeDir, o.Wasm ? Wasi() : []));
+
         // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
-        // TLS builds on cryptography, and cryptography on bsio.
-        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio");
+        // TLS builds on cryptography; that and SQLite build on bsio.
+        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio") || sqlite && name == "bsio";
 
         var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. fibers && o.Release ? ["-Wl,-O2,--lto-O2"] : Array.Empty<string>(), .. Libraries()]);
         return code != 0 ? err : fibers ? Asyncify(output, o.Release) : null;
