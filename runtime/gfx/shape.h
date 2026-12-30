@@ -687,15 +687,19 @@ static const feature s_first[] = { { T4("ccmp"), 1 }, { T4("locl"), 1 } }, s_mar
 #define COMMON { T4("ccmp"), 1 }, { T4("locl"), 1 }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("liga"), 1 }, { T4("rclt"), 1 }
 #define RUN(list, syllable, joiners) run_features(b, f->gsub, tag, false, list, (int)(sizeof(list) / sizeof *(list)), syllable, joiners)
 
+#include "southeast.h"
+
 static bool own_mark(uint32_t c) { return c == 0x654 || c == 0x655 || c == 0x658 || c == 0x6dc || c == 0x6e3 || c == 0x6e7 || c == 0x6e8 || (c >= 0x8ca && c <= 0x8cf) || c == 0x8d3 || c == 0x8f3; }
 
 /// Turns the characters of `b` (c, at, mask with the joining form) into placed glyphs, from left to right.
 static void shape(letters* b, int script) {
     const font* f = b->f; uint32_t tag = s_script_tags[script];
     bool is_indic = script >= SC_DEVA && script <= SC_SINH;
+    bool is_southeast = script >= SC_TIBT && script <= SC_KHMR;
     for (int i = 0; i < b->n; i++) {
         uint32_t c = b->v[i].c, x, y;
-        if (is_indic && char_of(c)->syllabic == SY_M && decompose(c, &x, &y)) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = x; b->v[i + 1].c = y; i--; continue; }
+        if (script == SC_KHMR && (c == 0x17be || c == 0x17bf || c == 0x17c0 || c == 0x17c4 || c == 0x17c5)) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = 0x17c1; i++; continue; } // the half on the left
+        if (((is_indic && char_of(c)->syllabic == SY_M) || (script == SC_TIBT && c >= 0xf43)) && decompose(c, &x, &y)) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = x; b->v[i + 1].c = y; i--; continue; }
         if ((c == 0xe33 || c == 0xeb3)) { // the vowel "am" is a ring over the letter, under any tone, and a sign after it
             open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = c == 0xe33 ? 0xe4d : 0xecd; b->v[i + 1].c = c - 1;
             for (int j = i; j > 0; j--) { uint32_t t = b->v[j - 1].c & ~0x80u; if (!((t >= 0xe34 && t <= 0xe37) || (t >= 0xe47 && t <= 0xe4e) || t == 0xe31)) break; uint32_t o = b->v[j].c; b->v[j].c = b->v[j - 1].c; b->v[j - 1].c = o; }
@@ -756,17 +760,18 @@ static void shape(letters* b, int script) {
             for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) RUN(forms[i], false, i < 4);
             static const feature calt[] = { { T4("calt"), 1 }, { T4("rclt"), 1 } }, liga[] = { { T4("liga"), 1 }, { T4("clig"), 1 }, { T4("mset"), 1 } };
             (void)rest; RUN(calt, false, false); RUN(liga, false, false);
-        } else {
+        } else if (is_southeast) southeast(b, script);
+        else {
             static const feature all[] = { COMMON }, left[] = { COMMON, { T4("rtla"), 1 }, { T4("rtlm"), 1 } };
             if (b->rtl) RUN(left, false, false); else RUN(all, false, false);
         }
     }
     letter* v = b->v;
-    for (int i = 0; i < b->n; i++) { v[i].adv = v[i].hidden ? 0 : advance_units(f, v[i].g); v[i].dx = v[i].dy = v[i].chain = 0; }
+    for (int i = 0; i < b->n; i++) { v[i].adv = v[i].hidden || (v[i].cls == 3 && (script == SC_MYMR || script == SC_TIBT)) ? 0 : advance_units(f, v[i].g); v[i].dx = v[i].dy = v[i].chain = 0; }
     if (f->gpos.n) run_features(b, f->gpos, tag, true, s_marks, sizeof s_marks / sizeof *s_marks, false, false);
     v = b->v;
     bool placed = f->gpos.n && language(f->gpos, tag);
-    if (!is_indic) for (int i = 0, base = -1; i < b->n; i++) {
+    if (!is_indic && !is_southeast) for (int i = 0, base = -1; i < b->n; i++) {
         if (v[i].cls != 3) { base = i; continue; }
         float m[4], under[4];
         if (!placed && base >= 0 && bounds(f, v[i].g, m)) { // the font does not say where: centred on the letter, clear of the marks before
