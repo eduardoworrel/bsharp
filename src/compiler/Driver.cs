@@ -4,13 +4,14 @@ using Microsoft.CodeAnalysis;
 namespace BSharp;
 
 /// <summary>What one build produces.</summary>
-public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null);
+public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, bool DebugMap = false);
 
 public static class Driver
 {
     public static int Main(string[] args)
     {
         if (args is ["lsp", ..]) return Tools.LanguageServer.Main(args);
+        if (args is ["dap", ..]) return Tools.DebugAdapter.Main(args);
         if (args is ["corlib"])
         {
             var errs = Frontend.Library.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
@@ -44,7 +45,7 @@ public static class Driver
         }
         bool temp = args[0] is "run" or "test" && output == "a.out";
         if (temp) output = Path.Combine(Directory.CreateTempSubdirectory("bsharp").FullName, "program");
-        o = o with { Output = Path.GetFullPath(output), Tests = args[0] == "test" };
+        o = o with { Output = Path.GetFullPath(output), Tests = args[0] == "test", DebugMap = args[0] == "build" && !o.Release && !o.Wasm };
         try
         {
             if (!Build(files, o, args[0] == "check", Console.Error)) return 1;
@@ -77,6 +78,11 @@ public static class Driver
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
 
+        if (o.DebugMap)
+        {
+            c += gen.LayoutChecks();
+            File.WriteAllText(o.Output + ".bsdbg", gen.DebugMap());
+        }
         var cfile = o.Output + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");

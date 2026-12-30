@@ -61,5 +61,5 @@ def run(argv, setup):
             print(f"ok   {name} ({time.time() - start:.2f}s)")
         except Exception:
             failed += 1
-            print(f"FAIL {name}\n" + "".join("     " + l + "\n" for l in traceback.format_exc().strip().split("\n")[-8:]), end="")
+            print(f"FAIL {name}\n" + "".join("     " + l + "\n" for l in traceback.format_exc().strip().split("\n")[-(14 if "Empty" in traceback.format_exc() else 8):]), end="")
     return failed

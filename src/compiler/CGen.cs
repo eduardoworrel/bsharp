@@ -126,6 +126,7 @@ public sealed partial class CGen
 
         public void Write(string head)
         {
+            g._emitted.Add((name, body, map));
             _sb.Append("static ").Append(head).Append(" {\n");
             int declarations = _sb.Length;
             foreach (var l in body.Locals)
@@ -142,11 +143,12 @@ public sealed partial class CGen
                 if (l.Ty.Kind == TyKind.Void) continue;
                 _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? " // " + l.Name : "")}\n");
             }
+            Position(declarations, BodySyntax(), false);
             foreach (var b in Reachable())
             {
                 _sb.Append($"B{b.Id}:;\n");
-                foreach (var s in b.Stmts) { Position(s.At); Statement(s); }
-                Position(b.Term?.At);
+                foreach (var s in b.Stmts) { int from = _sb.Length; Statement(s); Position(from, s.At, s is SDrop or SDead); }
+                int term = _sb.Length;
                 _sb.Append("  ").Append(b.Term switch
                 {
                     TGoto t => $"goto B{t.To.Id};",
@@ -154,8 +156,13 @@ public sealed partial class CGen
                     TReturn => body.ReturnTy.Kind == TyKind.Void ? "return;" : "return l0;",
                     _ => "__builtin_unreachable();",
                 }).Append('\n');
+                Position(term, b.Term?.At, b.Term is TReturn);
             }
-            _sb.Append("}\n").Insert(declarations, _decls);
+            int close = _sb.Length;
+            _sb.Append("}\n");
+            Position(close, BodySyntax(), true);
+            if (g._lines) _sb.Append("#line 1 \"<generated>\"\n");
+            _sb.Insert(declarations, _decls);
             g._code.Append(_sb);
         }
 
@@ -173,15 +180,25 @@ public sealed partial class CGen
             return order;
         }
 
-        private int _line = -1;
-        private void Position(SyntaxNode? at)
+        private SyntaxNode? _last;
+        private SyntaxNode? BodySyntax() => body.Method is null ? null : SymbolFacts.Syntax(body.Method);
+
+        /// <summary>
+        /// Gives every C line written since <paramref name="from"/> the position of the code it came from: without a directive of its own,
+        /// each line would count one more than the previous. Cleanups belong to the closing brace of their block.
+        /// </summary>
+        private void Position(int from, SyntaxNode? at, bool end)
         {
-            if (!g._lines || at is null) return;
+            if (!g._lines || _sb.Length == from) return;
+            // A constructor nobody wrote has no syntax: what is not in an initializer belongs to the one before, or to the type.
+            if (at is null) (at, end) = (_last ?? (body.Method?.ContainingType is { } t ? SymbolFacts.Syntax(t) : null), false);
+            if (at is null) return;
+            _last = at;
             var p = at.SyntaxTree.GetLineSpan(at.Span);
-            int line = p.StartLinePosition.Line + 1;
-            if (line == _line) return;
-            _line = line;
-            _sb.Append($"#line {line} {CStr(p.Path)}\n");
+            var line = $"#line {(end ? p.EndLinePosition.Line : p.StartLinePosition.Line) + 1} {CStr(p.Path)}\n";
+            var lines = _sb.ToString(from, _sb.Length - from).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            _sb.Length = from;
+            foreach (var l in lines) _sb.Append(line).Append(l).Append('\n');
         }
 
         public static string Zero(Ty t) => t.Kind switch
