@@ -13,8 +13,9 @@ public readonly record struct SqlDone(long Changes, long LastId);
 /// takes a free connection. A transaction is a `Database` too, so functions work the same inside and outside one.
 public shareable service Database
 {
-    /// Rows come as they are read. In `text`, each `?` stands for the next value.
-    SqlCursor Open(string text, SqlValue[] args) fails SqlError;
+    /// In `text`, each `?` stands for the next value. `all` says that every row will be read at once, which some
+    /// databases do faster; otherwise rows come as they are read.
+    SqlCursor Open(string text, SqlValue[] args, bool all) fails SqlError;
     /// Runs a statement and gives how many rows it changed.
     SqlDone Execute(string text, SqlValue[] args) fails SqlError;
     /// Runs several statements separated by `;`, without values.
@@ -27,7 +28,7 @@ public shareable service Database
 public abstract class SqlCursor
 {
     /// Names of the columns.
-    public readonly List<string> Columns = new();
+    public List<string> Columns = new();
     /// Values of the current row.
     public List<SqlValue> Row = new();
     internal SqlLease? _lease;
@@ -111,10 +112,10 @@ public layer SqlDatabase : Database
     /// Connections open and not in use.
     public int IdleConnections => _pool.Value.Idle.With((mut idle) => idle.Count);
 
-    public SqlCursor Open(string text, SqlValue[] args) fails SqlError
+    public SqlCursor Open(string text, SqlValue[] args, bool all) fails SqlError
     {
         var lease = SqlLease.Take(_pool)?;
-        var cursor = lease.Session.Open(text, args, false)?;
+        var cursor = lease.Session.Open(text, args, all)?;
         cursor._lease = move lease;
         return cursor;
     }
@@ -143,7 +144,7 @@ public layer SqlTransaction : Database
     internal SqlTransaction(move SqlLease lease) { _session = lease.Session.Share(); _lease = move lease; }
     private SqlTransaction(move SqlSession session, int depth) { _session = move session; _depth = depth; }
 
-    public SqlCursor Open(string text, SqlValue[] args) fails SqlError => _session.Open(text, args, false)?;
+    public SqlCursor Open(string text, SqlValue[] args, bool all) fails SqlError => _session.Open(text, args, all)?;
     public SqlDone Execute(string text, SqlValue[] args) fails SqlError => _session.Execute(text, args)?;
     public void Script(string text) fails SqlError => _session.Script(text)?;
     public SqlTransaction Begin() fails SqlError

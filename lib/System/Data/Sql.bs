@@ -55,7 +55,7 @@ public static class Sql
     /// Every row of the result.
     public static List<T> Query<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError
     {
-        var rows = Rows<T>(text, args)?;
+        var rows = new SqlRows<T>(Database.Open(text, args, true)?);
         var all = new List<T>();
         while (rows.Next()? is Some(var row)) all.Add(move row);
         return all;
@@ -64,7 +64,7 @@ public static class Sql
     public static Option<T> First<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError => Rows<T>(text, args)?.Next()?;
 
     /// Rows one at a time, for results that should not be in memory at once.
-    public static SqlRows<T> Rows<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError => new SqlRows<T>(Database.Open(text, args)?);
+    public static SqlRows<T> Rows<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError => new SqlRows<T>(Database.Open(text, args, false)?);
 
     /// Runs a statement; the result says how many rows changed and, where the database has it, the id of the last one added.
     public static SqlDone Execute(string text, params SqlValue[] args) needs Database fails SqlError => Database.Execute(text, args)?;
@@ -99,7 +99,9 @@ public static class Sql
     /// Add new scripts at the end and leave the old ones as they are.
     public static int Migrate(params string[] scripts) needs Database fails SqlError
     {
-        Script("create table if not exists bsharp_migrations (id bigint primary key, applied_at text not null default current_timestamp)")?;
+        // Another program may create it in the same moment, which some databases report as an error in spite of `if not exists`.
+        try { Script("create table if not exists bsharp_migrations (id bigint primary key, applied_at text not null default current_timestamp)")?; }
+        catch (SqlError e) { if (Execute("select 1 from bsharp_migrations").IsError) fail move e; }
         int ran = 0;
         for (int i = 0; i < scripts.Length; i++)
         {
@@ -309,6 +311,9 @@ public sealed class SqlRowWriter : IShapeWriter
     public string Problem = "";
     private string _name = "";
     private ByteBuffer _bytes = new();
+    // Lists of bytes are one value; others become the text of a PostgreSQL array, which `SqlRowReader` reads from any database.
+    private StringBuilder _list = new();
+    private bool _blob;
     private bool _inside;
     private bool _open;
     public SqlRowWriter() { }
@@ -316,27 +321,44 @@ public sealed class SqlRowWriter : IShapeWriter
     private mut void Put(move SqlValue value) { Names.Add(_name.Clone()); Values.Add(move value); }
     private mut void Refuse(string what) { if (Problem.Length == 0) Problem = $"`{_name}`: {what} cannot be kept in one column"; }
 
-    public mut void Null() { }
-    public mut void Bool(bool value) { if (_inside) Refuse("this list"); else Put(SqlValue.Bool(value)); }
-    public mut void Int(long value) { if (_inside) Refuse("this list"); else Put(SqlValue.Int(value)); }
+    public mut void Null() { if (_inside) _list.Append("NULL"); }
+    public mut void Bool(bool value) { if (_inside) _list.Append(value ? "true" : "false"); else Put(SqlValue.Bool(value)); }
+    public mut void Int(long value) { if (_inside) _list.Append(value); else Put(SqlValue.Int(value)); }
     public mut void UInt(ulong value)
     {
-        if (_inside) { if (value < 256UL) _bytes.Add((byte)value); else Refuse("this list"); }
+        if (_inside) { if (_blob) _bytes.Add((byte)value); else _list.Append(value.ToString()); }
         else if (value > (ulong)long.MaxValue) Put(SqlValue.Text(value.ToString()));
         else Put(SqlValue.Int((long)value));
     }
-    public mut void Float(double value) { if (_inside) Refuse("this list"); else Put(SqlValue.Float(value)); }
+    public mut void Float(double value) { if (_inside) _list.Append(value.ToString()); else Put(SqlValue.Float(value)); }
     public mut void Char(char value) => Text(value.ToString());
-    public mut void Text(string value) { if (_inside) Refuse("this list"); else Put(SqlValue.Text(value.Clone())); }
+    public mut void Text(string value)
+    {
+        if (!_inside) { Put(SqlValue.Text(value.Clone())); return; }
+        _list.Append('"');
+        for (int i = 0; i < value.Length; i++) { if (value[i] == '"' || value[i] == '\\') _list.Append('\\'); _list.AppendByte(value[i]); }
+        _list.Append('"');
+    }
     public mut void Choice(Shape shape, int index, long value) { if (index < 0) Int(value); else Text(shape.MemberName(index)); }
-    public mut void BeginSequence(int count) { if (_inside) Refuse("a list of lists"); _inside = true; _bytes.Clear(); }
-    public mut void Item() { }
-    public mut void EndSequence() { _inside = false; Put(SqlValue.Blob(_bytes.Take())); }
+    public mut void BeginSequence(int count) { if (_inside) Refuse("a list of lists"); _inside = true; _bytes.Clear(); _list.Clear(); _list.Append('{'); }
+    public mut void Item() { if (_list.Length > 1) _list.Append(','); }
+    public mut void EndSequence()
+    {
+        _inside = false;
+        _list.Append('}');
+        if (_blob) Put(SqlValue.Blob(_bytes.Take())); else Put(SqlValue.Text(_list.ToString()));
+    }
     public mut void BeginMap(int count) => Refuse("a map");
     public mut void Entry() { }
     public mut void EndMap() { }
     public mut void BeginRecord(Shape shape) { if (_open) Refuse("a record"); _open = true; }
-    public mut void Member(Shape shape, int index) { if (Problem.Length == 0) _name = SqlRow.ColumnOf(shape, index); }
+    public mut void Member(Shape shape, int index) 
+    {
+        if (Problem.Length == 0) _name = SqlRow.ColumnOf(shape, index);
+        var of = shape.MemberShape(index);
+        if (of.Kind == ShapeKind.Optional) of = of.Element;
+        _blob = of.Kind == ShapeKind.Sequence && of.Element.Kind == ShapeKind.UInt && of.Element.Bits == 8;
+    }
     public mut void EndRecord() { }
     public mut void BeginCase(Shape sum, int index) => Refuse($"a `{sum.Name}`");
     public mut void EndCase(Shape sum, int index) { }

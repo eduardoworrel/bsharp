@@ -1,0 +1,299 @@
+using System.Data;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Run by eng/postgres-tests.sh, which starts the server.
+
+static string Kind<T>(Result<T, SqlError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+
+static PostgresOptions Options(string user = "tester", string password = "p@ss, w=rd é")
+{
+    provide (new HostEnvironment())
+    {
+        var o = new PostgresOptions();
+        o.Port = int.Parse(Environment.GetVariable("BSHARP_PG_PORT", "5432")) ?? 5432;
+        o.User = user.Clone();
+        o.Password = password.Clone();
+        o.Database = "bsharp";
+        o.Tls = PostgresTls.Disable;
+        return o;
+    }
+}
+/// One connection, so that `pg_temp` tables stay visible and tests do not see each other's.
+static SqlDatabase Alone() { var o = Options(); o.MaxConnections = 1; return Postgres.Open(move o); }
+
+enum Level { Low, High }
+@derive(SqlRow, Show, Eq)
+record Person(long Id, string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin, Level Level);
+@derive(SqlRow)
+record NewPerson(string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin, Level Level);
+
+static class Tables
+{
+    public const string People = "create temp table people (id bigint generated always as identity primary key, name text not null, age integer check (age >= 0), e_mail text not null unique, is_admin boolean not null, level text not null); create temp table notes (person bigint references people (id), text text)";
+}
+static void AddPerson(string name, int? age) needs Database fails SqlError { Sql.Insert("people", new NewPerson(name.Clone(), age, $"{name}@x", age > 40, age > 40 ? Level.High : Level.Low))?; }
+static T Only<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError
+{
+    if (Sql.First<T>(text, args)? is Some(var v)) return v;
+    fail new SqlError(SqlErrorKind.Other, "", "no rows");
+}
+
+test "every way to sign in"
+{
+    foreach (var user in new[] { "old", "plain" })
+    {
+        provide (Postgres.Open(Options(user, "secret"))) { Assert.Equal(user, Only<string>("select current_user::text")?); }
+        provide (Postgres.Open(Options(user, "wrong"))) { Assert.Equal("Connection", Kind(Sql.Execute("select 1"))); }
+    }
+    provide (Postgres.Open(Options())) { Assert.Equal("tester", Only<string>("select current_user::text")?); }
+    provide (Postgres.Open(Options("tester", "wrong")))
+    {
+        try { Sql.Execute("select 1")?; Assert.Fail("expected an error"); }
+        catch (SqlError e) { Assert.Equal("28P01", e.Code); }
+    }
+    var url = $"postgres://tester:p%40ss%2C%20w%3Drd%20%C3%A9@localhost:{Options().Port}/bsharp?sslmode=disable&application_name=me";
+    provide (Postgres.Open(url)?) { Assert.Equal("me", Only<string>("select current_setting('application_name')")?); }
+    var closed = Options();
+    closed.Port = 1;
+    provide (Postgres.Open(move closed)) { Assert.Equal("Connection", Kind(Sql.Execute("select 1"))); }
+}
+test "encrypted connections"
+{
+    foreach (var mode in new[] { PostgresTls.Prefer, PostgresTls.Require })
+    {
+        var o = Options("locked", "secret");
+        o.Tls = mode;
+        provide (Postgres.Open(move o)) { Assert.True(Only<bool>("select ssl from pg_stat_ssl where pid = pg_backend_pid()")?); }
+    }
+    var open = Options("locked", "secret");
+    provide (Postgres.Open(move open)) { Assert.Equal("Connection", Kind(Sql.Execute("select 1"))); }
+
+    var unknown = Options();
+    unknown.Tls = PostgresTls.Verify;
+    provide (Postgres.Open(move unknown)) { Assert.Equal("Connection", Kind(Sql.Execute("select 1"))); }
+    provide (new HostFileSystem(), new HostEnvironment())
+    {
+        foreach (var host in new[] { "localhost", "127.0.0.1" })
+        {
+            var o = Options();
+            o.Tls = PostgresTls.Verify;
+            o.Host = host.Clone();
+            var roots = new TrustStore();
+            Assert.Equal(1, roots.AddPem(File.ReadAllText(Environment.GetVariable("BSHARP_PG_CA", ""))?));
+            o.Roots = move roots;
+            // The certificate is only for the name.
+            provide (Postgres.Open(move o)) { Assert.Equal(host == "localhost" ? "ok" : "Connection", Kind(Sql.Execute("select 1"))); }
+        }
+    }
+}
+test "rows go to records, tuples and simple values"
+{
+    provide (Alone())
+    {
+        Sql.Script(Tables.People)?;
+        AddPerson("ann", 30)?;
+        AddPerson("bob", null)?;
+        AddPerson("eve", 50)?;
+        var all = Sql.Query<Person>("select * from people order by id")?;
+        Assert.Equal(3, all.Count);
+        Assert.Equal(new Person(1L, "ann", 30, "ann@x", false, Level.Low), all[0]);
+        Assert.True(all[1].Age == null);
+        Assert.Equal(new Person(3L, "eve", 50, "eve@x", true, Level.High), all[2]);
+        Assert.Equal("eve", Only<string>("select name from people where age > ? and name <> ?", 20, "ann")?);
+        Assert.True(Sql.First<string>("select name from people where age > ?", 99)?.IsNone);
+        var evil = "x'); drop table people; --";
+        AddPerson(evil, 1)?;
+        Assert.Equal(evil, Only<string>("select name from people where id = 4")?);
+        Assert.Equal(3L, Sql.Execute("update people set age = age + 1 where age is not null")?.Changes);
+        Assert.Equal(0L, Sql.Execute("select * from people")?.Changes);
+        Assert.Equal(5L, Only<long>("insert into people (name, e_mail, is_admin, level) values ('z', 'z', false, 'Low') returning id")?);
+    }
+}
+static string Repeat(string s, int n) { var b = new StringBuilder(); for (int i = 0; i < n; i++) b.Append(s); return b.ToString(); }
+@derive(SqlRow)
+class Mixed { public double Real { get; set; } public byte[] Data { get; set; } = []; public DateTime At { get; set; } public string? Missing { get; set; } public string Money { get; set; } = ""; public List<int> Numbers { get; set; } = []; public List<string> Words { get; set; } = []; }
+test "every kind of value survives"
+{
+    provide (Alone())
+    {
+        Sql.Script("create temp table mixed (real float8, data bytea, at timestamptz, missing text, money numeric, numbers int[], words text[])")?;
+        var at = new DateTime(2026, 12, 30, 16, 46);
+        Sql.Execute("insert into mixed values (?, ?, ?, ?, ?, ?, ?)", 0.1, new byte[] { 0, 255, 7 }, at, SqlValue.Null, "12.340", "{1,2,3}", "{a,d,\"b, \\\"c\"}")?;
+        var back = Only<Mixed>("select * from mixed")?;
+        Assert.Equal(0.1, back.Real);
+        Assert.True(Bytes.Equal(new byte[] { 0, 255, 7 }, back.Data));
+        Assert.Equal(at, back.At);
+        Assert.True(back.Missing == null);
+        Assert.Equal("12.340", back.Money);
+        Assert.Equal(3, back.Numbers.Count);
+        Assert.Equal(3, back.Words.Count);
+        Assert.Equal("b, \"c", back.Words[2]);
+        Sql.Execute("delete from mixed")?;
+        Sql.Insert("mixed", back)?;
+        var again = Only<Mixed>("select * from mixed")?;
+        Assert.Equal(3, again.Numbers[2]);
+        Assert.Equal("b, \"c", again.Words[2]);
+        Assert.Equal(1L, Only<long>("select count(*) from mixed where at = ?", at)?);
+        Assert.Equal(new DateTime(2026, 1, 2, 3, 4, 5), Only<DateTime>("select '2026-01-02 05:04:05+02'::timestamptz")?);
+        Assert.True(double.IsNaN(Only<double>("select ?::float8", double.NaN)?));
+        Assert.Equal(double.NegativeInfinity, Only<double>("select ?::float8", double.NegativeInfinity)?);
+        Assert.Equal("", Only<string>("select ?::text", "")?);
+        Assert.Equal("Conversion", Kind(Sql.Execute("select ?::text", "a\0b")));
+        var big = Repeat("é", 300000);
+        Assert.Equal(big, Only<string>("select ?::text", big)?);
+    }
+}
+test "marks for values are found only where they are one"
+{
+    provide (Alone())
+    {
+        Assert.Equal("a?1b?2?-?", Only<string>("select 'a?' || ? || $$b?$$ || ? || $x$?$$$x$ || E'\\'?' /* ? /* ? */ ? */ -- ?\n", "1", "2")?.Replace("$$", "-").Replace("-'?", "-?"));
+        Assert.True(Only<bool>("select '{\"a\": 1}'::jsonb ?? ?", "a")?);
+        Assert.Equal(7, Only<int>("select $1::int + $2::int", 3, 4)?);
+        Assert.Equal("Syntax", Kind(Sql.Execute("select ?", 1, 2)));
+    }
+}
+test "errors say what happened and leave the connection usable"
+{
+    provide (Alone())
+    {
+        Sql.Script(Tables.People)?;
+        AddPerson("ann", 30)?;
+        Assert.Equal("Unique", Kind(AddPerson("ann", 1)));
+        Assert.Equal("Check", Kind(AddPerson("bob", -1)));
+        Assert.Equal("NotNull", Kind(Sql.Execute("insert into people (e_mail) values ('q')")));
+        Assert.Equal("ForeignKey", Kind(Sql.Execute("insert into notes values (77, 'x')")));
+        Assert.Equal("Syntax", Kind(Sql.Execute("selec 1")));
+        Assert.Equal("Syntax", Kind(Sql.Execute("select 1; select 2")));
+        Assert.Equal("Syntax", Kind(Sql.Script("select 1; oops")));
+        Assert.Equal("Conversion", Kind(Sql.Execute("select 'x'::int")));
+        Assert.Equal("Conversion", Kind(Sql.Execute("select 1 / 0")));
+        Assert.Equal("Cancelled", Kind(Sql.Script("set statement_timeout = 20; select pg_sleep(5)")));
+        Sql.Script("set statement_timeout = 0")?;
+        Assert.True(Sql.Execute("copy people from stdin").IsError);
+        Assert.True(Sql.Execute("copy people to stdout").IsOk);
+        Assert.True(Sql.Script("copy people from stdin").IsError);
+        Assert.Equal("ok", Kind(Sql.Execute("")));
+        // An error in the middle of the rows
+        var rows = Sql.Rows<int>("select 100 / (900 - x) from generate_series(1, 2000) x")?;
+        int seen = 0;
+        SqlErrorKind end = SqlErrorKind.Other;
+        while (true) { try { if (rows.Next()?.IsNone) break; seen++; } catch (SqlError e) { end = e.Kind; break; } }
+        Assert.Equal(SqlErrorKind.Conversion, end);
+        Assert.True(seen >= 768 && seen < 900);
+        { var drop = move rows; }
+        Assert.Equal(1L, Only<long>("select count(*) from people")?);
+    }
+}
+test "a lost connection is replaced"
+{
+    var db = Alone();
+    provide (db)
+    {
+        int first = Only<int>("select pg_backend_pid()")?;
+        Assert.Equal("Connection", Kind(Sql.Execute("select pg_terminate_backend(pg_backend_pid())")));
+        Assert.Equal(0, db.IdleConnections);
+        Assert.True(first != Only<int>("select pg_backend_pid()")?);
+    }
+}
+static void AddTwo(bool wrong) needs Database fails SqlError
+{
+    var t = Sql.Begin()?;
+    provide (t) { AddPerson("one", 1)?; AddPerson(wrong ? "one" : "two", 2)?; }
+    (move t).Commit()?;
+}
+static long HowMany() needs Database fails SqlError => Only<long>("select count(*) from people")?;
+test "a transaction is all or nothing"
+{
+    provide (Alone())
+    {
+        Sql.Script(Tables.People)?;
+        Assert.Equal("Unique", Kind(AddTwo(true)));
+        Assert.Equal(0L, HowMany()?);
+        AddTwo(false)?;
+        var outer = Sql.Begin()?;
+        provide (outer)
+        {
+            AddPerson("three", 3)?;
+            Assert.Equal("Unique", Kind(AddTwo(true)));
+            Assert.Equal(3L, HowMany()?);
+        }
+        (move outer).Commit()?;
+        Assert.Equal(3L, HowMany()?);
+        { var lost = Sql.Begin()?; provide (lost) { Sql.Execute("delete from people")?; } }
+        Assert.Equal(3L, HowMany()?);
+        // The server undoes a transaction with a failed statement; saying that it was committed would be a lie.
+        var failed = Sql.Begin()?;
+        provide (failed) { AddPerson("four", 4)?; Assert.Equal("Syntax", Kind(Sql.Execute("oops"))); }
+        Assert.Equal("Other", Kind((move failed).Commit()));
+        Assert.Equal(3L, HowMany()?);
+    }
+}
+test "long results come in parts"
+{
+    var o = Options();
+    o.MaxConnections = 2;
+    var db = Postgres.Open(move o);
+    provide (db)
+    {
+        var rows = Sql.Rows<int>("select x from generate_series(1, 100000000) x")?;
+        long sum = 0;
+        while (rows.Next()? is Some(var v)) { sum += v; if (v == 1000) break; }
+        Assert.Equal(500500L, sum);
+        Assert.Equal(1, Only<int>("select 1")?);
+        { var drop = move rows; }
+        Assert.Equal(2, db.IdleConnections);
+        int count = 0;
+        var all = Sql.Rows<int>("select x from generate_series(1, 512) x")?;
+        while (all.Next()? is Some(var v)) count++;
+        Assert.Equal(512, count);
+
+        // Inside a transaction there is one connection for everything
+        var t = Sql.Begin()?;
+        provide (t)
+        {
+            var a = Sql.Rows<int>("select x from generate_series(1, 600) x")?;
+            var b = Sql.Rows<int>("select x * 2 from generate_series(1, 600) x")?;
+            int pairs = 0;
+            while (a.Next()? is Some(var x) && b.Next()? is Some(var y)) { Assert.Equal(x * 2, y); if (x % 100 == 0) Assert.Equal(x, Only<int>("select ?::int", x)?); pairs++; }
+            Assert.Equal(600, pairs);
+        }
+        (move t).Commit()?;
+    }
+}
+static void Bump() needs Database
+{
+    for (int i = 0; i < 20; i++) try { Sql.Execute("update pg_counter set n = n + 1")?; } catch (SqlError e) { Assert.Fail(e.ToString()); }
+}
+test "tasks share the connections"
+{
+    var o = Options();
+    o.MaxConnections = 4;
+    provide (Postgres.Open(move o))
+    {
+        Sql.Script("drop table if exists pg_counter; create table pg_counter (n integer); insert into pg_counter values (0)")?;
+        scope { for (int i = 0; i < 8; i++) fork Bump(); }
+        Assert.Equal(160, Only<int>("select n from pg_counter")?);
+        Sql.Script("drop table pg_counter")?;
+    }
+}
+test "migrations run once"
+{
+    provide (Postgres.Open(Options()))
+    {
+        Sql.Script("drop table if exists bsharp_migrations, extra")?;
+        scope { for (int i = 0; i < 4; i++) fork MigrateAll(); }
+        Assert.Equal(1L, Only<long>("select count(*) from extra")?);
+        Assert.Equal("Syntax", Kind(Sql.Migrate("create table extra (a int)", "insert into extra values (1)", "create table more (a int); oops")));
+        Assert.Equal(2L, Only<long>("select count(*) from bsharp_migrations")?);
+        Sql.Script("drop table bsharp_migrations, extra")?;
+    }
+}
+static void MigrateAll() needs Database
+{
+    try { Sql.Migrate("create table extra (a int)", "insert into extra values (1)")?; } catch (SqlError e) { Assert.Fail(e.ToString()); }
+}

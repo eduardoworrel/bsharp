@@ -1,5 +1,6 @@
 using System.Data;
 using System.IO;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -48,13 +49,15 @@ test "rows go to records, tuples and simple values"
     }
 }
 @derive(SqlRow)
-class Mixed { public double Real { get; set; } public byte[] Data { get; set; } = []; public DateTime At { get; set; } public string? Missing { get; set; } public char Mark { get; set; } public ulong Big { get; set; } }
+class Mixed { public double Real { get; set; } public byte[] Data { get; set; } = []; public DateTime At { get; set; } public string? Missing { get; set; } public char Mark { get; set; } public ulong Big { get; set; } public List<int?> Numbers { get; set; } = []; public List<string> Words { get; set; } = []; }
 test "every kind of value survives"
 {
     provide (Sqlite.Memory()?)
     {
-        Sql.Script("create table mixed (real real, data blob, at text, missing text, mark text, big integer)")?;
-        var m = new Mixed { Real = 1.5, Data = new byte[] { 0, 255, 7 }, At = new DateTime(2026, 12, 30, 16, 46), Mark = 'é', Big = 5UL };
+        Sql.Script("create table mixed (real real, data blob, at text, missing text, mark text, big integer, numbers text, words text)")?;
+        var m = new Mixed { Real = 1.5, Data = new byte[] { 0, 255, 7 }, At = new DateTime(2026, 12, 30, 16, 46), Mark = 'é', Big = 5UL, Words = ["a\\,\"b", "", "NULL"] };
+        m.Numbers.Add(7);
+        m.Numbers.Add(null);
         Sql.Insert("mixed", m)?;
         var back = Sql.Query<Mixed>("select * from mixed")?;
         Assert.Equal(1.5, back[0].Real);
@@ -63,6 +66,9 @@ test "every kind of value survives"
         Assert.True(back[0].Missing == null);
         Assert.Equal('é', back[0].Mark);
         Assert.Equal(5UL, back[0].Big);
+        Assert.True(back[0].Numbers.Count == 2 && back[0].Numbers[0] == 7 && back[0].Numbers[1] == null);
+        Assert.Equal(3, back[0].Words.Count);
+        for (int i = 0; i < 3; i++) Assert.Equal(m.Words[i], back[0].Words[i]);
         Assert.Equal(1, Sql.Query<Mixed>("select * from mixed where at < ?", new DateTime(2027, 1, 1))?.Count);
         Assert.Equal("a\0b", Sql.First<string>("select ?", "a\0b")? is Some(var z) ? z : "");
         Assert.Equal("", Sql.First<string>("select ?", "")? is Some(var y) ? y : "none");
@@ -179,4 +185,48 @@ test "a file keeps its data"
         Assert.Equal("Connection", SqlKind(Sqlite.Open(Path.Join(dir, "none/c.db"))));
         Directory.Delete(dir)?;
     }
+}
+
+/// Answers one client with fixed bytes after each thing it says.
+static void Pretend(Listener listener, params string[] answers) fails IoError
+{
+    var c = listener.Accept()?;
+    var heard = new byte[4096];
+    foreach (var a in answers) { if (c.Read(mut heard, 0, heard.Length)? == 0) return; c.Write(a)?; }
+    c.Read(mut heard, 0, heard.Length)?;
+}
+static string AskPretender(params string[] answers) fails IoError
+{
+    var net = new MemoryNetwork();
+    var o = new PostgresOptions();
+    o.Host = "localhost";
+    o.Password = "secret";
+    o.Tls = PostgresTls.Disable;
+    o.ReadTimeout = TimeSpan.FromSeconds(5.0);
+    provide (net)
+    {
+        var listener = Network.Listen(new EndPoint(IpAddress.Loopback, 5432), 1)?;
+        scope
+        {
+            fork Quietly(listener, answers);
+            provide (Postgres.Open(move o, net.Share()))
+            {
+                try { Sql.Execute("select 1")?; return "ok"; } catch (SqlError e) { return e.ToString(); }
+            }
+        }
+    }
+}
+static void Quietly(Listener listener, string[] answers) { _ = Pretend(listener, answers); }
+test "a false PostgreSQL server gets nowhere"
+{
+    const string password = "R\0\0\0\u0017\0\0\0\u000aSCRAM-SHA-256\0\0";
+    const string welcome = "R\0\0\0\u0008\0\0\0\0Z\0\0\0\u0005I";
+    Assert.Equal("the server did not prove who it is", AskPretender(password, welcome)?);
+    Assert.Equal("the server sent an invalid challenge", AskPretender(password, "R\0\0\0\u0019\0\0\0\u000br=x,s=AAAA,i=4096")?);
+    Assert.Equal("the server asks for an unsupported kind of authentication (7)", AskPretender("R\0\0\0\u0008\0\0\0\u0007")?);
+    Assert.Equal("unexpected message `X` from the server", AskPretender("X\0\0\0\u0004")?);
+    // A length that makes no sense, a row that ends early, and silence
+    Assert.True(AskPretender("R\u007f\u007f\u007f\u007f")? != "ok");
+    Assert.Equal("ok", AskPretender(welcome, "T\0\0\0\u0006\0\u0009D\0\0\0\u0006\0\u0009C\0\0\0\u0005\0Z\0\0\0\u0005I")?);
+    Assert.True(AskPretender(welcome, "T\0\0\0\u0006\0\0")? != "ok");
 }

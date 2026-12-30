@@ -13,7 +13,7 @@ public readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, I
     {
         string text = reader.ReadText()?;
         if (Read(text) is DateTime d) return d;
-        fail reader.Invalid(Shape.Of<DateTime>(), $"\"{text}\" is not a date such as 2026-12-30T16:12:47Z");
+        fail reader.Invalid(Shape.Of<DateTime>(), "expected a date such as 2026-12-30T16:12:47Z");
     }
 
     private const long MinSeconds = -62135596800;
