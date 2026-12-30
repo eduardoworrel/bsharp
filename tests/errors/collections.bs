@@ -1,0 +1,44 @@
+class Handle { }
+static List<string> Names() { var l = new List<string>(); l.Add("a"); return l; }
+
+static void ChangeWhileWalking() { var m = new Dictionary<string, int>(); foreach (var (k, v) in m) m.Clear(); } //! BS1004
+static void ChangeUnderQuery() { var l = Names(); var q = l.Where(x => x.Length > 0); l.Add("b"); Console.WriteLine(q.Count()); } //! BS1004
+static void ChangeAfterQuery() { var l = Names(); var q = l.Where(x => x.Length > 0); Console.WriteLine(q.Count()); l.Add("b"); }
+static List<view string> ViewsEscape() { var l = Names(); return l.Where(x => x.Length > 0).ToList(); } //! BS1006
+static List<string> ClonesEscape() { var l = Names(); return l.Where(x => x.Length > 0).Select(x => x.Clone()).ToList(); }
+static Seq<int> QueryEscapes() { var l = Names(); return l.Select(x => x.Length); } //! BS1006
+static Seq<int> QueryOfArgument(List<string> l) => l.Select(x => x.Length);
+static void KeyTooShort() { var d = new Dictionary<view string, int>(); { string s = "a" + 1; d[s] = 1; } Console.WriteLine(d.Count); } //! BS1006
+static void KeyCloned() { var d = new Dictionary<string, int>(); { string s = "a" + 1; d[s] = 1; } Console.WriteLine(d.Count); }
+static void ValueGone() { var d = new Dictionary<string, string>(); view string v = ""; if (d.Get("a") is Some(var x)) v = x; d.Remove("a"); Console.WriteLine(v); } //! BS1004
+static void QueueFront() { var q = new Queue<string>(); q.Enqueue("a"); var front = q.Peek(); q.Dequeue(); Console.WriteLine(front.IsSome); } //! BS1004
+static void PredicateTooShort() { var l = Names(); var q = l.Iter(); { string p = "a" + 1; q = (move q).Where(x => x == p); } Console.WriteLine(q.Count()); } //! BS1006
+static void MappedItemGone() { var l = Names(); var q = l.Select(x => x.ToUpper()).Select(x => x.Trim()); Console.WriteLine(q.Count()); } //! BS1006
+static void UsedAfterStage() { var l = Names(); var q = l.Iter(); var r = (move q).Take(1); Console.WriteLine(q.Count()); Console.WriteLine(r.Count()); } //! BS1001
+static void DrainedAgain() { var l = Names(); var q = (move l).Drain(); Console.WriteLine(l.Count); Console.WriteLine(q.Count()); } //! BS1001
+static void AddBorrowed(string s) { var h = new HashSet<string>(); h.Add(s); } //! BS1007
+static void KeyGone() { var d = new Dictionary<string, int>(); d["a"] = 1; view string k = ""; foreach (var (x, n) in d) k = x; d.Clear(); Console.WriteLine(k); } //! BS1004
+static void KeysGone() { var d = new Dictionary<string, int>(); var k = d.Keys().First(); d.Clear(); Console.WriteLine(k.IsSome); } //! BS1004
+static void ValuesGone() { var d = new Dictionary<int, string>(); var v = d.Values().ToList(); d.Clear(); Console.WriteLine(v); } //! BS1004
+static void IndexerGone() { var d = new Dictionary<int, string>(); d[1] = "a"; var v = d[1]; d.Clear(); Console.WriteLine(v); } //! BS1004
+static void SetItemGone() { var s = new HashSet<string>(); view string k = ""; foreach (var x in s) k = x; s.Clear(); Console.WriteLine(k); } //! BS1004
+static void QueueItemGone() { var q = new Queue<string>(); q.Enqueue("a"); var v = q[0]; q.Clear(); Console.WriteLine(v); } //! BS1004
+static void QueueWalkGone() { var q = new Queue<string>(); view string k = ""; foreach (var x in q) k = x; q.Clear(); Console.WriteLine(k); } //! BS1004
+static void StackTop() { var s = new Stack<string>(); s.Push("a"); var top = s.Peek(); s.Pop(); Console.WriteLine(top.IsSome); } //! BS1004
+static void HeapTop() { var q = new PriorityQueue<string, int>(); var top = q.Peek(); q.Clear(); Console.WriteLine(top.IsSome); } //! BS1004
+static void ListQueryItem() { var l = Names(); var v = l.First(x => x.Length > 0); l.Clear(); Console.WriteLine(v.IsSome); } //! BS1004
+static void GroupGone() { var l = Names(); var g = l.GroupBy(x => x.Length).ToList(); l.Clear(); Console.WriteLine(g.Count); } //! BS1004
+static void SortedGone() { var l = Names(); var g = l.Order().ToList(); l.Clear(); Console.WriteLine(g.Count); } //! BS1004
+static void MapGone() { var l = Names(); var g = l.ToDictionary(x => x, x => x.Length); l.Clear(); Console.WriteLine(g.Count); } //! BS1004
+static void ChunkGone() { var l = Names(); var g = l.Chunk(2).ToArray(); l.Clear(); Console.WriteLine(g.Length); } //! BS1004
+static void ZipGone() { var a = Names(); var b = Names(); var g = a.Zip(b).ToList(); b.Clear(); Console.WriteLine(g.Count); } //! BS1004
+static void JoinGone() { var a = Names(); var b = Names(); var g = a.Join(b, x => x.Length, x => x.Length).ToList(); b.Clear(); Console.WriteLine(g.Count); } //! BS1004
+static void CloneOfViews() { var a = Names(); var v = a.Where(x => x.Length > 0).ToList(); var c = v.Clone(); a.Clear(); Console.WriteLine(c.Count); } //! BS1004
+static void DrainedViews() { var a = Names(); var v = a.Where(x => x.Length > 0).ToList(); var c = (move v).Drain(); a.Clear(); Console.WriteLine(c.Count()); } //! BS1004
+static void ArrayOfViews() { var a = Names(); var v = a.Iter().ToArray(); a.Clear(); Console.WriteLine(v.Length); } //! BS1004
+static void PoppedView() { var a = Names(); var v = a.Iter().ToList(); var c = v.Pop(); a.Clear(); Console.WriteLine(c.IsSome); } //! BS1004
+static void DequeuedView() { var a = Names(); var q = new Queue<view string>(); q.Enqueue(a[0]); var c = q.Dequeue(); a.Clear(); Console.WriteLine(c.IsSome); } //! BS1004
+static void TakenView() { var a = Names(); var d = new Dictionary<int, view string>(); d.Add(1, a[0]); var c = d.Take(1); a.Clear(); Console.WriteLine(c.IsSome); } //! BS1004
+static void SetOfViews() { var a = Names(); var h = new HashSet<view string>(); h.Add(a[0]); var c = h.Clone(); h.Clear(); a.Clear(); Console.WriteLine(c.Count); } //! BS1004
+static void FoldedViews() { var a = Names(); var c = a.Aggregate(new List<view string>(), (t, x) => { t.Add(x); return t; }); a.Clear(); Console.WriteLine(c.Count); } //! BS1004
+static void UnfoldedView() { var a = Names(); var q = Enumerable.Unfold(0, n => Option.Some(((view string)a[0], n + 1))).Take(3).ToList(); a.Clear(); Console.WriteLine(q.Count); } //! BS1004

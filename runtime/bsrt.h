@@ -151,10 +151,15 @@ bs_str bs_string_concat(bs_str a, bs_str b);
 bs_str bs_concat(int32_t n, const bs_str* parts);
 bs_str bs_string_slice(bs_str s, int32_t start, int32_t len);
 int32_t bs_string_index_of(bs_str s, bs_str value, int32_t start);
+int32_t bs_string_last_index_of(bs_str s, bs_str value);
+int32_t bs_string_char_count(bs_str s);
+int32_t bs_utf8_error(const uint8_t* p, int32_t len);
 int32_t bs_string_decode(bs_str s, int32_t at, uint32_t* value);
 bs_str bs_string_pad(bs_str s, int32_t width);
 bs_str bs_char_to_string(uint32_t c);
-bool bs_is_unicode_letter(uint32_t c);
+int32_t bs_char_category(uint32_t c);
+uint32_t bs_char_upper(uint32_t c);
+uint32_t bs_char_lower(uint32_t c);
 bs_str bs_int_to_string(int64_t v);
 bs_str bs_uint_to_string(uint64_t v);
 bs_str bs_float_to_string(float v);
@@ -173,6 +178,7 @@ bs_str bs_buf_done(bs_sbuf* b);
 
 void bs_sb_append(bs_obj* sb, bs_str s);
 void bs_sb_append_char(bs_obj* sb, uint32_t c);
+void bs_sb_splice(bs_obj* sb, int32_t at, int32_t remove, bs_str s);
 void bs_sb_append_byte(bs_obj* sb, uint8_t b);
 bs_str bs_sb_to_string(uint8_t* data, int32_t len);
 

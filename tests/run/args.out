@@ -1,6 +1,6 @@
-Copy { Files = List<string>, Target = out, Verbose = true, Jobs = 4, Format = Text, MaxRate = , Skip =  }
-Copy { Files = List<string>, Target = out, Verbose = true, Jobs = 8, Format = PrettyJson, MaxRate = 1.5, Skip = List<int> }
-Copy { Files = List<string>, Target = out, Verbose = false, Jobs = 4, Format = Text, MaxRate = , Skip =  }
+Copy { Files = [a.txt, b.txt], Target = out, Verbose = true, Jobs = 4, Format = Text, MaxRate = , Skip =  }
+Copy { Files = [--odd], Target = out, Verbose = true, Jobs = 8, Format = PrettyJson, MaxRate = 1.5, Skip = [1, 2] }
+Copy { Files = [a], Target = out, Verbose = false, Jobs = 4, Format = Text, MaxRate = , Skip =  }
 --target is missing
 Run `app --help` for the options.
 -t needs a value
