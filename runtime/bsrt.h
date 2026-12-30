@@ -171,6 +171,20 @@ void bs_tty_leave(void);
 int32_t bs_tty_read(bs_str* into, int32_t timeout);
 int32_t bs_tty_colors(void);
 
+bool bs_web_available(void);
+void bs_web_loop(bs_fn* handler);
+void bs_web_create(int32_t id, bs_str tag);
+void bs_web_insert(int32_t parent, int32_t id, int32_t before);
+void bs_web_remove(int32_t id);
+void bs_web_set(int32_t id, bs_str name, bs_str value);
+void bs_web_unset(int32_t id, bs_str name);
+void bs_web_text(int32_t id, bs_str text);
+void bs_web_value(int32_t id, bs_str text);
+void bs_web_draw(int32_t id, bs_str commands);
+void bs_web_focus(int32_t id, bool inside);
+void bs_web_ask(int32_t what, int32_t number, bs_str a, bs_str b);
+int32_t bs_web_size(bool height);
+
 // ---- tasks (bstask.c) ----
 
 // Scheduling decisions of a deterministic run: `prefix` of them are imposed, the rest are recorded.
