@@ -12,11 +12,11 @@ public enum HashAlgorithm
     /// Broken; only for old protocols.
     SHA1,
     SHA224, SHA256, SHA384, SHA512, SHA3_224, SHA3_256, SHA3_384, SHA3_512,
-    /// With 64 bytes of result; see `Hash.Blake2b` for other sizes.
+    /// With 64 bytes of result; see `Digest.Blake2b` for other sizes.
     BLAKE2b,
 }
 
-public static class Hash
+public static class Digest
 {
     [Native("bscrypto_hash_size")] private static extern int SizeOf(int algorithm);
     [Native("bscrypto_hash")] private static extern byte[] Native(int algorithm, byte[] data);
