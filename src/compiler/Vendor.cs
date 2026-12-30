@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 
 namespace BSharp;
@@ -46,10 +45,10 @@ internal static class Vendor
     private static IReadOnlyList<string> Objects(string vendor, string[] flags, Func<string, bool> wanted)
     {
         var files = Directory.EnumerateFiles(vendor, "*", SearchOption.AllDirectories).Where(f => (f.EndsWith(".c") || f.EndsWith(".h")) && wanted(f)).Order(StringComparer.Ordinal).ToList();
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var hash = new Sha256();
         hash.AppendData(Encoding.UTF8.GetBytes(Run(["--version"]).Output + string.Join('\n', flags)));
         foreach (var f in files) { hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(vendor, f) + "\n")); hash.AppendData(File.ReadAllBytes(f)); }
-        var cache = Path.Combine(PackageCache.Root, "vendor", Convert.ToHexStringLower(hash.GetHashAndReset())[..32]);
+        var cache = Path.Combine(PackageCache.Root, "vendor", Convert.ToHexStringLower(hash.Finish())[..32]);
 
         if (!Directory.Exists(cache))
         {
