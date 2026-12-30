@@ -1,0 +1,65 @@
+// Driven by eng/read-window.py through the assistive technology of the desktop. Its state goes to the title of the window.
+using System.UI;
+
+enum Msg { Name(string Text), Secret(string Text), Note(string Text), Agree, Dark, Pick(int Index), Volume(double Value), More, Ask, Yes, Row(int Index), Leave }
+
+class Form : App<Msg>
+{
+    private string _name = "Ana";
+    private string _secret = "";
+    private string _note = "first line\nsecond line";
+    private bool _agree;
+    private bool _dark = true;
+    private int _pick;
+    private int _row = 1;
+    private double _volume = 30.0;
+    private int _more;
+    private bool _asking;
+
+    private void Report(mut Commands<Msg> commands) => commands.SetTitle($"form [{_name}] [{_secret}] agree={_agree} dark={_dark} pick={_pick} row={_row} volume={_volume} more={_more} asking={_asking} note={_note.Length}");
+    public mut void Start(mut Commands<Msg> commands) => Report(mut commands);
+    public void View(mut Ui<Msg> ui)
+    {
+        ui.Heading("A form");
+        ui.Text("It has one of each. Não é grande.");
+        ui.Input("name", _name, t => Msg.Name(move t), "Your name", focus: true);
+        ui.Password("secret", _secret, t => Msg.Secret(move t));
+        ui.TextArea("note", _note, t => Msg.Note(move t), rows: 3);
+        ui.Checkbox("I agree", _agree, Msg.Agree);
+        ui.Switch("Dark", _dark, Msg.Dark);
+        ui.Radio("One", _pick == 0, Msg.Pick(0));
+        ui.Radio("Two", _pick == 1, Msg.Pick(1));
+        ui.Slider("volume", _volume, 0.0, 100.0, v => Msg.Volume(v), 5.0);
+        ui.Progress(0.25);
+        ui.Panel("Rows", (mut ui) => { for (int i = 0; i < 3; i++) ui.Item($"Row {i}", _row == i, Msg.Row(i)); });
+        ui.Canvas(100.0, 20.0, (mut p) => p.Text(5.0, 2.0, "drawn", Color.Accent), new Style { Height = 3 });
+        ui.Button("Never", Msg.More, disabled: true);
+        ui.Button("More", Msg.More);
+        ui.Button("Ask", Msg.Ask);
+        if (_more > 1) ui.Text("A lot more");
+        if (_asking) ui.Dialog("Really?", (mut ui) => { ui.Text("Are you sure?"); ui.Button("Yes", Msg.Yes); });
+        ui.Shortcut(Key.Escape, Msg.Leave);
+    }
+    public mut void On(move Msg m, mut Commands<Msg> commands)
+    {
+        switch (move m)
+        {
+            case Name(var t): _name = move t; break;
+            case Secret(var t): _secret = move t; break;
+            case Note(var t): _note = move t; break;
+            case Agree: _agree = !_agree; break;
+            case Dark: _dark = !_dark; break;
+            case Pick(var i): _pick = i; break;
+            case Row(var i): _row = i; break;
+            case Volume(var v): _volume = v; break;
+            case More: _more++; break;
+            case Ask: _asking = true; break;
+            case Yes: _asking = false; break;
+            case Leave: commands.Quit(); break;
+        }
+        Report(mut commands);
+    }
+}
+
+if (!WindowApp.Run(new Form(), "form", 500, 800)) Console.WriteLine("no screen");
+else Console.WriteLine("closed");

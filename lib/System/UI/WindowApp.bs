@@ -183,11 +183,7 @@ internal sealed class WindowPainter
         bool plain = n.Kind == NodeKind.Text || n.Kind == NodeKind.Link || n.Kind == NodeKind.Canvas || n.Kind == NodeKind.Spacer;
         if (plain && !s.Bg.IsDefault) _p.Box((double)n.X, (double)n.Y, (double)n.W, (double)n.H, Radius(s.Border == BorderKind.Rounded ? 10.0 : 0.0), Resolve(s.Bg, fg), _opacity);
         if (plain && s.Border != BorderKind.None) Border(n);
-        int rim = s.Border == BorderKind.None ? 0 : _m.BorderSize;
-        int x = n.X + s.Padding.Left * _m.UnitX + rim;
-        int y = n.Y + s.Padding.Top * _m.UnitY + rim;
-        int w = Math.Max(0, n.W - (s.Padding.Left + s.Padding.Right) * _m.UnitX - 2 * rim);
-        int h = Math.Max(0, n.H - (s.Padding.Top + s.Padding.Bottom) * _m.UnitY - 2 * rim);
+        var (x, y, w, h) = Inside(_m, n);
         int line = _m.LineHeight(s);
         int middle = y + (h - line) / 2;
         switch (n.Kind)
@@ -197,10 +193,8 @@ internal sealed class WindowPainter
                 for (int l = 0; l < n.Lines.Count; l++)
                 {
                     var t = n.Lines[l];
-                    // The start is the right side for what reads from there.
-                    int shift = s.TextAlign == Align.Center ? (w - t.Width) / 2 : (s.TextAlign == Align.End) != t.Right ? w - t.Width : 0;
                     if (t.Width > w) Line((double)x, y + l * line, Shortened(n.Text.Slice(t.Start, t.Length), w, s), s, fg);
-                    else Line((double)(x + Math.Max(0, shift)), y + l * line, n.Text.Slice(t.Start, t.Length), s, fg, WindowMetrics.Direction(t.Right));
+                    else Line((double)(x + TextShift(s, t, w)), y + l * line, n.Text.Slice(t.Start, t.Length), s, fg, WindowMetrics.Direction(t.Right));
                 }
                 break;
             case NodeKind.Link: Line((double)x, middle, n.Text, s, fg); break;
@@ -253,6 +247,16 @@ internal sealed class WindowPainter
         }
         _opacity = 1.0;
     }
+
+    /// The room of an element without its border and padding.
+    internal static Area Inside(WindowMetrics m, Node n)
+    {
+        var p = n.Style.Padding;
+        int rim = n.Style.Border == BorderKind.None ? 0 : m.BorderSize;
+        return new Area(n.X + p.Left * m.UnitX + rim, n.Y + p.Top * m.UnitY + rim, Math.Max(0, n.W - (p.Left + p.Right) * m.UnitX - 2 * rim), Math.Max(0, n.H - (p.Top + p.Bottom) * m.UnitY - 2 * rim));
+    }
+    /// How far from the left a line of text begins. The start is the right side for what reads from there.
+    internal static int TextShift(Style s, TextLine t, int width) => Math.Max(0, s.TextAlign == Align.Center ? (width - t.Width) / 2 : (s.TextAlign == Align.End) != t.Right ? width - t.Width : 0);
 
     /// The start of a text that does not fit, and three dots.
     private string Shortened(string text, int width, Style s)
@@ -458,10 +462,16 @@ public static class WindowApp
         long drawn = Window.Now();
         bool changed = true;
         ulong typing = 0;
+        string name = title.Clone();
         while (session.IsRunning)
         {
             long now = Window.Now();
-            while (session.IsRunning && session.HasEffects) Apply(session.TakeEffect());
+            while (session.IsRunning && session.HasEffects)
+            {
+                var effect = session.TakeEffect();
+                if (effect is Some(Title(var t))) { name = t.Clone(); changed = true; }
+                Apply(move effect);
+            }
             // Under a flood of events, still draw sixty times a second.
             bool late = changed && now - drawn > 16;
             if (!late && session.IsRunning && session.Step(now)) { changed = true; continue; }
@@ -477,6 +487,7 @@ public static class WindowApp
                     // What was being written in one field does not go on in another.
                     if (session.Scene.Focus != typing) { typing = session.Scene.Focus; Window.SetCaret(Option<Area>.None); }
                     Window.SetCaret(painter.Typing);
+                    if (Window.IsRead()) Window.Describe(new PartList(scale).Describe(session.Scene, name, size.Width, size.Height));
                     Window.SetPointer(ShapeOf(session.Scene));
                     changed = false;
                     drawn = Window.Now();
@@ -520,6 +531,7 @@ public static class WindowApp
             case Press(var key): session.Press(key, now); break;
             case Paste(var text): session.Paste(text, now); break;
             case Compose(var c): session.Compose(move c, now); break;
+            case Ask(var part, var request): session.Ask(part, move request, now); break;
             // A step of the wheel moves about two lines.
             case Mouse(var p): session.Point(new Pointer(p.Kind, p.Button, p.X, p.Y, p.WheelX * 2, p.WheelY * 2, p.Mods), now); break;
             case Closed: session.Stop(); break;

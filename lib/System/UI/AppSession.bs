@@ -68,6 +68,13 @@ internal sealed class AppSession<[Owned] M>
         _stale = true;
     }
 
+    /// An assistive program acts in the name of the person.
+    public mut void Ask(ulong part, move PartRequest request, long now)
+    {
+        Settle(now);
+        if (_scene.Ask(part, move request)) Act(now);
+    }
+
     /// An input method shows what it is building.
     public mut void Compose(move Composition c, long now)
     {

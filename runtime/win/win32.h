@@ -229,6 +229,8 @@ static void sys_title(const char* t) { WCHAR* w = wide(t, -1); SetWindowTextW(s_
 static void sys_browse(const char* t) { WCHAR* w = wide(t, -1); ShellExecuteW(s_hwnd, L"open", w, 0, 0, SW_SHOWNORMAL); free(w); }
 static void sys_cursor(int32_t kind) { s_cursor = LoadCursorW(0, kind == CURSOR_TEXT ? (LPCWSTR)IDC_IBEAM : kind == CURSOR_HAND ? (LPCWSTR)IDC_HAND : (LPCWSTR)IDC_ARROW); SetCursor(s_cursor); }
 
+static bool sys_is_read(void) { return false; }
+static void sys_news(int what, const part* now, const part* was, int32_t from, int32_t gone, int32_t come) { (void)what; (void)now; (void)was; (void)from; (void)gone; (void)come; }
 static bool sys_open(const char* title, int32_t w, int32_t h) {
     // Newer functions are looked up, so that older versions of Windows can still run the program.
     HMODULE user = GetModuleHandleW(L"user32.dll");
