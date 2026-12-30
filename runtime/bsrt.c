@@ -383,19 +383,34 @@ static bs_str digits(uint64_t v, bool neg) {
 bs_str bs_int_to_string(int64_t v) { return digits(v < 0 ? 0 - (uint64_t)v : (uint64_t)v, v < 0); }
 bs_str bs_uint_to_string(uint64_t v) { return digits(v, false); }
 
-// Shortest text that reads back as the same number.
-static bs_str real(double v, int lo, int hi, bool single) {
+// Fewest significant digits that read back as the same number, as `d.ddde+xx`.
+static int fewest(char* b, size_t size, double v, bool single) {
+    int hi = single ? 9 : 17;
+    for (int prec = 1;; prec++) {
+        int n = snprintf(b, size, "%.*e", prec - 1, v);
+        if (prec == hi || (single ? strtof(b, 0) == (float)v : strtod(b, 0) == v)) return n;
+    }
+}
+static bs_str real(double v, bool single) {
     if (v != v) return bs_string_new("NaN", 3);
     if (isinf(v)) return v < 0 ? bs_string_new("-Infinity", 9) : bs_string_new("Infinity", 8);
-    char b[40];
-    int prec = lo;
-    for (; prec < hi; prec++) { snprintf(b, sizeof b, "%.*e", prec - 1, v); if (single ? strtof(b, 0) == (float)v : strtod(b, 0) == v) break; }
-    snprintf(b, sizeof b, "%.*e", prec - 1, v);
-    int exp = atoi(strchr(b, 'e') + 1);
-    char out[64];
-    if (exp >= -5 && exp < 15) snprintf(out, sizeof out, "%.*f", prec - 1 - exp > 0 ? prec - 1 - exp : 0, v);
-    else snprintf(out, sizeof out, "%.*E", prec - 1, v);
-    return bs_string_new(out, (int64_t)strlen(out));
+    char b[40], out[64]; int n = 0;
+    fewest(b, sizeof b, v, single);
+    char* e = strchr(b, 'e');
+    int exp = atoi(e + 1);
+    *e = 0;
+    if (exp < -4 || exp >= (single ? 9 : 17)) n = snprintf(out, sizeof out, "%sE%c%02d", b, exp < 0 ? '-' : '+', abs(exp));
+    else {
+        const char* d = b;
+        if (*d == '-') out[n++] = *d++;
+        if (exp < 0) { out[n++] = '0'; out[n++] = '.'; for (int i = -1; i > exp; i--) out[n++] = '0'; }
+        for (int left = exp; *d || left >= 0; left--) {
+            if (*d == '.') d++;
+            if (left == -1 && *d && exp >= 0) out[n++] = '.';
+            out[n++] = *d ? *d++ : '0';
+        }
+    }
+    return bs_string_new(out, n);
 }
 
 // Shortest decimal that reads back as the same number: Raffaello Giulietti's Schubfach. Reading is Clinger's fast path, then
@@ -438,7 +453,7 @@ static uint64_t shortest(double v, int* exponent) {
     return digits;
 }
 bs_str bs_double_to_string(double v) {
-    if (v != v || v - v != 0 || v == 0) return real(v, 1, 17, false);
+    if (v != v || v - v != 0 || v == 0) return real(v, false);
     char b[32], out[64];
     int k, n = 0, o = 0;
     uint64_t d = shortest(v < 0 ? -v : v, &k);
@@ -446,7 +461,7 @@ bs_str bs_double_to_string(double v) {
     const char* p = b + 32 - n;
     int point = n + k; // digits before the point
     if (v < 0) out[o++] = '-';
-    if (point > 15 || point < -4) { // as %g decides, with 15 digits
+    if (point > 17 || point < -3) { // as .NET decides
         out[o++] = *p;
         if (n > 1) { out[o++] = '.'; memcpy(out + o, p + 1, (size_t)n - 1); o += n - 1; }
         return bs_string_new(out, o + snprintf(out + o, sizeof out - (size_t)o, "E%+03d", point - 1));
@@ -503,7 +518,7 @@ static bool read_simple(bs_str s, double* v) {
     return true;
 }
 
-bs_str bs_float_to_string(float v) { return real(v, 1, 9, true); }
+bs_str bs_float_to_string(float v) { return real(v, true); }
 
 static int format_spec(bs_str f, int def) { int n = 0; if (f.len < 2) return def; for (int32_t i = 1; i < f.len; i++) { if (f.p[i] < '0' || f.p[i] > '9') bs_fail("invalid format"); n = n * 10 + f.p[i] - '0'; } return n > 60 ? 60 : n; }
 static bs_str grouped(const char* s) {
@@ -537,6 +552,13 @@ bs_str bs_format_int(int64_t v, bs_str f) {
         default: return bs_format_double((double)v, f);
     }
     return bs_string_new(b, (int64_t)strlen(b));
+}
+// Digits of a finite number, exactly rounded, half to even. A negative `digits` gives the fewest that read back as the
+// same number; otherwise they are decimals, or significant digits if `significant`.
+bs_str bs_double_digits(double v, int32_t digits, bool significant, bool single) {
+    char b[1500];
+    int n = digits < 0 ? fewest(b, sizeof b, v, single) : snprintf(b, sizeof b, significant ? "%.*e" : "%.*f", significant ? digits - 1 : digits, v);
+    return bs_string_new(b, n);
 }
 bool bs_parse_uint(bs_str s, uint64_t* v) {
     int32_t i = s.len && s.p[0] == '+';

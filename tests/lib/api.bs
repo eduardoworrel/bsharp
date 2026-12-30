@@ -1,0 +1,131 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+enum Mood { Calm, [JsonName("very angry")] Angry }
+@derive(Json, Show, Eq, Clone)
+record Pet(long Id, string Name, Mood Mood = Mood.Calm);
+@derive(Json, Show, Eq, Clone)
+enum Shot { Ball(double Size), Rope }
+
+@derive(HttpApi)
+[PathPrefix("/api")]
+shareable service Pets
+{
+    /// Finds a pet.
+    [Get("/pets/{id}")] Pet Find(long id) fails ApiError;
+    [Get("/pets")] List<Pet> Search(string? name, int limit = 10, Mood? mood = null, List<int>? ids = null) fails ApiError;
+    [Post("/pets", Status = 201)] Pet Add(Pet pet, bool loud = false) fails ApiError;
+    [Put("/pets/{id}/toys")] int Toys(long id, List<string> toys);
+    [Post("/shots")] Shot? Throw(Shot? shot);
+    [Post("/text")] string Say([Body] string text);
+    [Delete("/pets/{id}")] void Remove(long id, [Header("X-Key")] string? key) fails ApiError;
+    [Get("/files/{*path}")] byte[] Read(string path);
+    [Get("/when")] DateTime Later(DateTime from, TimeSpan by, char mark, double x);
+}
+
+layer ManyPets : Pets
+{
+    public Pet Find(long id) fails ApiError { if (id > 100L) fail ApiError.NotFound($"no pet {id}"); return new Pet(id, "Rex", Mood.Angry); }
+    public List<Pet> Search(string? name, int limit, Mood? mood, List<int>? ids) fails ApiError
+    {
+        if (name == "boom") fail new ApiError(7, "not an HTTP status");
+        var all = new List<Pet>();
+        all.Add(new Pet((long)limit, name == null ? "all" : name.Clone(), mood ?? Mood.Calm));
+        if (ids != null) foreach (var i in ids) all.Add(new Pet((long)i, "id"));
+        return all;
+    }
+    public Pet Add(Pet pet, bool loud) fails ApiError => new Pet(pet.Id + 1L, loud ? pet.Name + "!" : pet.Name.Clone(), pet.Mood);
+    public int Toys(long id, List<string> toys) => toys.Count + (int)id;
+    public Shot? Throw(Shot? shot) => shot == null ? null : shot.Clone();
+    public string Say(string text) => $"<{text}>";
+    public void Remove(long id, string? key) fails ApiError { if (key != "k é") fail ApiError.Forbidden(key == null ? "no key" : "wrong key"); }
+    public byte[] Read(string path) => Utf8.GetBytes(path);
+    public DateTime Later(DateTime from, TimeSpan by, char mark, double x) => mark == 'é' && x == 1.5 ? from + by : from;
+}
+
+static string Ask(HttpApiServer<Pets> server, ManyPets pets, string method, string url, string? body = null) fails IoError
+{
+    var r = HttpRequest.Create(method, "http://h/api" + url)?;
+    if (body != null) r.SetContent("application/json", HttpBody.Of(body));
+    var a = server.Handle(pets, move r);
+    return $"{a.Status} {a.ReadText()?}";
+}
+
+test "requests become calls"
+{
+    var api = new HttpApiServer<Pets>();
+    var pets = new ManyPets();
+    foreach (var (method, url, body, answer) in new[] {
+        ("GET", "/pets/7", null, "200 {\"Id\":7,\"Name\":\"Rex\",\"Mood\":\"very angry\"}"),
+        ("GET", "/pets/700", null, "404 {\"error\":\"no pet 700\"}"),
+        ("GET", "/pets/x", null, "400 {\"error\":\"`id`: expected a whole number from -9223372036854775808 to 9223372036854775807, found \\\"x\\\"\"}"),
+        ("GET", "/pets", null, "200 [{\"Id\":10,\"Name\":\"all\",\"Mood\":\"Calm\"}]"),
+        ("GET", "/pets?ids=1&name=a+b&ids=2&other=3&limit=5&mood=very%20angry", null, "200 [{\"Id\":5,\"Name\":\"a b\",\"Mood\":\"very angry\"},{\"Id\":1,\"Name\":\"id\",\"Mood\":\"Calm\"},{\"Id\":2,\"Name\":\"id\",\"Mood\":\"Calm\"}]"),
+        ("GET", "/pets?mood=sad", null, "400 {\"error\":\"`mood`: \\\"sad\\\" is not a `Mood`\"}"),
+        ("GET", "/pets?name=boom", null, "500 {\"error\":\"not an HTTP status\"}"),
+        ("POST", "/pets?loud=true", "{\"Name\":\"Bo\",\"Id\":1,\"More\":[{}]} ", "201 {\"Id\":2,\"Name\":\"Bo!\",\"Mood\":\"Calm\"}"),
+        ("POST", "/pets", "{\"Id\":1}", "400 {\"error\":\"the body: `Name` is missing in `Pet` at line 1, column 9\"}"),
+        ("POST", "/pets", "{\"Id\":1,\"Name\":\"a\"} x", "400 {\"error\":\"the body: expected the end, found `x` at line 1, column 21\"}"),
+        ("POST", "/pets", null, "400 {\"error\":\"the body is missing\"}"),
+        ("PUT", "/pets/3/toys", "[\"a\",\"b\"]", "200 5"),
+        ("POST", "/shots", "{\"Ball\":{\"Size\":2}}", "200 {\"Ball\":{\"Size\":2}}"),
+        ("POST", "/shots", "\"Rope\"", "200 \"Rope\""),
+        ("POST", "/shots", "null", "200 null"),
+        ("POST", "/shots", null, "200 null"),
+        ("DELETE", "/pets/3", null, "403 {\"error\":\"no key\"}"),
+        ("GET", "/files/a/b%20c", null, "200 \"YS9iIGM=\""),
+        ("GET", "/none", null, "404 Not Found"),
+        ("PUT", "/pets/3", null, "405 Method Not Allowed") })
+        Assert.Equal($"{url} {answer}", $"{url} {Ask(api, pets, method, url, body)?}");
+    Assert.True(api.Takes(HttpRequest.Create("GET", "http://h/api/pets/1")?));
+    Assert.True(!api.Takes(HttpRequest.Create("GET", "http://h/pets/1")?));
+}
+
+static string ApiProblem<T>(Result<T, ApiError> r) => r.IsOk ? "" : r.Error.ToString();
+static void Tour(Pets pets) fails ApiError
+{
+    Assert.Equal(new Pet(7L, "Rex", Mood.Angry), pets.Find(7)?);
+    Assert.Equal(2, pets.Search("a&b=c/?é", 3, Mood.Angry, [9])?.Count);
+    Assert.Equal("a&b=c/?é", pets.Search("a&b=c/?é", 3, null, [])?[0].Name);
+    Assert.Equal("all", pets.Search(null, 3, null, [])?[0].Name);
+    Assert.Equal("Bo!", pets.Add(new Pet(1L, "Bo"), true)?.Name);
+    Assert.Equal(12, pets.Toys(10, ["x", "y"]));
+    Assert.Equal("null", Json.Write(pets.Throw(null)));
+    Assert.Equal("{\"Ball\":{\"Size\":2.5}}", Json.Write(pets.Throw(Shot.Ball(2.5))));
+    Assert.Equal("\"Rope\"", Json.Write(pets.Throw(Shot.Rope)));
+    Assert.Equal("<a \"b\"\n>", pets.Say("a \"b\"\n"));
+    pets.Remove(1, "k é")?;
+    Assert.Equal("wrong key (403)", ApiProblem(pets.Remove(1, "x")));
+    Assert.Equal("dir/a b", Utf8.GetString(pets.Read("dir/a b")));
+    Assert.Equal(0, pets.Read("").Length);
+    Assert.Equal(new DateTime(2026, 12, 30, 18, 30), pets.Later(new DateTime(2026, 12, 30, 17, 0), TimeSpan.FromMinutes(90.0), 'é', 1.5));
+    Assert.Equal("no pet 101 (404)", ApiProblem(pets.Find(101)));
+}
+test "a client has the methods of the service"
+{
+    var net = new MemoryNetwork();
+    provide (net, new HostClock())
+    {
+        var live = new ManyPets();
+        Tour(live)?;
+        var api = new HttpApiServer<Pets>();
+        var server = HttpServer.Listen(80)?;
+        scope
+        {
+            fork server.Run(r => api.Handle(live, move r));
+            {
+                var client = HttpApi.Connect<Pets>("http://localhost/", new HttpClient(net.Share()));
+                Tour(client)?;
+                scope { for (int i = 0; i < 5; i++) fork Finds(client, i); }
+            }
+            server.Stop();
+        }
+        var alone = HttpApi.Connect<Pets>("http://localhost:81", new HttpClient(net.Share()));
+        Assert.True(ApiProblem(alone.Find(1)).Contains("refused"));
+    }
+}
+static void Finds(Pets pets, int id) { Assert.Equal("", ApiProblem(pets.Find(id))); }

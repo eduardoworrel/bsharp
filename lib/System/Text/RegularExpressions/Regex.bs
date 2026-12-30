@@ -1,0 +1,266 @@
+namespace System.Text.RegularExpressions;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+/// A compiled pattern. It never changes, so tasks can share it.
+///
+/// The syntax is that of .NET, without conditional groups, balancing groups and right-to-left matching.
+/// Time grows in proportion to the text, whatever the pattern, unless `IsLinear` is false.
+public sealed class Regex
+{
+    private readonly Program _program;
+    private readonly string _pattern;
+    private readonly List<(string Name, int Group)> _names;
+    private readonly int _groups;
+    public readonly RegexOptions Options;
+
+    /// For patterns written in the program: one that is not valid ends it. Use `Parse` for a pattern that comes from outside.
+    public Regex(string pattern, RegexOptions options = RegexOptions.None)
+    {
+        var parser = new PatternParser(pattern, options);
+        _program = Must(pattern, mut parser);
+        _names = Memory.Replace(mut parser.Names, new List<(string Name, int Group)>());
+        _groups = parser.Groups;
+        _pattern = pattern.Clone();
+        Options = options;
+    }
+
+    private Regex(move string pattern, RegexOptions options, move Program program, mut PatternParser parser)
+    {
+        _program = move program;
+        _names = Memory.Replace(mut parser.Names, new List<(string Name, int Group)>());
+        _groups = parser.Groups;
+        _pattern = move pattern;
+        Options = options;
+    }
+
+    /// Compiles a pattern that may be wrong, such as one a person typed.
+    public static Regex Parse(string pattern, RegexOptions options = RegexOptions.None) fails RegexError
+    {
+        var parser = new PatternParser(pattern, options);
+        var program = Build(pattern, mut parser)?;
+        return new Regex(pattern.Clone(), options, move program, mut parser);
+    }
+
+    private static Program Build(string pattern, mut PatternParser parser) fails RegexError
+    {
+        var tree = parser.Parse()?;
+        var program = new Program(tree, mut parser);
+        if (program.TooLarge) fail new RegexError(pattern.Clone(), "the pattern is too large", 0);
+        return program;
+    }
+    private static Program Must(string pattern, mut PatternParser parser)
+    {
+        try { return Build(pattern, mut parser)?; }
+        catch (RegexError e) { while (true) Rt.Panic(e.ToString()); }
+    }
+
+    /// The pattern text.
+    public override string ToString() => _pattern.Clone();
+
+    /// False for patterns with look-around, atomic groups or references to groups: those try one way at a time, and some
+    /// texts can make them take very long. Check it before running a pattern from outside over a long text.
+    public bool IsLinear => !_program.Backtracks;
+
+    /// Number of groups, counting the whole match as group 0.
+    public int GroupCount => _groups;
+    /// Number of a named group, or -1.
+    public int GroupNumber(string name)
+    {
+        for (int i = 0; i < _names.Count; i++) if (_names[i].Name == name) return _names[i].Group;
+        return -1;
+    }
+    public Seq<view string> GroupNames() => _names.Iter().Select(static n => (view string)n.Name);
+
+    // ---- searching ----
+
+    public bool IsMatch(string text) => Matcher.Create(_program, text).Find(0);
+
+    /// The first match, starting the search at a position of the text.
+    public Option<Match> Match(string text, int start = 0)
+    {
+        if (start < 0 || start > text.Length) Rt.Panic($"position {start} is outside a text of {text.Length} bytes");
+        var matcher = Matcher.Create(_program, text);
+        if (!matcher.Find(start)) return Option<Match>.None;
+        return Option<Match>.Some(new Match(this, text, matcher.Found));
+    }
+
+    /// Every match, from left to right, without overlaps. Each one is found when it is asked for.
+    public Seq<Match> Matches(string text) => new MatchSeq(this, Matcher.Create(_program, text), text);
+
+    public int Count(string text) => Matches(text).Count();
+
+    // ---- changing ----
+
+    /// Replaces the matches. `$1`, `${name}` and `$0` stand for groups, and `$$` for a dollar.
+    public string Replace(string text, string with, int count = int.MaxValue)
+        => Replace(text, m => Expand(m, with), count);
+
+    /// Replaces each match with what the function returns.
+    public string Replace(string text, Func<Match, string> with, int count = int.MaxValue)
+    {
+        var result = new StringBuilder();
+        int from = 0;
+        int left = count;
+        var matches = Matches(text);
+        while (left > 0 && matches.Next() is Some(var match))
+        {
+            result.Append(text.Slice(from, match.Index - from));
+            result.Append(with(match));
+            from = match.End;
+            left--;
+        }
+        result.Append(text.Slice(from, text.Length - from));
+        return result.ToString();
+    }
+
+    private string Expand(Match match, string with)
+    {
+        var result = new StringBuilder();
+        int at = 0;
+        while (true)
+        {
+            int dollar = with.IndexOf("$", at);
+            if (dollar < 0 || dollar == with.Length - 1) { result.Append(with.Slice(at, with.Length - at)); break; }
+            result.Append(with.Slice(at, dollar - at));
+            at = dollar + 1;
+            if (with[at] == (byte)'$') { result.Append('$'); at++; continue; }
+            int start = at;
+            int group = -1;
+            if (with[at] == (byte)'{')
+            {
+                int close = with.IndexOf("}", at);
+                if (close > 0) { group = Group(with.Slice(at + 1, close - at - 1)); at = close + 1; }
+            }
+            else
+            {
+                // As many digits as name a group: `$12` is group 1 and a `2` when there are only a few.
+                int n = 0;
+                for (int i = at; i < with.Length && with[i] >= (byte)'0' && with[i] <= (byte)'9' && n < 1000; i++)
+                {
+                    n = n * 10 + (int)with[i] - (int)'0';
+                    if (n < _groups) { group = n; at = i + 1; }
+                }
+            }
+            if (group < 0) { result.Append('$'); at = start; }
+            else if (match[group] is { } text) result.Append(text);
+        }
+        return result.ToString();
+    }
+
+    /// Group named by a number or a name, or -1.
+    private int Group(string name)
+    {
+        long n = 0;
+        if (name.Length > 0 && char.IsDigit((char)name[0]) && Rt.ParseInt(name, mut n)) return n < (long)_groups ? (int)n : -1;
+        return GroupNumber(name);
+    }
+
+    /// The parts of the text between the matches.
+    public List<view string> Split(string text)
+    {
+        var parts = new List<view string>();
+        int from = 0;
+        var matches = Matches(text);
+        while (matches.Next() is Some(var match))
+        {
+            parts.Add(text.Slice(from, match.Index - from));
+            from = match.End;
+        }
+        parts.Add(text.Slice(from, text.Length - from));
+        return parts;
+    }
+
+    /// A pattern that matches exactly this text.
+    public static string Escape(string text)
+    {
+        var result = new StringBuilder();
+        foreach (char c in text)
+        {
+            if (c == '\n') { result.Append("\\n"); continue; }
+            if (c == '\r') { result.Append("\\r"); continue; }
+            if (c == '\t') { result.Append("\\t"); continue; }
+            if (c < '\u0080' && "\\*+?|{}[]()^$.# -".Contains(c)) result.Append('\\');
+            result.Append(c);
+        }
+        return result.ToString();
+    }
+}
+
+/// Where a pattern matched. Borrows the text and the pattern.
+public sealed class Match
+{
+    private view Regex _regex;
+    private view string _text;
+    private int[] _slots;
+
+    internal Match(view Regex regex, view string text, int[] slots)
+    {
+        _regex = regex;
+        _text = text;
+        _slots = slots.Clone();
+    }
+
+    public view string Value => _text.Slice(_slots[0], _slots[1] - _slots[0]);
+    /// Byte of the text where the match starts.
+    public int Index => _slots[0];
+    public int Length => _slots[1] - _slots[0];
+    /// Byte of the text after the match.
+    public int End => _slots[1];
+    public override string ToString() => Value.Clone();
+
+    /// Text of a group, or null if it did not take part. A group inside a repetition keeps its last turn.
+    public view string? this[int group]
+    {
+        get
+        {
+            if (Span(group) is not Some(var (start, end))) return null;
+            return _text.Slice(start, end - start);
+        }
+    }
+    /// Text of a named group. A name the pattern does not have ends the program.
+    public view string? this[string name] => this[Number(name)];
+
+    /// Where a group starts and ends.
+    public Option<(int Start, int End)> Span(int group)
+    {
+        if (group < 0 || group >= _regex.GroupCount) Rt.Panic($"the pattern has no group {group}");
+        int start = _slots[group * 2];
+        int end = _slots[group * 2 + 1];
+        if (start < 0 || end < 0) return Option<(int Start, int End)>.None;
+        return Option<(int Start, int End)>.Some((start, end));
+    }
+    public Option<(int Start, int End)> Span(string name) => Span(Number(name));
+
+    private int Number(string name)
+    {
+        int number = _regex.GroupNumber(name);
+        if (number < 0) Rt.Panic($"the pattern has no group `{name}`");
+        return number;
+    }
+
+    /// The text around the match.
+    public view string Before => _text.Slice(0, _slots[0]);
+    public view string After => _text.Slice(_slots[1], _text.Length - _slots[1]);
+}
+
+internal sealed unsafe class MatchSeq(view Regex regex, move Matcher matcher, view string text) : Seq<Match>
+{
+    private Matcher _matcher = move matcher;
+    private int _at;
+    internal override mut bool Advance(Match* slot)
+    {
+        if (_at > text.Length || !_matcher.Find(_at)) { _at = text.Length + 1; return false; }
+        int start = _matcher.Found[0];
+        _at = _matcher.Found[1];
+        // After an empty match, go on from the next character.
+        if (_at == start)
+        {
+            char c = '\0';
+            _at = _at < text.Length ? StringOps.DecodeChar(text, _at, mut c) : _at + 1;
+        }
+        Raw.Put(slot, new Match(regex, text, _matcher.Found));
+        return true;
+    }
+}

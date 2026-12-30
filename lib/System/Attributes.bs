@@ -46,6 +46,8 @@ namespace System.Runtime.CompilerServices
     public sealed class IsExternalInit { }
     public sealed class TupleElementNamesAttribute : Attribute { public TupleElementNamesAttribute(string?[] names) { } }
     public sealed class ExtensionAttribute : Attribute { }
+    [AttributeUsage(AttributeTargets.All)]
+    public sealed class DecimalConstantAttribute : Attribute { public DecimalConstantAttribute(byte scale, byte sign, uint hi, uint mid, uint low) { } }
     public sealed class CompilerGeneratedAttribute : Attribute { }
     public sealed class RequiredMemberAttribute : Attribute { }
     public sealed class CompilerFeatureRequiredAttribute : Attribute { public CompilerFeatureRequiredAttribute(string name) { } }

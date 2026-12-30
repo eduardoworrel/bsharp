@@ -16,6 +16,7 @@ public static class Rt
     [Native("bs_uint_to_string")] public static extern string UIntToString(ulong value);
     [Native("bs_float_to_string")] public static extern string SingleToString(float value);
     [Native("bs_double_to_string")] public static extern string DoubleToString(double value);
+    [Native("bs_double_digits")] public static extern string DoubleDigits(double value, int digits, bool significant, bool single);
     [Native("bs_parse_int")] public static extern bool ParseInt(string text, mut long value);
     [Native("bs_parse_uint")] public static extern bool ParseUInt(string text, mut ulong value);
     [Native("bs_parse_double")] public static extern bool ParseDouble(string text, mut double value);

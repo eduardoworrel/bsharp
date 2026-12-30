@@ -1,0 +1,7 @@
+// Matches borrow the text and the pattern.
+using System.Text.RegularExpressions;
+
+static void TextChanged() { var re = new Regex("a"); string t = "ab"; var m = re.Match(t); t = "c"; Console.WriteLine(m.IsSome); } //! BS1004
+static void WalkedTextChanged() { var re = new Regex("a"); string t = "ab"; var all = re.Matches(t); t = "c"; Console.WriteLine(all.Count()); } //! BS1004
+static void PartsKept() { var re = new Regex("a"); string t = "ab"; var parts = re.Split(t); t = "c"; Console.WriteLine(parts.Count); } //! BS1004
+static void ErrorIgnored() { Regex.Parse("("); } //! BS3002
