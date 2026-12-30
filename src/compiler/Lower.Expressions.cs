@@ -291,6 +291,7 @@ public sealed partial class Lowering
                 Place v;
                 if (IsPlace(c.Value) && !IsMoved(c.Value))
                     v = Strip(PlaceOf(c.Value));
+                else if (!own && Category(c.Value) == Cat.Place) v = Strip(Hold(new RUse(Borrowed(c.Value, Ty.Of(c.Value.Type)))));
                 else v = Strip(Hold(new RUse(Eval(c.Value, Ty.Of(c.Value.Type)))));
                 var bare = v.Ty.Bare;
                 var some = Present(v, has, none);

@@ -291,6 +291,8 @@ public sealed class Checker
 
     private void Assign(SAssign a, HashSet<int> liveAfter)
     {
+        // A variable about to get its first value no longer holds what it had in the previous turn of a loop.
+        if (a is { Init: true, To.IsLocal: true } && !LocalsOf(a.Value).Contains(a.To.Local)) _s.Held[a.To.Local] = Held.None;
         foreach (var p in Reads(a.Value)) Read(p);
         var ops = Operands(a.Value).ToList();
         var held = new Held[ops.Count];
