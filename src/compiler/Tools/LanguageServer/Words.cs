@@ -25,7 +25,7 @@ internal static class Words
         ["all"] = "`all` runs its parts at the same time and waits for every one.",
         ["race"] = "`race` runs its parts at the same time, keeps the first result and cancels the others.",
         ["any"] = "`any` keeps the first part that succeeds and cancels the others.",
-        ["shareable"] = "`shareable` marks a type whose values can be used by several tasks at the same time.",
+        ["shareable"] = "`shareable` marks a service that several tasks can use at the same time. Its methods are never `mut`.",
         ["type"] = "`type P = T where value …;` declares a refinement: a `T` for which the condition holds.",
         ["test"] = "`test \"name\" { }` declares a test, run by `bsharp test`.",
         ["@derive"] = "`@derive(…)` generates implementations at compile time.",
@@ -43,7 +43,7 @@ internal static class Words
         if (t.Text != t.ValueText) return true; // replaced by the rewriter
         return t.Text switch
         {
-            "move" or "test" or "shareable" => t.Parent is IdentifierNameSyntax { Parent: AttributeSyntax },
+            "move" or "test" => t.Parent is IdentifierNameSyntax { Parent: AttributeSyntax },
             "@derive" => true,
             _ => false,
         };

@@ -24,8 +24,12 @@ internal static class Positions
 
     public static JsonObject LocationJson(Location l) => new() { ["uri"] = Uri(l.SourceTree!.FilePath), ["range"] = Json(l.SourceTree.GetText(), l.SourceSpan) };
 
+    /// <summary>A document that was never saved has its URI for a path, and is a program by itself.</summary>
+    public static bool IsUnsaved(string path) => path.StartsWith("untitled:", StringComparison.Ordinal);
+
     public static string Uri(string path)
     {
+        if (IsUnsaved(path)) return path;
         var parts = path.Replace('\\', '/').Split('/').Select(System.Uri.EscapeDataString).ToArray();
         // C:\x becomes file:///c%3A/x, as VS Code writes it.
         if (parts[0].EndsWith("%3A")) parts[0] = "/" + parts[0].ToLowerInvariant();
@@ -34,6 +38,7 @@ internal static class Positions
 
     public static string? Path(string? uri)
     {
+        if (uri != null && IsUnsaved(uri)) return uri;
         if (uri is null || !uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return null;
         var p = System.Uri.UnescapeDataString(uri["file:".Length..]);
         if (p.StartsWith("//")) { int slash = p.IndexOf('/', 2); p = slash < 0 ? "/" : p[slash..]; }

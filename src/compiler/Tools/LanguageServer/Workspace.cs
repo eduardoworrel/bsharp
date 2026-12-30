@@ -116,6 +116,7 @@ public sealed class Workspace
     /// </summary>
     private IEnumerable<string> FilesOf(Document doc)
     {
+        if (Positions.IsUnsaved(doc.Path)) return [doc.Path];
         IEnumerable<string> names;
         try { names = Directory.EnumerateFiles(Path.GetDirectoryName(doc.Path)!, "*.bs"); }
         catch (IOException) { names = []; }

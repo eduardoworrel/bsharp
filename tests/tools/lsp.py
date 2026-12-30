@@ -508,6 +508,40 @@ def formatting_the_library_is_a_no_op(s):
 
 
 @test
+def formats_nested_bodies_and_sections(s):
+    text = "static int F(int n)\n{\n  for (int i = 0; i < n; i++)\n    for (int j = 0; j < n; j++)\n    {\n      if (i == j) return i;\n    }\n  switch (n)\n  {\n    case 1:\n    {\n      return 2;\n    }\n    default: return 3;\n  }\n}\nscope(2) { fork F(1); }\n"
+    uri, _ = s.open(text)
+    want = "static int F(int n)\n{\n    for (int i = 0; i < n; i++)\n        for (int j = 0; j < n; j++)\n        {\n            if (i == j) return i;\n        }\n    switch (n)\n    {\n        case 1:\n        {\n            return 2;\n        }\n        default: return 3;\n    }\n}\nscope (2) { fork F(1); }\n"
+    got = apply(text, s.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}}))
+    assert got == want, got
+
+
+@test
+def explains_the_words_of_tasks(s):
+    text = "static int F() => 1;\nshareable service S { }\nvar r = race { F(), F() };\nvar a = all { F(), F() };\nscope { fork { Console.WriteLine(1); }; }\n"
+    for word in ["shareable", "race", "all", "scope", "fork"]:
+        r = s.at("hover", text.replace(word, word[0] + "^" + word[1:], 1) if word != "all" else text.replace("= all", "= a^ll"))
+        assert r and r["contents"]["value"].startswith("`" + word), (word, r)
+
+
+@test
+def unsaved_files_and_the_files_of_a_program(s):
+    uri = "untitled:Untitled-1"
+    text = "static int F( ) => 1 ;\nint x = F();\nstring y = x;\n"
+    s.version += 1
+    s.texts[uri] = text
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "bsharp", "version": s.version, "text": text}})
+    assert [d["code"] for d in s.wait_diagnostics(uri)] == ["CS0029"]
+    assert s.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {}})
+    d = s.request("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(text, text.index("F();"))})
+    assert (d[0] if isinstance(d, list) else d)["uri"] == uri, d
+    s.open("static int Two() => 2;\n", "both/two.bs")
+    main, _ = s.open("Console.WriteLine(Two());\n", "both/main.bs")
+    files = s.request("bsharp/files", {"textDocument": {"uri": main}})
+    assert [os.path.basename(f) for f in files] == ["main.bs", "two.bs"], files
+
+
+@test
 def unknown_methods_are_errors(s):
     equal(-32601, s.raw("textDocument/nothing", {"textDocument": {"uri": s.open("int x = 1;\n")[0]}, "position": {"line": 0, "character": 0}})["error"]["code"])
 

@@ -186,6 +186,7 @@ public sealed partial class LanguageServer
             case "textDocument/prepareCallHierarchy": return PrepareCallHierarchy(c);
             case "textDocument/prepareTypeHierarchy": return PrepareTypeHierarchy(c);
             case "bsharp/tests": return DocumentTests(c.Doc);
+            case "bsharp/files": return c.Program.IsLibrary ? null : c.Program.Documents.Select(d => (JsonNode)d.Path).ToJson();
         }
         known = false;
         return null;

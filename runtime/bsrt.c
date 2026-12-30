@@ -402,6 +402,7 @@ static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_
     fflush(stdout); fflush(stderr);
     pid_t pid = fork();
     if (pid == 0) {
+        if (getenv("BSHARP_FLUSH")) dup2(1, 2); // an editor shows each test's panic before its result
         if (quiet) { freopen("/dev/null", "w", stdout); freopen("/dev/null", "w", stderr); }
 #ifdef BS_COUNT
         int64_t before = s_live;
