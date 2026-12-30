@@ -398,17 +398,27 @@ public sealed partial class Lowering
     {
         var binds = new List<(ILocalSymbol, Place)>();
         var bound = NewBlock();
+        bool saved = _take;
+        _take = owned && guard is null;
         Test(input, pattern, bound, no, binds);
         _cur = bound;
+        Declare(binds);
+        _take = saved;
+        if (guard != null) Condition(guard, yes, no); else Goto(yes);
+        _cur = NewBlock();
+    }
+
+    private bool _take;
+
+    private void Declare(List<(ILocalSymbol, Place)> binds)
+    {
         foreach (var (l, p) in binds)
         {
             _vars.Remove(l);
-            bool take = owned && p.Ty.Kind != TyKind.View && guard is null;
+            bool take = _take && p.Ty.Kind != TyKind.View;
             int i = DeclareLocal(l, take || p.Ty.IsCopy ? p.Ty : Ty.ViewOf(p.Ty));
             Assign(LocalPlace(i), take ? Take(p) : Borrow(p), true);
         }
-        if (guard != null) Condition(guard, yes, no); else Goto(yes);
-        _cur = NewBlock();
     }
 
     private void Test(Place p, IPatternOperation pattern, Block yes, Block no, List<(ILocalSymbol, Place)> binds)
@@ -444,7 +454,17 @@ public sealed partial class Lowering
                 return;
             }
             case ITypePatternOperation t: Narrow(p, Ty.Of(t.MatchedType), no); Goto(yes); return;
-            case INegatedPatternOperation n: Test(p, n.Pattern, no, yes, binds); return;
+            case INegatedPatternOperation n:
+            {
+                // `x is not T t`: the variable exists where the inner pattern matched.
+                var inner = new List<(ILocalSymbol, Place)>();
+                var matched = NewBlock();
+                Test(p, n.Pattern, matched, yes, inner);
+                _cur = matched;
+                Declare(inner);
+                Goto(no);
+                return;
+            }
             case IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.And } b:
             {
                 var mid = NewBlock();
