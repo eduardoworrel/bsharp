@@ -10,39 +10,39 @@ static byte[] Pattern(int n) { var b = new byte[n]; for (int i = 0; i < n; i++) 
 
 test "hashes of nothing, of \"abc\" and of 1000 bytes"
 {
-    SameHex("d41d8cd98f00b204e9800998ecf8427e", Hash.Compute(HashAlgorithm.MD5, ""));
-    SameHex("900150983cd24fb0d6963f7d28e17f72", Hash.Compute(HashAlgorithm.MD5, "abc"));
-    SameHex("de809ff794e91b68f9e91a2b7030bcb0", Hash.Compute(HashAlgorithm.MD5, Pattern(1000)));
-    SameHex("da39a3ee5e6b4b0d3255bfef95601890afd80709", Hash.Compute(HashAlgorithm.SHA1, ""));
-    SameHex("a9993e364706816aba3e25717850c26c9cd0d89d", Hash.Compute(HashAlgorithm.SHA1, "abc"));
-    SameHex("38f3aa587f4aa04965a359f9151092759b3a4c2a", Hash.Compute(HashAlgorithm.SHA1, Pattern(1000)));
-    SameHex("d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f", Hash.Compute(HashAlgorithm.SHA224, ""));
-    SameHex("23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7", Hash.Compute(HashAlgorithm.SHA224, "abc"));
-    SameHex("4c334cc5a66546204312043478bd53c4df7129020e5dbb418d8f088f", Hash.Compute(HashAlgorithm.SHA224, Pattern(1000)));
-    SameHex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", Hash.Compute(HashAlgorithm.SHA256, ""));
-    SameHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Hash.Compute(HashAlgorithm.SHA256, "abc"));
-    SameHex("89f4ff56a25dd1db06a4ce6033603775d705fb96f30f8693733fef602a1ca532", Hash.Compute(HashAlgorithm.SHA256, Pattern(1000)));
-    SameHex("38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b", Hash.Compute(HashAlgorithm.SHA384, ""));
-    SameHex("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7", Hash.Compute(HashAlgorithm.SHA384, "abc"));
-    SameHex("81003a03bf67b8523ba96128e711facaac9f7a01ac065d3a2a83832eef6a237814d36ba50696e09a31424a2eaedd9e57", Hash.Compute(HashAlgorithm.SHA384, Pattern(1000)));
-    SameHex("cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e", Hash.Compute(HashAlgorithm.SHA512, ""));
-    SameHex("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", Hash.Compute(HashAlgorithm.SHA512, "abc"));
-    SameHex("5c3d2be85b82f8ace3dbd4cf34e814cf68201a9f3e5730253ee42fd46fbe6db2e68ab158e76a103df431f3ad279d8fa3ff6b148e21ced56feb321a6d28d101f1", Hash.Compute(HashAlgorithm.SHA512, Pattern(1000)));
-    SameHex("6b4e03423667dbb73b6e15454f0eb1abd4597f9a1b078e3f5b5a6bc7", Hash.Compute(HashAlgorithm.SHA3_224, ""));
-    SameHex("e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf", Hash.Compute(HashAlgorithm.SHA3_224, "abc"));
-    SameHex("1b955f13c2a41415091ca0d4b1c6c9459518dd75101222c8d896c9a3", Hash.Compute(HashAlgorithm.SHA3_224, Pattern(1000)));
-    SameHex("a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a", Hash.Compute(HashAlgorithm.SHA3_256, ""));
-    SameHex("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", Hash.Compute(HashAlgorithm.SHA3_256, "abc"));
-    SameHex("dff46ff5ed9e8d28b7048f3a3e3adba1d3c5c73ac196b0de15d8081937376279", Hash.Compute(HashAlgorithm.SHA3_256, Pattern(1000)));
-    SameHex("0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004", Hash.Compute(HashAlgorithm.SHA3_384, ""));
-    SameHex("ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25", Hash.Compute(HashAlgorithm.SHA3_384, "abc"));
-    SameHex("0ab68ee19c5445b266bb913ab3c58189115f2430b1b63ae57105b144b20548485bd210ef3447c7fc1f50692f629e255e", Hash.Compute(HashAlgorithm.SHA3_384, Pattern(1000)));
-    SameHex("a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26", Hash.Compute(HashAlgorithm.SHA3_512, ""));
-    SameHex("b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0", Hash.Compute(HashAlgorithm.SHA3_512, "abc"));
-    SameHex("fc789f726d84fa28ae1b295d75e5c7f4c6120fd47c2d655b1ce95d1a98d0408deb8d2ebbc2fc41daf4da7488d16f8becf1a2e4040e9527f476bc344185b385c6", Hash.Compute(HashAlgorithm.SHA3_512, Pattern(1000)));
-    SameHex("786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce", Hash.Compute(HashAlgorithm.BLAKE2b, ""));
-    SameHex("ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923", Hash.Compute(HashAlgorithm.BLAKE2b, "abc"));
-    SameHex("b49dc7bf928d7dee879fafc64c1c93088810acc1f4a02264c4c09809c0f3dbc771e25e2dedce3dbbc0640da14af9fe42fb42b02c9fdff701b817f22192b7b2db", Hash.Compute(HashAlgorithm.BLAKE2b, Pattern(1000)));
+    SameHex("d41d8cd98f00b204e9800998ecf8427e", Digest.Compute(HashAlgorithm.MD5, ""));
+    SameHex("900150983cd24fb0d6963f7d28e17f72", Digest.Compute(HashAlgorithm.MD5, "abc"));
+    SameHex("de809ff794e91b68f9e91a2b7030bcb0", Digest.Compute(HashAlgorithm.MD5, Pattern(1000)));
+    SameHex("da39a3ee5e6b4b0d3255bfef95601890afd80709", Digest.Compute(HashAlgorithm.SHA1, ""));
+    SameHex("a9993e364706816aba3e25717850c26c9cd0d89d", Digest.Compute(HashAlgorithm.SHA1, "abc"));
+    SameHex("38f3aa587f4aa04965a359f9151092759b3a4c2a", Digest.Compute(HashAlgorithm.SHA1, Pattern(1000)));
+    SameHex("d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f", Digest.Compute(HashAlgorithm.SHA224, ""));
+    SameHex("23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7", Digest.Compute(HashAlgorithm.SHA224, "abc"));
+    SameHex("4c334cc5a66546204312043478bd53c4df7129020e5dbb418d8f088f", Digest.Compute(HashAlgorithm.SHA224, Pattern(1000)));
+    SameHex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", Digest.Compute(HashAlgorithm.SHA256, ""));
+    SameHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Digest.Compute(HashAlgorithm.SHA256, "abc"));
+    SameHex("89f4ff56a25dd1db06a4ce6033603775d705fb96f30f8693733fef602a1ca532", Digest.Compute(HashAlgorithm.SHA256, Pattern(1000)));
+    SameHex("38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b", Digest.Compute(HashAlgorithm.SHA384, ""));
+    SameHex("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7", Digest.Compute(HashAlgorithm.SHA384, "abc"));
+    SameHex("81003a03bf67b8523ba96128e711facaac9f7a01ac065d3a2a83832eef6a237814d36ba50696e09a31424a2eaedd9e57", Digest.Compute(HashAlgorithm.SHA384, Pattern(1000)));
+    SameHex("cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e", Digest.Compute(HashAlgorithm.SHA512, ""));
+    SameHex("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", Digest.Compute(HashAlgorithm.SHA512, "abc"));
+    SameHex("5c3d2be85b82f8ace3dbd4cf34e814cf68201a9f3e5730253ee42fd46fbe6db2e68ab158e76a103df431f3ad279d8fa3ff6b148e21ced56feb321a6d28d101f1", Digest.Compute(HashAlgorithm.SHA512, Pattern(1000)));
+    SameHex("6b4e03423667dbb73b6e15454f0eb1abd4597f9a1b078e3f5b5a6bc7", Digest.Compute(HashAlgorithm.SHA3_224, ""));
+    SameHex("e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf", Digest.Compute(HashAlgorithm.SHA3_224, "abc"));
+    SameHex("1b955f13c2a41415091ca0d4b1c6c9459518dd75101222c8d896c9a3", Digest.Compute(HashAlgorithm.SHA3_224, Pattern(1000)));
+    SameHex("a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a", Digest.Compute(HashAlgorithm.SHA3_256, ""));
+    SameHex("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", Digest.Compute(HashAlgorithm.SHA3_256, "abc"));
+    SameHex("dff46ff5ed9e8d28b7048f3a3e3adba1d3c5c73ac196b0de15d8081937376279", Digest.Compute(HashAlgorithm.SHA3_256, Pattern(1000)));
+    SameHex("0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004", Digest.Compute(HashAlgorithm.SHA3_384, ""));
+    SameHex("ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25", Digest.Compute(HashAlgorithm.SHA3_384, "abc"));
+    SameHex("0ab68ee19c5445b266bb913ab3c58189115f2430b1b63ae57105b144b20548485bd210ef3447c7fc1f50692f629e255e", Digest.Compute(HashAlgorithm.SHA3_384, Pattern(1000)));
+    SameHex("a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26", Digest.Compute(HashAlgorithm.SHA3_512, ""));
+    SameHex("b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0", Digest.Compute(HashAlgorithm.SHA3_512, "abc"));
+    SameHex("fc789f726d84fa28ae1b295d75e5c7f4c6120fd47c2d655b1ce95d1a98d0408deb8d2ebbc2fc41daf4da7488d16f8becf1a2e4040e9527f476bc344185b385c6", Digest.Compute(HashAlgorithm.SHA3_512, Pattern(1000)));
+    SameHex("786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce", Digest.Compute(HashAlgorithm.BLAKE2b, ""));
+    SameHex("ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923", Digest.Compute(HashAlgorithm.BLAKE2b, "abc"));
+    SameHex("b49dc7bf928d7dee879fafc64c1c93088810acc1f4a02264c4c09809c0f3dbc771e25e2dedce3dbbc0640da14af9fe42fb42b02c9fdff701b817f22192b7b2db", Digest.Compute(HashAlgorithm.BLAKE2b, Pattern(1000)));
 }
 test "hashes in parts and with keys"
 {
@@ -66,10 +66,10 @@ static void HashInParts(HashAlgorithm algorithm, string keyed)
     hash.ResultAndReset();
     for (int at = 0; at < 1000;) { int n = Math.Min(at % 97 + 1, 1000 - at); hash.Append(data, at, n); at += n; }
     var first = hash.Result();
-    SameHex(Hex.Encode(first), Hash.Compute(algorithm, data));
+    SameHex(Hex.Encode(first), Digest.Compute(algorithm, data));
     hash.Append("more");
     Assert.False(FixedTime.Equal(first, hash.Result()));
-    Assert.Equal(first.Length, Hash.Size(algorithm));
+    Assert.Equal(first.Length, Digest.Size(algorithm));
 
     var mac = new IncrementalHash(algorithm, Pattern(200)); // longer than any block
     mac.Append(data, 0, 500);
@@ -84,9 +84,9 @@ static void HashInParts(HashAlgorithm algorithm, string keyed)
 test "hash of a stream and BLAKE2b with a size and a key"
 {
     var stream = new MemoryStream(Pattern(100000));
-    SameHex("931030b89f42c06dcdda12a43dfcd601d745d11bbb5fcd1a00fea442e8405157", Hash.Compute(HashAlgorithm.SHA256, mut stream)?);
-    SameHex("52099320faabf02e0e0fecee96cb98686878e3a9", Hash.Blake2b(Pattern(1000), 20, Pattern(32)));
-    SameHex(Hex.Encode(Hash.Compute(HashAlgorithm.BLAKE2b, "abc")), Hash.Blake2b(Utf8.GetBytes("abc")));
+    SameHex("931030b89f42c06dcdda12a43dfcd601d745d11bbb5fcd1a00fea442e8405157", Digest.Compute(HashAlgorithm.SHA256, mut stream)?);
+    SameHex("52099320faabf02e0e0fecee96cb98686878e3a9", Digest.Blake2b(Pattern(1000), 20, Pattern(32)));
+    SameHex(Hex.Encode(Digest.Compute(HashAlgorithm.BLAKE2b, "abc")), Digest.Blake2b(Utf8.GetBytes("abc")));
 }
 test "keys from secrets"
 {
