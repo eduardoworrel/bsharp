@@ -1,0 +1,146 @@
+// Not for WebAssembly, which has no processes. The program runs itself as its own child, so that the same checks work on every other system.
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+
+class Program
+{
+    static int Main(string[] args)
+    {
+        provide (new HostEnvironment(), new HostProcesses())
+        {
+            var r = args.Length > 0 ? Child(args) : Parent();
+            if (r.IsOk) return r.Value;
+            Console.WriteLine($"failed: {r.Error}");
+            return 99;
+        }
+    }
+
+    static int Child(string[] args) needs Environment fails IoError
+    {
+        switch (args[0])
+        {
+            case "arguments":
+                for (int i = 1; i < args.Length; i++) Console.WriteLine($"[{args[i]}]");
+                return 0;
+            case "variables":
+                Console.WriteLine($"{Environment.GetVariable("A", "none")} {Environment.GetVariable("B", "none")} {Environment.GetVariable("TÊ", "none")} {(Environment.GetVariable("PATH") is null ? "clean" : "path")}");
+                return 0;
+            case "directory":
+                Console.WriteLine(Environment.CurrentDirectory()?);
+                return 0;
+            case "both":
+            {
+                var input = Console.OpenStandardInput();
+                var output = Console.OpenStandardOutput();
+                var errors = Console.OpenStandardError();
+                var b = new byte[10000];
+                while (true)
+                {
+                    int n = input.Read(mut b, 0, b.Length)?;
+                    if (n == 0) return 7;
+                    output.Write(b, 0, n)?;
+                    errors.Write(b, 0, n)?;
+                }
+            }
+            case "lines":
+                while (Console.ReadLine() is string line) { Console.WriteLine($"<{line}>"); Console.OpenStandardOutput().Write("")?; }
+                Console.OpenStandardError().Write("end\n")?;
+                return 0;
+            case "wait":
+                _ = Console.ReadLine();
+                return 0;
+            default: return 1;
+        }
+    }
+
+    static ProcessStart Self(string program, params string[] args)
+    {
+        var p = new ProcessStart(program);
+        foreach (var a in args) p.Arguments.Add(a.Clone());
+        return p;
+    }
+    static string Say(Result<ProcessResult, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+
+    static int Parent() needs Environment, Processes fails IoError
+    {
+        bool windows = Environment.Platform() == Platform.Windows;
+        var self = Environment.ExecutablePath()?;
+        Console.Write(Processes.Run(Self(self, "arguments", "a b", "", "\"q\" \\\"", "c:\\dir\\", "c:\\my dir\\", "%PATH% $HOME *", "três ✓"))?.OutputText());
+
+        var v = Self(self, "variables");
+        v.SetVariable("A", "1");
+        v.SetVariable("A", "2");
+        v.SetVariable("B", "x=y");
+        v.SetVariable("TÊ", "ção");
+        Console.Write(Processes.Run(v)?.OutputText());
+        v.RemoveVariable("B");
+        Console.Write(Processes.Run(v)?.OutputText());
+        // Windows itself needs this one to start a program.
+        var root = Environment.GetVariable("SystemRoot");
+        v.InheritVariables = false;
+        if (root != null) v.SetVariable("SystemRoot", root);
+        Console.Write(Processes.Run(v)?.OutputText());
+
+        var d = Self(self, "directory");
+        d.WorkingDirectory = windows ? "C:\\" : "/";
+        Console.WriteLine(Processes.Run(d)?.OutputText().Trim() == (windows ? "C:/" : "/"));
+        d.WorkingDirectory = "/no/such/place";
+        Console.WriteLine(Say(Processes.Run(d)));
+
+        var big = new byte[3000000];
+        for (int i = 0; i < big.Length; i++) big[i] = (byte)(i % 251);
+        var r = Processes.Run(Self(self, "both"), big, null)?;
+        Console.WriteLine($"{r.Status.Code} {Bytes.Equal(r.Output, big)} {Bytes.Equal(r.Errors, big)}");
+        Console.WriteLine($"early {Processes.Run(Self(self, "arguments"), big, null)?.Status.Code}");
+
+        var none = Self(self, "wait");
+        none.Input = StreamMode.Discard;
+        Console.WriteLine($"discard {Processes.Start(none)?.Wait()?.Code}");
+
+        var talk = Self(self, "lines");
+        talk.Input = StreamMode.Pipe;
+        talk.Output = StreamMode.Pipe;
+        talk.Errors = StreamMode.WithOutput;
+        {
+            var p = Processes.Start(talk)?;
+            {
+                var output = Taken(p.TakeOutput())?;
+                var input = Taken(p.TakeInput())?;
+                input.Write("one\n")?;
+                var b = new byte[6];
+                output.ReadExactly(mut b, 0, 6)?;
+                Console.Write(Utf8.GetString(b));
+                input.Write("two\r\nthree")?;
+                Drop(move input);
+                Console.Write(output.ReadTextToEnd()?);
+            }
+            Console.WriteLine($"talked {p.Wait()?.Code}");
+        }
+
+        var slow = Self(self, "wait");
+        slow.Input = StreamMode.Pipe;
+        {
+            var p = Processes.Start(slow)?;
+            var early = p.Wait(TimeSpan.FromMilliseconds(30));
+            Console.WriteLine(early.IsOk ? "ok" : $"{early.Error.Kind}");
+            p.Terminate()?;
+            Console.WriteLine(p.Wait()?);
+            Console.WriteLine(p.Wait()?.Code);
+            var killed = Processes.Start(slow)?;
+            killed.Kill()?;
+            Console.WriteLine(killed.Wait()?);
+            // Dropped while it runs: ended with its owner.
+            var dropped = Processes.Start(slow)?;
+            Console.WriteLine(dropped.Id > 0);
+        }
+        Console.WriteLine(Say(Processes.Run(new ProcessStart("bsharp-no-such-program"))));
+        Console.WriteLine(Say(Processes.Run(Self(self, "a\0b"))));
+        return 0;
+    }
+    static void Drop(move Stream s) { }
+    static Stream Taken(move Option<Stream> s) fails IoError
+    {
+        switch (move s) { case Option<Stream>.Some(var taken): return move taken; default: fail new IoError(IoErrorKind.UnexpectedEnd, "take", "stream"); }
+    }
+}

@@ -5,10 +5,17 @@
 #define LOCK
 #define UNLOCK
 #else
+#ifdef _WIN32
+#include "bswin.h"
+static SRWLOCK s_lock = SRWLOCK_INIT; // fonts and glyphs are shared by all pictures
+#define LOCK AcquireSRWLockExclusive(&s_lock)
+#define UNLOCK ReleaseSRWLockExclusive(&s_lock)
+#else
 #include <pthread.h>
 static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER; // fonts and glyphs are shared by all pictures
 #define LOCK pthread_mutex_lock(&s_lock)
 #define UNLOCK pthread_mutex_unlock(&s_lock)
+#endif
 #endif
 #if !defined(_WIN32) && !defined(__wasm__)
 #include <dirent.h>

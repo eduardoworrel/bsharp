@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Checks what `bsharp test` prints: tests/testing/NAME.bs against NAME.out, with the options in NAME.args; then that only
-affected tests run again. `-w` runs on WebAssembly, `--update` rewrites the expected output."""
+affected tests run again. `-w` runs on WebAssembly, `-W` as Windows programs in Wine, `--update` rewrites the expected output."""
 import concurrent.futures, difflib, os, shutil, subprocess, sys, tempfile
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 here = root + "/tests/testing/"
-wasm, update = "-w" in sys.argv, "--update" in sys.argv
+flag, update = "--wasm" if "-w" in sys.argv else "--windows" if "-W" in sys.argv else None, "--update" in sys.argv
 names = [a for a in sys.argv[1:] if a[0] != "-"]
 cache = tempfile.mkdtemp()
 
 def bsharp(files, options=(), cwd=root):
     env = dict(os.environ, BSHARP_CACHE=cache)
-    r = subprocess.run([root + "/bsharp", "test", *files, *(["--wasm"] if wasm else []), "--", *options], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    return f"{r.stdout}exit {r.returncode}\n".replace(" --wasm", "")
+    r = subprocess.run([root + "/bsharp", "test", *files, *([flag] if flag else []), "--", *options], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return f"{r.stdout}exit {r.returncode}\n".replace(f" {flag}", "")
 
 def expected(name):
     args = open(here + name + ".args").read().split() if os.path.exists(here + name + ".args") else []

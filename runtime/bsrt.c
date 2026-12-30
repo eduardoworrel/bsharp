@@ -1,10 +1,17 @@
 // B# runtime implementation: memory, text, objects and process start/stop.
 #include "bsrt.h"
+#include "bswin.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <shellapi.h>
+#else
 #include <unistd.h>
+#endif
 
 static int s_argc;
 static char** s_argv;
@@ -402,18 +409,64 @@ void bs_write(int32_t fd, bs_str s) {
     if (tty && s.len && s.p[s.len - 1] == '\n') flush_out();
     unlock_out();
 }
+#ifdef _WIN32
+// The console gives UTF-16, whatever its code page; its line ends in CR LF and an empty read is Ctrl+Z.
+static int next_char(void) {
+    static char text[1024];
+    static int at, len;
+    static int console = -1;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode;
+    if (console < 0) console = GetConsoleMode(in, &mode);
+    if (!console) return getchar();
+    if (at == len) {
+        wchar_t w[256];
+        DWORD n = 0;
+        if (!ReadConsoleW(in, w, 255, &n, 0) || !n || w[0] == 26) return EOF;
+        // A character of two units may be cut at the end of the room.
+        if (w[n - 1] >= 0xd800 && w[n - 1] < 0xdc00) { DWORD more = 0; ReadConsoleW(in, w + n, 1, &more, 0); n += more; }
+        at = 0;
+        len = WideCharToMultiByte(CP_UTF8, 0, w, (int)n, text, sizeof text, 0, 0);
+    }
+    return (uint8_t)text[at++];
+}
+#else
+#define next_char getchar
+#endif
 bool bs_read_line(bs_str* line) {
     flush_out();
     bs_sbuf b = {0};
     int c;
-    while ((c = getchar()) != EOF && c != '\n') { char x = (char)c; bs_buf_add(&b, &x, 1); }
+    while ((c = next_char()) != EOF && c != '\n') { char x = (char)c; bs_buf_add(&b, &x, 1); }
     if (c == EOF && b.len == 0) return false;
     if (b.len && b.p[b.len - 1] == '\r') b.len--;
     bs_str_drop(line);
     *line = bs_buf_done(&b);
     return true;
 }
+#ifdef _WIN32
+static UINT s_code_page;
+static void restore_console(void) { SetConsoleOutputCP(s_code_page); }
+void bs_start(int argc, char** argv) {
+    // Text is UTF-8 on every stream, and the bytes go through unchanged.
+    for (int i = 0; i < 3; i++) _setmode(i, _O_BINARY);
+    s_code_page = GetConsoleOutputCP();
+    if (s_code_page && s_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) bs_at_exit(restore_console);
+    // `argv` has lost what the code page cannot write.
+    s_argc = argc; s_argv = argv;
+    int given = argc;
+    wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!wide) return;
+    static char* none[] = { 0 };
+    s_argc = argc < given ? argc : given; // a test program keeps its own arguments from the tests
+    s_argv = argc ? malloc((size_t)argc * sizeof *s_argv) : none;
+    if (!s_argv) bs_fail("out of memory");
+    for (int i = 0; i < argc; i++) s_argv[i] = bs_from_wide(wide[i], -1, 0);
+    LocalFree(wide);
+}
+#else
 void bs_start(int argc, char** argv) { s_argc = argc; s_argv = argv; }
+#endif
 int64_t bs_arg_count(void) { return s_argc > 1 ? s_argc - 1 : 0; }
 bs_str* bs_args(void) {
     int64_t n = bs_arg_count();

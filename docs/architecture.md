@@ -68,7 +68,7 @@ On WebAssembly tasks are fibers (`BS_FIBERS`, set only for programs that create 
 
 ## Tests
 
-`runtime/test.c` runs each test in a child process that shares one block of state with the runner. Everything a run decides comes from two tapes: the values a property draws and the task that runs next. Replay imposes the tapes; shrinking edits them (removes spans, lowers numbers) and keeps any edit that fails in the same way, so it knows nothing about types. `CGen.Arbitrary.cs` generates the drawing of each type from those numbers. `Affected.cs` hashes the C that each test reaches to decide what has to run.
+`runtime/test.c` runs each test in a child process that shares one block of state with the runner: `fork`, the program started again on Windows, or a new instance of the module on WebAssembly. Everything a run decides comes from two tapes: the values a property draws and the task that runs next. Replay imposes the tapes; shrinking edits them (removes spans, lowers numbers) and keeps any edit that fails in the same way, so it knows nothing about types. `CGen.Arbitrary.cs` generates the drawing of each type from those numbers. `Affected.cs` hashes the C that each test reaches to decide what has to run.
 
 ## Iterators
 
@@ -95,7 +95,8 @@ Write `.bs` files under `lib/`. Raw memory (`Raw`) and `unsafe` belong only ther
 
 ## System services, cryptography and TLS
 
-- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio*.c`.
+- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both).
+- Windows programs are built with the headers and libraries of MinGW-w64 and need nothing installed. `--windows` builds them from another system and runs them in Wine; `eng/test.sh` does so when both are there. `runtime/bswin.h` holds what that side of the runtime shares. A thread waits for sockets with `select` and for processes and pipes with kernel events (`bs_wait_fd` with no events), and either wait ends when the task is cancelled. 
 - `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
 - The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
 - TLS runs over memory. `lib/System/Net/Security/Tls.bs` moves the bytes between the engine and any `Connection`, so waits, timeouts and cancellation are those of the connection.
@@ -108,8 +109,11 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp test dir        run `test` blocks, one process per test
 ./bsharp corlib          check the base library
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
-eng/run-testing.py [-w]  tests/testing: what `bsharp test` prints, and which tests run after a change
+eng/run-testing.py [-w|-W]  tests/testing: what `bsharp test` prints, and which tests run after a change
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
-eng/run-errors.py        tests/errors: programs that must not compile
+eng/run-errors.py        tests/errors and examples/rejected: programs that must not compile
+eng/run-guide.py         examples/, and the code in docs/guide: it must compile and print what the page says
+bench/run.py             the benchmarks against C# and Blood
+dotnet run --project src/reference   writes docs/reference from the /// texts in lib/
 eng/regen.sh             regenerate Roslyn's derived sources
 ```

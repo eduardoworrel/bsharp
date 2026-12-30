@@ -55,6 +55,7 @@ public static partial class Cli
           --release            optimise; without it, builds check for memory leaks
           --wasm               build for WebAssembly (WASI)
           --web                build a web page that runs the program; `run` serves it
+          --windows            build for Windows from another system; `run` and `test` use Wine
           --sanitize           build with Clang's address and undefined behaviour checks
           --sanitize-threads   build with Clang's data race checks
           --keep-c             keep the generated C file
@@ -148,7 +149,7 @@ public static partial class Cli
 
     // ---- what a command works on ----
 
-    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--web", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
+    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--web", "--windows", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
     private static readonly string[] s_targetValues = ["-p|--package"];
 
     /// <summary>Loose files compiled as one program, or packages of a project. Only names the files the user pointed at inside a package.</summary>
@@ -227,7 +228,8 @@ public static partial class Cli
     private static int Compile(string command, string[] args)
     {
         var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads", "--all", "--list"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds?", "--explore?", "--trials", "--for", "--replay", "--shrink", "--timeout"] : Array.Empty<string>()]);
-        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"));
+        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"), Windows: a.Has("--windows"));
+        if (o.Windows && o.Wasm) throw new CliError("--windows does not go with --wasm or --web");
         if (o.Web && command == "test") throw new CliError("`test` has no --web; use --wasm");
         var t = Select(a);
         var rest = a.Rest;
@@ -273,14 +275,14 @@ public static partial class Cli
     {
         var dir = Path.Combine(p.Root.Dir, ".bsharp", o.Release ? "release" : "debug");
         Directory.CreateDirectory(dir);
-        return o.Web ? Path.Combine(dir, u.Name + "-web") : NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o.Wasm);
+        return o.Web ? Path.Combine(dir, u.Name + "-web") : NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o);
     }
 
     private static int Loose(string command, List<string> files, string? output, BuildOptions o, IReadOnlyList<string> rest, TestRun tests)
     {
         string? temp = null;
-        if (output is null) output = command == "build" ? o.Web ? Path.GetFileNameWithoutExtension(files[0]) + "-web" : NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o.Wasm)
-            : NativeToolchain.Executable(Path.Combine(temp = Directory.CreateTempSubdirectory("bsharp").FullName, "program"), o.Wasm && !o.Web);
+        if (output is null) output = command == "build" ? o.Web ? Path.GetFileNameWithoutExtension(files[0]) + "-web" : NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o)
+            : NativeToolchain.Executable(Path.Combine(temp = Directory.CreateTempSubdirectory("bsharp").FullName, "program"), o);
         o = o with { Output = Path.GetFullPath(output) };
         try
         {
@@ -309,9 +311,11 @@ public static partial class Cli
 
     /// <summary>The start of a command that runs one test again; its name follows.</summary>
     private static string RepeatCommand(Arguments a) => string.Join(' ', [.. new[] { "bsharp", "test" }, .. a.Positional,
-        .. a.Get("--package") is { } p ? new[] { "-p", p } : [], .. new[] { "--release", "--wasm", "--sanitize", "--sanitize-threads" }.Where(a.Has), "-k"]);
+        .. a.Get("--package") is { } p ? new[] { "-p", p } : [], .. new[] { "--release", "--wasm", "--windows", "--sanitize", "--sanitize-threads" }.Where(a.Has), "-k"]);
 
     internal static int Launch(string program, BuildOptions o, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null) => o.Web ? WebBundle.Serve(program) : o.Wasm
         ? Processes.Run("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), program, .. args], env)
+        // Some builds of Wine crash when TMPDIR is set; Windows programs read TEMP. Its own messages stay out unless asked for.
+        : o.Windows && !OperatingSystem.IsWindows() ? Processes.Run("env", ["-u", "TMPDIR", "WINEDEBUG=" + (Environment.GetEnvironmentVariable("WINEDEBUG") ?? "-all"), "wine", program, .. args], env)
         : Processes.Run(program, args, env);
 }

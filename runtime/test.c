@@ -1,17 +1,23 @@
 // Test runner: plain tests, property tests and schedule exploration.
 //
-// A panic ends the process, so every run happens in a child: `fork` here, a second instance of the module on
-// WebAssembly (run-wasm.mjs). Parent and child share one `state`.
+// A panic ends the process, so every run happens in a child: `fork`, this program started again on
+// Windows, or a second instance of the module on WebAssembly (run-wasm.mjs). Parent and child share one `state`.
 //
 // A run takes its decisions from two tapes: the data tape (what a property test draws) and the schedule tape (which
 // task runs next). Replaying the tapes repeats the run, and shrinking works on the tapes, so it needs no knowledge of
 // the types drawn: shorter tapes and smaller numbers give simpler values, and 0 on the schedule keeps the same task running.
 #include "bsrt.h"
+#include "bswin.h"
 #include <inttypes.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <process.h>
+#include <shellapi.h>
+#else
 #include <time.h>
 #include <unistd.h>
-#ifndef __wasm__
+#endif
+#if !defined __wasm__ && !defined _WIN32
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/time.h>
@@ -37,6 +43,7 @@ typedef struct {
     int32_t given;           // replay: how many values are imposed
     // set by the child
     int64_t trial, passed;
+    _Atomic int64_t started; // Windows: when the running trial began
     uint64_t what;           // kind of failure, so shrinking does not drift to another one
     int32_t len, spans, reaches;
     bool full;
@@ -53,8 +60,24 @@ static int32_t s_span = -1;  // innermost open span
 static int s_depth, s_sums;
 static int64_t s_drawn;
 
+#ifdef _WIN32
+static int64_t clock_ns(void) { LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); return (int64_t)((double)t.QuadPart * 1e9 / (double)f.QuadPart); }
+#else
 static int64_t clock_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
+#endif
 static uint64_t random_bits(void) { s_rng += 0x9e3779b97f4a7c15ull; return bs_mix(s_rng); }
+
+/// The time one trial may take starts now; 0 stops the watch.
+static void timer(int ms) {
+#ifdef _WIN32
+    st->started = ms ? clock_ns() : 0; // the parent looks at it
+#elif !defined __wasm__
+    struct itimerval t = { { 0, 0 }, { ms / 1000, ms % 1000 * 1000 } };
+    setitimer(ITIMER_REAL, &t, 0);
+#else
+    (void)ms;
+#endif
+}
 
 // ---- called by the program ----
 
@@ -196,15 +219,6 @@ void bs_test_reach(bs_str name, bool hit) {
 
 static const bs_test* s_tests;
 
-static void timer(int ms) {
-#ifndef __wasm__
-    struct itimerval t = { { 0, 0 }, { ms / 1000, ms % 1000 * 1000 } };
-    setitimer(ITIMER_REAL, &t, 0);
-#else
-    (void)ms;
-#endif
-}
-
 /// Runs trials `first` to `last` (a plain test has only one). Any failure ends the process.
 static void run_child(const bs_test* t) {
     for (int64_t i = st->first; i < st->last; i++) {
@@ -237,6 +251,58 @@ __attribute__((import_module("bsharp"), import_name("run_child"))) int32_t host_
 __attribute__((import_module("bsharp"), import_name("enter_child"))) void host_enter_child(void* state, int32_t size);
 static int spawn(const bs_test* t) { fflush(stdout); return host_run_child((int32_t)(t - s_tests), st, sizeof *st, st->quiet); }
 static state* new_state(void) { return calloc(1, sizeof(state)); }
+#elif defined _WIN32
+// There is no fork: the program starts itself again with `--child`, the test and the handle of the shared state.
+static HANDLE s_shared;
+static state* open_state(void) {
+    state* s = s_shared ? MapViewOfFile(s_shared, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(state)) : 0;
+    if (!s) { fprintf(stderr, "cannot allocate the test state (error %lu)\n", GetLastError()); exit(2); }
+    return s;
+}
+static state* new_state(void) {
+    SECURITY_ATTRIBUTES inherit = { sizeof inherit, 0, TRUE };
+    s_shared = CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(state), 0);
+    return open_state();
+}
+static int spawn(const bs_test* t) {
+    static wchar_t self[32768], line[32768 + 64];
+    bs_flush();
+    fflush(stdout); fflush(stderr);
+    DWORD n = GetModuleFileNameW(0, self, 32768), code = 128;
+    swprintf(line, 32768 + 64, L"\"%ls\" --child %d %llu", self, (int)(t - s_tests), (unsigned long long)(uintptr_t)s_shared);
+    STARTUPINFOW start = { sizeof start };
+    PROCESS_INFORMATION p;
+    st->started = 0;
+    if (!n || n >= 32768 || !CreateProcessW(self, line, 0, 0, TRUE, 0, 0, 0, &start, &p)) { fprintf(stderr, "cannot start a process (error %lu)\n", GetLastError()); exit(2); }
+    while (WaitForSingleObject(p.hProcess, 20) == WAIT_TIMEOUT) {
+        int64_t began = st->started;
+        if (began && clock_ns() - began > st->timeout_ms * (int64_t)1000000) TerminateProcess(p.hProcess, EXIT_TIMEOUT);
+    }
+    GetExitCodeProcess(p.hProcess, &code);
+    CloseHandle(p.hThread); CloseHandle(p.hProcess);
+    if (code == EXIT_TIMEOUT && !st->quiet) printf("  no result after %g s\n", st->timeout_ms / 1000.0);
+    if (code >= 0xc0000000u && !st->quiet) printf("  killed by exception 0x%08lx\n", code);
+    return (int)code;
+}
+static void enter_child(int argc, char** argv) {
+    if (argc != 4 || strcmp(argv[1], "--child") != 0) return;
+    s_shared = (HANDLE)(uintptr_t)strtoull(argv[3], 0, 10);
+    st = open_state();
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (st->quiet) { freopen("NUL", "w", stdout); freopen("NUL", "w", stderr); }
+    run_child(&s_tests[atoi(argv[2])]);
+    fflush(stdout); fflush(stderr);
+    _exit(0);
+}
+// UTF-8 arguments: the ones `main` receives lost what the code page cannot write.
+static char** utf8_arguments(int* argc) {
+    wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), argc);
+    char** a = calloc((size_t)*argc + 1, sizeof *a);
+    if (!wide || !a) { fprintf(stderr, "out of memory\n"); exit(2); }
+    for (int i = 0; i < *argc; i++) a[i] = bs_from_wide(wide[i], -1, 0);
+    LocalFree(wide);
+    return a;
+}
 #else
 static int spawn(const bs_test* t) {
     bs_flush();
@@ -695,6 +761,10 @@ int bs_test_main(const bs_test* tests, int count, int argc, char** argv) {
         run_child(&tests[atoi(argv[2])]);
         return 0;
     }
+#endif
+#ifdef _WIN32
+    argv = utf8_arguments(&argc);
+    enter_child(argc, argv);
 #endif
     options* o = &s_opt;
     *o = (options){ .seeds = 1, .bound = -1, .shrink = 4000, .timeout = 60, .command = "bsharp test ... -k" };

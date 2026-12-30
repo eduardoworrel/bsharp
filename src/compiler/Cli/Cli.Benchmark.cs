@@ -96,7 +96,7 @@ public static partial class Cli
             var dir = Directory.CreateTempSubdirectory("bsharp").FullName;
             try
             {
-                var o = new BuildOptions(NativeToolchain.Executable(Path.Combine(dir, "benchmarks"), false), Release: true, Measure: Measure.Benchmark);
+                var o = new BuildOptions(NativeToolchain.Executable(Path.Combine(dir, "benchmarks")), Release: true, Measure: Measure.Benchmark);
                 if (!Driver.Emit(program, o, Console.Error)) return 1;
                 int bad = 0;
                 for (int i = 0; i < found.Count; i++)
