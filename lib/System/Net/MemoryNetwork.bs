@@ -120,12 +120,19 @@ internal sealed class Chunk
     public Chunk(move byte[] data, TimeSpan due) { Data = move data; Due = due; }
 }
 
+internal sealed class Rest
+{
+    public ByteBuffer Data = new();
+    public TimeSpan Due;
+    public Rest() { }
+}
+
 /// One direction of a connection. Holds a limited number of writes, so a writer waits for a slow reader.
 internal sealed class Pipe
 {
     public readonly Channel<Chunk> Chunks = new(64);
-    /// What a read left of the last chunk.
-    public readonly Mutex<ByteBuffer> Rest = new(new ByteBuffer());
+    /// The chunk being read, or what is left of it.
+    public readonly Mutex<Rest> Rest = new(new Rest());
     /// The writer said it was done.
     public readonly Atomic<bool> Ended = new(false);
     /// The reader has gone away.
@@ -164,41 +171,43 @@ internal sealed class MemoryConnection : Connection
     {
         if (count == 0) return 0;
         var pipe = _socket.Value.In;
-        int kept = Kept(pipe.Value.Rest, mut buffer, offset, count);
-        if (kept > 0) return kept;
-        var start = Task.Elapsed;
-        var got = ReadTimeout is TimeSpan limit ? pipe.Value.Chunks.Receive(limit) : pipe.Value.Chunks.Receive();
-        if (got is Some(var chunk))
+        var limit = ReadTimeout is TimeSpan t ? Task.Elapsed + t : TimeSpan.MaxValue;
+        while (true)
         {
+            TimeSpan due = TimeSpan.Zero;
+            int n = Take(pipe.Value.Rest, mut buffer, offset, count, mut due);
+            if (n > 0) return n;
             var now = Task.Elapsed;
-            if (chunk.Due > now)
+            if (n < 0)
             {
-                bool late = ReadTimeout is TimeSpan t && chunk.Due - start > t;
-                bool waited = Task.Sleep(late && ReadTimeout is TimeSpan r ? start + r - now : chunk.Due - now);
-                if (late || !waited)
-                {
-                    // The bytes stay for the next read.
-                    var g = pipe.Value.Rest.Lock();
-                    g.Value.Add(chunk.Data);
-                    fail new IoError(waited ? IoErrorKind.TimedOut : IoErrorKind.Cancelled, "read from", _remote.ToString());
-                }
+                // The bytes are on their way.
+                bool late = due > limit;
+                if (!Task.Sleep((late ? limit : due) - now)) fail new IoError(IoErrorKind.Cancelled, "read from", _remote.ToString());
+                if (late) fail new IoError(IoErrorKind.TimedOut, "read from", _remote.ToString());
+                continue;
             }
-            int n = Math.Min(count, chunk.Data.Length);
-            Bytes.Copy(chunk.Data, 0, mut buffer, offset, n);
-            if (n < chunk.Data.Length) { var g = pipe.Value.Rest.Lock(); g.Value.Add(chunk.Data, n, chunk.Data.Length - n); }
-            return n;
+            if (pipe.Value.Chunks.Receive(limit - now) is Some(var chunk))
+            {
+                var r = pipe.Value.Rest.Lock();
+                r.Value.Data.Add(chunk.Data);
+                r.Value.Due = chunk.Due;
+                continue;
+            }
+            if (Task.IsCancelled) fail new IoError(IoErrorKind.Cancelled, "read from", _remote.ToString());
+            if (pipe.Value.Chunks.IsClosed) return 0;
+            fail new IoError(IoErrorKind.TimedOut, "read from", _remote.ToString());
         }
-        if (Task.IsCancelled) fail new IoError(IoErrorKind.Cancelled, "read from", _remote.ToString());
-        if (pipe.Value.Chunks.IsClosed) return 0;
-        fail new IoError(IoErrorKind.TimedOut, "read from", _remote.ToString());
     }
-    private static int Kept(Mutex<ByteBuffer> rest, mut byte[] buffer, int offset, int count)
+    /// Bytes taken; 0 if there are none, and -1 if they arrive only at `due`.
+    private static int Take(Mutex<Rest> rest, mut byte[] buffer, int offset, int count, mut TimeSpan due)
     {
         var g = rest.Lock();
-        int n = Math.Min(count, g.Value.Length);
+        int n = Math.Min(count, g.Value.Data.Length);
         if (n == 0) return 0;
-        Bytes.Copy(g.Value.Data, 0, mut buffer, offset, n);
-        g.Value.Consume(n);
+        due = g.Value.Due;
+        if (due > Task.Elapsed) return -1;
+        Bytes.Copy(g.Value.Data.Data, 0, mut buffer, offset, n);
+        g.Value.Data.Consume(n);
         return n;
     }
 
