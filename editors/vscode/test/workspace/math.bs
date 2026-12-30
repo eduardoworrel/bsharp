@@ -1,0 +1,9 @@
+static int Twice(int x) => x * 2;
+
+test "doubles" { Assert.Equal(4, Twice(2)); }
+test "is wrong" { Assert.Equal(5, Twice(2)); }
+test "panics"
+{
+    int zero = 0;
+    Console.WriteLine(1 / zero);
+}

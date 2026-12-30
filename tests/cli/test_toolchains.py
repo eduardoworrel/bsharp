@@ -97,6 +97,38 @@ if not WINDOWS: # the published programs are shell scripts here
             has(b.exec([b.command, "update"], cwd="app"), "this project still uses 0.1.0", "bsharp rewrite --to 0.2.0")
             has(b.read("app/bsharp.toml"), 'toolchain = "0.1.0"')
 
+    def release(b, version=VERSION):
+        """A folder laid out like the downloads of a release, with the compiler under test."""
+        name = f"bsharp-{version}-{SYSTEM}-{ARCH}"
+        lay_out(b.path / "made" / name)
+        folder = b.path / "downloads" / f"v{version}"
+        folder.mkdir(parents=True)
+        with tarfile.open(folder / f"{name}.tar.gz", "w:gz") as t: t.add(b.path / "made" / name / "bin", f"{name}/bin")
+        digest = hashlib.sha256((folder / f"{name}.tar.gz").read_bytes()).hexdigest()
+        (folder / "SHA256SUMS").write_text(f"{'1' * 64}  other.tar.gz\n{digest}  {name}.tar.gz\n")
+        (b.path / "downloads" / "latest").write_text(version + "\n")
+        (b.path / "person").mkdir()
+        b.env.update(HOME=str(b.path / "person"), SHELL="/bin/zsh", BSHARP_DOWNLOADS=(b.path / "downloads").as_uri())
+        for v in ("BSHARP_TOOLCHAIN", "BSHARP_HOME", "BSHARP_INSTALL", "ZDOTDIR"): b.env.pop(v, None)
+        return folder / "SHA256SUMS"
+
+    def test_install_script(b):
+        release(b)
+        has(b.exec(["sh", str(ROOT / "install.sh")]), "Installed B# 0.1.0", "to your PATH in")
+        has(b.exec([str(b.path / "person/.bsharp/bin/bsharp"), "--version"]), "bsharp 0.1.0")
+        has(b.exec(["zsh" if shutil.which("zsh") else "sh", "-c", ". ~/.zshrc; bsharp toolchain list"]), "0.1.0  (default)")
+        has(b.exec(["sh", str(ROOT / "install.sh")]), "already there")
+        assert b.read("person/.zshrc").count("PATH") == 2, b.read("person/.zshrc") # one line, which names it twice
+        assert not [d for d in (b.path / "person/.bsharp/toolchains").iterdir() if d.name.startswith(".")]
+
+    def test_install_script_refuses(b):
+        sums = release(b)
+        has(b.exec(["sh", str(ROOT / "install.sh"), "--version", "9.9.9"], code=1), "B# 9.9.9 was not published")
+        has(b.exec(["sh", str(ROOT / "install.sh"), "--version", "../x"], code=1), "is not a version")
+        sums.write_text(sums.read_text().replace("\n", "0\n").replace("  ", "0  "))
+        has(b.exec(["sh", str(ROOT / "install.sh"), "--version", VERSION], code=1), "nothing was installed")
+        assert not (b.path / "person/.bsharp/bin").exists() and not (b.path / "person/.zshrc").exists()
+
 def test_toolchain_use_writes_the_manifest(b):
     b.bsharp("new", "app")
     has(b.bsharp("toolchain", "use", "0.4.0", cwd="app"), "bsharp.toml now asks for B# 0.4.0")

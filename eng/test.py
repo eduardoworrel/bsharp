@@ -52,6 +52,7 @@ suites = {
     "library": (["BSHARP", "test", "tests/lib"], None),
     "postgres": (["bash", "eng/postgres-tests.sh"], postgres),
     "cli": ([python, "tests/cli/run.py"], None),
+    "tools": (["bash", "eng/run-tools.sh"], lambda: "the debugger's tests need a Unix system" if windows else None if any(shutil.which(l) for l in ("lldb-dap", "lldb", "lldb-18")) else "needs LLDB"),
     "tty": ([python, "eng/run-tty.py"], lambda: "Windows has no pseudo-terminal devices" if windows else None),
     "window": ([python, "eng/run-window.py"], window),
     "wasm": ([python, "eng/run-tests.py", "-w"], lambda: wasi() or missing("node")),

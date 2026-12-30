@@ -1,8 +1,19 @@
 namespace System;
 
-/// Length of time in nanoseconds.
-public readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Length of time in nanoseconds. In JSON and other formats it is an ISO 8601 duration, such as `PT1M30S`.
+[Shape(ShapeKind.Text)]
+public readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IShaped<TimeSpan>
 {
+    void IShaped<TimeSpan>.WriteShape<W>(mut W writer) => writer.Text(ToIsoString());
+    static TimeSpan IShaped<TimeSpan>.ReadShape<R, E>(mut R reader) fails E
+    {
+        if (Read(reader.ReadText()?) is TimeSpan t) return t;
+        fail reader.Invalid(Shape.Of<TimeSpan>(), "expected a length of time such as PT1M30S or 90s");
+    }
+
     public static TimeSpan Zero => new TimeSpan(0);
     public static TimeSpan MaxValue => new TimeSpan(long.MaxValue);
     public static TimeSpan FromMicroseconds(long n) => new TimeSpan(n * 1000);
@@ -22,4 +33,85 @@ public readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>
     public static bool operator <=(TimeSpan a, TimeSpan b) => a.Nanoseconds <= b.Nanoseconds;
     public static bool operator >=(TimeSpan a, TimeSpan b) => a.Nanoseconds >= b.Nanoseconds;
     public override string ToString() => Nanoseconds % 1000000000 == 0 ? $"{Nanoseconds / 1000000000}s" : $"{TotalMilliseconds}ms";
+
+    /// ISO 8601: `P1DT2H3M4.5S`.
+    public string ToIsoString()
+    {
+        if (Nanoseconds == 0) return "PT0S";
+        var sb = new StringBuilder();
+        // The lowest value has no positive counterpart as a `long`.
+        ulong n = Nanoseconds < 0 ? (ulong)(-(Nanoseconds + 1)) + 1UL : (ulong)Nanoseconds;
+        if (Nanoseconds < 0) sb.Append('-');
+        sb.Append('P');
+        ulong seconds = n / 1000000000UL;
+        long nanos = (long)(n % 1000000000UL);
+        if (seconds >= 86400UL) sb.Append($"{seconds / 86400UL}D");
+        seconds %= 86400UL;
+        if (seconds == 0UL && nanos == 0) return sb.ToString();
+        sb.Append('T');
+        if (seconds >= 3600UL) sb.Append($"{seconds / 3600UL}H");
+        if (seconds % 3600UL >= 60UL) sb.Append($"{seconds % 3600UL / 60UL}M");
+        if (seconds % 60UL == 0UL && nanos == 0) return sb.ToString();
+        sb.Append($"{seconds % 60UL}");
+        if (nanos > 0)
+        {
+            sb.Append('.');
+            for (long unit = 100000000; nanos > 0; unit /= 10) { sb.Append(nanos / unit); nanos %= unit; }
+        }
+        sb.Append('S');
+        return sb.ToString();
+    }
+
+    /// Reads `PT1M30.5S`, or the short form `1m30s` with `d`, `h`, `m`, `s`, `ms`, `us` and `ns`.
+    public static TimeSpan Parse(string text) fails FormatError
+    {
+        if (Read(text) is TimeSpan t) return t;
+        fail new FormatError(text.Clone(), "length of time");
+    }
+    /// The same, or null.
+    public static TimeSpan? Read(string text)
+    {
+        int i = 0;
+        bool negative = text.Length > 0 && text[0] == '-';
+        if (negative) i++;
+        bool iso = i < text.Length && text[i] == 'P';
+        if (iso) i++;
+        bool time = !iso;
+        long total = 0;
+        // Units come from the largest to the smallest, each once.
+        long last = long.MaxValue;
+        int parts = 0;
+        while (i < text.Length)
+        {
+            if (iso && !time && text[i] == 'T') { time = true; i++; if (i == text.Length) return null; continue; }
+            int start = i;
+            while (i < text.Length && text[i] >= '0' && text[i] <= '9') i++;
+            long whole = 0;
+            if (i == start || !Rt.ParseInt(text.Slice(start, i - start), mut whole)) return null;
+            long fraction = 0;
+            long scale = 1;
+            if (i < text.Length && text[i] == '.')
+            {
+                i++;
+                int digits = i;
+                while (i < text.Length && text[i] >= '0' && text[i] <= '9') { if (scale < 1000000000) { fraction = fraction * 10 + (text[i] - '0'); scale *= 10; } i++; }
+                if (i == digits) return null;
+            }
+            int name = i;
+            while (i < text.Length && (text[i] | 32) >= 'a' && (text[i] | 32) <= 'z' && !(iso && i > name)) i++;
+            var unit = text.Slice(name, i - name);
+            long size = iso ? (time ? unit switch { "H" => 3600000000000, "M" => 60000000000, "S" => 1000000000, _ => 0 } : unit switch { "W" => 604800000000000, "D" => 86400000000000, _ => 0 })
+                : unit switch { "d" => 86400000000000, "h" => 3600000000000, "m" => 60000000000, "s" => 1000000000, "ms" => 1000000, "us" => 1000, "ns" => 1, _ => 0 };
+            if (size == 0 || size >= last) return null;
+            last = size;
+            if (whole > (long.MaxValue - total) / size) return null;
+            total += whole * size;
+            // Both factors are small enough: a day has 8.64e13 ns, so the part before the division is split.
+            long part = size / scale * fraction + size % scale * fraction / scale;
+            if (part > long.MaxValue - total) return null;
+            total += part;
+            parts++;
+        }
+        return parts == 0 ? null : new TimeSpan(negative ? -total : total);
+    }
 }

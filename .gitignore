@@ -5,3 +5,5 @@ obj/
 .bsharp/
 node_modules/
 __pycache__/
+dist/
+*.vsix

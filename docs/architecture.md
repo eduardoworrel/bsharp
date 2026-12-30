@@ -89,6 +89,15 @@ its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `
 
 Write `.bs` files under `lib/`. Raw memory (`Raw`) and `unsafe` belong only there. C support goes in `runtime/`. `./bsharp corlib` binds and checks the whole library.
 
+## Language server and debugger
+
+Both are in `src/compiler/Tools` and use the compiler in-process; what they do for a user is in [editors.md](editors.md).
+
+- The language server binds each program on demand and answers from Roslyn's semantic model. The full analysis runs on a thread of its own, always on the newest text. `Analysis.Mark` and `Analysis.Release` drop what each run leaves in the shared tables, so memory does not grow.
+- Trees contain tokens the rewriter inserted or replaced. `Structure` walks only what the author wrote; use it instead of `DescendantTokens`.
+- Generated C has a `#line` before every line. `CGen.DebugMap` writes what LLDB cannot know: B# names, types, field offsets, scopes and one-line properties. `CGen.LayoutChecks` makes the C compiler confirm the offsets.
+- `DebugAdapter` is a DAP server for the editor and a DAP client of `lldb-dap`. `Inspector` reads values from memory and `Evaluator` evaluates expressions; neither runs code of the program. A new collection needs a case in `Inspector.Sequence` or `ShowCore` to be shown by its contents.
+
 ## System services, cryptography and TLS
 
 - Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both).
@@ -96,6 +105,7 @@ Write `.bs` files under `lib/`. Raw memory (`Raw`) and `unsafe` belong only ther
 - `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
 - The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
 - TLS runs over memory. `lib/System/Net/Security/Tls.bs` moves the bytes between the engine and any `Connection`, so waits, timeouts and cancellation are those of the connection.
+- A client keeps what it needs to resume its last sessions with each host (`bstls.c`, up to four per host), and a server hands its state to the client in encrypted tickets, so it keeps nothing. A session is used once, and only while the certificate it was opened with is valid.
 
 ## Commands
 
@@ -108,6 +118,7 @@ eng/test.sh [SUITE]      every suite below, all at once, with a compiler built t
 eng/package.py           the package people install: out/bsharp-VERSION-SYSTEM-ARCH.tar.gz
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
+eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols
 eng/run-errors.py        tests/errors and examples/rejected: programs that must not compile
 eng/run-guide.py         examples/, and the code in docs/guide: it must compile and print what the page says
 bench/run.py             the benchmarks against C# and Blood

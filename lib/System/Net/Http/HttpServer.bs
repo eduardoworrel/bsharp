@@ -2,6 +2,7 @@ namespace System.Net.Http;
 
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Security;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
@@ -20,6 +21,8 @@ public sealed class HttpServerOptions
     public TimeSpan BodyTimeout = TimeSpan.FromSeconds(60.0);
     /// How long a connection may wait for its next request.
     public TimeSpan IdleTimeout = TimeSpan.FromSeconds(120.0);
+    /// Serves HTTPS, with this certificate, instead of HTTP.
+    public TlsServerOptions? Tls;
     public HttpServerOptions() { }
 }
 
@@ -30,12 +33,27 @@ public sealed class HttpServer
     private readonly Listener _listener;
     private readonly HttpServerOptions _options;
     private readonly CancelSource _stop = new();
+    private readonly TlsServer? _tls;
+    private readonly string _scheme = "http";
+    private readonly HostRandom _random = new();
 
     public HttpServer(move Listener listener) : this(move listener, new HttpServerOptions()) { }
-    public HttpServer(move Listener listener, move HttpServerOptions options) { _listener = move listener; _options = move options; }
+    public HttpServer(move Listener listener, move HttpServerOptions options)
+    {
+        _listener = move listener;
+        if (options.Tls != null)
+        {
+            var tls = Memory.Replace(mut options.Tls, null)!;
+            if (tls.Protocols.Count == 0) tls.Protocols.Add("http/1.1");
+            _tls = new TlsServer(move tls);
+            _scheme = "https";
+        }
+        _options = move options;
+    }
     /// Listens on every address of this machine; port 0 picks a free one.
     public static HttpServer Listen(int port) needs Network fails IoError => new HttpServer(Network.Listen(new EndPoint(IpAddress.Any, port))?);
     public static HttpServer Listen(EndPoint at) needs Network fails IoError => new HttpServer(Network.Listen(at)?);
+    public static HttpServer Listen(EndPoint at, move HttpServerOptions options) needs Network fails IoError => new HttpServer(Network.Listen(at)?, move options);
 
     public EndPoint Local => _listener.Local;
 
@@ -78,6 +96,10 @@ public sealed class HttpServer
     private void Serve(move Connection link, [Concurrent] HttpHandler handler) needs Clock
     {
         link.WriteTimeout = _options.BodyTimeout;
+        if (_tls != null)
+        {
+            try { provide (_random) { link = _tls.Accept(move link)?; } } catch (IoError) { return; }
+        }
         var output = new HttpOutput(link.Share());
         var wire = new Shared<Mutex<HttpWire>>(new Mutex<HttpWire>(new HttpWire(move link)));
         while (true)
@@ -139,9 +161,9 @@ public sealed class HttpServer
         var target = line[1];
         // Proxies get the whole address; `OPTIONS *` asks about the server itself.
         string text;
-        if (target[0] == '/') text = $"http://{host}{target}";
-        else if (target == "*" && line[0] == "OPTIONS") text = $"http://{host}/*";
-        else if (target.StartsWith("http://")) text = target.Clone();
+        if (target[0] == '/') text = $"{_scheme}://{host}{target}";
+        else if (target == "*" && line[0] == "OPTIONS") text = $"{_scheme}://{host}/*";
+        else if (target.StartsWith(_scheme) && target.Substring(_scheme.Length).StartsWith("://")) text = target.Clone();
         else return null;
         Url url;
         try { url = Url.Parse(text)?; } catch (FormatError) { return null; }

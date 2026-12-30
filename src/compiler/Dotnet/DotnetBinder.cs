@@ -15,6 +15,8 @@ public sealed class DotnetBindings
     public required string Stubs { get; init; }
     public required byte[] Assembly { get; init; }
     public required DotnetReferences References { get; init; }
+    /// <summary>All of .NET the program can reach, bound or not.</summary>
+    public required Compilation Net { get; init; }
     /// <summary>Members that exist in .NET but could not be bound, with the reason.</summary>
     public required IReadOnlyDictionary<string, string> Skipped { get; init; }
 
@@ -109,7 +111,7 @@ internal sealed partial class DotnetBinder
                 foreach (var (k, v) in reasons) b._skipped.TryAdd(k, v);
                 return new()
                 {
-                    Tree = Frontend.Parse(declarations, "<.NET>"), Stubs = b.Stubs(), Assembly = stream.ToArray(), References = refs, Skipped = b._skipped,
+                    Tree = Frontend.Parse(declarations, "<.NET>"), Stubs = b.Stubs(), Assembly = stream.ToArray(), References = refs, Net = net, Skipped = b._skipped,
                 };
             }
             int before = bad.Count;
