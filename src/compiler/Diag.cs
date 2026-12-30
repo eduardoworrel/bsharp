@@ -45,8 +45,9 @@ public static class Msg
         ["BS7001"] = ("`{0}` cannot be derived for `{1}`: {2}", null),
         ["BS7002"] = ("`{0}` cannot be used here because `{1}` is not derived: {2}", "add `@derive({1})` to the type"),
         ["BS7003"] = ("`{0}` is not a trait", "derive `Eq`, `Ord`, `Hash`, `Show`, `Clone` or a type marked `[ShapeTrait]`, such as `Json`"),
-        ["BS8001"] = ("package `{0}` uses `{1}`, which needs the service `{2}`, and the project does not grant it", "add \"{2}\" to `services` of `{0}` in bsharp.toml, or to `{0}` in [grants], if you trust it"),
-        ["BS8002"] = ("package `{0}` uses `{1}`: only the base library may use native code and raw memory", null),
+        ["BS8001"] = ("an iterator returns `Seq<T>`", "`Seq<T>` is one walk over the items; a type that can be walked many times implements `IEnumerable<T>` and starts one in `Iter()`"),
+        ["BS8501"] = ("package `{0}` uses `{1}`, which needs the service `{2}`, and the project does not grant it", "add \"{2}\" to `services` of `{0}` in bsharp.toml, or to `{0}` in [grants], if you trust it"),
+        ["BS8502"] = ("package `{0}` uses `{1}`: only the base library may use native code and raw memory", null),
         ["BS9001"] = ("not implemented in code generation yet: {0}", null),
     };
 

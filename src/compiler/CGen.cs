@@ -86,7 +86,8 @@ public sealed partial class CGen
         {
             var body = _bodies(m.Def);
             if (body is null) { Errors.Add($"`{m.Def.ToDisplayString()}` has no body"); _code.Append($"static {head} {{ __builtin_trap(); }}\n"); return; }
-            new Body(this, body, m.Map, name).Write(head);
+            if (body.IsIterator) new Body(this, body, m.Map, name).WriteIterator(head, ret);
+            else new Body(this, body, m.Map, name).Write(head);
         });
         return name;
     }
@@ -146,22 +147,18 @@ public sealed partial class CGen
                 if (l.Ty.Kind == TyKind.Void) continue;
                 _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? $" /* {l.Name} */" : "")}\n");
             }
-            foreach (var b in Reachable())
-            {
-                _sb.Append($"B{b.Id}:;\n");
-                foreach (var s in b.Stmts) { Position(s.At); Statement(s); }
-                Position(b.Term?.At);
-                _sb.Append("  ").Append(b.Term switch
-                {
-                    TGoto t => $"goto B{t.To.Id};",
-                    TBranch t => $"if ({Op(t.Cond)}) goto B{t.Then.Id}; else goto B{t.Else.Id};",
-                    TReturn => body.ReturnTy.Kind == TyKind.Void ? "return;" : "return l0;",
-                    _ => "__builtin_unreachable();",
-                }).Append('\n');
-            }
+            Blocks();
             _sb.Append("}\n").Insert(declarations, _decls);
+            Finish();
+        }
+
+        /// <summary>
+        /// Adds the function to the program. The C compiler adds one to the line at every line break,
+        /// so what comes from one line of B# stays in one line of C.
+        /// </summary>
+        private void Finish()
+        {
             if (!g._lines) { g._code.Append(_sb); return; }
-            // The C compiler adds one to the line at every line break, so what comes from one line of B# stays in one line of C.
             bool open = false;
             foreach (var l in _sb.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -171,6 +168,63 @@ public sealed partial class CGen
                 open = !directive;
             }
             g._code.Append("\n#line 1 \"<generated>\"\n");
+        }
+
+        private readonly List<TYield> _yields = [];
+
+        /// <summary>
+        /// An iterator becomes an object that keeps its variables, and a function that runs from one `yield` to the next. Called without a slot,
+        /// that function leaves from where it stopped, freeing what is alive there.
+        /// </summary>
+        public void WriteIterator(string head, Ty seq)
+        {
+            var item = T(body.ReturnTy);
+            var (frame, next) = ("struct fr_" + name, name + "_next");
+            var locals = body.Locals.Where(l => l.Ty.Kind != TyKind.Void).ToList();
+            foreach (var l in locals) C(l.Ty);
+            g._protos.Append($"static bool {next}(bs_obj* self, {g.C(item)}* slot);\n");
+            Blocks();
+            var entry = string.Concat(_yields.Select((y, i) => $"    case {i}: if (slot) goto B{y.Resume.Id}; else goto B{y.Abandon.Id};\n"));
+            // Variables and closure frames live in the object, under the names the code already uses.
+            var kept = _decls.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(d => d.Trim().TrimEnd(';')).Select(d => (Type: d[..d.LastIndexOf(' ')], Name: d[(d.LastIndexOf(' ') + 1)..]))
+                .Concat(locals.Select(l => (Type: C(l.Ty), Name: "l" + l.Index))).ToList();
+            g._data.Append($"{frame} {{ {g.ObjectStruct(seq)} base; int32_t state; {string.Concat(kept.Select(k => $"{k.Type} {k.Name}_; "))}}};\n");
+            g._code.Append(string.Concat(kept.Select(k => $"#define {k.Name} (f->{k.Name}_)\n")))
+                .Append($"static bool {next}(bs_obj* self, {g.C(item)}* slot) {{\n  {frame}* f = (void*)self;\n  switch (f->state) {{\n{entry}    default: return false;\n  }}\n");
+            _sb.Append("}\n");
+            Finish();
+            g._code.Append(string.Concat(kept.Select(k => $"#undef {k.Name}\n")))
+                .Append($"static void {name}_drop(bs_obj* o) {{ {next}(o, 0); {g.ObjectDrop(seq)}(o); }}\n");
+            var slots = g.Slots(seq).Select(s => s.Impl is { } m ? "(void*)" + g.Function(m) : s.Root.Name == "Advance" ? "(void*)" + next : s.Root.Name == "ToString" ? "(void*)" + g.ObjectShow(seq) : "0");
+            g._data.Append($"static void {name}_drop(bs_obj* o);\nconst bs_type it_{name} = {{ {CStr(seq.ToString())}, sizeof({frame}), {name}_drop, {g.TypeInfo(seq)}, 0, 0, {{ {string.Join(", ", slots)} }} }};\n");
+            var init = locals.Where(l => l.Kind == LocalKind.Param).Select(l => l.Index <= body.ParamCount ? $" f->l{l.Index}_ = l{l.Index};"
+                : $" f->l{l.Index}_ = svc{body.Needs.IndexOf(body.Needs.First(n => SymbolEqualityComparer.Default.Equals(n.Def, l.Symbol)))};");
+            g._code.Append($"static {head} {{ {frame}* f = (void*)bs_new(&it_{name});{string.Concat(init)} return (bs_obj*)f; }}\n");
+        }
+
+        private void Blocks()
+        {
+            foreach (var b in Reachable())
+            {
+                _sb.Append($"B{b.Id}:;\n");
+                foreach (var s in b.Stmts) { Position(s.At); Statement(s); }
+                Position(b.Term?.At);
+                _sb.Append("  ").Append(b.Term switch
+                {
+                    TGoto t => $"goto B{t.To.Id};",
+                    TBranch t => $"if ({Op(t.Cond)}) goto B{t.Then.Id}; else goto B{t.Else.Id};",
+                    TReturn when body.IsIterator => "f->state = -1; return false;",
+                    TYield y => Yield(y),
+                    TReturn => body.ReturnTy.Kind == TyKind.Void ? "return;" : "return l0;",
+                    _ => "__builtin_unreachable();",
+                }).Append('\n');
+            }
+        }
+
+        private string Yield(TYield y)
+        {
+            _yields.Add(y);
+            return y.First ? "__builtin_unreachable();" : $"*slot = {g.Take(T(body.ReturnTy), "l0")}; f->state = {_yields.Count - 1}; return true;";
         }
 
         private IEnumerable<Block> Reachable()
@@ -550,12 +604,13 @@ public sealed partial class CGen
             {
                 _closures[c.Body] = fn = "closure_" + ++g._next;
                 var ps = c.Body.Locals.Skip(1).Take(c.Body.ParamCount).Select((l, i) => $"{C(l.Ty)} l{i + 1}");
-                var head = $"{C(c.Body.ReturnTy)} {fn}({string.Join(", ", ps)})";
+                var head = $"{C(c.Body.Sequence ?? c.Body.ReturnTy)} {fn}({string.Join(", ", ps)})";
                 foreach (var cap in c.Body.Captures) C(cap.Ty);
                 g._protos.Append($"static {head};\n");
                 // Emitted before the function that creates the closure, so the layout is known to both.
                 g._data.Append($"struct env_{fn} {{ bs_fn h; {string.Concat(c.Body.Captures.Select((x, i) => $"{C(x.Ty)} c{i}; "))}}};\n");
-                new Body(g, c.Body, map, fn).Write(head);
+                if (c.Body.IsIterator) new Body(g, c.Body, map, fn).WriteIterator(head, T(c.Body.Sequence!));
+                else new Body(g, c.Body, map, fn).Write(head);
                 if (c.OnHeap && c.Body.Captures.Count > 0)
                     g._code.Append($"static void drop_{fn}(bs_fn* f) {{ struct env_{fn}* e = (void*)f; (void)e; {string.Concat(c.Body.Captures.Select((x, i) => T(x.Ty).NeedsDrop ? g.Drop(T(x.Ty), "&e->c" + i) + "; " : ""))}}}\n");
             }

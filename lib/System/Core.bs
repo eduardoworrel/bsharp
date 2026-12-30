@@ -68,19 +68,6 @@ public struct ValueTuple<T1, T2> { public T1 Item1; public T2 Item2; public Valu
 public struct ValueTuple<T1, T2, T3> { public T1 Item1; public T2 Item2; public T3 Item3; public ValueTuple(move T1 a, move T2 b, move T3 c) { Item1 = move a; Item2 = move b; Item3 = move c; } }
 public struct ValueTuple<T1, T2, T3, T4> { public T1 Item1; public T2 Item2; public T3 Item3; public T4 Item4; public ValueTuple(move T1 a, move T2 b, move T3 c, move T4 d) { Item1 = move a; Item2 = move b; Item3 = move c; Item4 = move d; } }
 
-// ---- traits the compiler writes for `@derive(...)` ----
-
-/// `==` and `!=` compare contents.
-public abstract class Eq { }
-/// `<`, `<=`, `>` and `>=` compare members in order.
-public abstract class Ord { }
-/// Contents decide the hash, so the type can be a key.
-public abstract class Hash { }
-/// `ToString()` and `$"{x}"` write the contents.
-public abstract class Show { }
-/// `Clone()` duplicates the contents.
-public abstract class Clone { }
-
 // ---- ownership ----
 
 /// Read-only borrow of T, written `view T`. Same representation as T; never frees anything.
