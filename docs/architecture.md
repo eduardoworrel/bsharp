@@ -141,7 +141,7 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 - `Toolchains` installs versions and hands over to the one a project asks for. A compiler built from source never hands over.
 - `Rewriter` has the rules of `bsharp rewrite`; `migrations/to-X.Y.Z.toml` are the ones for each version.
 - `eng/package.py` makes the packages of all four systems on one Linux x64 machine (it links the Linux ones with Zig, against an old glibc). `eng/foreign.py` runs the Windows package in Wine and the arm64 one in qemu. GitHub Actions is not used: `ci.yml` only runs by hand.
-- To publish, change `<Version>` in the project file, commit, and run `eng/release.py`: it builds the packages and the VS Code extension, installs the Linux package with `install.sh`, tests it with every suite, tests the Windows and arm64 packages in their emulators, and writes the files with their checksums to `out/release/`. `eng/release.py --publish` sends exactly those files to GitHub. Nothing here runs the macOS package, so test it on a Mac first.
+- [releasing.md](releasing.md) says how a version is prepared and published with `eng/release.py`, and what a real Mac and a real Windows still have to show.
 - The compiler must start without OpenSSL, which .NET loads for every hash on Linux. Use `BSharp.Sha256`, never `SHA256`. Only downloads and .NET packages may need it.
 
 ## Commands

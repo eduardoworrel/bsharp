@@ -6,7 +6,7 @@ out/release/vVERSION with their checksums. The version is <Version> in src/compi
   eng/release.py --no-build   use the packages already in out/
   eng/release.py --publish    create the tag and the release on GitHub from what was laid out; needs gh, signed in
 
---publish refuses files that were not tested, or that come from another commit than the current one."""
+--publish refuses files that were not tested, and tags the commit they come from, which must be in main."""
 import argparse, hashlib, http.server, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading
 root = pathlib.Path(__file__).resolve().parent.parent
 os.chdir(root)
@@ -30,10 +30,11 @@ def clean():
     return output("git", "rev-parse", "HEAD")
 
 def publish():
-    commit = clean()
     if not record.exists(): sys.exit("prepare it first: eng/release.py")
     ready = json.loads(record.read_text())
-    if ready["commit"] != commit: sys.exit(f"the files come from {ready['commit'][:10]}, not from the current commit")
+    commit = ready["commit"]
+    output("git", "fetch", "-q", "origin", "main")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", commit, "origin/main"]).returncode: sys.exit(f"the files come from {commit[:10]}, which is not in main")
     for name, want in ready["files"].items():
         if digest(place / name) != want: sys.exit(f"{name} changed after it was tested")
     def api(*args): return json.loads(output("gh", "api", *args))
