@@ -3,7 +3,7 @@ using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
-static string Kind<T>(Result<T, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+static string NetKind<T>(Result<T, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
 
 test "addresses are read and written"
 {
@@ -40,7 +40,7 @@ static void Contract() needs Network fails IoError
 {
     var listener = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
     Assert.True(listener.Local.Port > 0);
-    Assert.Equal("AddressInUse", Kind(Network.Listen(listener.Local)));
+    Assert.Equal("AddressInUse", NetKind(Network.Listen(listener.Local)));
 
     // Echo, with half close
     {
@@ -54,7 +54,7 @@ static void Contract() needs Network fails IoError
         Assert.Equal("hello network", Utf8.GetString(got));
         c.CloseWrite()?;
         Assert.Equal("bye", c.ReadTextToEnd()?);
-        Assert.Equal("BrokenPipe", Kind(c.Write("x")));
+        Assert.Equal("BrokenPipe", NetKind(c.Write("x")));
         (move server).Join()?;
     }
 
@@ -79,8 +79,8 @@ static void Contract() needs Network fails IoError
         Assert.Equal(c.Local, s.Remote);
         c.ReadTimeout = TimeSpan.FromMilliseconds(20);
         var b = new byte[1];
-        Assert.Equal("TimedOut", Kind(c.Read(mut b, 0, 1)));
-        Assert.Equal("TimedOut", Kind(listener.Accept(TimeSpan.FromMilliseconds(20))));
+        Assert.Equal("TimedOut", NetKind(c.Read(mut b, 0, 1)));
+        Assert.Equal("TimedOut", NetKind(listener.Accept(TimeSpan.FromMilliseconds(20))));
         s.Write("z")?;
         c.ReadTimeout = TimeSpan.FromSeconds(5.0);
         Assert.Equal(1, c.Read(mut b, 0, 1)?);
@@ -89,7 +89,7 @@ static void Contract() needs Network fails IoError
     // Cancelling a wait
     {
         var start = Task.Elapsed;
-        var r = Task.WithTimeout(TimeSpan.FromMilliseconds(30), () => Kind(listener.Accept()));
+        var r = Task.WithTimeout(TimeSpan.FromMilliseconds(30), () => NetKind(listener.Accept()));
         Assert.True(r.IsError);
         Assert.True(Task.Elapsed - start < TimeSpan.FromSeconds(5.0));
     }
@@ -104,12 +104,12 @@ static void Contract() needs Network fails IoError
         Assert.Equal("ping", Utf8.GetString(m.Data));
         Assert.Equal(a.Local, m.From);
         Assert.Equal(0, b.Receive(TimeSpan.FromSeconds(5.0))?.Data.Length);
-        Assert.Equal("TimedOut", Kind(b.Receive(TimeSpan.FromMilliseconds(10))));
+        Assert.Equal("TimedOut", NetKind(b.Receive(TimeSpan.FromMilliseconds(10))));
     }
 
     int port = listener.Local.Port;
     { var closing = move listener; }
-    Assert.Equal("ConnectionRefused", Kind(Network.Connect("127.0.0.1", port)));
+    Assert.Equal("ConnectionRefused", NetKind(Network.Connect("127.0.0.1", port)));
 }
 static void Pour(move Connection c) fails IoError
 {
@@ -144,7 +144,7 @@ test "names in memory, with a machine that is off"
         var c = Network.Connect("db.test", 5432, TimeSpan.FromSeconds(10.0))?;
         Assert.Equal("10.0.0.2:5432", c.Remote.ToString());
         Assert.Equal(TimeSpan.FromSeconds(5.0), Task.Elapsed - start);
-        Assert.Equal("HostNotFound", Kind(Network.Connect("other.test", 1)));
+        Assert.Equal("HostNotFound", NetKind(Network.Connect("other.test", 1)));
     }
 }
 test "latency costs no real time"
@@ -160,7 +160,7 @@ test "latency costs no real time"
         c.Write("a")?;
         s.ReadTimeout = TimeSpan.FromSeconds(10.0);
         var b = new byte[1];
-        Assert.Equal("TimedOut", Kind(s.Read(mut b, 0, 1)));
+        Assert.Equal("TimedOut", NetKind(s.Read(mut b, 0, 1)));
         Assert.Equal(TimeSpan.FromSeconds(10.0), Task.Elapsed - start);
         s.ReadTimeout = null;
         Assert.Equal(1, s.Read(mut b, 0, 1)?);

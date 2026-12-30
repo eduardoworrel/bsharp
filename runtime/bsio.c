@@ -435,6 +435,7 @@ void bsio_close_socket(int64_t s) { close((int)s); }
 int64_t bsio_spawn(bs_str file, bsio_strs args, bs_str cwd, bsio_strs env, bool inherit, int32_t in, int32_t out, int32_t err, bsio_child* child) { NO; }
 int64_t bsio_wait_child(int64_t pid, int64_t deadline, int32_t* signal) { NO; }
 int64_t bsio_kill(int64_t pid, bool force) { NO; }
+void bsio_release_child(int64_t pid, bool force) { }
 int64_t bsio_pipe_read(int64_t fd, bsio_bytes* b, int64_t off, int64_t n, int64_t deadline) { NO; }
 int64_t bsio_pipe_write(int64_t fd, bsio_bytes b, int64_t off, int64_t n, int64_t deadline) { NO; }
 int64_t bsio_capture(bsio_child* c, bsio_bytes input, int64_t deadline, bsio_bytes* out, bsio_bytes* err) { NO; }
@@ -630,6 +631,11 @@ int64_t bsio_wait_child(int64_t pid, int64_t deadline, int32_t* sig) {
     }
     if (fd >= 0) close(fd);
     return result;
+}
+// A child nobody waits for: killed and collected, or left to live (init collects it after this program ends).
+void bsio_release_child(int64_t pid, bool force) {
+    if (force) kill((pid_t)pid, SIGKILL);
+    while (waitpid((pid_t)pid, 0, force ? 0 : WNOHANG) < 0 && errno == EINTR) { }
 }
 int64_t bsio_kill(int64_t pid, bool force) { return kill((pid_t)pid, force ? SIGKILL : SIGTERM) ? last() : 0; }
 
