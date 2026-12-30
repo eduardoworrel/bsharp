@@ -119,12 +119,20 @@ static void Pour(move Connection c) fails IoError
 }
 
 test "network contract in memory" { provide (new MemoryNetwork()) { Contract()?; } }
-test "network contract on the host" { provide (new HostNetwork()) { Contract()?; } }
+// WebAssembly (WASI preview 1) has no sockets, and says so.
+static bool HasNetwork() needs Network
+{
+    provide (new HostEnvironment()) { if (Environment.Platform() != Platform.WebAssembly) return true; }
+    Assert.True(Network.Resolve("localhost") is { IsError: true } e && e.Error.Kind == IoErrorKind.Unsupported);
+    return false;
+}
+test "network contract on the host" { provide (new HostNetwork()) { if (HasNetwork()) Contract()?; } }
 
 test "names on the host"
 {
     provide (new HostNetwork())
     {
+        if (!HasNetwork()) return;
         var all = Network.Resolve("localhost")?;
         Assert.True(all.Count > 0);
         foreach (var a in all) Assert.True(a.IsLoopback);
