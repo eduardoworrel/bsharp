@@ -80,7 +80,7 @@ static _Atomic int64_t s_live;
 #else
 #include <sys/mman.h>
 #endif
-enum { SMALL_MAX = 512, CLASSES = SMALL_MAX / 16 + 1, SPAN = 64 << 10, SPANS = 1 << 20 };
+enum { SMALL_MAX = 512, CLASSES = SMALL_MAX / 8 + 1, SPAN = 64 << 10, SPANS = 1 << 20 };
 typedef struct block { struct block *next, *batch; } block;
 typedef struct { block* free; char *at, *end; uint32_t count; } cache;
 static _Thread_local cache t_cache[CLASSES];
@@ -94,7 +94,9 @@ static bool s_memory_lock;
 
 static void lock_memory(void) { while (__atomic_test_and_set(&s_memory_lock, __ATOMIC_ACQUIRE)) { } }
 static void unlock_memory(void) { __atomic_clear(&s_memory_lock, __ATOMIC_RELEASE); }
-static inline uint32_t batch_size(uint32_t c) { return 2048 / c; } // 32 KB
+// Sizes are multiples of 8, which is enough: a type aligned to 16 has a size that is a multiple of 16, and so do its blocks.
+static inline uint32_t class_of(size_t size) { return size <= 16 ? 2 : (uint32_t)(size + 7) / 8; }
+static inline uint32_t batch_size(uint32_t c) { return 4096 / c; } // 32 KB
 
 static bool is_small(const void* p) { return (uintptr_t)p - (uintptr_t)s_range < (uintptr_t)SPANS * SPAN; }
 
@@ -120,20 +122,20 @@ static __attribute__((noinline)) void* refill(uint32_t c) {
     uint32_t n = b ? 0 : s_range == NOWHERE || s_spans == SPANS ? SPANS : s_spans++;
     unlock_memory();
     if (b) { h->free = b->next; h->count = batch_size(c) - 1; return b; }
-    if (n == SPANS) return malloc(c * 16); // outside the range, so `free` takes it
+    if (n == SPANS) return malloc(c * 8); // outside the range, so `free` takes it
     char* p = s_range + (size_t)n * SPAN;
 #ifdef _WIN32
     if (!VirtualAlloc(p, SPAN, MEM_COMMIT, PAGE_READWRITE)) return 0;
 #endif
     s_span_class[n] = (uint8_t)c;
-    h->at = p + c * 16; h->end = p + SPAN - SPAN % (c * 16);
+    h->at = p + c * 8; h->end = p + SPAN - SPAN % (c * 8);
     return p;
 }
 static inline void* small_alloc(uint32_t c) {
     cache* h = &t_cache[c];
     block* b = h->free;
     if (b) { h->free = b->next; h->count--; return b; }
-    if (h->at != h->end) { char* p = h->at; h->at = p + c * 16; return p; }
+    if (h->at != h->end) { char* p = h->at; h->at = p + c * 8; return p; }
     return refill(c);
 }
 static __attribute__((noinline)) void share_batch(uint32_t c) {
@@ -157,7 +159,7 @@ static inline void small_free(void* p) { small_put(p, s_span_class[((uintptr_t)p
 void* bs_alloc_raw(int64_t size) {
     if (size < 0) bs_fail("negative allocation size");
 #ifdef SMALL_BLOCKS
-    void* p = size <= SMALL_MAX ? small_alloc(size ? (uint32_t)(size + 15) / 16 : 1) : malloc((size_t)size);
+    void* p = size <= SMALL_MAX ? small_alloc(class_of(size)) : malloc((size_t)size);
 #else
     void* p = malloc(size ? (size_t)size : 1);
 #endif
@@ -168,10 +170,10 @@ void* bs_alloc_raw(int64_t size) {
 void* bs_alloc(int64_t size) {
 #ifdef SMALL_BLOCKS
     if (size >= 0 && size <= SMALL_MAX) {
-        uint32_t c = size ? (uint32_t)(size + 15) / 16 : 1;
+        uint32_t c = class_of(size);
         void* q = small_alloc(c);
         if (!q) bs_fail("out of memory");
-        return memset(q, 0, c * 16);
+        return memset(q, 0, c * 8);
     }
 #endif
     if (size < 0) bs_fail("negative allocation size");
@@ -184,7 +186,7 @@ void* bs_realloc(void* p, int64_t size) {
     if (!p) return bs_alloc_raw(size);
 #ifdef SMALL_BLOCKS
     if (is_small(p)) {
-        int64_t room = s_span_class[((uintptr_t)p - (uintptr_t)s_range) / SPAN] * 16;
+        int64_t room = s_span_class[((uintptr_t)p - (uintptr_t)s_range) / SPAN] * 8;
         if (size <= room && size * 4 >= room) return p;
         void* r = bs_alloc_raw(size);
         memcpy(r, p, (size_t)(size < room ? size : room));
@@ -198,7 +200,7 @@ void* bs_realloc(void* p, int64_t size) {
 }
 void bs_free_sized(void* p, size_t size) {
 #ifdef SMALL_BLOCKS
-    if (size <= SMALL_MAX && is_small(p)) { small_put(p, (uint32_t)(size + 15) / 16); return; }
+    if (size <= SMALL_MAX && is_small(p)) { small_put(p, class_of(size)); return; }
 #else
     (void)size;
 #endif
@@ -269,9 +271,13 @@ bs_str bs_string_clone(bs_str s) { return s.p ? bs_string_new(s.p, s.len) : s; }
 uint64_t bs_string_hash(bs_str s) {
     uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)s.len, w;
     int32_t i = 0;
-    for (; i + 8 <= s.len; i += 8) { memcpy(&w, s.p + i, 8); h = (h ^ w) * 0x9fb21c651e98df25ull; h ^= h >> 32; }
-    for (; i < s.len; i++) h = (h ^ (uint8_t)s.p[i]) * 0x100000001b3ull;
-    return bs_mix(h);
+    for (; i + 8 < s.len; i += 8) { memcpy(&w, s.p + i, 8); h = (h ^ w) * 0x9fb21c651e98df25ull; h ^= h >> 32; }
+    // The last 1 to 8 bytes are read in two halves, which may overlap.
+    int32_t left = s.len - i;
+    if (left >= 4) { uint32_t a, b; memcpy(&a, s.p + i, 4); memcpy(&b, s.p + s.len - 4, 4); w = (uint64_t)a << 32 | b; }
+    else if (left > 0) w = (uint64_t)(uint8_t)s.p[i] << 16 | (uint64_t)(uint8_t)s.p[i + left / 2] << 8 | (uint8_t)s.p[s.len - 1];
+    else w = 0;
+    return bs_mix((h ^ w) * 0x9fb21c651e98df25ull);
 }
 int32_t bs_string_compare(bs_str a, bs_str b) {
     int32_t n = a.len < b.len ? a.len : b.len;
@@ -297,7 +303,7 @@ int32_t bs_string_index_of(bs_str s, bs_str v, int32_t start) {
     if (v.len == 0) return start;
     const char* p = s.p + start, *end = s.p + s.len - v.len + 1;
     while (p < end && (p = memchr(p, v.p[0], (size_t)(end - p)))) {
-        if (memcmp(p, v.p, (size_t)v.len) == 0) return (int32_t)(p - s.p);
+        if (v.len == 1 || memcmp(p, v.p, (size_t)v.len) == 0) return (int32_t)(p - s.p);
         p++;
     }
     return -1;
@@ -374,11 +380,25 @@ bs_str bs_string_pad(bs_str s, int32_t width) {
     if (s.len) memcpy(p + (width < 0 ? 0 : pad), s.p, (size_t)s.len);
     return owned(p, (int64_t)s.len + pad);
 }
+static int32_t digit_count(uint64_t v) {
+    static const uint64_t tens[] = { 0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull,
+        100000000000000ull, 1000000000000000ull, 10000000000000000ull, 100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull };
+    int32_t n = (64 - __builtin_clzll(v | 1)) * 1233 >> 12; // bits * log10(2)
+    return n + (v >= tens[n] || n == 0);
+}
+// Writes the digits before `end`.
+static void write_digits(char* end, uint64_t v) {
+    static const char pairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+    for (; v >= 100; v /= 100) { end -= 2; memcpy(end, pairs + v % 100 * 2, 2); }
+    if (v >= 10) memcpy(end - 2, pairs + v * 2, 2);
+    else end[-1] = (char)('0' + v);
+}
 static bs_str digits(uint64_t v, bool neg) {
-    char b[24]; int i = 24;
-    do b[--i] = (char)('0' + v % 10); while (v /= 10);
-    if (neg) b[--i] = '-';
-    return bs_string_new(b + i, 24 - i);
+    int32_t n = digit_count(v) + neg;
+    char* p = bs_alloc_raw(n);
+    if (neg) *p = '-';
+    write_digits(p + n, v);
+    return owned(p, n);
 }
 bs_str bs_int_to_string(int64_t v) { return digits(v < 0 ? 0 - (uint64_t)v : (uint64_t)v, v < 0); }
 bs_str bs_uint_to_string(uint64_t v) { return digits(v, false); }
@@ -592,7 +612,16 @@ void bs_sb_append(bs_obj* o, bs_str t) {
     memcpy(sb_room(s, t.len), t.p, (size_t)t.len);
     s->length += t.len;
 }
-void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; s->length += encode(c, (char*)sb_room(s, 4)); }
+void bs_sb_append_int(bs_obj* o, int64_t v) {
+    sb_obj* s = (sb_obj*)o;
+    uint64_t n = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    int32_t len = digit_count(n) + (v < 0);
+    char* p = (char*)sb_room(s, 20);
+    if (v < 0) *p = '-';
+    write_digits(p + len, n);
+    s->length += len;
+}
+void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; if (c < 0x80) { *sb_room(s, 1) = (uint8_t)c; s->length++; return; } s->length += encode(c, (char*)sb_room(s, 4)); }
 void bs_sb_splice(bs_obj* o, int32_t at, int32_t remove, bs_str t) {
     sb_obj* s = (sb_obj*)o;
     if (at < 0 || remove < 0 || (int64_t)at + remove > s->length) bs_index_fail((int64_t)at + remove, s->length);

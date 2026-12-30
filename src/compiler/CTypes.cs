@@ -137,16 +137,23 @@ public sealed partial class CGen
     {
         if (!t.NeedsDrop) return "(void)0";
         if (t.Kind == TyKind.String) return $"bs_str_drop({address})";
-        if (IsExact(t)) return Fn("dobj", t, "inline void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (!o) return; *p = 0; {ObjectDrop(t)}(o); bs_free_sized(o, sizeof({ObjectStruct(t)}));\n") + $"({address})";
+        // The test for an empty place is apart from the work, which takes the value: the C compiler then removes the drop of what was moved.
+        if (IsExact(t))
+        {
+            var free = Fn("fobj", t, "void $(bs_obj* o)", () => $"  {ObjectDrop(t)}(o); bs_free_sized(o, sizeof({ObjectStruct(t)}));\n");
+            return Fn("dobj", t, "inline void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (o) {{ *p = 0; {free}(o); }}\n") + $"({address})";
+        }
         if (t.IsObject) return $"bs_obj_drop({address})";
         if (t.Kind == TyKind.Delegate) return $"bs_fn_drop({address})";
+        if (t.Kind == TyKind.Array)
+        {
+            var each = !t.Elem!.NeedsDrop ? "bs_free" : Fn("farr", t, $"void $({C(t.Elem)}* a, int64_t n)", () => $"  for (int64_t i = 0; i < n; i++) {Drop(t.Elem, "&a[i]")};\n  bs_free(a);\n");
+            return Fn("drop", t, $"inline void $({C(t)}* p)", () => $"  {C(t)} a = *p; if (a.p) {{ p->p = 0; p->len = 0; {each}(a.p{(t.Elem.NeedsDrop ? ", a.len" : "")}); }}\n") + $"({address})";
+        }
         return Fn("drop", t, $"void $({C(t)}* p)", () =>
         {
             switch (t.Kind)
             {
-                case TyKind.Array:
-                    var each = t.Elem!.NeedsDrop ? $"  for (int64_t i = 0; i < p->len; i++) {Drop(t.Elem, "&p->p[i]")};\n" : "";
-                    return $"  if (!p->p) return;\n{each}  bs_free(p->p); p->p = 0; p->len = 0;\n";
                 case TyKind.Sum:
                     var sb = new StringBuilder("  switch (p->tag) {\n");
                     for (int i = 0; i < t.Cases.Length; i++)

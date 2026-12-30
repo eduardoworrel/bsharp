@@ -119,6 +119,15 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         return ref _values[e];
     }
 
+    /// As `GetOrAdd`, with a key that is only borrowed: it is cloned the first time it appears.
+    public mut ref V GetOrAddClone(K key, move V initial)
+    {
+        ulong hash = HashOf(key);
+        int e = Find(key, hash);
+        if (e < 0) { e = _capacity == _used ? _count : _used; Insert(key.Clone(), hash, move initial); }
+        return ref _values[e];
+    }
+
     public mut bool Remove(K key) => Take(key).IsSome;
 
     /// Removes a key and returns its value, with ownership.

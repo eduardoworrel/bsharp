@@ -151,7 +151,14 @@ static inline int32_t bs_object_hash(bs_obj* o) { return (int32_t)bs_mix((uint64
 bs_str bs_string_new(const char* p, int64_t len);
 bs_str bs_string_clone(bs_str s);
 static inline bs_str bs_str_clone_or_empty(bs_str s) { return s.p ? bs_string_clone(s) : (bs_str){ (char*)"", 0, 0 }; }
-static inline bool bs_string_equal(bs_str a, bs_str b) { return a.len == b.len && !a.p == !b.p && (a.p == b.p || memcmp(a.p, b.p, (size_t)a.len) == 0); }
+// Most texts that are compared are short: up to 16 bytes, two reads that may overlap are faster than a call.
+static inline bool bs_same_bytes(const char* a, const char* b, size_t n) {
+    if (n > 16) return memcmp(a, b, n) == 0;
+    if (n >= 8) { uint64_t p, q, r, s; memcpy(&p, a, 8); memcpy(&q, b, 8); memcpy(&r, a + n - 8, 8); memcpy(&s, b + n - 8, 8); return ((p ^ q) | (r ^ s)) == 0; }
+    if (n >= 4) { uint32_t p, q, r, s; memcpy(&p, a, 4); memcpy(&q, b, 4); memcpy(&r, a + n - 4, 4); memcpy(&s, b + n - 4, 4); return ((p ^ q) | (r ^ s)) == 0; }
+    return n == 0 || (a[0] == b[0] && a[n / 2] == b[n / 2] && a[n - 1] == b[n - 1]);
+}
+static inline bool bs_string_equal(bs_str a, bs_str b) { return a.len == b.len && !a.p == !b.p && (a.p == b.p || bs_same_bytes(a.p, b.p, (size_t)a.len)); }
 uint64_t bs_string_hash(bs_str s);
 int32_t bs_string_compare(bs_str a, bs_str b);
 bs_str bs_string_concat(bs_str a, bs_str b);
@@ -184,6 +191,7 @@ bs_str bs_buf_done(bs_sbuf* b);
 
 void bs_sb_append(bs_obj* sb, bs_str s);
 void bs_sb_append_char(bs_obj* sb, uint32_t c);
+void bs_sb_append_int(bs_obj* sb, int64_t v);
 void bs_sb_splice(bs_obj* sb, int32_t at, int32_t remove, bs_str s);
 void bs_sb_append_byte(bs_obj* sb, uint8_t b);
 bs_str bs_sb_to_string(uint8_t* data, int32_t len);
