@@ -72,9 +72,16 @@ static void fault(uintptr_t at, uintptr_t stack_top, uintptr_t stack_size) {
 void bs_guard_thread(int64_t stack_size) { (void)stack_size; (void)fault; }
 #elif defined _WIN32
 static _Thread_local uintptr_t t_top, t_size;
+static _Thread_local _Alignas(16) char t_stack[64 << 10];
+static void stack_is_full(void) { fault(t_top - 1, t_top, t_size); }
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
     EXCEPTION_RECORD* r = e->ExceptionRecord;
-    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) fault(t_top - 1, t_top, t_size);
+    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        // Too little is left here to print a message, so the thread goes on in a function with a stack of its own, aligned as after a call.
+        e->ContextRecord->Rsp = (DWORD64)(t_stack + sizeof t_stack - 40);
+        e->ContextRecord->Rip = (DWORD64)stack_is_full;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) fault((uintptr_t)r->ExceptionInformation[1], t_top, t_size);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -83,8 +90,6 @@ void bs_guard_thread(int64_t stack_size) {
     char here;
     t_top = (uintptr_t)&here;
     t_size = (uintptr_t)stack_size;
-    ULONG room = 64 << 10;
-    SetThreadStackGuarantee(&room);
     if (!installed) { installed = true; AddVectoredExceptionHandler(1, on_fault); }
 }
 #else
@@ -548,24 +553,29 @@ static uint64_t shortest(double v, int* exponent) {
     *exponent = k;
     return digits;
 }
-bs_str bs_double_to_string(double v) {
-    if (v != v || v - v != 0 || v == 0) return real(v, false);
-    char b[32], out[64];
-    int k, n = 0, o = 0;
+/// Writes a finite value other than zero, up to 64 bytes, and returns the length.
+static int32_t write_double(char* out, double v) {
+    char p[20];
+    int k, o = 0;
     uint64_t d = shortest(v < 0 ? -v : v, &k);
-    for (; d; d /= 10) b[31 - n++] = (char)('0' + d % 10);
-    const char* p = b + 32 - n;
+    int n = digit_count(d);
+    write_digits(p + n, d);
     int point = n + k; // digits before the point
     if (v < 0) out[o++] = '-';
     if (point > 17 || point < -3) { // as .NET decides
         out[o++] = *p;
         if (n > 1) { out[o++] = '.'; memcpy(out + o, p + 1, (size_t)n - 1); o += n - 1; }
-        return bs_string_new(out, o + snprintf(out + o, sizeof out - (size_t)o, "E%+03d", point - 1));
+        return o + snprintf(out + o, 64 - (size_t)o, "E%+03d", point - 1);
     }
     if (point <= 0) { out[o++] = '0'; out[o++] = '.'; for (int i = point; i < 0; i++) out[o++] = '0'; memcpy(out + o, p, (size_t)n); o += n; }
     else if (point >= n) { memcpy(out + o, p, (size_t)n); o += n; for (int i = n; i < point; i++) out[o++] = '0'; }
     else { memcpy(out + o, p, (size_t)point); o += point; out[o++] = '.'; memcpy(out + o, p + point, (size_t)(n - point)); o += n - point; }
-    return bs_string_new(out, o);
+    return o;
+}
+bs_str bs_double_to_string(double v) {
+    if (v != v || v - v != 0 || v == 0) return real(v, false);
+    char out[64];
+    return bs_string_new(out, write_double(out, v));
 }
 
 static bool read_decimal(uint64_t w, int q, double* v) {
@@ -696,6 +706,33 @@ void bs_sb_append_int(bs_obj* o, int64_t v) {
     if (v < 0) *p = '-';
     write_digits(p + len, n);
     s->length += len;
+}
+void bs_sb_append_double(bs_obj* o, double v) {
+    sb_obj* s = (sb_obj*)o;
+    if (v != v || v - v != 0 || v == 0) { bs_str t = real(v, false); bs_sb_append(o, t); bs_str_drop(&t); return; }
+    s->length += write_double((char*)sb_room(s, 64), v);
+}
+/// Appends the text between quotes. When a part of it needs an escape, changes nothing and returns false.
+bool bs_sb_append_quoted(bs_obj* o, bs_str t) {
+    const uint64_t ones = 0x0101010101010101ull, high = ones << 7;
+    sb_obj* s = (sb_obj*)o;
+    char* p = (char*)sb_room(s, (int64_t)t.len + 2);
+    int32_t i = 0;
+    *p++ = '"';
+    for (uint64_t w; i + 8 <= t.len; i += 8) { // see bs_plain_end
+        memcpy(&w, t.p + i, 8);
+        uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
+        if (((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & high) return false;
+        memcpy(p + i, &w, 8);
+    }
+    for (; i < t.len; i++) {
+        uint8_t c = (uint8_t)t.p[i];
+        if (c < 32 || c == '"' || c == '\\') return false;
+        p[i] = (char)c;
+    }
+    p[i] = '"';
+    s->length += t.len + 2;
+    return true;
 }
 void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; if (c < 0x80) { *sb_room(s, 1) = (uint8_t)c; s->length++; return; } s->length += encode(c, (char*)sb_room(s, 4)); }
 void bs_sb_splice(bs_obj* o, int32_t at, int32_t remove, bs_str t) {

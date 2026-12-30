@@ -143,7 +143,7 @@ public sealed partial class CGen
         if (IsExact(t))
         {
             var free = Fn("fobj", t, "void $(bs_obj* o)", () => $"  {ObjectDrop(t)}(o); bs_free_sized(o, sizeof({ObjectStruct(t)}));\n");
-            return Fn("dobj", t, "inline void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (o) {{ *p = 0; {free}(o); }}\n") + $"({address})";
+            return Fn("dobj", t, "BS_INLINE void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (o) {{ *p = 0; {free}(o); }}\n") + $"({address})";
         }
         if (t.IsObject) return $"bs_obj_drop({address})";
         if (t.Kind == TyKind.Delegate) return $"bs_fn_drop({address})";
@@ -152,7 +152,9 @@ public sealed partial class CGen
             var each = !t.Elem!.NeedsDrop ? "bs_free" : Fn("farr", t, $"void $({C(t.Elem)}* a, int64_t n)", () => $"  for (int64_t i = 0; i < n; i++) {Drop(t.Elem, "&a[i]")};\n  bs_free(a);\n");
             return Fn("drop", t, $"inline void $({C(t)}* p)", () => $"  {C(t)} a = *p; if (a.p) {{ p->p = 0; p->len = 0; {each}(a.p{(t.Elem.NeedsDrop ? ", a.len" : "")}); }}\n") + $"({address})";
         }
-        return Fn("drop", t, $"void $({C(t)}* p)", () =>
+        // A small struct, such as a `Result`, is mostly dropped after its value was taken. Inline, the variable needs no address and stays in registers.
+        bool small = t.Kind != TyKind.Sum && t.OwnFields.Count(f => f.Type.NeedsDrop) <= 2;
+        return Fn("drop", t, $"{(small ? "BS_INLINE " : "")}void $({C(t)}* p)", () =>
         {
             switch (t.Kind)
             {
@@ -176,7 +178,7 @@ public sealed partial class CGen
         TyKind.String => $"bs_str_take(&{place})",
         TyKind.Class or TyKind.Interface => $"bs_obj_take(&{place})",
         TyKind.Delegate => $"bs_fn_take(&{place})",
-        _ => Fn("take", t, $"inline {C(t)} $({C(t)}* p)", () => $"  {C(t)} v = *p; memset(p, 0, sizeof *p); return v;\n") + $"(&{place})",
+        _ => Fn("take", t, $"BS_INLINE {C(t)} $({C(t)}* p)", () => $"  {C(t)} v = *p; memset(p, 0, sizeof *p); return v;\n") + $"(&{place})",
     };
 
     private static string CStr(string s)

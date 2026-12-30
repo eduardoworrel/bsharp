@@ -166,7 +166,7 @@ internal static class Shards
             var h = s[start..head].TrimEnd();
             bool type = text.StartsWith("typedef ") || text.StartsWith("struct ") && s[head] == '{' && !function;
             if (type) { types[LastName(h)] = items.Count; items.Add(new(items.Count, Kind.Type, LastName(h), text, h, null)); continue; }
-            bool inline = h.StartsWith("static inline ");
+            bool inline = h.StartsWith("static inline ") || h.StartsWith("static BS_INLINE ");
             if (!inline && h.StartsWith("static ")) h = h[7..];
             int paren = h.IndexOf('(');
             // What must be true of a type goes with it.
