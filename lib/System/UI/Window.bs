@@ -13,6 +13,8 @@ public enum WindowEvent
     Resized,
     /// An input method is building text, as people do to write Chinese or Japanese: it shows at the cursor and is not part of the field yet. Empty when it ends.
     Compose(Composition Text),
+    /// A screen reader or another assistive program asks a part to do something.
+    Ask(ulong Part, PartRequest Request),
     /// The system changed between light and dark.
     ThemeChanged,
     /// The person asked to close the window.
@@ -52,6 +54,10 @@ public service Window
     mut void SetPointer(PointerShape shape);
     /// Where the person types, so that input methods show their candidates beside it. None when no field takes text: the keys are commands then.
     mut void SetCaret(Option<Area> caret);
+    /// Whether a screen reader or another assistive program wants to know what the window holds.
+    bool IsRead();
+    /// Tells assistive programs what the window holds now. The first part is the window; the others come after the one that holds them.
+    mut void Describe(move List<Part> parts);
     /// Next event, or none after `timeout` milliseconds (-1 waits forever).
     mut Option<WindowEvent> Read(int timeout);
     /// Milliseconds of a clock that only moves forward.
@@ -90,6 +96,21 @@ public sealed layer SystemWindow : Window
         if (!_open) return;
         if (caret is Some(var a)) Native.Caret(true, a.X, a.Y, a.Width, a.Height); else Native.Caret(false, 0, 0, 0, 0);
     }
+    public bool IsRead() => _open && Native.IsRead();
+    public mut void Describe(move List<Part> parts)
+    {
+        if (!_open) return;
+        Native.TellStart();
+        foreach (var p in parts)
+        {
+            int state = (p.Visible ? 1 : 0) | (p.Focusable ? 2 : 0) | (p.Focused ? 4 : 0) | (p.Disabled ? 8 : 0) | (p.Checked ? 16 : 0) | (p.Pressable ? 32 : 0);
+            Native.Tell(p.Id, p.Parent, (int)p.Role, state, p.Name, p.Text, p.Caret, p.Anchor);
+            Native.TellPlace(p.Place.X, p.Place.Y, p.Place.Width, p.Place.Height);
+            Native.TellValue(p.Value, p.Min, p.Max, p.Step);
+            foreach (var l in p.Lines) Native.TellLine(l.Start, l.Length, l.X, l.Y, p.LineHeight, p.TextSize, (int)(p.Look | WindowMetrics.Direction(l.Right)));
+        }
+        Native.TellEnd();
+    }
     public long Now() => Task.Elapsed.Nanoseconds / 1000000;
 
     public mut Option<WindowEvent> Read(int timeout)
@@ -115,6 +136,21 @@ public sealed layer SystemWindow : Window
             case 8: return Option<WindowEvent>.Some(WindowEvent.ThemeChanged);
             case 9: return Option<WindowEvent>.Some(WindowEvent.Closed);
             case 10: return Option<WindowEvent>.Some(WindowEvent.Compose(new Composition { Text = move text, Caret = code, From = x, To = y }));
+            case 11:
+            {
+                // The numbers of the requests are those of runtime/win/parts.h.
+                ulong part = unchecked((ulong)(uint)x | (ulong)(uint)y << 32);
+                PartRequest request;
+                switch (code)
+                {
+                    case 0: request = PartRequest.Press; break;
+                    case 1: request = PartRequest.Focus; break;
+                    case 2: request = PartRequest.Write(move text); break;
+                    case 3: { double value = 0.0; Rt.ParseDouble(text, mut value); request = PartRequest.Set(value); break; }
+                    default: request = PartRequest.Select(c, mods); break;
+                }
+                return Option<WindowEvent>.Some(WindowEvent.Ask(part, move request));
+            }
             default: return Option<WindowEvent>.None;
         }
     }
@@ -132,6 +168,13 @@ public sealed layer SystemWindow : Window
         [Native("bs_win_browse")] internal static extern void Browse(string address);
         [Native("bs_win_cursor")] internal static extern void Cursor(int shape);
         [Native("bs_win_caret")] internal static extern void Caret(bool on, int x, int y, int width, int height);
+        [Native("bs_win_is_read")] internal static extern bool IsRead();
+        [Native("bs_win_tell_start")] internal static extern void TellStart();
+        [Native("bs_win_tell")] internal static extern void Tell(ulong id, int parent, int role, int state, string name, string text, int caret, int anchor);
+        [Native("bs_win_tell_place")] internal static extern void TellPlace(int x, int y, int width, int height);
+        [Native("bs_win_tell_value")] internal static extern void TellValue(double value, double min, double max, double step);
+        [Native("bs_win_tell_line")] internal static extern void TellLine(int start, int length, int x, int y, int height, double size, int look);
+        [Native("bs_win_tell_end")] internal static extern void TellEnd();
         [Native("bs_win_read")] internal static extern int Read(int timeout, mut int code, mut int c, mut int mods, mut int x, mut int y, mut string text);
     }
 }
@@ -151,6 +194,11 @@ public sealed layer FakeWindow : Window
     public string Clipboard = "";
     public string Opened = "";
     public PointerShape Shape { get; private set; }
+    /// Plays a screen reader: the program tells what the window holds.
+    public bool Reader;
+    /// What the program told last.
+    public List<Part> Parts { get; private set; } = new();
+    public mut void Ask(ulong part, move PartRequest request) => Send(WindowEvent.Ask(part, move request));
     /// Where the program says that the person types.
     public Option<Area> Caret { get; private set; } = Option<Area>.None;
     /// How many pictures the program showed.
@@ -190,6 +238,8 @@ public sealed layer FakeWindow : Window
     public mut void Browse(string address) { Opened = address.Clone(); }
     public mut void SetPointer(PointerShape shape) { Shape = shape; }
     public mut void SetCaret(Option<Area> caret) { Caret = caret; }
+    public bool IsRead() => Reader;
+    public mut void Describe(move List<Part> parts) { Parts = move parts; }
     public long Now() => Task.Elapsed.Nanoseconds / 1000000;
     public mut Option<WindowEvent> Read(int timeout)
     {

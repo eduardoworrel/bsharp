@@ -102,6 +102,14 @@ Windows and pages show any script the system has fonts for. Emoji have their col
 
 Chinese, Japanese, Korean and other languages are written through the input method of the system: IBus or fcitx on Linux, and the ones that come with Windows and macOS. What is being composed shows underlined in the field, and only finished text reaches the app. Password fields do not use them.
 
+## Screen readers
+
+Pages are plain HTML, which browsers already explain to screen readers. Terminals show their text. A window on Linux tells what it holds through AT-SPI, which Orca and other assistive programs use: the kind, name, state and place of each control, the text of labels and fields letter by letter, and what changes. They can also press controls, move the focus and write in fields.
+
+Names come from what is written on a control. A field takes its placeholder, or its key when it has none; so do `Slider` and its key. While a dialog is open, only the dialog can be reached. A password shows only how long it is.
+
+Nothing is prepared or sent while no assistive program runs. In tests, `FakeWindow.Reader` plays one: `Parts` is what it was told, and `Ask` acts in its name.
+
 ## Commands
 
 `On` receives `Commands<M>` to ask for more than a change of state:
@@ -150,11 +158,12 @@ test "counts"
 
 `Ui` records a flat `Tree` of nodes. `Tree.Layout` places them with a few rules of flexbox, measuring text with the backend (`TextMetrics`). `Scene` keeps focus, scrolling and text editing for terminals and windows. `TerminalPainter` and `WindowPainter` draw the scene; `WebApp` turns the same tree into changes to the page. `Host` turns input into messages and keeps timers, tasks and movements.
 
-In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning) and `runtime/gfx/color.h` (emoji: PNG pictures and COLR outlines), `runtime/win.c` with one file for each system in `runtime/win/` (Linux: the X11 protocol in `x11.h`, input methods in `ibus.h` over D-Bus in `dbus.h`), and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
+In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning) and `runtime/gfx/color.h` (emoji: PNG pictures and COLR outlines), `runtime/win.c` with one file for each system in `runtime/win/` (Linux: the X11 protocol in `x11.h`, input methods in `ibus.h` and screen readers in `atspi.h`, both over D-Bus in `dbus.h`), and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
 
 Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen), `eng/run-text.py` (compares shaping with HarfBuzz and order with ICU) and `eng/run-web.mjs` (Chromium).
 
 ## Not there yet
 
-- Windows: screen readers, and the letter rules of Khmer, Burmese and Tibetan.
+- Screen readers for windows on Windows and macOS.
+- Windows: the letter rules of Khmer, Burmese and Tibetan.
 - The macOS window has not been tried on a Mac.

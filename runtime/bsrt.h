@@ -280,6 +280,13 @@ void bs_win_copy(bs_str text);
 void bs_win_browse(bs_str address);
 void bs_win_cursor(int32_t kind);
 void bs_win_caret(bool on, int32_t x, int32_t y, int32_t w, int32_t h);
+bool bs_win_is_read(void);
+void bs_win_tell_start(void);
+void bs_win_tell(uint64_t id, int32_t parent, int32_t role, int32_t state, bs_str name, bs_str text, int32_t caret, int32_t anchor);
+void bs_win_tell_place(int32_t x, int32_t y, int32_t w, int32_t h);
+void bs_win_tell_value(double value, double min, double max, double step);
+void bs_win_tell_line(int32_t start, int32_t len, int32_t x, int32_t y, int32_t h, double size, int32_t look);
+void bs_win_tell_end(void);
 void bs_win_show(int64_t picture);
 int32_t bs_win_read(int32_t timeout, int32_t* code, int32_t* c, int32_t* mods, int32_t* x, int32_t* y, bs_str* text);
 

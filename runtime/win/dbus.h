@@ -2,7 +2,7 @@
 // Messages are read in the byte order of this machine, which is the one that programs on it write.
 typedef struct { uint8_t* p; size_t n, room; } dbuf;
 typedef struct { const uint8_t* p; size_t n, at; bool bad; } dread; // offsets count from the start of the body, as alignment does
-typedef struct { int fd; uint32_t serial; dbuf in; char name[64]; } dbus;
+typedef struct { int fd; uint8_t flags; /* of the calls: 1 wants no answer, 2 starts no program */ uint32_t serial; dbuf in; char name[64]; } dbus;
 typedef struct { uint8_t type; uint32_t serial, answers; char path[256], face[128], member[128], sender[64], sig[128]; dread body; } dmsg;
 enum { DBUS_CALL = 1, DBUS_ANSWER, DBUS_ERROR, DBUS_SIGNAL };
 
@@ -27,6 +27,8 @@ static inline uint32_t get_u32(dread* r) { get_align(r, 4); uint32_t v = 0; if (
 static inline const char* get_text(dread* r, size_t n) { if (r->bad || r->n - r->at <= n || r->p[r->at + n]) { r->bad = true; return ""; } r->at += n + 1; return (const char*)r->p + r->at - n - 1; }
 static inline const char* get_str(dread* r) { return get_text(r, get_u32(r)); }
 static inline const char* get_sig(dread* r) { return get_text(r, get_u8(r)); }
+static inline void put_f64(dbuf* b, double v) { put_align(b, 8); memcpy(dbuf_more(b, 8), &v, 8); }
+static inline double get_f64(dread* r) { double v = 0; get_align(r, 8); if (r->bad || r->n - r->at < 8) { r->bad = true; return 0; } memcpy(&v, r->p + r->at, 8); r->at += 8; return v; }
 static size_t dbus_align(char c) { return strchr("xtd({", c) ? 8 : strchr("yvg", c) ? 1 : strchr("nq", c) ? 2 : 4; }
 // Goes past one value of the type at `*sig`.
 static void get_past(dread* r, const char** sig, int deep) {
@@ -73,7 +75,7 @@ static bool dbus_write(dbus* d, const uint8_t* p, size_t n) {
 static uint32_t dbus_send(dbus* d, int type, uint32_t answers, const char* to, const char* path, const char* face, const char* member, const char* sig, const dbuf* body) {
     if (d->fd < 0) return 0;
     dbuf b = { 0 }; uint16_t one = 1; uint32_t serial = ++d->serial;
-    put_u8(&b, *(uint8_t*)&one ? 'l' : 'B'); put_u8(&b, (uint8_t)type); put_u8(&b, type == DBUS_CALL ? 0 : 1); put_u8(&b, 1);
+    put_u8(&b, *(uint8_t*)&one ? 'l' : 'B'); put_u8(&b, (uint8_t)type); put_u8(&b, type == DBUS_CALL ? d->flags : 1); put_u8(&b, 1);
     put_u32(&b, body ? (uint32_t)body->n : 0); put_u32(&b, serial);
     size_t fields = put_array(&b, 8);
     struct { uint8_t code; const char *sig, *value; } texts[] = { { 1, "o", path }, { 2, "s", face }, { type == DBUS_ERROR ? 4 : 3, "s", member }, { 6, "s", to } };
@@ -81,7 +83,7 @@ static uint32_t dbus_send(dbus* d, int type, uint32_t answers, const char* to, c
     if (answers) { put_align(&b, 8); put_u8(&b, 5); put_sig(&b, "u"); put_u32(&b, answers); }
     if (sig && *sig) { put_align(&b, 8); put_u8(&b, 8); put_sig(&b, "g"); put_sig(&b, sig); }
     end_array(&b, fields, 8); put_align(&b, 8);
-    if (body) memcpy(dbuf_more(&b, body->n), body->p, body->n);
+    if (body && body->n) memcpy(dbuf_more(&b, body->n), body->p, body->n);
     bool ok = dbus_write(d, b.p, b.n);
     free(b.p);
     return ok ? serial : 0;

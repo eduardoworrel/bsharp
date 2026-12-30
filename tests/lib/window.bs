@@ -434,3 +434,69 @@ test "the system knows where people type, except in secret fields"
     Assert.True(screen.Caret.IsNone);
     Assert.Equal("a", screen.Title);
 }
+
+// ---- assistive programs ----
+
+static string Told(FakeWindow w)
+{
+    var sb = new StringBuilder();
+    foreach (var p in w.Parts) sb.Append($"{p.Role}({p.Name}{(p.Focused ? "*" : "")}{(p.Checked ? "+" : "")}{(p.Disabled ? "-" : "")}) ");
+    return sb.ToString();
+}
+static ulong IdOf(FakeWindow w, PartRole role, string name)
+{
+    foreach (var p in w.Parts) if (p.Role == role && p.Name == name) return p.Id;
+    Assert.Fail($"no {role} named {name}: {Told(w)}");
+    return 0;
+}
+static FakeWindow Listened()
+{
+    var w = new FakeWindow(500, 700);
+    w.Reader = true;
+    w.Pause(100);
+    return w;
+}
+
+test "a window tells a screen reader what it holds"
+{
+    var screen = Listened();
+    provide (screen) { WindowApp.RunOn(new Form(), "First"); }
+    var told = Told(screen);
+    Assert.True(told.StartsWith("Window(Form) "));
+    foreach (var p in screen.Parts)
+    {
+        Assert.True(p.Parent < screen.Parts.Count);
+        // Letters are where their part is.
+        foreach (var l in p.Lines) Assert.True(!p.Visible || l.X >= p.Place.X && l.Y >= p.Place.Y);
+    }
+    // Nobody reads: nothing is told.
+    screen = new FakeWindow(500, 700);
+    screen.Pause(100);
+    provide (screen) { WindowApp.RunOn(new Form(), "First"); }
+    Assert.True(screen.Parts.IsEmpty);
+}
+
+test "a screen reader can write in fields, choose text and press"
+{
+    var first = Listened();
+    provide (first) { WindowApp.RunOn(new Notes(), "Notes", 300, 200); }
+    Assert.Equal("Window(Notes) Field(note*) Password(secret) ", Told(first));
+    ulong note = IdOf(first, PartRole.Field, "note");
+    ulong secret = IdOf(first, PartRole.Password, "secret");
+    var screen = Listened();
+    screen.Ask(note, PartRequest.Write("one two"));
+    screen.Ask(note, PartRequest.Select(4, 7));
+    screen.Type("2");
+    screen.Ask(note, PartRequest.Press);
+    screen.Ask(12345, PartRequest.Write("nobody"));
+    screen.Pause(100);
+    provide (screen) { WindowApp.RunOn(new Notes(), "Notes", 300, 200); }
+    Assert.Equal("one 2", screen.Title);
+    Assert.Equal("one 2", screen.Parts[1].Text);
+    Assert.Equal(5, screen.Parts[1].Caret);
+    screen = Listened();
+    screen.Ask(secret, PartRequest.Focus);
+    screen.Pause(50);
+    provide (screen) { WindowApp.RunOn(new Notes(), "Notes", 300, 200); }
+    Assert.True(screen.Parts[2].Focused);
+}
