@@ -43,6 +43,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             && m.AttributeLists.Any(l => l.Attributes.Any(a => a.Name is IdentifierNameSyntax { Identifier.ValueText: "derive" }
                 && a.ArgumentList?.Arguments.Any(x => x.Expression is TypeOfExpressionSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: var n } } && n == trait) == true)));
 
+        internal static bool IsResultOrOption(this TypeSymbol? type) => IsSystemType(type, "Result", 2) || IsSystemType(type, "Option", 1);
         internal static bool IsView(this TypeSymbol? type) => IsSystemType(type, "View", 1);
 
         /// <summary>T of Option&lt;T&gt; and Result&lt;T, E&gt;, the types that `??` unwraps.</summary>

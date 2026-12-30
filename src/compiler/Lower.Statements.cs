@@ -372,10 +372,11 @@ public sealed partial class Lowering
     {
         PushScope();
         var layer = PlaceOf(l.LockedValue, hoist: true);
-        var held = Temp(Ty.ViewOf(layer.Ty.Bare, true), block: true);
-        Assign(held, Operand.Of(Use.Mut, Strip(layer)), true);
         var services = (l.LockedValue.Type as INamedTypeSymbol)?.AllInterfaces.Where(i => i.IsService()).ToList() ?? [];
         if (l.LockedValue.Type.IsService()) services.Add((INamedTypeSymbol)l.LockedValue.Type!);
+        bool mut = !services.All(s => s.IsShareableService());
+        var held = Temp(Ty.ViewOf(layer.Ty.Bare, mut), block: true);
+        Assign(held, mut ? Operand.Of(Use.Mut, Strip(layer)) : Borrow(Strip(layer)), true);
         if (services.Count == 0) Report("BS2002", l.LockedValue, l.LockedValue.Type?.Name);
         Top.Provided = [];
         foreach (var s in services)
