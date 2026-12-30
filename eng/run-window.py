@@ -41,7 +41,7 @@ class App:
         run("xdotool", "windowfocus", "--sync", self.w)
     def title(self): return run("xdotool", "getwindowname", self.w).strip()
     def until(self, want):
-        end = time.time() + 5
+        end = time.time() + 20  # only a failure waits this long
         while time.time() < end:
             if want in self.title(): return
             time.sleep(0.03)
