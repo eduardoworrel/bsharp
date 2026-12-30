@@ -19,7 +19,7 @@ if r.returncode: sys.exit("\n".join(l for l in (r.stdout + r.stderr).splitlines(
 
 (tree / "bin").mkdir(parents=True)
 shutil.copy2(native / f"BSharp.Compiler{exe}", tree / "bin" / f"bsharp{exe}")
-for part in ("lib", "runtime"): shutil.copytree(root / part, tree / part)
+for part in ("lib", "runtime", "migrations"): shutil.copytree(root / part, tree / part)
 shutil.copy2(root / "LICENSE", tree)
 # What the package contains besides B# itself, with the terms of each.
 (tree / "licenses").mkdir()
