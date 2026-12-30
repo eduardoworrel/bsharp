@@ -1,0 +1,76 @@
+# Architecture
+
+```
+.bs files
+  → token rewriter (src/roslyn/.../Parser/BSharpTokenRewriter.cs)   B# constructs become equivalent C# tokens
+  → Roslyn parser and binder (src/roslyn, few patches marked "B#:")  names, types, overloads, nullability, exhaustiveness
+  → IOperation tree → MIR (src/compiler/Lower*.cs)                   explicit places, moves, borrows, drops, services
+  → checker (src/compiler/Checker.cs)                                ownership, loans, return and store summaries
+  → monomorphisation and C (src/compiler/CGen.cs, CTypes.cs)
+  → clang: native, or wasm32-wasi; linked with runtime/bsrt.c
+```
+
+There is no IL and no garbage collector. `lib/` is the base library, written in B# and compiled with every program (only what is reachable is generated).
+
+## Token rewriter
+
+The C# lexer runs over the whole file, then the rewriter edits the token list before the parser sees it. Replaced tokens keep their text and trivia; inserted tokens have zero width. The tree still reproduces the source, and diagnostics point at the original text. Later phases recognise a construct by the token's text:
+
+| B# | Tree the parser sees |
+|---|---|
+| `mut T x`, `f(mut x)` | `ref` with text `mut` |
+| `mut`/`move` before a method | `unsafe` modifier with that text |
+| `move x` | `checked(x)` with text `move` |
+| `move T x` (parameter) | `[move] T x` |
+| `view T` | `global::System.View<T>` |
+| `needs A, B` / `fails E` | `where` clause with that text |
+| return type under `fails E` | `Result<T, E>`; several errors use `OneOf<…>`; `void` uses `Unit` |
+| `fail e` | `throw e` |
+| `expr?` | `expr.Propagate()` |
+| `provide (a, b) { }` | nested `lock` |
+| `defer`, `errdefer`, `scope` | `unsafe { }` with that text |
+| `fork e` | `System.Threading.Tasks.Task.Fork(() => e)` |
+| `service`, `layer` | `interface`, `class` |
+| `enum` with payload or type parameters | `union` with one nested `record` per case |
+| `type P = T where value …;` | struct with `Value`, conversions and `Check` |
+| `test "x" { }` | `[test("x")] public static void __testN()` |
+| `@derive(A)` | `[derive(typeof(A))]` |
+| file-level function | member of `internal static partial class Globals` |
+
+Inserted nodes that share a position with a method body confuse Roslyn's position-based binder lookup. Keep inserted parameters and types before the body's first token.
+
+## Values
+
+- Every type's all-zero state is empty and safe to drop. A move copies the bits and zeroes the source, so there are no drop flags.
+- `string` is `{ptr, len, cap}` in UTF-8, by value. `cap == 0` means the bytes are borrowed; a null `ptr` is `null`. `char` is a 32-bit scalar; `s[i]` is a byte.
+- `T[]` is `{ptr, len}`. Classes and interfaces are one pointer to a header with a type descriptor. Structs, tuples and enums are plain values; recursive enums box their payload.
+- A closure is a pointer to `{code, drop, captures…}`. A borrowed closure lives in the creator's frame; a stored one needs `move` or only `Copy` captures.
+- `view T` has the same bits as `T` and is never dropped. `mut` and `ref` are pointers.
+
+## Calling convention
+
+A plain parameter is a read-only borrow. `mut` is an exclusive borrow, repeated at the call. `move` takes ownership. Services in `needs` are hidden trailing parameters, sorted by name. Method `this` follows the method's `mut`/`move` modifier.
+
+## Checker
+
+Each borrow is a loan on a place. Each local carries the loans its value may hold, split in *outer* (the borrow itself) and *inner* (borrows stored inside the value). A loan matters only while a live local holds it. Calls apply a summary computed by the same analysis on the callee: which parameters flow to the result and which are stored in other parameters. Virtual calls, closures and native code use a conservative summary based on types.
+
+## Generated intrinsics
+
+The generator writes display, equality, hashing, cloning and comparison for any type on demand (`CTypes.cs`: `Show`, `Equal`, `Hash`, `Clone`, `Compare`). An `extern` method without `[Native]` in the library maps to one of them by name. `[Native("symbol")]` calls C directly.
+
+## Adding to the library
+
+Write `.bs` files under `lib/`. Raw memory (`Raw`) and `unsafe` belong only there. C support goes in `runtime/`. `./bsharp corlib` binds and checks the whole library.
+
+## Commands
+
+```
+eng/b.sh                 build the compiler, print only errors
+./bsharp run file.bs     build and run (debug builds count allocations and report leaks)
+./bsharp test dir        run `test` blocks, one process per test
+./bsharp corlib          check the base library
+eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
+eng/run-errors.py        tests/errors: programs that must not compile
+eng/regen.sh             regenerate Roslyn's derived sources
+```
