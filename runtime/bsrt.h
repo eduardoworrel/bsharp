@@ -102,6 +102,12 @@ static inline void* bs_shape_member_shape(void* s, int32_t i) { return (void*)bs
 static inline bool bs_shape_member_required(void* s, int32_t i) { return bs_shape_at(s, i)->required; }
 static inline int64_t bs_shape_member_value(void* s, int32_t i) { return bs_shape_at(s, i)->value; }
 
+// ---- arrays ----
+
+_Noreturn void bs_slice_fail(int64_t start, int64_t count, int64_t len);
+// The items from `s` on, as an array that belongs to another.
+#define bs_array_slice(a, s, n) ({ __typeof__(a) r_ = (a); int64_t s_ = (s), n_ = (n); if (__builtin_expect(s_ < 0 || n_ < 0 || s_ > r_.len - n_, 0)) bs_slice_fail(s_, n_, r_.len); r_.p += s_; r_.len = n_; r_; })
+
 // ---- arithmetic ----
 
 static inline int64_t bs_index(int64_t i, int64_t len) {

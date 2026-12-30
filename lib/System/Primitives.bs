@@ -1,6 +1,7 @@
 // Fundamental types known to the compiler.
 namespace System;
 
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 public class Object
@@ -12,7 +13,71 @@ public class Object
 }
 
 public abstract class ValueType { }
-public abstract class Enum : ValueType { }
+
+/// Values and names of the plain enums: `Enum.GetValues<Color>()`, `Enum.Parse<Color>("Red")`, `Enum.IsDefined(color)`.
+public abstract class Enum : ValueType
+{
+    /// The values in the order of the source.
+    public static T[] GetValues<T>() where T : struct, Enum
+    {
+        var shape = Shape.Of<T>();
+        var all = new List<T>();
+        for (int i = 0; i < shape.Count; i++) all.Add(Raw.EnumFrom<T>(shape.MemberValue(i)));
+        return (move all).ToArray();
+    }
+
+    /// The names in the order of the source.
+    public static string[] GetNames<T>() where T : struct, Enum
+    {
+        var shape = Shape.Of<T>();
+        var all = new List<string>();
+        for (int i = 0; i < shape.Count; i++) all.Add(shape.MemberName(i).Clone());
+        return (move all).ToArray();
+    }
+
+    /// The name of a value, or null when no name has it.
+    public static string? GetName<T>(T value) where T : struct, Enum
+    {
+        var shape = Shape.Of<T>();
+        long number = ToInt64(value);
+        for (int i = 0; i < shape.Count; i++) if (shape.MemberValue(i) == number) return shape.MemberName(i).Clone();
+        return null;
+    }
+
+    public static bool IsDefined<T>(T value) where T : struct, Enum => GetName(value) != null;
+
+    /// Reads a name, a number or, as `[Flags]` types are written, names separated by commas.
+    public static T Parse<T>(string text) fails FormatError where T : struct, Enum => Parse<T>(text, false)?;
+
+    public static T Parse<T>(string text, bool ignoreCase) fails FormatError where T : struct, Enum
+    {
+        var shape = Shape.Of<T>();
+        long all = 0;
+        foreach (var part in text.Split(","))
+        {
+            var word = part.Trim();
+            int at = shape.Find(word);
+            for (int i = 0; ignoreCase && at < 0 && i < shape.Count; i++) if (shape.MemberName(i).ToLower() == word.ToLower()) at = i;
+            long number = 0;
+            if (at >= 0) number = shape.MemberValue(at);
+            else if (!Rt.ParseInt(word, mut number)) fail new FormatError(text.Clone(), shape.Name.Clone());
+            all |= number;
+        }
+        return Raw.EnumFrom<T>(all);
+    }
+
+    /// The number behind a value.
+    public static unsafe long ToInt64<T>(T value) where T : struct, Enum { T copy = value; return Raw.EnumTo<T>(Raw.AddressOf(mut copy)); }
+    /// The value with this number, whether or not a name has it.
+    public static T FromInt64<T>(long number) where T : struct, Enum => Raw.EnumFrom<T>(number);
+}
+
+public static class EnumExtensions
+{
+    /// True when every bit of `flag` is set.
+    public static bool HasFlag<T>(this T value, T flag) where T : struct, Enum { long bits = Enum.ToInt64(flag); return (Enum.ToInt64(value) & bits) == bits; }
+}
+
 public struct Void { }
 
 public struct Boolean : IEquatable<bool>, IHashable, IComparable<bool>

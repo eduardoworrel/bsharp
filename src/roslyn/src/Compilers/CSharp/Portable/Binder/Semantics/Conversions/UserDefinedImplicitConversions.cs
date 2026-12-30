@@ -996,6 +996,12 @@ namespace Microsoft.CodeAnalysis.CSharp
                 return Conversion.NoConversion;
             }
 
+            // B#: null is no case of an enum; for `Shot?` it is the missing value.
+            if (source is null && namedTarget.IsSumType() && sourceExpression?.ConstantValueOpt is { IsNull: true })
+            {
+                return Conversion.NoConversion;
+            }
+
             // SPEC: Find the set of applicable constructors
             var ubuild = ArrayBuilder<UserDefinedConversionAnalysis>.GetInstance();
             computeApplicableFactorySet(sourceExpression, source, target, namedTarget, ubuild, ref useSiteInfo);

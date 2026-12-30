@@ -1,0 +1,80 @@
+/// Arrays with more than one dimension: `T[,]` is an `Array2<T>`, whose items are in one block, row after row.
+namespace System.Runtime.CompilerServices;
+
+public record struct Array2<T>
+{
+    public T[] Items;
+    public int N0, N1;
+    public override string ToString() => ArrayDimensions.Show(Items, [N0, N1]);
+}
+
+public record struct Array3<T>
+{
+    public T[] Items;
+    public int N0, N1, N2;
+    public override string ToString() => ArrayDimensions.Show(Items, [N0, N1, N2]);
+}
+
+public record struct Array4<T>
+{
+    public T[] Items;
+    public int N0, N1, N2, N3;
+    public override string ToString() => ArrayDimensions.Show(Items, [N0, N1, N2, N3]);
+}
+
+/// What the compiler calls for the sizes and positions of arrays.
+public static class ArrayDimensions
+{
+    private static int Side(int n) { if (n < 0) Rt.Panic($"an array cannot have {n} items"); return n; }
+    private static int Checked(long n) { if (n > int.MaxValue) Rt.Panic($"an array cannot have {n} items"); return (int)n; }
+    public static int Total(int a, int b) => Checked((long)Side(a) * Side(b));
+    public static int Total(int a, int b, int c) => Checked((long)Total(a, b) * Side(c));
+    public static int Total(int a, int b, int c, int d) => Checked((long)Total(a, b, c) * Side(d));
+
+    /// Position in the block: each index follows the size of its dimension.
+    public static int At(int a, int i, int b, int j)
+    {
+        if ((uint)i >= (uint)a || (uint)j >= (uint)b) Rt.Panic($"index [{i}, {j}] is outside an array of [{a}, {b}]");
+        return i * b + j;
+    }
+    public static int At(int a, int i, int b, int j, int c, int k)
+    {
+        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c) Rt.Panic($"index [{i}, {j}, {k}] is outside an array of [{a}, {b}, {c}]");
+        return (i * b + j) * c + k;
+    }
+    public static int At(int a, int i, int b, int j, int c, int k, int d, int l)
+    {
+        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d) Rt.Panic($"index [{i}, {j}, {k}, {l}] is outside an array of [{a}, {b}, {c}, {d}]");
+        return ((i * b + j) * c + k) * d + l;
+    }
+
+    public static int GetLength(int dimension, int a) => GetLength(dimension, a, 1, 1, 1, 1);
+    public static int GetLength(int dimension, int a, int b) => GetLength(dimension, a, b, 1, 1, 2);
+    public static int GetLength(int dimension, int a, int b, int c) => GetLength(dimension, a, b, c, 1, 3);
+    public static int GetLength(int dimension, int a, int b, int c, int d) => GetLength(dimension, a, b, c, d, 4);
+    private static int GetLength(int dimension, int a, int b, int c, int d, int rank)
+    {
+        if (dimension < 0 || dimension >= rank) Rt.Panic($"an array of {rank} dimension{(rank == 1 ? "" : "s")} has no dimension {dimension}");
+        return dimension switch { 0 => a, 1 => b, 2 => c, _ => d };
+    }
+
+    public static string Show<T>(T[] items, int[] sizes)
+    {
+        var text = new Text.StringBuilder();
+        int at = 0;
+        Show(items, sizes, 0, mut at, mut text);
+        return text.ToString();
+    }
+
+    private static void Show<T>(T[] items, int[] sizes, int dimension, mut int at, mut Text.StringBuilder text)
+    {
+        text.Append("[");
+        for (int i = 0; i < sizes[dimension]; i++)
+        {
+            if (i > 0) text.Append(", ");
+            if (dimension + 1 < sizes.Length) Show(items, sizes, dimension + 1, mut at, mut text);
+            else { text.Append($"{items[at]}"); at++; }
+        }
+        text.Append("]");
+    }
+}

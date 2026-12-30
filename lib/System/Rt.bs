@@ -43,6 +43,9 @@ public static unsafe class Raw
     public static extern bool NeedsDrop<T>();
     public static extern T* AddressOf<T>(mut T place);
     public static extern long SizeOf<T>();
+    /// The number behind the enum value at `p`, and the value with a number.
+    public static extern long EnumTo<T>(T* p);
+    public static extern T EnumFrom<T>(long number);
     /// Type descriptor, for C code that creates a `T`.
     public static extern void* TypeOf<T>();
     /// Shapes: see System.Shape, which wraps these.

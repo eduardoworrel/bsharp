@@ -21,7 +21,8 @@ public sealed partial class Lowering
 
     // ---- places ----
 
-    private static bool IsAuto(IPropertyReferenceOperation p) => Signature.BackingField(p.Property) != null;
+    private static int AnonymousItem(IPropertySymbol p) => p.ContainingType.IsAnonymousType ? p.ContainingType.GetMembers().OfType<IPropertySymbol>().ToList().FindIndex(x => x.Name == p.Name) : -1;
+    private static bool IsAuto(IPropertyReferenceOperation p) => p.Property.ContainingType.IsAnonymousType || Signature.BackingField(p.Property) != null;
 
     private bool IsPlace(IOperation op) => op switch
     {
@@ -68,13 +69,29 @@ public sealed partial class Lowering
                 var owner = Strip(PlaceOf(f.Instance!, hoist));
                 if (owner.Ty.Bare.Kind is TyKind.Int or TyKind.Bool or TyKind.Char or TyKind.Float) return owner; // m_value of the primitives
                 return owner.Field(Ty.FieldName(f.Field), Ty.Of(f.Field.Type));
+            case IPropertyReferenceOperation p when AnonymousItem(p.Property) is >= 0 and var item:
+                var whole = Strip(PlaceOf(p.Instance!, hoist));
+                return whole.Field(whole.Ty.Bare.OwnFields[item].Name, whole.Ty.Bare.OwnFields[item].Type);
             case IPropertyReferenceOperation p when Signature.BackingField(p.Property) is { } bf:
                 if (bf.IsStatic) return new Place(-1, [], Ty.Of(p.Type), bf);
                 return Strip(PlaceOf(p.Instance!, hoist)).Field(Ty.FieldName(bf), Ty.Of(p.Type));
+            case IArrayElementReferenceOperation { Indices: [var range] } a when range.Type is INamedTypeSymbol { Name: "Range" } rt && rt.IsSystem("Range", 0):
+                return Slice(Strip(PlaceOf(a.ArrayReference, hoist)), range, a, hoist);
             case IArrayElementReferenceOperation { Indices.Length: 1 } a:
                 var arr = Strip(PlaceOf(a.ArrayReference, hoist));
                 var ix = Hold(new RUse(FromEnd(a.Indices[0], () => Operand.Of(Use.Copy, Hold(new RArrayLength(arr))))));
                 return arr.Index(ix.Local, Ty.Of(a.Type));
+            case IArrayElementReferenceOperation { Indices.Length: > 1 and <= 4 } a:
+            {
+                var grid = Strip(PlaceOf(a.ArrayReference, hoist));
+                var parts = new List<Operand>();
+                for (int d = 0; d < a.Indices.Length; d++)
+                {
+                    parts.Add(Side(grid, d));
+                    parts.Add(Operand.Of(Use.Copy, Hold(new RUse(Eval(a.Indices[d], Ty.I32)))));
+                }
+                return ItemsOf(grid).Index(Hold(Dimensions("At", parts, a)).Local, Ty.Of(a.Type));
+            }
             case IUnaryOperation { OperatorKind: UnaryOperatorKind.None } u: return Pointee(u.Operand);
             case ISimpleAssignmentOperation a: return AssignTo(a);
             case IConversionOperation c when PassThrough(c) && IsPlace(c.Operand):
@@ -515,6 +532,43 @@ public sealed partial class Lowering
                 Goto(yes);
                 return;
             }
+            case IListPatternOperation l:
+            {
+                p = Narrow(p, p.Ty.Bare.Kind == TyKind.Struct && p.Ty.Bare.Def!.IsSystem("Nullable", 1) ? p.Ty.Bare.Args[0] : p.Ty.Bare, no);
+                Bind(l.DeclaredSymbol, p);
+                int rest = l.Patterns.IndexOf(l.Patterns.FirstOrDefault(x => x is ISlicePatternOperation)!);
+                int fixedCount = l.Patterns.Length - (rest < 0 ? 0 : 1);
+                bool array = p.Ty.Bare.Kind == TyKind.Array;
+                IMethodSymbol? Getter(ISymbol? s) => (s as IPropertySymbol)?.GetMethod ?? s as IMethodSymbol;
+                Place From(IMethodSymbol m, params ImmutableArray<Operand> args) => Strip(Hold(Call(m, ReceiverOf(p, m), args, KindOf(m, p.Ty.Bare), p.Ty.Bare, l)));
+                var len = Operand.Of(Use.Copy, array ? Hold(new RArrayLength(p)) : From(Getter(l.LengthSymbol)!));
+                var fits = NewBlock();
+                Branch(Operand.Of(Use.Copy, Hold(new RBin(rest < 0 ? "==" : ">=", len, Operand.Const(fixedCount, Ty.I32), Ty.I32, false, Ty.Bool))), fits, no);
+                _cur = fits;
+                for (int i = 0; i < l.Patterns.Length; i++)
+                {
+                    Place item;
+                    if (i == rest)
+                    {
+                        if (((ISlicePatternOperation)l.Patterns[i]).Pattern is not { } inside) continue;
+                        var count = Operand.Of(Use.Copy, Hold(new RBin("-", len, Operand.Const(fixedCount, Ty.I32), Ty.I32, false, Ty.I32)));
+                        var slice = ((ISlicePatternOperation)l.Patterns[i]).SliceSymbol;
+                        item = array ? SliceOf(p, Operand.Const(i, Ty.I32), count) : From(Getter(slice)!, Operand.Const(i, Ty.I32), count);
+                        var after = NewBlock();
+                        Test(item, inside, after, no, binds);
+                        _cur = after;
+                        continue;
+                    }
+                    if (l.Patterns[i] is IDiscardPatternOperation) continue;
+                    var at = rest >= 0 && i > rest ? Operand.Of(Use.Copy, Hold(new RBin("-", len, Operand.Const(l.Patterns.Length - i, Ty.I32), Ty.I32, false, Ty.I32))) : Operand.Const(i, Ty.I32);
+                    item = array ? p.Index(Hold(new RUse(at)).Local, p.Ty.Bare.Elem!) : From(Getter(l.IndexerSymbol)!, at);
+                    var next = NewBlock();
+                    Test(item, l.Patterns[i], next, no, binds);
+                    _cur = next;
+                }
+                Goto(yes);
+                return;
+            }
         }
         Report("BS9001", pattern, pattern.Kind);
         Goto(no);
@@ -552,7 +606,13 @@ public sealed partial class Lowering
             return p.Case(c, target);
         }
         if (bare == target && !target.IsObject && target.Kind is not (TyKind.String or TyKind.Array)) { Goto(next); _cur = next; return p; }
-        if (bare is { Kind: TyKind.Struct } n && n.Def!.IsSystem("Nullable", 1)) { Goto(next); _cur = next; return Underlying(p, no); }
+        if (bare is { Kind: TyKind.Struct } n && n.Def!.IsSystem("Nullable", 1))
+        {
+            Goto(next);
+            _cur = next;
+            var inside = Underlying(p, no);
+            return inside.Ty.Bare.Kind == TyKind.Sum && inside.Ty.Bare != target ? Narrow(inside, target, no) : inside;
+        }
         if (bare.IsObject && bare != target)
         {
             Branch(Operand.Of(Use.Copy, Hold(new RIsType(Borrow(p), target))), next, no);

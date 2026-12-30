@@ -58,6 +58,9 @@ public sealed partial class Lowering
             case IDelegateCreationOperation d: return new RUse(Closure(d, !ty.IsBorrow));
             case IWithOperation w: return With(w);
             case IRangeOperation r: return Range(r);
+            case ITranslatedQueryOperation q: return Rvalue(q.Operation, ty);
+            case IAnonymousObjectCreationOperation o: return Anonymous(o, ty.Bare);
+            case ITupleBinaryOperation t: return SameTuples(t);
             case ISizeOfOperation s: return new RRaw("SizeOf", Ty.Of(s.TypeOperand), [], Ty.I32);
             case IThrowOperation t: Fail(t); return new RDefault(ty);
             case IAddressOfOperation a: return new RCast(Operand.Of(Use.RefMut, MutPlaceOf(a.Reference)), false, Ty.Of(a.Type));
@@ -186,9 +189,50 @@ public sealed partial class Lowering
     private Rvalue NewArray(IArrayCreationOperation a)
     {
         var ty = Ty.Of(a.Type);
-        if (a.DimensionSizes.Length != 1) { Report("BS9001", a, "multidimensional array"); return new RDefault(ty); }
+        if (a.DimensionSizes.Length > 4) { Report("BS9001", a, "array of more than four dimensions"); return new RDefault(ty); }
+        if (a.DimensionSizes.Length > 1) return NewGrid(a, ty);
         if (a.Initializer is null) return new RArray(Eval(a.DimensionSizes[0], Ty.Of(a.DimensionSizes[0].Type)), ty);
         return ArrayWith(a.Initializer.ElementValues, ty);
+    }
+
+    // ---- arrays of more dimensions: a struct with the items in one block and the sizes ----
+
+    private static Place ItemsOf(Place grid) => grid.Field("f_Items", Ty.ArrayOf(grid.Ty.Bare.Args[0]));
+    /// <summary>Size of one dimension.</summary>
+    private Operand Side(Place array, int d) => Operand.Of(Use.Copy, array.Ty.Bare.Kind == TyKind.Array ? Hold(new RArrayLength(array)) : array.Field("f_N" + d, Ty.I32));
+    private Rvalue Dimensions(string name, List<Operand> arguments, IOperation at)
+        => Call(Frontend.Library.GetTypeByMetadataName("System.Runtime.CompilerServices.ArrayDimensions")!.GetMembers(name).OfType<IMethodSymbol>().Single(m => m.Parameters.Length == arguments.Count && m.DeclaredAccessibility == Accessibility.Public),
+            null, [.. arguments], CallKind.Direct, null, at);
+
+    private Rvalue NewGrid(IArrayCreationOperation a, Ty ty)
+    {
+        var sizes = a.DimensionSizes.Select(s => Operand.Of(Use.Copy, Hold(new RUse(Eval(s, Ty.I32))))).ToList();
+        var total = Operand.Of(Use.Copy, Hold(Dimensions("Total", sizes, a)));
+        var elements = new List<IOperation>();
+        void Flatten(IArrayInitializerOperation i) { foreach (var e in i.ElementValues) if (e is IArrayInitializerOperation inner) Flatten(inner); else elements.Add(e); }
+        if (a.Initializer != null) Flatten(a.Initializer);
+        var items = Hold(a.Initializer is null ? new RArray(total, Ty.ArrayOf(ty.Args[0])) : ArrayWith(elements, Ty.ArrayOf(ty.Args[0])));
+        var grid = Hold(new RDefault(ty));
+        Assign(ItemsOf(grid), Operand.Of(Use.Move, items), true);
+        for (int d = 0; d < sizes.Count; d++) Assign(grid.Field("f_N" + d, Ty.I32), sizes[d], true);
+        return new RUse(Take(grid));
+    }
+
+    /// <summary>`Length`, `Rank`, `GetLength(d)` and the bounds of any array; null for its other members.</summary>
+    private Rvalue? ArrayMember(string name, IOperation instance, IOperation? argument, IOperation at)
+    {
+        if (Ty.Of(instance.Type).Bare.Rank == 0) return null;
+        if (name is not ("get_Length" or "get_Rank" or "GetLength" or "GetLowerBound" or "GetUpperBound")) return null;
+        var array = Strip(PlaceOf(instance));
+        int rank = array.Ty.Bare.Rank;
+        if (name == "get_Length") return new RArrayLength(rank == 1 ? array : ItemsOf(array));
+        if (name == "get_Rank") return new RUse(Operand.Const(rank, Ty.I32));
+        List<Operand> all = [Eval(argument!, Ty.I32)];
+        for (int d = 0; d < rank; d++) all.Add(Side(array, d));
+        var size = Dimensions("GetLength", all, at);
+        if (name == "GetLength") return size;
+        var held = Operand.Of(Use.Copy, Hold(size));
+        return name == "GetLowerBound" ? new RUse(Operand.Const(0, Ty.I32)) : new RBin("-", held, Operand.Const(1, Ty.I32), Ty.I32, false, Ty.I32);
     }
 
     private Rvalue ArrayWith(IReadOnlyList<IOperation> elements, Ty ty)
@@ -203,25 +247,93 @@ public sealed partial class Lowering
         return new RUse(Take(t));
     }
 
+    /// <summary>`[a, ..b]`. What is not a class with `Add` is built in a list first.</summary>
     private Rvalue Collection(ICollectionExpressionOperation c, Ty ty)
     {
         if (ty.Kind == TyKind.Array && !c.Elements.Any(e => e is ISpreadOperation)) return ArrayWith(c.Elements, ty);
-        if (c.Type is INamedTypeSymbol n && n.GetMembers("Add").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.Length == 1) is { } add
-            && n.InstanceConstructors.FirstOrDefault(x => x.Parameters.IsEmpty) is { } ctor && ty.Kind == TyKind.Class)
+        var list = Frontend.Library.GetTypeByMetadataName("System.Collections.Generic.List`1")!;
+        if (ty.Kind == TyKind.Array)
         {
-            var t = Hold(new RNew(ty));
-            Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.Mut, t)], null, [], Ty.Void));
-            var pty = Signature.ParamTy(add.Parameters[0]);
-            foreach (var e in c.Elements)
-            {
-                if (e is ISpreadOperation) { Report("BS9001", e, "spread `..`"); continue; }
-                var v = pty.IsBorrow ? Borrowed(e, pty.Elem!) : Eval(e, pty);
-                Emit(null, new RCall(MethodRef.Of(add), CallKind.Direct, [Operand.Of(Use.Mut, t), v], null, [], Ty.Void));
-            }
-            return new RUse(Take(t));
+            var items = Hold(Collect(c, list.Construct(((IArrayTypeSymbol)c.Type!).ElementType)));
+            var m = ((INamedTypeSymbol)list.Construct(((IArrayTypeSymbol)c.Type!).ElementType)).GetMembers("ToArray").OfType<IMethodSymbol>().Single();
+            return Call(m, Operand.Of(Use.Move, items), [], CallKind.Direct, items.Ty, c);
         }
+        if (ty.Kind == TyKind.Interface && c.Type is INamedTypeSymbol { TypeArguments: [var item] }) return new RCast(Take(Hold(Collect(c, list.Construct(item)))), true, ty);
+        if (ty.Kind == TyKind.Class && c.Type is INamedTypeSymbol n && n.InstanceConstructors.Any(x => x.Parameters.IsEmpty) && n.GetMembers("Add").OfType<IMethodSymbol>().Any(m => m.Parameters.Length == 1)) return Collect(c, n);
         Report("BS9001", c, "collection of type " + ty);
         return new RDefault(ty);
+    }
+
+    private Rvalue Collect(ICollectionExpressionOperation c, INamedTypeSymbol type)
+    {
+        var add = type.GetMembers("Add").OfType<IMethodSymbol>().First(m => m.Parameters.Length == 1);
+        var ctor = type.InstanceConstructors.First(x => x.Parameters.IsEmpty);
+        var t = Hold(new RNew(Ty.Of(type)));
+        Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.Mut, t)], null, [], Ty.Void));
+        var pty = Signature.ParamTy(add.Parameters[0]);
+        void Add(Operand v) => Emit(null, new RCall(MethodRef.Of(add), CallKind.Direct, [Operand.Of(Use.Mut, t), v], null, [], Ty.Void));
+        foreach (var e in c.Elements)
+        {
+            if (e is ISpreadOperation s) Spread(s, pty, Add);
+            else Add(pty.IsBorrow ? Borrowed(e, pty.Elem!) : Eval(e, pty));
+        }
+        return new RUse(Take(t));
+    }
+
+    /// <summary>Gives each item of `..xs`. Those of a value nobody else has are moved; those of a borrowed one have to be copies.</summary>
+    private void Spread(ISpreadOperation s, Ty want, Action<Operand> add)
+    {
+        PushScope();
+        var from = Unconverted(s.Operand);
+        bool copies = want.IsBorrow || want.IsCopy;
+        bool owned = IsMoved(from) || Category(from) != Cat.Place;
+        var seq = Frontend.Library.GetTypeByMetadataName("System.Collections.Generic.Seq`1")!;
+        ITypeSymbol type = from.Type!;
+        Place? source = null;
+        if (owned && !copies && !SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, seq))
+        {
+            // A collection gives its items away through `Drain`.
+            var drain = type is IArrayTypeSymbol a
+                ? Frontend.Library.GetTypeByMetadataName("System.Collections.Generic.Enumerable")!.GetMembers("Drain").OfType<IMethodSymbol>().Single().Construct(a.ElementType)
+                : type.GetMembers("Drain").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty && SymbolEqualityComparer.Default.Equals(m.ReturnType.OriginalDefinition, seq));
+            if (drain != null)
+            {
+                var all = Eval(from, Ty.Of(type), implicitMove: true);
+                source = Temp(Signature.ReturnTy(drain), block: true);
+                Emit(source, drain.IsStatic ? Call(drain, null, [all], CallKind.Direct, null, s) : Call(drain, all, [], CallKind.Direct, Ty.Of(type), s));
+                type = drain.ReturnType;
+            }
+        }
+        if (SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, seq) && (owned || copies))
+        {
+            source ??= owned ? Hoisted(from) : Strip(PlaceOf(from, hoist: true));
+            var next = type.GetMembers("Next").OfType<IMethodSymbol>().Single(m => m.Parameters.IsEmpty);
+            Block head = NewBlock(), end = NewBlock();
+            Goto(head); _cur = head;
+            PushScope();
+            var maybe = Hold(Call(next, ReceiverOf(source, next, true), [], KindOf(next, source.Ty.Bare), source.Ty.Bare, s));
+            Block some = NewBlock(), none = NewBlock();
+            Branch(Operand.Of(Use.Copy, Hold(new RTag(maybe, 1))), some, none);
+            _cur = none; RunCleanup(Top, false); Goto(end);
+            _cur = some;
+            var item = maybe.Case(1, maybe.Ty.Cases[1]).Field("a_Value", maybe.Ty.Args[0]);
+            add(item.Ty.IsCopy || item.Ty.IsBorrow ? ConvertPlace(item, want.Bare, s) : Operand.Of(Use.Move, item));
+            PopScope();
+            Goto(head);
+            _cur = end;
+            PopScope();
+            return;
+        }
+        if (!copies) { Report("BS1007", s, Describe(from)); PopScope(); return; }
+        Walk(from, s, item => add(ConvertPlace(item, want.Bare, s)));
+        PopScope();
+    }
+
+    private Place Hoisted(IOperation op)
+    {
+        var t = Temp(Ty.Of(op.Type), block: true);
+        Emit(t, new RUse(Eval(op, t.Ty)));
+        return t;
     }
 
     private Rvalue Tuple(ITupleOperation t, Ty ty)
@@ -231,6 +343,69 @@ public sealed partial class Lowering
         Emit(r, new RDefault(ty));
         for (int i = 0; i < t.Elements.Length; i++) Assign(r.Field("f_Item" + (i + 1), ty.Args[i]), Eval(t.Elements[i], ty.Args[i]), true);
         return new RUse(Take(r));
+    }
+
+    /// <summary>`new { X = 1 }` is a tuple whose items have names.</summary>
+    private Rvalue Anonymous(IAnonymousObjectCreationOperation o, Ty ty)
+    {
+        var r = Temp(ty);
+        Emit(r, new RDefault(ty));
+        int i = 0;
+        foreach (var a in o.Initializers.Cast<ISimpleAssignmentOperation>())
+        {
+            var item = ty.OwnFields[i++];
+            Assign(r.Field(item.Name, item.Type), Eval(a.Value, item.Type), true);
+        }
+        return new RUse(Take(r));
+    }
+
+    /// <summary>`(a, b) == (c, d)`, item by item from left to right.</summary>
+    private Rvalue SameTuples(ITupleBinaryOperation t)
+    {
+        var result = Temp(Ty.Bool);
+        Block yes = NewBlock(), no = NewBlock(), end = NewBlock();
+        (Place At, IOperation Op) Whole(IOperation o) { o = Unconverted(o); return (o is ITupleOperation ? null! : Strip(Hold(new RUse(Borrowed(o, Ty.Of(o.Type))))), o); }
+        void Compare(Place? l, IOperation? lo, Place? r, IOperation? ro)
+        {
+            int n = lo is ITupleOperation lt ? lt.Elements.Length : ro is ITupleOperation rt ? rt.Elements.Length : l is { Ty.Bare: { Kind: TyKind.Struct, Def.Name: "ValueTuple" } b } ? b.Args.Length : 0;
+            if (n == 0)
+            {
+                var ty = l!.Ty.Bare;
+                var other = r!.Ty.Bare;
+                Operand a = Borrow(l), c = Borrow(r);
+                if (ty != other && ty.IsNumeric | ty.IsDecimal && other.IsNumeric | other.IsDecimal)
+                {
+                    var both = ty.IsDecimal ? ty : other.IsDecimal ? other : Promote(ty, other);
+                    if (ty != both) a = Operand.Of(Use.Copy, Hold(Cast(a, ty, false, both, t)));
+                    if (other != both) c = Operand.Of(Use.Copy, Hold(Cast(c, other, false, both, t)));
+                    ty = both;
+                }
+                var next = NewBlock();
+                Branch(Operand.Of(Use.Copy, Hold(Equal(a, c, ty))), next, no);
+                _cur = next;
+                return;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                (Place?, IOperation?) Item(Place? p, IOperation? o)
+                {
+                    if (o is not ITupleOperation u) return (p!.Field("f_Item" + (i + 1), p.Ty.Bare.Args[i]), null);
+                    var e = Unconverted(u.Elements[i]);
+                    return e is ITupleOperation ? (null, e) : (Strip(Hold(new RUse(Borrowed(e, Ty.Of(e.Type))))), null);
+                }
+                var (x, xo) = Item(l, lo);
+                var (y, yo) = Item(r, ro);
+                Compare(x, xo, y, yo);
+            }
+        }
+        var (left, leftOp) = Whole(t.LeftOperand);
+        var (right, rightOp) = Whole(t.RightOperand);
+        Compare(left, leftOp, right, rightOp);
+        Goto(yes);
+        _cur = yes; Emit(result, new RUse(Operand.Const(t.OperatorKind == BinaryOperatorKind.Equals, Ty.Bool))); Goto(end);
+        _cur = no; Emit(result, new RUse(Operand.Const(t.OperatorKind != BinaryOperatorKind.Equals, Ty.Bool))); Goto(end);
+        _cur = end;
+        return new RUse(Operand.Of(Use.Copy, result));
     }
 
     private Rvalue Range(IRangeOperation r)
@@ -247,6 +422,36 @@ public sealed partial class Lowering
             else if (i == 1) Assign(f.Field(fields[i].Type.OwnFields[0].Name, Ty.I32), Operand.Const(-1, Ty.I32), true);
         }
         return new RUse(Take(t));
+    }
+
+    /// <summary>`array[a..b]`: a view of those items.</summary>
+    private Place Slice(Place array, IOperation range, IOperation at, bool hoist)
+    {
+        Operand Len() => Operand.Of(Use.Copy, Hold(new RArrayLength(array)));
+        Operand from, to;
+        if (Unconverted(range) is IRangeOperation r)
+        {
+            from = r.LeftOperand is null ? Operand.Const(0, Ty.I32) : FromEnd(r.LeftOperand, Len);
+            to = r.RightOperand is null ? Len() : FromEnd(r.RightOperand, Len);
+        }
+        else
+        {
+            var value = Strip(PlaceOf(range));
+            var end = ((INamedTypeSymbol)range.Type!).GetMembers("Start").OfType<IFieldSymbol>().Single().Type.GetMembers("GetOffset").OfType<IMethodSymbol>().Single();
+            Operand Offset((string Name, Ty Type, IFieldSymbol? _) f) => Operand.Of(Use.Copy, Hold(new RCall(MethodRef.Of(end), CallKind.Direct, [Operand.Of(Use.RefShare, value.Field(f.Name, f.Type)), Len()], null, [], Ty.I32)));
+            var fields = value.Ty.Bare.OwnFields;
+            (from, to) = (Offset(fields[0]), Offset(fields[1]));
+        }
+        return SliceOf(array, from, Operand.Of(Use.Copy, Hold(new RBin("-", to, from, Ty.I32, true, Ty.I32))), hoist);
+    }
+
+    private Place SliceOf(Place array, Operand from, Operand count, bool hoist = false)
+    {
+        var view = new RNative("bs_array_slice", [Borrow(array), from, count], Ty.ViewOf(array.Ty.Bare));
+        if (!hoist) return Strip(Hold(view));
+        var t = Temp(view.Ty, true);
+        Emit(t, view);
+        return Strip(t);
     }
 
     /// <summary>x[^1] and x[a..b] on types with Length/Count.</summary>
@@ -332,6 +537,13 @@ public sealed partial class Lowering
             while (o is IConversionOperation { IsImplicit: true, OperatorMethod: null } c && !c.Conversion.IsNullable) o = c.Operand;
             return Negated(IsNull(Strip(PlaceOf(o))), k == BinaryOperatorKind.NotEquals);
         }
+        // C# compares arrays as objects; here they are values.
+        if (eq && b.OperatorMethod is null && ArrayOperand(b.LeftOperand) is { } la && ArrayOperand(b.RightOperand) is { } ra && Ty.Of(la.Type).Bare == Ty.Of(ra.Type).Bare)
+        {
+            var array = Ty.Of(la.Type).Bare;
+            var first = Snapshot(Borrowed(la, array), HasEffects(ra));
+            return Negated(Equal(first, Borrowed(ra, array), array), k == BinaryOperatorKind.NotEquals);
+        }
         bool effects = HasEffects(b.RightOperand);
         bool structural = b.OperatorMethod is null or { IsImplicitlyDeclared: true } || b.OperatorMethod.ContainingType.SpecialType == SpecialType.System_String;
         if (b.OperatorMethod != null && !structural)
@@ -350,6 +562,13 @@ public sealed partial class Lowering
         }
         if (b.OperatorMethod is null && lt.Derives("Ord")) return new RBin(BinOp(k), Operand.Of(Use.Copy, Hold(new RNative("$compareTo", [l, r], Ty.I32))), Operand.Const(0, Ty.I32), Ty.I32, false, Ty.Bool);
         return Compute(BinOp(k), l, r, lt, b.IsChecked, Ty.Of(b.Type), b);
+    }
+
+    /// <summary>The array that an implicit conversion turns into an object, or null.</summary>
+    private static IOperation? ArrayOperand(IOperation o)
+    {
+        while (o is IConversionOperation { IsImplicit: true, OperatorMethod: null } c) o = c.Operand;
+        return o.Type is IArrayTypeSymbol ? o : null;
     }
 
     /// <summary>Operation on T?: no value if either side has none (comparisons give false).</summary>

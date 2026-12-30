@@ -1,0 +1,12 @@
+// A slice borrows its array, and a spread moves items that have an owner.
+static View<int[]> Part() { int[] a = [1, 2, 3]; return a[1..]; } //! BS1006
+static void Spread(List<string> xs) { List<string> all = [.. xs]; } //! BS1007
+static void Change()
+{
+    int[] a = [1, 2];
+    var part = a[..1];
+    a[0] = 3; //! BS1004
+    Console.WriteLine(part.Length);
+}
+static T[] First<T>(T[,] g) => [g[0, 0]]; //! BS1007
+Console.WriteLine("x");

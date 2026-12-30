@@ -88,6 +88,8 @@ public sealed record RArrayLength(Place Array) : Rvalue(Ty.I32);
 public enum ClosureMode { Borrowed, Stored, Owned, Task, Concurrent }
 public sealed record RClosure(MirBody Body, ImmutableArray<Operand> Captures, ClosureMode Mode, Place? Frame, Ty Ty) : Rvalue(Ty)
 {
+    /// <summary>What the type parameters of a generic local function are here.</summary>
+    public MethodRef? Instance { get; init; }
     public bool OnHeap => Mode is ClosureMode.Owned or ClosureMode.Stored or ClosureMode.Task;
 }
 public sealed record RMethodGroup(MethodRef Method, ImmutableArray<Operand> Receiver, Ty Ty) : Rvalue(Ty);

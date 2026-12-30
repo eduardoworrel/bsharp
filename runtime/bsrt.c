@@ -50,6 +50,11 @@ _Noreturn void bs_index_fail(int64_t i, int64_t n) {
     snprintf(b, sizeof b, "index %" PRId64 " is out of range for length %" PRId64, i, n);
     bs_fail(b);
 }
+void bs_slice_fail(int64_t start, int64_t count, int64_t len) {
+    char b[120];
+    snprintf(b, sizeof b, "the range of %" PRId64 " items from %" PRId64 " is outside a length of %" PRId64, count, start, len);
+    bs_fail(b);
+}
 
 // ---- memory ----
 
