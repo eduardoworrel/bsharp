@@ -1,0 +1,175 @@
+using System.Testing;
+
+// Two processes that enter a critical section, with Peterson's algorithm or with a mistake.
+enum Place { Out, Want, Wait, In }
+record struct Peterson(Place A, Place B, bool WantA, bool WantB, int Turn);
+enum Move { StepA, StepB }
+
+class PetersonModel : Model<Peterson, Move>
+{
+    private readonly bool _broken;
+    private readonly bool _fair;
+    public PetersonModel(bool broken, bool fair) { _broken = broken; _fair = fair; }
+    public override void Start(mut List<Peterson> states) { states.Add(new Peterson(Place.Out, Place.Out, false, false, 0)); }
+    public override void Actions(Peterson s, mut List<Move> actions) { actions.Add(Move.StepA); actions.Add(Move.StepB); }
+    public override Option<Peterson> Step(Peterson s, Move m) => m == Move.StepA ? StepA(s) : StepB(s);
+    private Option<Peterson> StepA(Peterson s) => s.A switch
+    {
+        Place.Out => Option.Some(new Peterson(Place.Want, s.B, true, s.WantB, s.Turn)),
+        Place.Want => Option.Some(new Peterson(Place.Wait, s.B, s.WantA, s.WantB, 1)),
+        Place.Wait => _broken || !s.WantB || s.Turn == 0 ? Option.Some(new Peterson(Place.In, s.B, s.WantA, s.WantB, s.Turn)) : Option.None<Peterson>(),
+        _ => Option.Some(new Peterson(Place.Out, s.B, false, s.WantB, s.Turn)),
+    };
+    private Option<Peterson> StepB(Peterson s) => s.B switch
+    {
+        Place.Out => Option.Some(new Peterson(s.A, Place.Want, s.WantA, true, s.Turn)),
+        Place.Want => Option.Some(new Peterson(s.A, Place.Wait, s.WantA, s.WantB, 0)),
+        Place.Wait => !s.WantA || s.Turn == 1 ? Option.Some(new Peterson(s.A, Place.In, s.WantA, s.WantB, s.Turn)) : Option.None<Peterson>(),
+        _ => Option.Some(new Peterson(s.A, Place.Out, s.WantA, false, s.Turn)),
+    };
+    public override string? Check(Peterson s) => s.A == Place.In && s.B == Place.In ? "both are in the critical section" : null;
+    public override Fairness FairnessOf(Move m) => _fair ? Fairness.Weak : Fairness.None;
+}
+test "Peterson excludes, and lets everyone in when both advance"
+{
+    var space = Model.Check(new PetersonModel(false, true));
+    Assert.True(space.Count > 10);
+    Assert.True(space.Reaches(s => s.A == Place.In));
+    space.LeadsTo(s => s.A == Place.Want, s => s.A == Place.In).AssertProved();
+    space.AlwaysEventually(s => s.B == Place.In).AssertProved();
+    space.EventuallyAlways(s => s.B == Place.In).AssertViolated("never settles");
+}
+test "without fairness one process may never advance"
+{
+    var space = Model.Check(new PetersonModel(false, false));
+    var r = space.AlwaysEventually(s => s.B == Place.In);
+    r.AssertViolated("never happens again");
+    Assert.True(r.LoopStart > 0);
+}
+test "the shortest path to a broken rule"
+{
+    var r = Model.Explore(new PetersonModel(true, false)).Safety();
+    r.AssertViolated("both are in");
+    Assert.Equal(7, r.Steps.Count);
+    Assert.Equal("StepA: Peterson { A = Want, B = Out, WantA = true, WantB = false, Turn = 0 }", r.Steps[1].Clone());
+}
+
+// Two locks taken in opposite orders.
+record struct Locks(int First, int Second, int A, int B);
+class LockModel : Model<Locks, Move>
+{
+    public override void Start(mut List<Locks> states) { states.Add(new Locks(0, 0, 0, 0)); }
+    public override void Actions(Locks s, mut List<Move> actions) { actions.Add(Move.StepA); actions.Add(Move.StepB); }
+    public override Option<Locks> Step(Locks s, Move m)
+    {
+        if (m == Move.StepA)
+        {
+            if (s.A == 0 && s.First == 0) return Option.Some(new Locks(1, s.Second, 1, s.B));
+            if (s.A == 1 && s.Second == 0) return Option.Some(new Locks(0, 0, 2, s.B));
+            return Option.None<Locks>();
+        }
+        if (s.B == 0 && s.Second == 0) return Option.Some(new Locks(s.First, 2, s.A, 1));
+        if (s.B == 1 && s.First == 0) return Option.Some(new Locks(0, 0, s.A, 2));
+        return Option.None<Locks>();
+    }
+    public override bool MayStop(Locks s) => s.A == 2 && s.B == 2;
+}
+test "a deadlock" { Model.Explore(new LockModel()).Safety().AssertViolated("deadlock"); }
+
+// A counter, its real code, and mistakes in it.
+enum Op { Up, Down, Clear }
+class CounterModel : Model<int, Op>
+{
+    public readonly int Max;
+    public CounterModel(int max) { Max = max; }
+    public override void Start(mut List<int> states) { states.Add(0); }
+    public override void Actions(int s, mut List<Op> actions) { actions.Add(Op.Up); actions.Add(Op.Down); actions.Add(Op.Clear); }
+    public override Option<int> Step(int s, Op op) => op switch
+    {
+        Op.Up => s < Max ? Option.Some(s + 1) : Option.None<int>(),
+        Op.Down => s > 0 ? Option.Some(s - 1) : Option.None<int>(),
+        _ => Option.Some(0),
+    };
+}
+class Counter : IImplementation<int, Op>
+{
+    private int _n;
+    private readonly int _max;
+    public Counter(int max) { _max = max; }
+    public mut void Reset() { _n = 0; }
+    public mut bool Apply(Op op)
+    {
+        if (op == Op.Clear) { _n = 0; return true; }
+        if (op == Op.Up) { if (_n >= _max) return false; _n++; return true; }
+        if (_n == 0) return false;
+        _n--;
+        return true;
+    }
+    public int Observe() => _n;
+}
+test "real code agrees with its model"
+{
+    var model = new CounterModel(5);
+    var space = Model.Check(model);
+    Assert.Equal(6, space.Count);
+    var good = new Counter(5);
+    Model.Conforms(model, space, mut good).AssertProved();
+    var bad = new Counter(6);
+    var r = Model.Conforms(model, space, mut bad);
+    r.AssertViolated("the code accepts Up");
+    Assert.Equal(6, r.Steps.Count);
+}
+test "random walks over a model too big to visit" (mut Tape t)
+{
+    var model = new CounterModel(1000000);
+    var code = new Counter(1000000);
+    Model.Walk(model, mut code, mut t);
+}
+test "a limit of states proves nothing"
+{
+    var space = Model.Explore(new CounterModel(1000), 100);
+    Assert.True(space.Safety().Verdict == Verdict.Bounded);
+    Assert.True(space.AlwaysEventually(s => s == 0).Verdict == Verdict.Bounded);
+}
+
+// Strong fairness: B is possible again and again, but not all the time.
+class Blinker : Model<int, Op>
+{
+    private readonly Fairness _down;
+    public Blinker(Fairness down) { _down = down; }
+    public override void Start(mut List<int> states) { states.Add(0); }
+    public override void Actions(int s, mut List<Op> actions) { actions.Add(Op.Up); actions.Add(Op.Down); }
+    public override Option<int> Step(int s, Op op)
+    {
+        if (s == 2) return Option.None<int>();
+        if (op == Op.Up) return Option.Some(1 - s);
+        return s == 1 ? Option.Some(2) : Option.None<int>();
+    }
+    public override bool MayStop(int s) => s == 2;
+    public override Fairness FairnessOf(Op op) => op == Op.Down ? _down : Fairness.Weak;
+}
+test "weak and strong fairness"
+{
+    var weak = Model.Check(new Blinker(Fairness.Weak));
+    weak.Eventually(s => s == 2).AssertViolated("never happens");
+    var strong = Model.Check(new Blinker(Fairness.Strong));
+    strong.Eventually(s => s == 2).AssertProved();
+    strong.EventuallyAlways(s => s == 2).AssertProved();
+}
+
+// Two equal workers: only how many are busy matters.
+record struct Workers(bool A, bool B);
+class WorkerModel : Model<Workers, Move>
+{
+    private readonly bool _fold;
+    public WorkerModel(bool fold) { _fold = fold; }
+    public override void Start(mut List<Workers> states) { states.Add(new Workers(false, false)); }
+    public override void Actions(Workers s, mut List<Move> actions) { actions.Add(Move.StepA); actions.Add(Move.StepB); }
+    public override Option<Workers> Step(Workers s, Move m) => Option.Some(m == Move.StepA ? new Workers(!s.A, s.B) : new Workers(s.A, !s.B));
+    public override Option<Workers> Canonical(Workers s) => !_fold ? Option.None<Workers>() : Option.Some(s.A && !s.B ? new Workers(false, true) : s);
+}
+test "equivalent states count once"
+{
+    Assert.Equal(4, Model.Check(new WorkerModel(false)).Count);
+    Assert.Equal(3, Model.Check(new WorkerModel(true)).Count);
+}

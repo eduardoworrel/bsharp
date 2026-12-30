@@ -1,0 +1,582 @@
+namespace System.Testing;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Whether an action that can happen must happen in the end.
+public enum Fairness
+{
+    /// It may never happen.
+    None,
+    /// It happens if it stays possible from some point on.
+    Weak,
+    /// It happens if it is possible again and again.
+    Strong,
+}
+
+/// A finite model: the states something can be in and the actions that change them. `Explore` visits every reachable
+/// state. States are compared by content, so use records, enums, numbers, text and collections of these.
+public abstract class Model<[Owned] S, [Owned] A>
+{
+    /// Adds the states it can start in.
+    public abstract void Start(mut List<S> states);
+    /// Adds the actions to try in this state.
+    public abstract void Actions(S state, mut List<A> actions);
+    /// The state after the action, or None when it cannot happen there.
+    public abstract Option<S> Step(S state, A action);
+    /// What is wrong with the state, or null.
+    public virtual string? Check(S state) => null;
+    /// Whether it may stop here. Any other state without a possible action is a deadlock.
+    public virtual bool MayStop(S state) => false;
+    public virtual Fairness FairnessOf(A action) => Fairness.None;
+    /// One state that stands for all the equivalent ones (two workers swapped, for example), to visit fewer.
+    public virtual Option<S> Canonical(S state) => Option.None<S>();
+}
+
+public enum Verdict
+{
+    /// True in every reachable state.
+    Proved,
+    /// No failure found, but the limit of states came first: this proves nothing.
+    Bounded,
+    Violated,
+}
+
+/// Answer of a check, with the steps that lead to a failure.
+public sealed class Report
+{
+    public readonly Verdict Verdict;
+    /// What failed; empty when nothing did.
+    public readonly string Message;
+    /// The failure step by step: the starting state, then one line for each action.
+    public readonly List<string> Steps;
+    /// Index of the step where a failure that never ends starts to repeat, or -1.
+    public readonly int LoopStart;
+    public readonly int States;
+    public readonly int Transitions;
+
+    internal Report(Verdict verdict, move string message, move List<string> steps, int loop, int states, int transitions)
+    {
+        Verdict = verdict; Message = move message; Steps = move steps; LoopStart = loop; States = states; Transitions = transitions;
+    }
+
+    public override string ToString()
+    {
+        if (Verdict == Verdict.Proved) return $"proved over {States} states and {Transitions} transitions";
+        if (Verdict == Verdict.Bounded) return $"not proved: stopped at {States} states";
+        var sb = new StringBuilder();
+        sb.Append(Message);
+        for (int i = 0; i < Steps.Count; i++)
+        {
+            if (i == LoopStart) sb.Append("\n  -- from here it repeats forever");
+            sb.Append("\n  ");
+            sb.Append(Steps[i]);
+        }
+        return sb.ToString();
+    }
+
+    public void AssertProved() { if (Verdict != Verdict.Proved) Rt.Panic(ToString()); }
+    /// For a model with a planted mistake: shows that the check would notice it.
+    public void AssertViolated(string message = "")
+    {
+        if (Verdict != Verdict.Violated) Rt.Panic($"expected a violation, but it was {this}");
+        if (!Message.Contains(message)) Rt.Panic($"expected a violation with \"{message}\", got: {this}");
+    }
+}
+
+internal static class Values
+{
+    internal static extern ulong Hash<T>(T value);
+    internal static extern bool Same<T>(T a, T b);
+    internal static extern T Clone<T>(T value);
+}
+
+/// Numbers each different value in order of arrival.
+internal sealed class Numbering<T>
+{
+    internal List<T> Items = new List<T>();
+    private List<int> _slots = new List<int>();   // 1 + index in Items; 0 is free
+
+    internal int Find(T value)
+    {
+        if (_slots.Count == 0) return -1;
+        int at = Slot(value);
+        return _slots[at] - 1;
+    }
+    private int Slot(T value)
+    {
+        int mask = _slots.Count - 1;
+        int at = (int)(Values.Hash(value) & (ulong)mask);
+        while (_slots[at] != 0 && !Values.Same(Items[_slots[at] - 1], value)) at = (at + 1) & mask;
+        return at;
+    }
+    /// The value must be new.
+    internal mut int Add(move T value)
+    {
+        if ((Items.Count + 1) * 2 > _slots.Count) Grow();
+        int at = Slot(value);
+        Items.Add(move value);
+        _slots[at] = Items.Count;
+        return Items.Count - 1;
+    }
+    private mut void Grow()
+    {
+        int size = _slots.Count == 0 ? 16 : _slots.Count * 2;
+        _slots = Fill(size, 0);
+        for (int i = 0; i < Items.Count; i++) { int at = Slot(Items[i]); _slots[at] = i + 1; }
+    }
+    internal static List<int> Fill(int count, int value)
+    {
+        var r = new List<int>(count);
+        for (int i = 0; i < count; i++) r.Add(value);
+        return r;
+    }
+}
+
+/// Every state reached by a model, for checks that need the whole graph.
+public sealed class Space<[Owned] S, [Owned] A>
+{
+    internal Numbering<S> Nodes = new Numbering<S>();
+    internal Numbering<A> Labels = new Numbering<A>();
+    internal List<int> Fair = new List<int>();      // label → Fairness
+    // Transitions, grouped by origin: those of state i are First[i]..First[i + 1].
+    internal List<int> First = new List<int>();
+    internal List<int> To = new List<int>();
+    internal List<int> By = new List<int>();
+    // How each state was first reached.
+    internal List<int> Parent = new List<int>();
+    internal List<int> ParentBy = new List<int>();
+    internal bool Whole = true;
+    internal bool Folded = false;
+    private Verdict _verdict = Verdict.Proved;
+    private string _message = "";
+    private int _failed = -1;
+
+    internal Space() { }
+
+    public int Count => Nodes.Items.Count;
+    public int Transitions => To.Count;
+    public view S State(int index) => Nodes.Items[index];
+    /// Whether some reachable state satisfies the condition: a check that the model does not prove things by never getting there.
+    public bool Reaches(Func<S, bool> condition)
+    {
+        for (int i = 0; i < Count; i++) if (condition(Nodes.Items[i])) return true;
+        return false;
+    }
+
+    /// The rules of the model and the absence of deadlocks.
+    public Report Safety() => new Report(_verdict, _message.Clone(), _failed < 0 ? new List<string>() : Trace(PathTo(_failed), -1), -1, Count, Transitions);
+
+    internal mut void Fail(int state, move string message) { _verdict = Verdict.Violated; _message = move message; _failed = state; }
+    internal mut void Stop() { _verdict = Verdict.Bounded; Whole = false; }
+    internal bool Failed => _verdict == Verdict.Violated;
+
+    internal mut int Reach(move S state, int parent, int by)
+    {
+        Parent.Add(parent);
+        ParentBy.Add(by);
+        return Nodes.Add(move state);
+    }
+
+    /// Edges (origin, label, target) as triples, from a starting state.
+    internal List<int> PathTo(int state)
+    {
+        var back = new List<int>();
+        int at = state;
+        while (Parent[at] >= 0) { back.Add(at); at = Parent[at]; }
+        var path = new List<int>();
+        path.Add(at);
+        for (int i = back.Count - 1; i >= 0; i--) { path.Add(ParentBy[back[i]]); path.Add(back[i]); }
+        return path;
+    }
+    /// `path` alternates states and labels.
+    internal List<string> Trace(List<int> path, int stays)
+    {
+        var steps = new List<string>();
+        steps.Add($"start: {Nodes.Items[path[0]]}");
+        for (int i = 1; i + 1 < path.Count; i += 2) steps.Add($"{Labels.Items[path[i]]}: {Nodes.Items[path[i + 1]]}");
+        if (stays >= 0) steps.Add("nothing else can happen");
+        return steps;
+    }
+
+    // ---- progress ----
+
+    /// From every starting state, the condition becomes true sooner or later.
+    public Report Eventually(Func<S, bool> goal) => Progress("this never happens", (S s) => false, goal, true);
+    /// The condition becomes true again and again, forever.
+    public Report AlwaysEventually(Func<S, bool> goal) => Progress("from some point on this never happens again", (S s) => true, goal, false);
+    /// Whenever `cause` is true, `effect` is true then or later.
+    public Report LeadsTo(Func<S, bool> cause, Func<S, bool> effect) => Progress("the cause happens and the effect never comes", cause, effect, false);
+    /// From some point on, the condition stays true.
+    public Report EventuallyAlways(Func<S, bool> goal)
+    {
+        if (Refuse() is { } r) return move r;
+        var all = Numbering<int>.Fill(Count, 1);
+        var bad = new List<int>();
+        for (int i = 0; i < Count; i++) bad.Add(goal(Nodes.Items[i]) ? 0 : 1);
+        for (int i = 0; i < Count; i++)
+            if (First[i] == First[i + 1] && bad[i] == 1) return Lasso("the condition never settles", PathTo(i), i, all, bad);
+        var loop = FairLoop(all, bad);
+        if (loop.Count == 0) return Proved();
+        return Lasso("the condition never settles", PathTo(loop[0]), -1, loop, bad);
+    }
+
+    private Report? Refuse()
+    {
+        if (Folded) Rt.Panic("progress cannot be checked on a model with Canonical: equivalent states hide which one advances");
+        if (Failed || !Whole) return Safety();
+        return null;
+    }
+    private Report Proved() => new Report(Verdict.Proved, "", new List<string>(), -1, Count, Transitions);
+
+    private Report Progress(string message, Func<S, bool> cause, Func<S, bool> goal, bool fromStart)
+    {
+        if (Refuse() is { } r) return move r;
+        // States reached from a cause without passing by the goal; `from` is how.
+        var open = Numbering<int>.Fill(Count, 0);
+        var from = Numbering<int>.Fill(Count, -1);
+        var by = Numbering<int>.Fill(Count, -1);
+        var queue = new List<int>();
+        for (int i = 0; i < Count; i++)
+        {
+            bool starts = fromStart ? Parent[i] < 0 : cause(Nodes.Items[i]);
+            if (starts && !goal(Nodes.Items[i])) { open[i] = 1; queue.Add(i); }
+        }
+        for (int q = 0; q < queue.Count; q++)
+        {
+            int s = queue[q];
+            if (First[s] == First[s + 1]) return Lasso(message, Join(s, from, by), s, open, open);
+            for (int e = First[s]; e < First[s + 1]; e++)
+            {
+                int t = To[e];
+                if (open[t] == 1 || goal(Nodes.Items[t])) continue;
+                open[t] = 1; from[t] = s; by[t] = By[e];
+                queue.Add(t);
+            }
+        }
+        var loop = FairLoop(open, open);
+        if (loop.Count == 0) return Proved();
+        return Lasso(message, Join(loop[0], from, by), -1, loop, open);
+    }
+
+    private List<int> Join(int state, List<int> from, List<int> by)
+    {
+        var back = new List<int>();
+        int at = state;
+        while (from[at] >= 0) { back.Add(at); at = from[at]; }
+        var path = PathTo(at);
+        for (int i = back.Count - 1; i >= 0; i--) { path.Add(by[back[i]]); path.Add(back[i]); }
+        return path;
+    }
+
+    /// States of a loop that can go on forever without being unfair to any action, inside `allowed` and through
+    /// a state marked in `must`. Empty when there is none.
+    private List<int> FairLoop(List<int> allowed, List<int> must)
+    {
+        var live = new List<int>();
+        for (int i = 0; i < Count; i++) live.Add(allowed[i]);
+        while (true)
+        {
+            bool changed = false;
+            var parts = Components(live);
+            int start = 0;
+            while (start < parts.Count)
+            {
+                int size = parts[start];
+                var part = new List<int>();
+                for (int i = 1; i <= size; i++) part.Add(parts[start + i]);
+                start += size + 1;
+                var inside = Numbering<int>.Fill(Count, 0);
+                foreach (var s in part) inside[s] = 1;
+                bool wanted = false;
+                foreach (var s in part) if (must[s] == 1) wanted = true;
+                // 0: no edge in the loop has the label; `possible` counts the states where it can happen.
+                var taken = Numbering<int>.Fill(Labels.Items.Count, 0);
+                var possible = Numbering<int>.Fill(Labels.Items.Count, 0);
+                var seen = Numbering<int>.Fill(Labels.Items.Count, -1);
+                bool loops = false;
+                foreach (var s in part)
+                    for (int e = First[s]; e < First[s + 1]; e++)
+                    {
+                        int l = By[e];
+                        if (seen[l] != s) { seen[l] = s; possible[l] += 1; }
+                        if (inside[To[e]] == 1) { taken[l] = 1; loops = true; }
+                    }
+                bool drop = !loops || !wanted;
+                int strong = -1;
+                for (int l = 0; l < Labels.Items.Count; l++)
+                {
+                    if (taken[l] == 1 || possible[l] == 0) continue;
+                    if (Fair[l] >= 1 && possible[l] == size) drop = true;
+                    else if (Fair[l] == 2) strong = l;
+                }
+                if (!drop && strong < 0) return part;
+                foreach (var s in part)
+                {
+                    // A strongly fair action never taken: a loop may only use the states where it is not possible.
+                    bool remove = drop;
+                    for (int e = First[s]; e < First[s + 1] && !remove; e++) if (By[e] == strong) remove = true;
+                    if (remove) live[s] = 0;
+                }
+                if (!drop) changed = true;
+            }
+            if (!changed) return new List<int>();
+        }
+    }
+
+    /// Strongly connected components (Tarjan, without recursion): size, then that many states, and so on.
+    private List<int> Components(List<int> live)
+    {
+        var result = new List<int>();
+        var index = Numbering<int>.Fill(Count, 0);
+        var low = Numbering<int>.Fill(Count, 0);
+        var on = Numbering<int>.Fill(Count, 0);
+        var next = Numbering<int>.Fill(Count, 0);
+        var stack = new List<int>();
+        var calls = new List<int>();
+        int counter = 0;
+        for (int root = 0; root < Count; root++)
+        {
+            if (live[root] == 0 || index[root] != 0) continue;
+            calls.Add(root);
+            while (calls.Count > 0)
+            {
+                int s = calls[calls.Count - 1];
+                if (index[s] == 0) { counter++; index[s] = counter; low[s] = counter; next[s] = First[s]; stack.Add(s); on[s] = 1; }
+                bool deeper = false;
+                while (next[s] < First[s + 1])
+                {
+                    int t = To[next[s]];
+                    if (live[t] == 0) { next[s] += 1; continue; }
+                    if (index[t] == 0) { calls.Add(t); deeper = true; break; }
+                    if (on[t] == 1) low[s] = Math.Min(low[s], low[t]);
+                    next[s] += 1;
+                }
+                if (deeper) continue;
+                calls.RemoveAt(calls.Count - 1);
+                if (low[s] != index[s]) continue;
+                int at = result.Count;
+                result.Add(0);
+                while (true)
+                {
+                    int t = stack.RemoveAt(stack.Count - 1);
+                    on[t] = 0;
+                    result.Add(t);
+                    if (t == s) break;
+                }
+                result[at] = result.Count - at - 1;
+            }
+        }
+        return result;
+    }
+
+    /// Report of a failure without end: a path, then nothing (`stop`) or a loop through the states of `part`.
+    private Report Lasso(string message, move List<int> path, int stop, List<int> part, List<int> must)
+    {
+        if (stop >= 0) return new Report(Verdict.Violated, message.Clone(), Trace(path, stop), -1, Count, Transitions);
+        int loop = path.Count / 2 + 1;
+        int home = path[path.Count - 1];
+        int at = home;
+        var inside = Numbering<int>.Fill(Count, 0);
+        foreach (var s in part) inside[s] = 1;
+        // The loop takes every fair action it can, or passes where it is not possible, and visits a state of `must`.
+        for (int l = 0; l < Labels.Items.Count; l++)
+        {
+            if (Fair[l] == 0) continue;
+            int target = -1;
+            bool take = false;
+            foreach (var s in part)
+            {
+                bool possible = false;
+                for (int e = First[s]; e < First[s + 1]; e++)
+                    if (By[e] == l) { possible = true; if (inside[To[e]] == 1) { take = true; target = s; } }
+                if (!possible && !take) target = s;
+            }
+            if (target < 0) continue;
+            Walk(mut path, at, target, inside);
+            at = target;
+            if (!take) continue;
+            for (int e = First[at]; e < First[at + 1]; e++)
+                if (By[e] == l && inside[To[e]] == 1) { path.Add(l); path.Add(To[e]); at = To[e]; break; }
+        }
+        foreach (var s in part) if (must[s] == 1) { Walk(mut path, at, s, inside); at = s; break; }
+        if (at == home && path.Count / 2 + 1 == loop)
+            for (int e = First[at]; e < First[at + 1]; e++)
+                if (inside[To[e]] == 1) { path.Add(By[e]); path.Add(To[e]); at = To[e]; break; }
+        Walk(mut path, at, home, inside);
+        return new Report(Verdict.Violated, message.Clone(), Trace(path, -1), loop, Count, Transitions);
+    }
+
+    /// Adds the shortest way between two states without leaving `inside`.
+    private void Walk(mut List<int> path, int start, int end, List<int> inside)
+    {
+        if (start == end) return;
+        var from = Numbering<int>.Fill(Count, -1);
+        var by = Numbering<int>.Fill(Count, -1);
+        var queue = new List<int>();
+        queue.Add(start);
+        for (int q = 0; q < queue.Count && from[end] < 0; q++)
+        {
+            int s = queue[q];
+            for (int e = First[s]; e < First[s + 1]; e++)
+            {
+                int t = To[e];
+                if (inside[t] == 0 || t == start || from[t] >= 0) continue;
+                from[t] = s; by[t] = By[e];
+                queue.Add(t);
+            }
+        }
+        var back = new List<int>();
+        int at = end;
+        while (at != start) { back.Add(at); at = from[at]; }
+        for (int i = back.Count - 1; i >= 0; i--) { path.Add(by[back[i]]); path.Add(back[i]); }
+    }
+}
+
+/// Real code that a model describes.
+public interface IImplementation<[Owned] S, [Owned] A>
+{
+    /// Back to the starting state.
+    mut void Reset();
+    /// Does the action. False when it refuses it.
+    mut bool Apply(A action);
+    /// Its state, in the terms of the model.
+    S Observe();
+}
+
+public static class Model
+{
+    /// Visits every reachable state, the nearest first, so the failure it reports has the fewest steps.
+    public static Space<S, A> Explore<[Owned] S, [Owned] A>(Model<S, A> model, int maxStates = 1000000)
+    {
+        var space = new Space<S, A>();
+        var starts = new List<S>();
+        model.Start(mut starts);
+        if (starts.Count == 0) Rt.Panic("the model has no starting state");
+        while (starts.Count > 0)
+        {
+            S s = Fold(model, mut space, starts.RemoveAt(0));
+            if (space.Nodes.Find(s) >= 0) continue;
+            int n = space.Reach(move s, -1, -1);
+            if (model.Check(space.Nodes.Items[n]) is { } wrong) { space.Fail(n, wrong.Clone()); Close(mut space); return space; }
+        }
+        var actions = new List<A>();
+        for (int i = 0; i < space.Count; i++)
+        {
+            space.First.Add(space.To.Count);
+            actions.Clear();
+            model.Actions(space.Nodes.Items[i], mut actions);
+            bool any = false;
+            while (actions.Count > 0)
+            {
+                A action = actions.RemoveAt(0);
+                if (model.Step(space.Nodes.Items[i], action) is not Some(var reached)) continue;
+                any = true;
+                S next = Fold(model, mut space, move reached);
+                int label = space.Labels.Find(action);
+                if (label < 0)
+                {
+                    space.Fair.Add((int)model.FairnessOf(action));
+                    label = space.Labels.Add(move action);
+                }
+                int to = space.Nodes.Find(next);
+                if (to < 0)
+                {
+                    if (space.Count >= maxStates) { space.Stop(); Close(mut space); return space; }
+                    to = space.Reach(move next, i, label);
+                    if (model.Check(space.Nodes.Items[to]) is { } wrong) { space.Fail(to, wrong.Clone()); Close(mut space); return space; }
+                }
+                space.To.Add(to);
+                space.By.Add(label);
+            }
+            if (!any && !model.MayStop(space.Nodes.Items[i])) { space.Fail(i, "deadlock: nothing can happen"); Close(mut space); return space; }
+        }
+        Close(mut space);
+        return space;
+    }
+    private static void Close<[Owned] S, [Owned] A>(mut Space<S, A> space) { while (space.First.Count <= space.Count) space.First.Add(space.To.Count); }
+    private static S Fold<[Owned] S, [Owned] A>(Model<S, A> model, mut Space<S, A> space, move S state)
+    {
+        if (model.Canonical(state) is Some(var c)) { space.Folded = true; return c; }
+        return state;
+    }
+
+    /// Fails the test unless every rule of the model holds in every reachable state.
+    public static Space<S, A> Check<[Owned] S, [Owned] A>(Model<S, A> model, int maxStates = 1000000)
+    {
+        var space = Explore(model, maxStates);
+        space.Safety().AssertProved();
+        return space;
+    }
+
+    /// Runs the real code through every transition of the model, and every action the model refuses.
+    public static Report Conforms<[Owned] S, [Owned] A, [Owned] C>(Model<S, A> model, Space<S, A> space, mut C code) where C : IImplementation<S, A>
+    {
+        if (space.Folded) Rt.Panic("real code cannot be compared with a model that uses Canonical");
+        var actions = new List<A>();
+        int compared = 0;
+        code.Reset();
+        int home = space.Nodes.Find(code.Observe());
+        if (home < 0 || space.Parent[home] >= 0) return Differs(space, new List<int>(), $"the code starts in {code.Observe()}, which is not a starting state of the model");
+        for (int i = 0; i < space.Count; i++)
+        {
+            var path = space.PathTo(i);
+            if (path[0] != home) continue;
+            actions.Clear();
+            model.Actions(space.Nodes.Items[i], mut actions);
+            foreach (var action in actions)
+            {
+                code.Reset();
+                for (int k = 1; k + 1 < path.Count; k += 2) _ = code.Apply(space.Labels.Items[path[k]]);
+                bool did = code.Apply(action);
+                compared++;
+                S seen = code.Observe();
+                if (model.Step(space.Nodes.Items[i], action) is Some(var expected))
+                {
+                    if (!did) return Differs(space, path, $"the code refuses {action}, which the model allows");
+                    if (!Values.Same(seen, expected)) return Differs(space, path, $"after {action} the code is in {seen}, and the model in {expected}");
+                }
+                else
+                {
+                    if (did) return Differs(space, path, $"the code accepts {action}, which the model refuses");
+                    if (!Values.Same(seen, space.Nodes.Items[i])) return Differs(space, path, $"the code refused {action} but changed to {seen}");
+                }
+            }
+        }
+        return new Report(space.Whole ? Verdict.Proved : Verdict.Bounded, "", new List<string>(), -1, space.Count, compared);
+    }
+    private static Report Differs<[Owned] S, [Owned] A>(Space<S, A> space, List<int> path, move string message)
+        => new Report(Verdict.Violated, move message, path.Count == 0 ? new List<string>() : space.Trace(path, -1), -1, space.Count, space.Transitions);
+
+    /// One random walk of up to `steps` actions, checking the rules and the real code at each one. For models too big
+    /// to visit whole: call it from a property test, which shortens a walk that fails.
+    public static void Walk<[Owned] S, [Owned] A, [Owned] C>(Model<S, A> model, mut C code, mut Tape t, int steps = 50) where C : IImplementation<S, A>
+    {
+        code.Reset();
+        S state = code.Observe();
+        var actions = new List<A>();
+        for (int i = 0; i < steps; i++)
+        {
+            actions.Clear();
+            model.Actions(state, mut actions);
+            if (actions.Count == 0) return;
+            Draws.SpanBegin(5);
+            bool more = Draws.More(12);
+            int pick = more ? (int)Draws.UInt(0UL, (ulong)(actions.Count - 1)) : 0;
+            Draws.SpanEnd(5);
+            if (!more) return;
+            Property.Note($"{actions[pick]}");
+            bool did = code.Apply(actions[pick]);
+            if (model.Step(state, actions[pick]) is Some(var next))
+            {
+                if (!did) Rt.Panic($"the code refuses {actions[pick]}, which the model allows");
+                state = move next;
+                if (model.Check(state) is { } wrong) Rt.Panic($"{wrong}: {state}");
+            }
+            else if (did) Rt.Panic($"the code accepts {actions[pick]}, which the model refuses");
+            S seen = code.Observe();
+            if (!Values.Same(seen, state)) Rt.Panic($"after {actions[pick]} the code is in {seen}, and the model in {state}");
+        }
+    }
+}
