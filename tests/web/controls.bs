@@ -1,8 +1,9 @@
 // Driven by eng/run-web.mjs in a real browser; also runs in a terminal and in a window.
+using System.Threading;
 using System.Threading.Tasks;
 using System.UI;
 
-enum Ev { Name(string Text), Note(string Text), Volume(double Value), Flip, Send, Tick, Shuffle, Pick(int Index), Load(string Address), Loaded(Response Response), Work, Worked(int Sum), Long, Step(int Number), Crash, Later, Key, Bye, Toggle, Focus }
+enum Ev { Name(string Text), Note(string Text), Volume(double Value), Flip, Send, Tick, Shuffle, Pick(int Index), Load(string Address), Loaded(Response Response), Work, Worked(int Sum), Long, Release, Step(int Number), Crash, Later, Key, Bye, Toggle, Focus }
 
 class Controls : App<Ev>
 {
@@ -18,6 +19,7 @@ class Controls : App<Ev>
     private string _status = "idle";
     private int _picked = -1;
     private bool _extra;
+    private Shared<Atomic<int>> _gate = new(new Atomic<int>(0));
 
     public mut void Start(mut Commands<Ev> commands)
     {
@@ -40,6 +42,7 @@ class Controls : App<Ev>
             ui.Button("Missing", Ev.Load("missing.txt"));
             ui.Button("Work", Ev.Work);
             ui.Button("Long", Ev.Long);
+            ui.Button("Release", Ev.Release);
             ui.Button("Later", Ev.Later);
             ui.Button("Focus", Ev.Focus);
             ui.Button("Extra", Ev.Toggle);
@@ -77,16 +80,17 @@ class Controls : App<Ev>
             case Worked(var sum): _status = $"sum {sum}"; break;
             case Long:
                 _status = "started";
-                commands.Run(to =>
+                var gate = _gate.Share();
+                commands.Run(move to =>
                 {
-                    Task.Sleep(TimeSpan.FromMilliseconds(300));
+                    Task.Sleep(TimeSpan.FromMilliseconds(20));
                     to.Send(Ev.Step(1));
-                    // Busy, but it lets others in.
-                    var start = Task.Elapsed;
-                    while (Task.Elapsed - start < TimeSpan.FromMilliseconds(400)) Task.Yield();
+                    // Busy until the person presses the other button, which only works if the page still answers.
+                    while (gate.Value.Load() == 0) Task.Yield();
                     to.Send(Ev.Step(2));
                 });
                 break;
+            case Release: _gate.Value.Store(1); break;
             case Step(var n): _status = $"step {n}"; break;
             case Later: commands.After(100, Ev.Send); break;
             case Crash: Console.WriteLine(_order[1000]); break;
