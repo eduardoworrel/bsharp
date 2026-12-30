@@ -608,6 +608,23 @@ __attribute__((noinline)) void bs_run_fibers(void (*body)(void*), void* arg) {
     }
 }
 
+bool bs_in_page;
+
+/// Lets the other tasks run for about `ns`, without waiting for any. Returns whether one of them could go on right now.
+/// A page calls it between events, so that tasks outlive the event that started them.
+bool bs_run_pending(int64_t ns) {
+    thr* me = self();
+    int64_t end = real_now() + ns;
+    for (;;) {
+        int64_t now = real_now();
+        wake_due(now);
+        bool more = false;
+        for (thr* t = s_all; t; t = t->next) more |= t != me && t->state == RUNNABLE;
+        if (!more || now >= end) return more;
+        switch_away(me);
+    }
+}
+
 static void launch(bs_task* t) {
     thr* w = s_idle;
     if (w) s_idle = w->idle;
@@ -616,14 +633,16 @@ static void launch(bs_task* t) {
     w->started = false; w->token = false; w->job = t;
     t->on = t->node.owner = w;
     det_add(w);
-    if (s_det) bs_yield(); else bs_task_yield();
+    if (s_det) bs_yield(); else if (!bs_in_page) bs_task_yield(); // a page shows what the event did first
 }
 #else
 static void launch(bs_task* t) { (void)t; bs_fail("this program was built without tasks"); }
 #endif
 
 #if defined __wasm__ && !defined BS_FIBERS
+bool bs_in_page;
 void bs_run_fibers(void (*body)(void*), void* arg) { body(arg); }
+bool bs_run_pending(int64_t ns) { (void)ns; return false; }
 #endif
 #ifdef __wasm__
 #undef main
