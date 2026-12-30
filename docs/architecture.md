@@ -7,7 +7,7 @@
   → IOperation tree → MIR (src/compiler/Lower*.cs)                   explicit places, moves, borrows, drops, services
   → checker (src/compiler/Checker.cs)                                ownership, loans, return and store summaries
   → monomorphisation and C (src/compiler/CGen.cs, CTypes.cs)
-  → clang: native, or wasm32-wasi; linked with runtime/bsrt.c
+  → clang: native, or wasm32-wasi; linked with runtime/bsrt.c; wasm-opt when tasks need fibers
 ```
 
 There is no IL and no garbage collector. `lib/` is the base library, written in B# and compiled with every program (only what is reachable is generated).
@@ -63,6 +63,12 @@ Each borrow is a loan on a place. Each local carries the loans its value may hol
 `runtime/bstask.c` runs each task on a reused OS thread. In tests the same threads pass a baton: one runs at a time, every wait or lock is a scheduling point, and the next task comes from a seed or from the prefix being explored. C code that blocks must use `bs_wait_fd`, `bs_sleep` or `bs_block_enter`/`bs_block_exit`.
 
 Library attributes the compiler knows: `[Task]` parameter (closure runs once on another task and may borrow), `[Concurrent]` parameter (called by several tasks, so no `mut` captures), `[Shareable]` type (safe to share), `[HoldsBorrows]` type (keeps borrows its fields do not show, used until freed), `[Owned]` type parameter (cannot hold borrows). `CGen.Shared` checks captures after monomorphisation.
+
+On WebAssembly tasks are fibers (`BS_FIBERS`, set only for programs that create tasks). Each has a 256 KB stack for what needs an address, and a record where the `--asyncify` pass of wasm-opt saves its frames. `bs_run_fibers` is the one function that calls fibers and that all of them return to; it must not be inlined, so in release builds clang gets no chance to run wasm-opt before that pass. The deterministic scheduler is the same as on native, and outside tests the next runnable task goes on.
+
+## Iterators
+
+An iterator is lowered as one MIR body with `TYield` ends: where to resume, where to go when abandoned, and whether it is the start. CGen turns it into a heap object that extends `Seq<T>`, with the variables as fields and `X_next(self, slot)` as the body; a null slot means abandon. The checker treats variables as in any body, and items as leaving it.
 
 ## Generated intrinsics
 

@@ -26,12 +26,18 @@ static bs_fn* s_handler;
 void bs_web_loop(bs_fn* handler) { s_handler = handler; bs_flush(); js_loop(); }
 
 __attribute__((export_name("bs_web_alloc"))) char* alloc_text(int32_t len) { return malloc(len ? (size_t)len : 1); }
+typedef struct { int32_t kind, target, mods, result; double number; bs_str text; } event_call;
+static void run_event(void* p) {
+    event_call* c = p;
+    c->result = ((event_fn)s_handler->code)(s_handler, c->kind, c->target, c->text, c->number, c->mods);
+}
 __attribute__((export_name("bs_web_event"))) int32_t event(int32_t kind, int32_t target, char* text, int32_t len, double number, int32_t mods) {
     if (!s_handler) return 0;
-    int32_t r = ((event_fn)s_handler->code)(s_handler, kind, target, (bs_str){ text ? text : (char*)"", len, 0 }, number, mods);
+    event_call c = { kind, target, mods, 0, number, { text ? text : (char*)"", len, 0 } };
+    bs_run_fibers(run_event, &c); // a handler may start tasks and wait for them
     free(text);
     bs_flush();
-    return r;
+    return c.result;
 }
 
 void bs_web_create(int32_t id, bs_str t) { js_create(id, t.p, t.len); }

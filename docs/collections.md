@@ -1,6 +1,6 @@
 # Collections and queries
 
-`List`, `Dictionary`, `HashSet`, `Queue`, `Stack` and `PriorityQueue` own what they hold. Items go in by `move` and come out through `RemoveAt`, `Pop`, `Dequeue`, `Take` or `Drain`. All of them except `PriorityQueue` print their contents, compare and hash by content, and have a deep `Clone()`.
+`List`, `Dictionary`, `HashSet`, `SortedDictionary`, `SortedSet`, `Queue`, `Stack` and `PriorityQueue` own what they hold. Items go in by `move` and come out through `RemoveAt`, `Pop`, `Dequeue`, `Take` or `Drain`. All of them have a deep `Clone()`, and all except `PriorityQueue` print their contents and compare and hash by content.
 
 ```csharp
 var ages = new Dictionary<string, int> { { "ann", 30 } };
@@ -14,13 +14,16 @@ foreach (var (name, age) in ages) { … }
 | Collection | Notes |
 |---|---|
 | `Dictionary<K, V>`, `HashSet<T>` | Keep insertion order while nothing is removed. Equality ignores order. Any type can be a key: contents for values, records and collections, identity for other classes unless they implement `IEquatable` and `IHashable`. |
+| `SortedDictionary<K, V>`, `SortedSet<T>` | Walk in key order. `First`, `Last`, `AtLeast`, `Above`, `AtMost` and `Below` find the nearest entry; `From`, `Until`, `Range` and `Descending` walk a part. |
 | `Queue<T>` | Ring buffer; also `EnqueueFirst` and `DequeueLast`. |
 | `Stack<T>` | Walks from the newest item. |
-| `PriorityQueue<T, P>` | Lowest priority value first; ties leave in arrival order. |
+| `PriorityQueue<T, P>` | Lowest priority value first; ties leave in arrival order. `Drain` gives the items in order. |
+
+The order of a sorted collection is the key's own `IComparable`, or its parts for tuples and records. For another order, use a key type of yours that implements `IComparable`.
 
 A missing key in `ages[name]`, a repeated key in `Add` and an index out of range end the program. Use `Get`, `TryAdd` or `Set` when that can happen.
 
-A type with `@derive(Json)` can hold any of them except `PriorityQueue`. A `Dictionary` becomes an object and the others an array; reading an object that repeats a key is an error.
+A type with `@derive(Json)` can hold any of them except `PriorityQueue`. The dictionaries become objects and the others arrays; reading an object that repeats a key is an error.
 
 ## Queries
 

@@ -3,7 +3,9 @@
 // Normal mode: every running task has a thread; finished threads are kept for reuse.
 // Deterministic mode (tests): the same threads pass a baton, so one task runs at a time. Every blocking or
 // synchronising call is a scheduling point, the next task comes from a seed or an explored prefix, and time is virtual.
-// WebAssembly has no threads here: a task runs to its end when it is created.
+// WebAssembly: one thread, and a fiber for each task. The same scheduler picks who runs, in turns, on real time outside
+// tests. Fibers switch by unwinding the stack to `run_fibers` and rewinding another one: the Asyncify pass of wasm-opt.
+// Programs that never create a task are built without fibers (no BS_FIBERS) and pay nothing.
 #include "bsrt.h"
 #include <errno.h>
 #include <poll.h>
@@ -13,6 +15,9 @@
 #ifndef __wasm__
 #include <pthread.h>
 #define THREADS 1
+#endif
+#if defined THREADS || defined BS_FIBERS
+#define SCHEDULER 1
 #endif
 
 #define FOREVER INT64_MAX
@@ -37,6 +42,11 @@ struct thr {
 #ifdef THREADS
     pthread_mutex_t m;
     pthread_cond_t c;
+#endif
+#ifdef BS_FIBERS
+    struct { char *at, *end; } saved;  // Asyncify's record of the suspended stack
+    char *memory, *sp;
+    bool started;
 #endif
     bool token;
     _Atomic int polling;      // inside `poll`: `unpark` writes to `pipe`
@@ -84,7 +94,7 @@ static thr* self(void) {
 // ---- deterministic scheduler ----
 
 static bool s_det;
-#ifdef THREADS
+#ifdef SCHEDULER
 static thr* s_all;            // tasks known to the scheduler, in creation order
 static thr* s_current;
 static int s_ids, s_outside, s_preemptions, s_bound = -1;
@@ -108,8 +118,39 @@ static int choose(int n) {
     return (int)(bs_mix(s_seed) % (uint64_t)n);
 }
 
+#ifdef THREADS
+#define TURNS s_det           // tasks run one at a time
+static void hand_over(thr* me) { while (s_current != me) pthread_cond_wait(&me->c, &sched); }
+#else
+#define TURNS true
+static void hand_over(thr* me);
+#endif
+static void wake_due(int64_t now) {
+    for (thr* t = s_all; t; t = t->next) if (t->state == BLOCKED && t->wake <= now) t->state = RUNNABLE;
+}
+
+#ifdef BS_FIBERS
+// Outside tests: in a circle, so everyone gets a turn, and a real sleep when all are waiting.
+static void next_in_turn(thr* me) {
+    for (;;) {
+        wake_due(real_now());
+        thr* from = me ? me->next : s_all;
+        for (thr* t = from; t; t = t->next) if (t->state == RUNNABLE) { s_current = t; return; }
+        for (thr* t = s_all; t != from; t = t->next) if (t->state == RUNNABLE) { s_current = t; return; }
+        int64_t first = FOREVER;
+        for (thr* t = s_all; t; t = t->next) if (t->wake < first) first = t->wake;
+        if (first == FOREVER) bs_fail("deadlock: every task is waiting");
+        int64_t left = first - real_now();
+        if (left > 0) real_sleep(left);
+    }
+}
+#endif
+
 // Chooses who runs next. `me` can go on if it is runnable: option 0 of an exploration, so other choices are preemptions.
 static void pick_next(thr* me) {
+#ifdef BS_FIBERS
+    if (!s_det) { next_in_turn(me); return; }
+#endif
     for (;;) {
         int n = 0;
         bool mine = me && me->state == RUNNABLE;
@@ -123,7 +164,9 @@ static void pick_next(thr* me) {
                 for (thr* t = s_all; t; t = t->next) if (t->state == RUNNABLE && !(mine && t == me) && c-- == 0) { to = t; break; }
             }
             s_current = to;
+#ifdef THREADS
             if (to != me) pthread_cond_signal(&to->c);
+#endif
             return;
         }
         if (s_outside > 0) { s_current = 0; return; }
@@ -131,12 +174,12 @@ static void pick_next(thr* me) {
         for (thr* t = s_all; t; t = t->next) if (t->state == BLOCKED && t->wake < first) first = t->wake;
         if (first == FOREVER) bs_fail("deadlock: every task is waiting");
         if (first > s_clock) s_clock = first;
-        for (thr* t = s_all; t; t = t->next) if (t->state == BLOCKED && t->wake <= s_clock) t->state = RUNNABLE;
+        wake_due(s_clock);
     }
 }
 static void switch_away(thr* me) {
     pick_next(me);
-    while (s_current != me) pthread_cond_wait(&me->c, &sched);
+    hand_over(me);
 }
 static void det_add(thr* t) {
     t->id = s_ids++; t->state = RUNNABLE; t->token = false; t->next = 0;
@@ -151,6 +194,7 @@ static void det_remove(thr* t) {
 void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) {
     thr* me = self();
     s_det = true; s_seed = bs_mix(seed); s_bound = bound; s_trace = trace; s_clock = 0; s_ids = 0;
+    s_all = 0; s_preemptions = 0;
     det_add(me);
     s_current = me;
 }
@@ -160,12 +204,27 @@ void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) { (void)seed; (
 
 /// Scheduling point.
 void bs_yield(void) {
-#ifdef THREADS
+#ifdef SCHEDULER
+#ifdef BS_FIBERS
+    // Outside tests a switch costs more than what most callers do, and it is only there so that a loop cannot starve the rest.
+    static uint32_t s_calls;
+    if (!s_det && ++s_calls % 64) return;
+#else
     if (!s_det) return;
+#endif
     thr* me = self();
     LOCK(sched);
     switch_away(me);
     UNLOCK(sched);
+#endif
+}
+
+/// Gives the turn away.
+void bs_task_yield(void) {
+#ifdef BS_FIBERS
+    switch_away(self());
+#else
+    bs_yield();
 #endif
 }
 
@@ -191,9 +250,9 @@ void bs_block_exit(void) {
     // Real waiting moves the virtual clock too, or time limits on sockets and processes would never pass.
     int64_t now = me->out_clock + (real_now() - me->out_real);
     if (now > s_clock) s_clock = now;
-    for (thr* t = s_all; t; t = t->next) if (t->state == BLOCKED && t->wake <= s_clock) t->state = RUNNABLE;
+    wake_due(s_clock);
     if (!s_current) pick_next(0);
-    while (s_current != me) pthread_cond_wait(&me->c, &sched);
+    hand_over(me);
     UNLOCK(sched);
     errno = e;
 #endif
@@ -203,18 +262,21 @@ void bs_block_exit(void) {
 
 /// Waits for an `unpark` or the time limit. May wake up for no reason: callers check their condition in a loop.
 static void park(thr* me, int64_t ns) {
-#ifdef THREADS
-    if (s_det) {
+#ifdef SCHEDULER
+    if (TURNS) {
         LOCK(sched);
         if (!me->token) {
+            int64_t now = s_det ? s_clock : real_now();
             me->state = BLOCKED;
-            me->wake = ns == FOREVER || ns > FOREVER - s_clock ? FOREVER : s_clock + ns;
+            me->wake = ns == FOREVER || ns > FOREVER - now ? FOREVER : now + ns;
             switch_away(me);
         }
         me->token = false;
         UNLOCK(sched);
         return;
     }
+#endif
+#ifdef THREADS
     LOCK(me->m);
     if (ns == FOREVER) while (!me->token) pthread_cond_wait(&me->c, &me->m);
     else {
@@ -227,18 +289,20 @@ static void park(thr* me, int64_t ns) {
     }
     me->token = false;
     UNLOCK(me->m);
-#else
-    if (ns == FOREVER) bs_fail("deadlock: waiting for a task that cannot run (tasks run in turn on WebAssembly)");
+#elif !defined SCHEDULER
+    if (ns == FOREVER) bs_fail("deadlock: every task is waiting");
     real_sleep(ns);
 #endif
 }
 #ifdef THREADS
 static void wake_poll(thr* t) { if (t->polling && write(t->pipe[1], "", 1) < 0) { } }
+#else
+static void wake_poll(thr* t) { (void)t; }
 #endif
 static void unpark(thr* t) {
     if (!t) return;
-#ifdef THREADS
-    if (s_det) {
+#ifdef SCHEDULER
+    if (TURNS) {
         LOCK(sched);
         t->token = true;
         if (t->state == BLOCKED) t->state = RUNNABLE;
@@ -246,6 +310,8 @@ static void unpark(thr* t) {
         wake_poll(t);
         return;
     }
+#endif
+#ifdef THREADS
     LOCK(t->m);
     t->token = true;
     pthread_cond_signal(&t->c);
@@ -275,6 +341,9 @@ int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
             // In turns there, so that the sleep of another task can end meanwhile.
             if (s_det && (ms < 0 || ms > 5)) ms = 5;
             if (got == 0 && ms != 0) { bs_block_enter(); got = poll(p, (nfds_t)n, ms); bs_block_exit(); }
+#elif defined BS_FIBERS
+            int got = poll(p, 1, 0);
+            if (got == 0 && ms != 0) park(me, 1000000); // let others run meanwhile
 #else
             int got = poll(p, (nfds_t)n, ms);
 #endif
@@ -293,7 +362,7 @@ int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
 }
 
 int64_t bs_now(void) {
-#ifdef THREADS
+#ifdef SCHEDULER
     if (s_det) return s_clock;
 #endif
     return real_now();
@@ -409,7 +478,7 @@ static void* worker(void* p) {
     thr* me = p;
     t_me = me;
     for (;;) {
-        if (s_det) { LOCK(sched); while (s_current != me) pthread_cond_wait(&me->c, &sched); UNLOCK(sched); }
+        if (s_det) { LOCK(sched); hand_over(me); UNLOCK(sched); }
         run_task(me->job, me);
         if (s_det) {
             LOCK(sched);
@@ -460,14 +529,105 @@ static void launch(bs_task* t) {
     }
     bs_yield();
 }
-#else
-static void launch(bs_task* t) {
-    thr* me = self();
-    bs_node* saved = me->node;
-    t->on = t->node.owner = me;
-    run_task(t, me);
-    me->node = saved;
+#elif defined BS_FIBERS
+#define ASYNCIFY(name) __attribute__((import_module("asyncify"), import_name(#name))) extern void asyncify_##name
+ASYNCIFY(start_unwind)(void*);
+ASYNCIFY(stop_unwind)(void);
+ASYNCIFY(start_rewind)(void*);
+ASYNCIFY(stop_rewind)(void);
+__asm__(".globaltype __stack_pointer, i32\n");
+static inline __attribute__((always_inline)) char* get_sp(void) { char* p; __asm__ volatile("global.get __stack_pointer\n local.set %0" : "=r"(p)); return p; }
+static inline __attribute__((always_inline)) void set_sp(char* p) { __asm__ volatile("local.get %0\n global.set __stack_pointer" :: "r"(p)); }
+
+// A fiber's memory: the record of its suspended frames, a mark, and its stack, which grows down towards the mark.
+enum { SAVED = 64 << 10, STACK = 256 << 10 };
+#define MARK 0x5afe57acu
+static char* fiber_memory(thr* t) {
+    char* p = malloc(SAVED + STACK);
+    if (!p) bs_fail("out of memory");
+    *(uint32_t*)(p + SAVED) = MARK;
+    t->memory = p; t->saved.end = p + SAVED;
+    return p + SAVED + STACK;
 }
+
+static thr* s_idle;
+static bool s_switching;      // the stack is being unwound or rewound
+
+// Runs twice: once to leave, and once more when the fiber comes back, called again by the rewinding of its stack.
+static __attribute__((noinline)) void fiber_switch(thr* me) {
+    if (s_switching) { s_switching = false; asyncify_stop_rewind(); return; }
+    s_switching = true;
+    me->saved.at = me->memory;
+    asyncify_start_unwind(&me->saved);
+}
+static void hand_over(thr* me) { if (s_current != me) fiber_switch(me); }
+
+static void (*s_main_body)(void*);
+static __attribute__((noinline)) void fiber_body(thr* t, void* arg) {
+    if (t->job) run_task(t->job, t); else s_main_body(arg);
+}
+static __attribute__((noinline)) void fiber_left(thr* t, char* sp) {
+    if (*(uint32_t*)(t->memory + SAVED) != MARK) bs_fail("stack overflow in a task");
+    t->sp = sp;
+}
+static __attribute__((noinline)) void fiber_ended(thr* t) {
+    fiber_left(t, t->memory + SAVED + STACK);
+    det_remove(t);
+    t->state = BLOCKED; t->token = false; t->job = 0;
+    t->idle = s_idle; s_idle = t;
+    pick_next(0);
+}
+
+/// Runs `body` as the main task, with the others by its side, until it ends.
+__attribute__((noinline)) void bs_run_fibers(void (*body)(void*), void* arg) {
+    thr* me = self();
+    if (!me->memory) { fiber_memory(me); det_add(me); }
+    s_main_body = body;
+    me->started = false;
+    me->sp = get_sp();
+    s_current = me;
+    for (;;) {
+        thr* t = s_current;
+        t_me = t;
+        set_sp(t->sp);
+        if (t->started) asyncify_start_rewind(&t->saved);
+        t->started = true;
+        fiber_body(t, arg);
+        if (s_switching) {
+            char* sp = get_sp();
+            asyncify_stop_unwind();
+            s_switching = false;
+            fiber_left(t, sp);
+            if (s_current->started) s_switching = true;
+        } else if (t == me) return;
+        else { fiber_ended(t); if (s_current->started) s_switching = true; }
+    }
+}
+
+static void launch(bs_task* t) {
+    thr* w = s_idle;
+    if (w) s_idle = w->idle;
+    else if (!(w = calloc(1, sizeof *w))) bs_fail("out of memory");
+    else w->sp = fiber_memory(w);
+    w->started = false; w->token = false; w->job = t;
+    t->on = t->node.owner = w;
+    det_add(w);
+    if (s_det) bs_yield(); else bs_task_yield();
+}
+#else
+static void launch(bs_task* t) { (void)t; bs_fail("this program was built without tasks"); }
+#endif
+
+#if defined __wasm__ && !defined BS_FIBERS
+void bs_run_fibers(void (*body)(void*), void* arg) { body(arg); }
+#endif
+#ifdef __wasm__
+#undef main
+int main(int argc, char** argv);
+extern int bs_main(int, char**);
+typedef struct { int argc; char** argv; int result; } main_call;
+static void call_main(void* p) { main_call* c = p; c->result = bs_main(c->argc, c->argv); }
+int main(int argc, char** argv) { main_call c = { argc, argv, 0 }; bs_run_fibers(call_main, &c); return c.result; }
 #endif
 
 static bs_task* new_task(bs_fn* body, bs_node* parent, bs_node* scope) {
@@ -531,8 +691,10 @@ bool bs_sleep(int64_t ns) {
 }
 
 int32_t bs_width(void) {
-#ifdef THREADS
+#ifdef SCHEDULER
     if (s_det) return 3;
+#endif
+#ifdef THREADS
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n < 1 ? 1 : n > 256 ? 256 : (int32_t)n;
 #else
