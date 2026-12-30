@@ -281,7 +281,7 @@ public sealed partial class CGen
                 }
             }
             IEnumerable<string> vt = t.IsObject
-                ? Slots(t).Select(s => s.Impl is { } m ? "(void*)" + Function(m) : s.Root.Name == "ToString" && s.Root.ContainingType.SpecialType == SpecialType.System_Object ? "(void*)" + ObjectShow(t) : "0")
+                ? Slots(t).Select(s => s.Impl is { } m && !(s.Root.Name == "ToString" && m.Def.ContainingType.SpecialType == SpecialType.System_Object && (t.Def!.IsRecord || t.Derives("Show"))) ? "(void*)" + Function(m) : s.Root.Name == "ToString" && s.Root.ContainingType.SpecialType == SpecialType.System_Object ? "(void*)" + ObjectShow(t) : "0")
                 : ["(void*)" + BoxShow(t), "0", "0"];
             var b = t.BaseClass is { } bc ? TypeInfo(bc) : "0";
             _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, {size}, {(t.IsObject ? ObjectDrop(t) : BoxDrop(t))}, {b}, {ifaces.Count}, {(ifaces.Count == 0 ? "0" : $"(const bs_itable[]){{ {string.Join(", ", ifaces)} }}")}, {{ {string.Join(", ", vt.DefaultIfEmpty("0"))} }} }};\n");

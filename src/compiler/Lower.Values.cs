@@ -146,7 +146,8 @@ public sealed partial class Lowering
     private Rvalue With(IWithOperation w)
     {
         var ty = Ty.Of(w.Type);
-        var t = IsPlace(w.Operand) && !IsMoved(w.Operand) ? Hold(new RNative("$clone", [Borrow(PlaceOf(w.Operand))], ty)) : Hold(new RUse(Eval(w.Operand, ty)));
+        var t = Temp(ty);
+        Emit(t, IsPlace(w.Operand) && !IsMoved(w.Operand) ? new RNative("$clone", [Borrow(PlaceOf(w.Operand))], ty) : new RUse(Eval(w.Operand, ty)));
         Initialize(t, w.Initializer);
         return new RUse(Take(t));
     }
@@ -316,6 +317,7 @@ public sealed partial class Lowering
             if (lt.IsObject && b.OperatorMethod is null && !lt.Derives("Eq")) return new RBin(BinOp(k), l, r, lt, false, Ty.Bool);
             return lt.IsNumeric || lt.Kind is TyKind.Bool or TyKind.Pointer ? new RBin(BinOp(k), l, r, lt, false, Ty.Bool) : Negated(Equal(l, r, lt), k == BinaryOperatorKind.NotEquals);
         }
+        if (b.OperatorMethod is null && lt.Derives("Ord")) return new RBin(BinOp(k), Operand.Of(Use.Copy, Hold(new RNative("$compareTo", [l, r], Ty.I32))), Operand.Const(0, Ty.I32), Ty.I32, false, Ty.Bool);
         return new RBin(BinOp(k), l, r, lt, b.IsChecked, Ty.Of(b.Type));
     }
 

@@ -1,0 +1,142 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+public enum ShapeKind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tuple, Record, Sum, Choice }
+
+/// Description of a type, built by the compiler: names, members, attributes and `///` texts.
+/// Records list their members, sums their cases (each one a record) and plain enums their values.
+public readonly unsafe struct Shape
+{
+    private readonly void* _p;
+    private Shape(void* p) { _p = p; }
+
+    public static Shape Of<T>() => new Shape(Raw.ShapeOf<T>());
+
+    /// Walks a value, calling the writer for each part.
+    public static void Write<T, W>(T value, mut W writer) where W : IShapeWriter => Raw.WriteShape(value, mut writer);
+
+    /// Builds a value from what the reader supplies.
+    public static T Read<T, R, E>(mut R reader) fails E where R : IShapeReader<E> => Raw.ReadShape<T, R, E>(mut reader)?;
+
+    public ShapeKind Kind => (ShapeKind)Ops.Kind(_p);
+    /// Size of a number.
+    public int Bits => Ops.Bits(_p);
+    [Static] public view string Name => Ops.Name(_p);
+    [Static] public view string Doc => Ops.Doc(_p);
+    /// Members of a record, cases of a sum or values of a plain enum.
+    public int Count => Ops.Count(_p);
+    /// What an optional, sequence or map holds.
+    public Shape Element => new Shape(Ops.Element(_p));
+    public Shape Key => new Shape(Ops.Key(_p));
+
+    [Static] public view string MemberName(int i) => Ops.MemberName(_p, i);
+    [Static] public view string MemberDoc(int i) => Ops.MemberDoc(_p, i);
+    public Shape MemberShape(int i) => new Shape(Ops.MemberShape(_p, i));
+    public bool IsRequired(int i) => Ops.MemberRequired(_p, i);
+    public long MemberValue(int i) => Ops.MemberValue(_p, i);
+    /// Position of a member by its name in the source, or -1.
+    public int Find(string name) => Ops.Find(_p, name);
+
+    /// Text of an attribute argument, or null: `[Arg(Short = "v")]` is `Attribute(i, "Arg", "Short")`. Without a name it is the first argument.
+    [Static] public view string? Attribute(int member, string attribute, string argument = "") => Ops.Attribute(_p, member, attribute, argument);
+    [Static] public view string? Attribute(string attribute, string argument = "") => Ops.Attribute(_p, -1, attribute, argument);
+
+    private static class Ops
+    {
+        [Native("bs_shape_kind")] internal static extern int Kind(void* s);
+        [Native("bs_shape_bits")] internal static extern int Bits(void* s);
+        [Native("bs_shape_count")] internal static extern int Count(void* s);
+        [Native("bs_shape_name")] internal static extern view string Name(void* s);
+        [Native("bs_shape_doc")] internal static extern view string Doc(void* s);
+        [Native("bs_shape_element")] internal static extern void* Element(void* s);
+        [Native("bs_shape_key")] internal static extern void* Key(void* s);
+        [Native("bs_shape_find")] internal static extern int Find(void* s, string name);
+        [Native("bs_shape_member_name")] internal static extern view string MemberName(void* s, int i);
+        [Native("bs_shape_member_doc")] internal static extern view string MemberDoc(void* s, int i);
+        [Native("bs_shape_member_shape")] internal static extern void* MemberShape(void* s, int i);
+        [Native("bs_shape_member_required")] internal static extern bool MemberRequired(void* s, int i);
+        [Native("bs_shape_member_value")] internal static extern long MemberValue(void* s, int i);
+        [Native("bs_shape_attribute")] internal static extern view string? Attribute(void* s, int member, string name, string argument);
+    }
+}
+
+/// Kind that a type with its own `IShaped` shows to readers and writers. Its element and key are its type arguments.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class ShapeAttribute : Attribute { public ShapeAttribute(ShapeKind kind) { } }
+
+/// Type that writes and reads itself, such as a collection or a number with a text form.
+public interface IShaped<T>
+{
+    void WriteShape<W>(mut W writer) where W : IShapeWriter;
+    static abstract T ReadShape<R, E>(mut R reader) fails E where R : IShapeReader<E>;
+}
+
+/// Receives the parts of a value in order.
+public interface IShapeWriter
+{
+    mut void Null();
+    mut void Bool(bool value);
+    mut void Int(long value);
+    mut void UInt(ulong value);
+    mut void Float(double value);
+    mut void Char(char value);
+    mut void Text(string value);
+    /// Value of a plain enum. `index` is -1 when no name has the value.
+    mut void Choice(Shape shape, int index, long value);
+
+    mut void BeginSequence(int count);
+    /// Comes before each item.
+    mut void Item();
+    mut void EndSequence();
+
+    mut void BeginMap(int count);
+    /// Comes before each key; the key and then the value follow.
+    mut void Entry();
+    mut void EndMap();
+
+    mut void BeginRecord(Shape shape);
+    /// Comes before the value of a member.
+    mut void Member(Shape shape, int index);
+    mut void EndRecord();
+
+    /// Surrounds the record of the case.
+    mut void BeginCase(Shape sum, int index);
+    mut void EndCase(Shape sum, int index);
+}
+
+/// Supplies the parts of a value. Every method may fail with the reader's own error.
+public interface IShapeReader<E>
+{
+    /// True when the next value is absent, which also takes it.
+    mut bool ReadNull() fails E;
+    mut bool ReadBool() fails E;
+    mut long ReadInt(long min, long max) fails E;
+    mut ulong ReadUInt(ulong max) fails E;
+    mut double ReadFloat() fails E;
+    mut char ReadChar() fails E;
+    mut string ReadText() fails E;
+    /// Position of the value among the names of a plain enum.
+    mut int ReadChoice(Shape shape) fails E;
+
+    mut void BeginSequence() fails E;
+    /// False after the last item.
+    mut bool NextItem() fails E;
+
+    mut void BeginMap() fails E;
+    /// False after the last entry; otherwise the key and then the value follow.
+    mut bool NextEntry() fails E;
+
+    mut void BeginRecord(Shape shape) fails E;
+    /// Position of the next member present, in any order, or -1 at the end.
+    mut int NextMember(Shape shape) fails E;
+
+    /// Position of the case; its record follows.
+    mut int BeginCase(Shape sum) fails E;
+    mut void EndCase(Shape sum, int index) fails E;
+
+    /// Error for a required member that never came.
+    mut E Missing(Shape shape, int member);
+    /// Error for a value that was read but is not acceptable.
+    mut E Invalid(Shape shape, string message);
+}
