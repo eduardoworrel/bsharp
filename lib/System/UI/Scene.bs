@@ -400,7 +400,8 @@ internal sealed class Scene
     {
         if (from == to && with.Length == 0) return;
         int s = StateOf(f);
-        _states[s].Undo.Add((_tree.Nodes[f].Text.Clone(), _states[s].Caret));
+        int caret = _states[s].Caret;
+        _states[s].Undo.Add((_tree.Nodes[f].Text.Clone(), caret));
         if (_states[s].Undo.Count > 200) _states[s].Undo.RemoveAt(0);
         _states[s].Redo.Clear();
         string next = $"{_tree.Nodes[f].Text.Slice(0, from)}{with}{_tree.Nodes[f].Text.Substring(to)}";
@@ -421,7 +422,8 @@ internal sealed class Scene
         if (redo ? _states[s].Redo.IsEmpty : _states[s].Undo.IsEmpty) return;
         string now = _tree.Nodes[f].Text.Clone();
         int caret = _states[s].Caret;
-        var old = redo ? _states[s].Redo.RemoveAt(_states[s].Redo.Count - 1) : _states[s].Undo.RemoveAt(_states[s].Undo.Count - 1);
+        int last = (redo ? _states[s].Redo.Count : _states[s].Undo.Count) - 1;
+        var old = redo ? _states[s].Redo.RemoveAt(last) : _states[s].Undo.RemoveAt(last);
         if (redo) _states[s].Undo.Add((move now, caret)); else _states[s].Redo.Add((move now, caret));
         int at = old.Item2;
         SetText(f, s, move old.Item1, at);
