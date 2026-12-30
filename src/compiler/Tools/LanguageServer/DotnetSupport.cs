@@ -13,12 +13,12 @@ internal static class DotnetCache
     private static readonly Lock s_lock = new(), s_binding = new();
     private static readonly List<(string Key, DotnetBindings? Net, List<Diag> Problems)> s_entries = [];
 
-    public static bool Has(ImmutableArray<Document> documents) { var k = Key(documents); lock (s_lock) return s_entries.Any(e => e.Key == k); }
+    public static bool Has(IReadOnlyList<SyntaxTree> trees) { var k = Key(trees); lock (s_lock) return s_entries.Any(e => e.Key == k); }
 
-    public static (DotnetBindings? Net, IReadOnlyList<Diag> Problems) Bind(ImmutableArray<Document> documents)
+    public static (DotnetBindings? Net, IReadOnlyList<Diag> Problems) Bind(IReadOnlyList<SyntaxTree> trees)
     {
-        if (!documents.Any(d => DotnetBinder.IsUsed(d.Tree))) return (null, []);
-        var key = Key(documents);
+        if (!trees.Any(DotnetBinder.IsUsed)) return (null, []);
+        var key = Key(trees);
         lock (s_binding)
         {
             lock (s_lock) if (s_entries.FindIndex(e => e.Key == key) is >= 0 and var i)
@@ -26,36 +26,39 @@ internal static class DotnetCache
                 var e = s_entries[i];
                 s_entries.RemoveAt(i);
                 s_entries.Add(e);
-                return (e.Net, Place(e.Problems, documents));
+                return (e.Net, Place(e.Problems, trees));
             }
             var problems = new List<Diag>();
-            var net = DotnetBinder.Bind([.. documents.Select(d => d.Tree)], problems);
+            var net = DotnetBinder.Bind(trees, problems);
             lock (s_lock) { s_entries.Add((key, net, problems)); if (s_entries.Count > Size) s_entries.RemoveAt(0); }
-            return (net, Place(problems, documents));
+            return (net, Place(problems, trees));
         }
     }
 
     /// <summary>Puts problems in the current text: at the first use of .NET when they have no place of their own.</summary>
-    private static List<Diag> Place(List<Diag> problems, ImmutableArray<Document> documents) => [.. problems.Select(p =>
+    private static List<Diag> Place(List<Diag> problems, IReadOnlyList<SyntaxTree> trees) => [.. problems.Select(p =>
     {
-        if (p.Location.IsInSource && documents.FirstOrDefault(d => d.Path == p.Location.SourceTree!.FilePath) is { } same)
-            return p with { Location = Location.Create(same.Tree, Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(Math.Min(p.Location.SourceSpan.Start, same.Text.Length), Math.Min(p.Location.SourceSpan.End, same.Text.Length))) };
-        var user = documents.First(d => DotnetBinder.IsUsed(d.Tree));
-        return p with { Location = user.Root.DescendantTokens().First(t => t.IsKind(SyntaxKind.IdentifierToken) && t.Text.StartsWith("Dotnet", StringComparison.Ordinal)).GetLocation() };
+        if (p.Location.IsInSource && trees.FirstOrDefault(t => t.FilePath == p.Location.SourceTree!.FilePath) is { } same)
+            return p with { Location = Location.Create(same, Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(Math.Min(p.Location.SourceSpan.Start, same.Length), Math.Min(p.Location.SourceSpan.End, same.Length))) };
+        // The files of the program itself come last.
+        var user = trees.Last(DotnetBinder.IsUsed);
+        return p with { Location = user.GetRoot().DescendantTokens().First(t => t.IsKind(SyntaxKind.IdentifierToken) && t.Text.StartsWith("Dotnet", StringComparison.Ordinal)).GetLocation() };
     })];
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SyntaxTree, HashSet<string>> s_parts = [];
+
     /// <summary>Everything the bindings depend on: directives, names, and how names are chained.</summary>
-    private static string Key(ImmutableArray<Document> documents)
+    private static string Key(IReadOnlyList<SyntaxTree> trees) => string.Join('\n', trees.SelectMany(t => s_parts.GetValue(t, Parts)).ToHashSet().Order(StringComparer.Ordinal));
+
+    private static HashSet<string> Parts(SyntaxTree tree)
     {
-        var parts = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var d in documents)
-        {
-            foreach (var t in d.Root.DescendantTokens(descendIntoTrivia: false)) if (!t.IsKind(SyntaxKind.StringLiteralToken) && t.ValueText.Length > 0 && (char.IsLetter(t.ValueText[0]) || t.ValueText[0] == '_')) parts.Add(t.ValueText);
-            foreach (var n in d.Root.DescendantNodes())
-                if (n is UsingDirectiveSyntax || n is QualifiedNameSyntax or MemberAccessExpressionSyntax && n.Parent is not (QualifiedNameSyntax or MemberAccessExpressionSyntax)) parts.Add(n.ToString());
-            foreach (var x in d.Root.DescendantTrivia().Where(x => x.IsKind(SyntaxKind.IgnoredDirectiveTrivia))) parts.Add(d.Path + x);
-        }
-        return string.Join('\n', parts);
+        var parts = new HashSet<string>();
+        var root = tree.GetRoot();
+        foreach (var t in root.DescendantTokens(descendIntoTrivia: false)) if (!t.IsKind(SyntaxKind.StringLiteralToken) && t.ValueText.Length > 0 && (char.IsLetter(t.ValueText[0]) || t.ValueText[0] == '_')) parts.Add(t.ValueText);
+        foreach (var n in root.DescendantNodes())
+            if (n is UsingDirectiveSyntax || n is QualifiedNameSyntax or MemberAccessExpressionSyntax && n.Parent is not (QualifiedNameSyntax or MemberAccessExpressionSyntax)) parts.Add(n.ToString());
+        foreach (var x in root.DescendantTrivia().Where(x => x.IsKind(SyntaxKind.IgnoredDirectiveTrivia))) parts.Add(tree.FilePath + x);
+        return parts;
     }
 }
 

@@ -34,6 +34,8 @@ Directives go at the top of any file of the program:
 
 Without directives the program sees the .NET base libraries. Directives need the .NET SDK where the program is compiled.
 
+The packages of a program may use .NET too, each with its own directives. The whole program shares one set of libraries, so .NET objects go from one package to another. When two files ask for different versions of a NuGet package, the higher one serves both. A downloaded package needs [permission](guide/packages.md) for the service `DotnetRuntime`, because .NET code can do anything and restoring it runs build scripts.
+
 ## Names
 
 Every .NET namespace is under `Dotnet`: `System.IO.File` is `Dotnet.System.IO.File`. `using Dotnet.System.IO;` opens it. Where B# already shows a type of the same name, such as `List` or `Console`, the short name stays with B#. Give the .NET namespace an alias instead:
@@ -102,7 +104,7 @@ program.bs ── names after `Dotnet.` ──► src/compiler/Dotnet (reads .NE
                                            └─ Entry.cs + runtime/dotnet/Bridge.cs ──► app.dotnet/bsharp.bridge.dll
 ```
 
-- `DotnetReferences.cs` turns directives into a project, runs `dotnet publish` once per set of libraries and caches the result in `~/.local/share/bsharp/dotnet` (`BSHARP_CACHE` moves it).
+- `DotnetReferences.cs` turns directives into a project, runs `dotnet publish` once per set of libraries and caches the result, with what it builds, in `~/.local/share/bsharp/dotnet` (`BSHARP_CACHE` moves it).
 - `DotnetBinder.cs` selects types. `DotnetMembers.cs` writes, for each .NET member, one static `[UnmanagedCallersOnly]` method (an *entry point*) and the B# method that calls it. A member that C# rejects is left out in a second round, with C#'s message as the reason.
 - Each entry point returns 0 or a reference to the exception.
 - Generic members have one entry point. It receives the B# type descriptors of its type arguments and picks an implementation made with `MakeGenericType` (`Site` in `Bridge.cs`). A generated class reports which .NET type it stands for in `DescribeDotnetType`, called by position in the virtual table.
