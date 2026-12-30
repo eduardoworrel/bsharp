@@ -33,8 +33,52 @@ public struct Nullable<T> where T : struct
     public static extern explicit operator T(Nullable<T> value);
 }
 
-public abstract class Array
+public abstract unsafe class Array
 {
+    /// Sorts in place, by the natural order. The sort is stable.
+    public static void Sort<T>(mut T[] items)
+    {
+        int count = items.Length;
+        if (count > 1) System.Collections.Generic.MergeSort.Sort<T, System.Collections.Generic.ByValue<T>>(Raw.AddressOf(mut items[0]), count, new System.Collections.Generic.ByValue<T>());
+    }
+    /// Sorts in place by a function that returns a negative number when the first item comes before the second, and zero when either may.
+    public static void Sort<T>(mut T[] items, Func<T, T, int> compare)
+    {
+        int count = items.Length;
+        if (count > 1) System.Collections.Generic.MergeSort.Sort<T, System.Collections.Generic.ByFunction<T>>(Raw.AddressOf(mut items[0]), count, new System.Collections.Generic.ByFunction<T>(compare));
+    }
+    /// Reverses in place. `items.Reverse()` leaves the array as it is and gives a sequence.
+    public static void Reverse<T>(mut T[] items)
+    {
+        int count = items.Length;
+        if (count < 2) return;
+        T* first = Raw.AddressOf(mut items[0]);
+        for (int i = 0; i < count / 2; i++)
+        {
+            T* a = first + i;
+            T* b = first + (count - 1 - i);
+            T item = Raw.Take(a);
+            Raw.Put(a, Raw.Take(b));
+            Raw.Put(b, move item);
+        }
+    }
+    /// Puts a copy of the value in every place.
+    public static void Fill<T>(mut T[] items, T value) { for (int i = 0; i < items.Length; i++) items[i] = Structural.Clone(value); }
+    /// Position of an item in a sorted array, or the complement (`~`) of where it would go.
+    public static int BinarySearch<T>(T[] items, T item)
+    {
+        int lo = 0;
+        int hi = items.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            int c = Structural.CompareTo(items[mid], item);
+            if (c == 0) return mid;
+            if (c < 0) lo = mid + 1; else hi = mid - 1;
+        }
+        return ~lo;
+    }
+
     public extern int Length { get; }
     /// Number of dimensions: 2 for `T[,]`.
     public extern int Rank { get; }
