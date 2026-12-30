@@ -1,0 +1,638 @@
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+/// Up to `SortedDictionary.Full` neighbouring entries.
+internal unsafe struct SortedBlock<K, V>
+{
+    internal K* Keys;
+    internal V* Values;
+    internal int Count;
+    internal int Capacity;
+}
+
+/// Place of an entry. The end of the map is block `_used`, entry 0.
+internal struct SortedSpot
+{
+    internal int Block;
+    internal int At;
+    internal bool Found;
+    internal bool Is(SortedSpot other) => Block == other.Block && At == other.At;
+}
+
+/// Keys in order. The order is the key's own (`IComparable<K>`, or its parts for tuples and records).
+/// Entries sit in small sorted blocks, so walking is as fast as an array and a change moves few of them.
+[Shape(ShapeKind.Map)]
+public sealed unsafe class SortedDictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<SortedDictionary<K, V>>, IHashable, ICloneable<SortedDictionary<K, V>>, IShaped<SortedDictionary<K, V>>
+{
+    private const int Full = 128;
+    private SortedBlock<K, V>* _blocks;
+    private int _used;
+    private int _capacity;
+    private int _count;
+
+    public SortedDictionary() { }
+
+    ~SortedDictionary()
+    {
+        Clear();
+        Raw.Free(_blocks);
+    }
+
+    public int Count => _count;
+    public bool IsEmpty => _count == 0;
+
+    // ---- places ----
+
+    /// Where a key is, or where it would be inserted: never past the end of a block that is not the last.
+    private SortedSpot Find(K key)
+    {
+        var spot = new SortedSpot();
+        if (_used == 0) return spot;
+        // Last block whose first key is not above `key`.
+        int low = 0;
+        int high = _used - 1;
+        while (low < high)
+        {
+            int mid = (low + high + 1) / 2;
+            if (Structural.CompareTo(_blocks[mid].Keys[0], key) <= 0) low = mid;
+            else high = mid - 1;
+        }
+        spot.Block = low;
+        K* keys = _blocks[low].Keys;
+        int from = 0;
+        int to = _blocks[low].Count;
+        while (from < to)
+        {
+            int mid = (from + to) / 2;
+            int c = Structural.CompareTo(keys[mid], key);
+            if (c == 0) { spot.At = mid; spot.Found = true; return spot; }
+            if (c < 0) from = mid + 1;
+            else to = mid;
+        }
+        spot.At = from;
+        return spot;
+    }
+
+    /// The same place, moved to the next block when it is past the end of its own.
+    private SortedSpot Settle(SortedSpot place)
+    {
+        var spot = place;
+        if (spot.Block < _used && spot.At >= _blocks[spot.Block].Count) { spot.Block++; spot.At = 0; }
+        return spot;
+    }
+    /// First entry at or above a key.
+    private SortedSpot AtOrAbove(K key) => Settle(Find(key));
+    /// First entry above a key.
+    private SortedSpot JustAbove(K key) { var spot = Find(key); if (spot.Found) spot.At++; return Settle(spot); }
+
+    internal SortedSpot Start => new SortedSpot();
+    internal SortedSpot End { get { var spot = new SortedSpot(); spot.Block = _used; return spot; } }
+    internal SortedSpot Next(SortedSpot place) { var spot = place; spot.At++; return Settle(spot); }
+    internal SortedSpot Previous(SortedSpot place)
+    {
+        var spot = place;
+        if (spot.At == 0) { spot.Block--; spot.At = _blocks[spot.Block].Count; }
+        spot.At--;
+        return spot;
+    }
+    internal view K KeyAt(SortedSpot spot) => _blocks[spot.Block].Keys[spot.At];
+    internal view V ValueAt(SortedSpot spot) => _blocks[spot.Block].Values[spot.At];
+
+    private Option<(view K Key, view V Value)> Entry(SortedSpot spot)
+    {
+        if (spot.Block >= _used) return Option<(view K Key, view V Value)>.None;
+        return Option<(view K Key, view V Value)>.Some((KeyAt(spot), ValueAt(spot)));
+    }
+    private Option<(view K Key, view V Value)> EntryBefore(SortedSpot spot)
+    {
+        if (spot.Block == 0 && spot.At == 0) return Option<(view K Key, view V Value)>.None;
+        return Entry(Previous(spot));
+    }
+
+    // ---- lookup ----
+
+    public bool ContainsKey(K key) => Find(key).Found;
+
+    /// Reading or changing in place needs an existing key: a missing one ends the program, so use `Get` when it may be absent.
+    /// Assigning replaces the value or adds the key, cloning it; `Set` adds it by `move`.
+    public ref V this[K key]
+    {
+        get
+        {
+            var spot = Find(key);
+            if (!spot.Found) Rt.Panic($"key {key} is not in the dictionary");
+            return ref _blocks[spot.Block].Values[spot.At];
+        }
+        set
+        {
+            var spot = Find(key);
+            if (spot.Found) Replace(spot, move value);
+            else Insert(spot, Structural.Clone(key), move value);
+        }
+    }
+
+    public Option<view V> Get(K key)
+    {
+        var spot = Find(key);
+        if (!spot.Found) return Option<view V>.None;
+        return Option<view V>.Some(ValueAt(spot));
+    }
+
+    /// Entry with the lowest key.
+    public Option<(view K Key, view V Value)> First() => Entry(Start);
+    /// Entry with the highest key.
+    public Option<(view K Key, view V Value)> Last() => EntryBefore(End);
+    /// Lowest entry whose key is `key` or above.
+    public Option<(view K Key, view V Value)> AtLeast(K key) => Entry(AtOrAbove(key));
+    /// Lowest entry whose key is above `key`.
+    public Option<(view K Key, view V Value)> Above(K key) => Entry(JustAbove(key));
+    /// Highest entry whose key is `key` or below.
+    public Option<(view K Key, view V Value)> AtMost(K key) => EntryBefore(JustAbove(key));
+    /// Highest entry whose key is below `key`.
+    public Option<(view K Key, view V Value)> Below(K key) => EntryBefore(AtOrAbove(key));
+
+    // ---- changes ----
+
+    private mut void Replace(SortedSpot spot, move V value)
+    {
+        V* at = _blocks[spot.Block].Values + spot.At;
+        Raw.Drop(at);
+        Raw.Put(at, move value);
+    }
+
+    /// Makes room for one more block at a position.
+    private mut void OpenBlock(int at)
+    {
+        if (_used == _capacity)
+        {
+            _capacity = _capacity == 0 ? 4 : _capacity * 2;
+            _blocks = Raw.Realloc(_blocks, _capacity);
+        }
+        Raw.Move(_blocks + at + 1, _blocks + at, _used - at);
+        Raw.Put(_blocks + at, new SortedBlock<K, V>());
+        _used++;
+    }
+
+    private mut void Widen(int block, int capacity)
+    {
+        SortedBlock<K, V>* b = _blocks + block;
+        b->Keys = Raw.Realloc(b->Keys, capacity);
+        b->Values = Raw.Realloc(b->Values, capacity);
+        b->Capacity = capacity;
+    }
+
+    private mut SortedSpot Insert(SortedSpot place, move K key, move V value)
+    {
+        var spot = place;
+        if (_used == 0) OpenBlock(0);
+        if (_blocks[spot.Block].Count == Full)
+        {
+            // Keys added in order fill whole blocks; others split one in half.
+            bool atEnd = spot.Block == _used - 1 && spot.At == Full;
+            int keep = atEnd ? Full : Full / 2;
+            OpenBlock(spot.Block + 1);
+            if (!atEnd)
+            {
+                Widen(spot.Block + 1, Full);
+                SortedBlock<K, V>* left = _blocks + spot.Block;
+                SortedBlock<K, V>* right = left + 1;
+                Raw.Move(right->Keys, left->Keys + keep, Full - keep);
+                Raw.Move(right->Values, left->Values + keep, Full - keep);
+                right->Count = Full - keep;
+                left->Count = keep;
+            }
+            if (spot.At > keep || atEnd) { spot.Block++; spot.At -= keep; }
+        }
+        if (_blocks[spot.Block].Count == _blocks[spot.Block].Capacity) Widen(spot.Block, _blocks[spot.Block].Capacity == 0 ? 4 : _blocks[spot.Block].Capacity * 2);
+        SortedBlock<K, V>* b = _blocks + spot.Block;
+        Raw.Move(b->Keys + spot.At + 1, b->Keys + spot.At, b->Count - spot.At);
+        Raw.Move(b->Values + spot.At + 1, b->Values + spot.At, b->Count - spot.At);
+        Raw.Put(b->Keys + spot.At, move key);
+        Raw.Put(b->Values + spot.At, move value);
+        b->Count++;
+        _count++;
+        return spot;
+    }
+
+    /// Takes an entry out. Small neighbours are joined, so the number of blocks follows the number of entries.
+    private mut (K Key, V Value) TakeAt(SortedSpot spot)
+    {
+        SortedBlock<K, V>* b = _blocks + spot.Block;
+        K key = Raw.Take(b->Keys + spot.At);
+        V value = Raw.Take(b->Values + spot.At);
+        Raw.Move(b->Keys + spot.At, b->Keys + spot.At + 1, b->Count - spot.At - 1);
+        Raw.Move(b->Values + spot.At, b->Values + spot.At + 1, b->Count - spot.At - 1);
+        b->Count--;
+        _count--;
+        if (b->Count == 0) CloseBlock(spot.Block);
+        else if (b->Count < Full / 4)
+        {
+            if (spot.Block + 1 < _used && b->Count + _blocks[spot.Block + 1].Count <= Full / 2) Join(spot.Block);
+            else if (spot.Block > 0 && b->Count + _blocks[spot.Block - 1].Count <= Full / 2) Join(spot.Block - 1);
+        }
+        return (move key, move value);
+    }
+
+    /// Moves the entries of the next block to the end of this one.
+    private mut void Join(int block)
+    {
+        int total = _blocks[block].Count + _blocks[block + 1].Count;
+        if (_blocks[block].Capacity < total) Widen(block, Full);
+        SortedBlock<K, V>* left = _blocks + block;
+        SortedBlock<K, V>* right = left + 1;
+        Raw.Move(left->Keys + left->Count, right->Keys, right->Count);
+        Raw.Move(left->Values + left->Count, right->Values, right->Count);
+        left->Count = total;
+        CloseBlock(block + 1);
+    }
+
+    /// Frees the memory of a block whose entries are gone.
+    private mut void CloseBlock(int at)
+    {
+        Raw.Free(_blocks[at].Keys);
+        Raw.Free(_blocks[at].Values);
+        Raw.Move(_blocks + at, _blocks + at + 1, _used - at - 1);
+        _used--;
+    }
+
+    /// Adds a new key. A key that already exists ends the program; use `TryAdd` or `Set` when it may.
+    public mut void Add(move K key, move V value)
+    {
+        var spot = Find(key);
+        if (spot.Found) Rt.Panic($"key {key} is already in the dictionary");
+        Insert(spot, move key, move value);
+    }
+
+    /// Adds the pair and returns true, or changes nothing if the key exists.
+    public mut bool TryAdd(move K key, move V value)
+    {
+        var spot = Find(key);
+        if (spot.Found) return false;
+        Insert(spot, move key, move value);
+        return true;
+    }
+
+    /// Adds the key or replaces its value.
+    public mut void Set(move K key, move V value)
+    {
+        var spot = Find(key);
+        if (spot.Found) Replace(spot, move value);
+        else Insert(spot, move key, move value);
+    }
+
+    /// The value of a key, after adding it with `initial` if it was missing: `counts.GetOrAdd(word, 0)++`.
+    public mut ref V GetOrAdd(move K key, move V initial)
+    {
+        var spot = Find(key);
+        if (!spot.Found) spot = Insert(spot, move key, move initial);
+        return ref _blocks[spot.Block].Values[spot.At];
+    }
+
+    public mut void AddRange(move Seq<(K Key, V Value)> pairs)
+    {
+        while (pairs.Next() is Some(var pair)) { var (key, value) = move pair; Set(move key, move value); }
+    }
+
+    public mut bool Remove(K key) => Take(key).IsSome;
+
+    /// Removes a key and returns its value, with ownership.
+    public mut Option<V> Take(K key)
+    {
+        var spot = Find(key);
+        if (!spot.Found) return Option<V>.None;
+        var (old, value) = TakeAt(spot);
+        return Option<V>.Some(move value);
+    }
+
+    /// Removes and returns the entry with the lowest key.
+    public mut Option<(K Key, V Value)> TakeFirst()
+    {
+        if (_count == 0) return Option<(K Key, V Value)>.None;
+        return Option<(K Key, V Value)>.Some(TakeAt(Start));
+    }
+    /// Removes and returns the entry with the highest key.
+    public mut Option<(K Key, V Value)> TakeLast()
+    {
+        if (_count == 0) return Option<(K Key, V Value)>.None;
+        return Option<(K Key, V Value)>.Some(TakeAt(Previous(End)));
+    }
+
+    /// Removes every entry the function accepts.
+    public mut void RemoveAll(Func<K, V, bool> test)
+    {
+        for (int block = _used - 1; block >= 0; block--)
+        {
+            SortedBlock<K, V>* b = _blocks + block;
+            int kept = 0;
+            for (int i = 0; i < b->Count; i++)
+            {
+                if (test(b->Keys[i], b->Values[i])) { Raw.Drop(b->Keys + i); Raw.Drop(b->Values + i); continue; }
+                if (kept != i) { Raw.Move(b->Keys + kept, b->Keys + i, 1); Raw.Move(b->Values + kept, b->Values + i, 1); }
+                kept++;
+            }
+            _count -= b->Count - kept;
+            b->Count = kept;
+            if (kept == 0) CloseBlock(block);
+            else if (block + 1 < _used && kept + _blocks[block + 1].Count <= Full / 2) Join(block);
+        }
+    }
+
+    public mut void Clear()
+    {
+        for (int block = 0; block < _used; block++)
+        {
+            SortedBlock<K, V>* b = _blocks + block;
+            for (int i = 0; i < b->Count; i++) { Raw.Drop(b->Keys + i); Raw.Drop(b->Values + i); }
+            Raw.Free(b->Keys);
+            Raw.Free(b->Values);
+        }
+        _used = 0;
+        _count = 0;
+    }
+
+    // ---- walking ----
+
+    public Seq<(view K Key, view V Value)> Iter() => new SortedSeq<K, V>(this, Start, End, false);
+    /// From the highest key to the lowest.
+    public Seq<(view K Key, view V Value)> Descending() => new SortedSeq<K, V>(this, Start, End, true);
+    /// Entries whose keys are `from` or above.
+    public Seq<(view K Key, view V Value)> From(K from) => new SortedSeq<K, V>(this, AtOrAbove(from), End, false);
+    /// Entries whose keys are below `to`.
+    public Seq<(view K Key, view V Value)> Until(K to) => new SortedSeq<K, V>(this, Start, AtOrAbove(to), false);
+    /// Entries whose keys are `from` or above and below `to`.
+    public Seq<(view K Key, view V Value)> Range(K from, K to)
+    {
+        bool empty = Structural.CompareTo(from, to) >= 0;
+        return new SortedSeq<K, V>(this, empty ? End : AtOrAbove(from), empty ? End : AtOrAbove(to), false);
+    }
+    public SortedEnumerator<K, V> GetEnumerator() => new SortedEnumerator<K, V>(this);
+    public Seq<view K> Keys() => new SortedKeySeq<K, V>(this, Start, End, false);
+    public Seq<view V> Values() => new SortedValueSeq<K, V>(this);
+    internal Seq<view K> KeysDown() => new SortedKeySeq<K, V>(this, Start, End, true);
+    internal Seq<view K> KeysFrom(K from) => new SortedKeySeq<K, V>(this, AtOrAbove(from), End, false);
+    internal Seq<view K> KeysUntil(K to) => new SortedKeySeq<K, V>(this, Start, AtOrAbove(to), false);
+    internal Seq<view K> KeysIn(K from, K to)
+    {
+        bool empty = Structural.CompareTo(from, to) >= 0;
+        return new SortedKeySeq<K, V>(this, empty ? End : AtOrAbove(from), empty ? End : AtOrAbove(to), false);
+    }
+
+    /// Empties the dictionary into a sequence that owns the pairs, in order.
+    public move Seq<(K Key, V Value)> Drain()
+    {
+        var pairs = new List<(K Key, V Value)>(_count);
+        for (int block = 0; block < _used; block++)
+        {
+            SortedBlock<K, V>* b = _blocks + block;
+            for (int i = 0; i < b->Count; i++) pairs.Add((Raw.Take(b->Keys + i), Raw.Take(b->Values + i)));
+            b->Count = 0;
+        }
+        return (move pairs).Drain();
+    }
+
+    internal mut Seq<K> DrainKeys()
+    {
+        var keys = new List<K>(_count);
+        for (int block = 0; block < _used; block++)
+        {
+            SortedBlock<K, V>* b = _blocks + block;
+            for (int i = 0; i < b->Count; i++) { keys.Add(Raw.Take(b->Keys + i)); Raw.Drop(b->Values + i); }
+            b->Count = 0;
+        }
+        return (move keys).Drain();
+    }
+
+    // ---- whole value ----
+
+    void IShaped<SortedDictionary<K, V>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginMap(_count);
+        foreach (var (key, value) in this)
+        {
+            writer.Entry();
+            Shape.Write(key, mut writer);
+            Shape.Write(value, mut writer);
+        }
+        writer.EndMap();
+    }
+
+    static SortedDictionary<K, V> IShaped<SortedDictionary<K, V>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var map = new SortedDictionary<K, V>();
+        reader.BeginMap()?;
+        while (reader.NextEntry()?)
+        {
+            K key = Shape.Read<K, R, E>(mut reader)?;
+            if (map.ContainsKey(key)) fail reader.Invalid(Shape.Of<SortedDictionary<K, V>>(), "the key is repeated");
+            map.Add(move key, Shape.Read<V, R, E>(mut reader)?);
+        }
+        return map;
+    }
+
+    public SortedDictionary<K, V> Clone()
+    {
+        var copy = new SortedDictionary<K, V>();
+        for (var spot = Start; spot.Block < _used; spot = Next(spot))
+        {
+            var end = new SortedSpot();
+            end.Block = copy._used == 0 ? 0 : copy._used - 1;
+            end.At = copy._used == 0 ? 0 : copy._blocks[end.Block].Count;
+            copy.Insert(end, Structural.Copy(_blocks[spot.Block].Keys + spot.At), Structural.Copy(_blocks[spot.Block].Values + spot.At));
+        }
+        return copy;
+    }
+
+    public bool Equals(SortedDictionary<K, V> other)
+    {
+        if (_count != other._count) return false;
+        var there = other.Start;
+        for (var here = Start; here.Block < _used; here = Next(here))
+        {
+            if (!Structural.Same(KeyAt(here), other.KeyAt(there)) || !Structural.Same(ValueAt(here), other.ValueAt(there))) return false;
+            there = other.Next(there);
+        }
+        return true;
+    }
+
+    public ulong Hash()
+    {
+        ulong h = (ulong)_count;
+        for (var spot = Start; spot.Block < _used; spot = Next(spot))
+            h = Rt.Mix(Rt.Mix(h ^ Structural.Hash(KeyAt(spot))) ^ Structural.Hash(ValueAt(spot)));
+        return h;
+    }
+
+    public override string ToString()
+    {
+        var text = new System.Text.StringBuilder();
+        text.Append("{");
+        bool first = true;
+        foreach (var (key, value) in this)
+        {
+            text.Append(first ? "" : ", ");
+            text.Append($"{key}: {value}");
+            first = false;
+        }
+        text.Append("}");
+        return text.ToString();
+    }
+}
+
+public struct SortedEnumerator<K, V>
+{
+    private view SortedDictionary<K, V> _map;
+    private SortedSpot _at;
+    private bool _begun;
+    internal SortedEnumerator(view SortedDictionary<K, V> map) { _map = map; _at = map.Start; _begun = false; }
+    public mut bool MoveNext()
+    {
+        if (_begun) _at = _map.Next(_at);
+        _begun = true;
+        return !_at.Is(_map.End);
+    }
+    public (view K Key, view V Value) Current => (_map.KeyAt(_at), _map.ValueAt(_at));
+}
+
+// Walks from `from` up to `to`, or from `to` down to `from`. `to` itself is not included.
+internal sealed unsafe class SortedSeq<K, V>(view SortedDictionary<K, V> map, SortedSpot from, SortedSpot to, bool down) : Seq<(view K Key, view V Value)>
+{
+    private SortedSpot _from = from;
+    private SortedSpot _to = to;
+    internal override mut bool Advance((view K Key, view V Value)* slot)
+    {
+        if (_from.Is(_to)) return false;
+        if (down) _to = map.Previous(_to);
+        var at = down ? _to : _from;
+        Raw.Put(slot, (map.KeyAt(at), map.ValueAt(at)));
+        if (!down) _from = map.Next(_from);
+        return true;
+    }
+}
+
+internal sealed unsafe class SortedKeySeq<K, V>(view SortedDictionary<K, V> map, SortedSpot from, SortedSpot to, bool down) : Seq<view K>
+{
+    private SortedSpot _from = from;
+    private SortedSpot _to = to;
+    internal override mut bool Advance(View<K>* slot)
+    {
+        if (_from.Is(_to)) return false;
+        if (down) _to = map.Previous(_to);
+        Raw.Put(slot, map.KeyAt(down ? _to : _from));
+        if (!down) _from = map.Next(_from);
+        return true;
+    }
+}
+
+internal sealed unsafe class SortedValueSeq<K, V>(view SortedDictionary<K, V> map) : Seq<view V>
+{
+    private SortedSpot _at = map.Start;
+    internal override mut bool Advance(View<V>* slot)
+    {
+        if (_at.Is(map.End)) return false;
+        Raw.Put(slot, map.ValueAt(_at));
+        _at = map.Next(_at);
+        return true;
+    }
+}
+
+/// Unique items in their own order.
+[Shape(ShapeKind.Sequence)]
+public sealed class SortedSet<T> : IEnumerable<view T>, IEquatable<SortedSet<T>>, IHashable, ICloneable<SortedSet<T>>, IShaped<SortedSet<T>>
+{
+    private SortedDictionary<T, Unit> _map;
+
+    public SortedSet() { _map = new(); }
+    private SortedSet(move SortedDictionary<T, Unit> map) { _map = move map; }
+
+    public int Count => _map.Count;
+    public bool IsEmpty => _map.Count == 0;
+    public bool Contains(T item) => _map.ContainsKey(item);
+
+    private static Option<view T> Key(Option<(view T Key, view Unit Value)> entry)
+    {
+        if (entry is Some(var (key, unit))) return Option<view T>.Some(key);
+        return Option<view T>.None;
+    }
+    public Option<view T> First() => Key(_map.First());
+    public Option<view T> Last() => Key(_map.Last());
+    /// Lowest item that is `item` or above.
+    public Option<view T> AtLeast(T item) => Key(_map.AtLeast(item));
+    /// Lowest item above `item`.
+    public Option<view T> Above(T item) => Key(_map.Above(item));
+    /// Highest item that is `item` or below.
+    public Option<view T> AtMost(T item) => Key(_map.AtMost(item));
+    /// Highest item below `item`.
+    public Option<view T> Below(T item) => Key(_map.Below(item));
+
+    /// True if the item was not there yet.
+    public mut bool Add(move T item) => _map.TryAdd(move item, new Unit());
+    public mut void AddRange(move Seq<T> items) { while (items.Next() is Some(var item)) Add(move item); }
+    public mut bool Remove(T item) => _map.Remove(item);
+    public mut void RemoveAll(Func<T, bool> test) => _map.RemoveAll((T item, Unit u) => test(item));
+    public mut Option<T> TakeFirst()
+    {
+        if (_map.TakeFirst() is Some(var (item, unit))) return Option<T>.Some(move item);
+        return Option<T>.None;
+    }
+    public mut Option<T> TakeLast()
+    {
+        if (_map.TakeLast() is Some(var (item, unit))) return Option<T>.Some(move item);
+        return Option<T>.None;
+    }
+    public mut void Clear() => _map.Clear();
+
+    public bool IsSubsetOf(SortedSet<T> other)
+    {
+        if (Count > other.Count) return false;
+        foreach (var item in this) if (!other.Contains(item)) return false;
+        return true;
+    }
+    public bool IsSupersetOf(SortedSet<T> other) => other.IsSubsetOf(this);
+    public bool Overlaps(SortedSet<T> other)
+    {
+        foreach (var item in this) if (other.Contains(item)) return true;
+        return false;
+    }
+
+    public Seq<view T> Iter() => _map.Keys();
+    public Seq<view T> Descending() => _map.KeysDown();
+    /// Items that are `from` or above.
+    public Seq<view T> From(T from) => _map.KeysFrom(from);
+    /// Items below `to`.
+    public Seq<view T> Until(T to) => _map.KeysUntil(to);
+    /// Items that are `from` or above and below `to`.
+    public Seq<view T> Range(T from, T to) => _map.KeysIn(from, to);
+    public SortedSetEnumerator<T> GetEnumerator() => new SortedSetEnumerator<T>(_map);
+    /// Empties the set into a sequence that owns the items, in order.
+    public move Seq<T> Drain() => _map.DrainKeys();
+
+    void IShaped<SortedSet<T>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginSequence(Count);
+        foreach (var item in this) { writer.Item(); Shape.Write(item, mut writer); }
+        writer.EndSequence();
+    }
+
+    /// A repeated item counts once.
+    static SortedSet<T> IShaped<SortedSet<T>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var items = new SortedSet<T>();
+        reader.BeginSequence()?;
+        while (reader.NextItem()?) items.Add(Shape.Read<T, R, E>(mut reader)?);
+        return items;
+    }
+
+    public SortedSet<T> Clone() => new SortedSet<T>(_map.Clone());
+    public bool Equals(SortedSet<T> other) => _map.Equals(other._map);
+    public ulong Hash() => _map.Hash();
+    public override string ToString() => $"{{{Iter().Join(", ")}}}";
+}
+
+public struct SortedSetEnumerator<T>
+{
+    private SortedEnumerator<T, Unit> _inner;
+    internal SortedSetEnumerator(view SortedDictionary<T, Unit> map) { _inner = new SortedEnumerator<T, Unit>(map); }
+    public mut bool MoveNext() => _inner.MoveNext();
+    public view T Current => _inner.Current.Key;
+}
