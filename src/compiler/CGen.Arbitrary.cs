@@ -8,6 +8,9 @@ namespace BSharp;
 /// <summary>Test programs, and the functions that draw a value of any type for property tests (runtime/bstest.c).</summary>
 public sealed partial class CGen
 {
+    /// <summary>Table row and C function of each test, for <see cref="Affected"/>.</summary>
+    public readonly List<(string Row, string Entry)> TestEntries = [];
+
     /// <summary>A program that runs the `test` blocks. One with parameters is a property: its arguments are drawn for each case.</summary>
     public string Tests(IReadOnlyList<(string Name, IMethodSymbol Method)> tests)
     {
@@ -15,8 +18,6 @@ public sealed partial class CGen
         for (int i = 0; i < tests.Count; i++)
         {
             var (name, m) = tests[i];
-            var needs = Signature.Needs(m);
-            if (needs.Length > 0) { _diags.Add(Diag.Create("BS7001", m.Locations[0], string.Join(", ", needs))); continue; }
             var f = Function(new MethodRef(m, []));
             bool property = m.Parameters.Length > 0;
             if (property) f = Property(m, f, i);
@@ -25,7 +26,9 @@ public sealed partial class CGen
             object? Attribute(string a) => attributes.FirstOrDefault(x => x.AttributeClass?.Name == a + "Attribute")?.ConstructorArguments is [{ Kind: not TypedConstantKind.Array } v] ? v.Value : null;
             var replays = attributes.Where(x => x.AttributeClass?.Name == "ReplayAttribute").Select(x => x.ConstructorArguments[0].Value as string ?? "").ToList();
             if (replays.Count > 0) _data.Append($"static const char* const replays{i}[] = {{ {string.Join(", ", replays.Select(CStr))}, 0 }};\n");
-            entries.Append($"  {{ {CStr(name)}, (void(*)(void)){f}, {(property ? "true" : "false")}, {Attribute("Trials") ?? 0}, {Attribute("Timeout") ?? 0}, {(Attribute("Skip") is string why ? CStr(why) : "0")}, {(replays.Count > 0 ? "replays" + i : "0")} }},\n");
+            var row = $"{{ {CStr(name)}, (void(*)(void)){f}, {(property ? "true" : "false")}, {Attribute("Trials") ?? 0}, {Attribute("Timeout") ?? 0}, {(Attribute("Skip") is string why ? CStr(why) : "0")}, {(replays.Count > 0 ? "replays" + i : "0")} }}";
+            entries.Append("  " + row + ",\n");
+            TestEntries.Add((row, f));
         }
         Drain();
         return Finish($"static const bs_test tests[] = {{\n{entries}  {{0}}\n}};\nint main(int argc, char** argv) {{ bs_start(1, argv); bs_statics_init(); int r = bs_run_tests(tests, {tests.Count}, argc, argv); bs_statics_drop(); return bs_finish(r); }}\n");
@@ -64,8 +67,9 @@ public sealed partial class CGen
         return "&the_tape.h";
     }
 
-    // Kinds of span: 1 text, 2 item of a list, 3 argument; types come after. A negative kind is a sum type.
-    private static int SpanKind(Ty t) => t.Id + 10;
+    // Kinds of span: 1 text, 2 item of a list, 3 argument; types come after. A negative kind is a sum type. The number comes
+    // from the name of the type, so that it does not change with the rest of the program.
+    private static int SpanKind(Ty t) => (int)(t.ToString().Aggregate(2166136261u, (h, c) => (h ^ c) * 16777619u) % 1000000007u) + 10;
 
     /// <summary>Expression that draws an owned value of the type.</summary>
     public string Arbitrary(Ty t)

@@ -1,0 +1,10 @@
+ok   refined values obey their rule (100 cases)
+ok   ranges include both ends (100 cases)
+ok   doubles in a range (100 cases)
+ok   lists with a limit (100 cases)
+ok   assumptions (100 cases, 95 discarded)
+ok   arguments by move and by mut (100 cases)
+ok   three cases (3 cases)
+ok   nested (100 cases)
+8 passed, 0 failed
+exit 0

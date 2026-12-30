@@ -1,0 +1,38 @@
+using System.Testing;
+// Tests that must fail, with the simplest case as the answer.
+enum Op { Push(int V), Pop, Name(string S) }
+enum Expr
+{
+    Num(int Value), Add(Expr Left, Expr Right), Neg(Expr E);
+    public bool HasLow() => this switch { Num(var v) => v < -10, Add(var l, var r) => l.HasLow() || r.HasLow(), Neg(var e) => e.HasLow() };
+}
+type Port = int where value > 1000 && value < 65536;
+record struct Item(string Name, int Count);
+record Rec(int X, double Y);
+enum Color { Red = 3, Green, Blue }
+class Even : IArbitrary<Even>
+{
+    private readonly int _n;
+    private Even(int n) { _n = n; }
+    public int N => _n;
+    public static Even Arbitrary(mut Tape t) => new Even(t.Int(0, 1000) * 2);
+    public override string ToString() => $"even {_n}";
+}
+test "number" (int x) { Assert.True(x < 1000); }
+test "two numbers" (int x, long y) { Assert.True(x > -57 || y < 3L); }
+test "array" (int[] xs) { int s = 0; foreach (var x in xs) s = unchecked(s + x); Assert.True(s < 100 || xs.Length < 3); }
+test "text" (string s) { Assert.False(s.Contains("Q")); }
+test "commands" (Op[] ops) { int n = 0; foreach (var o in ops) { if (o is Op.Push) n++; if (o is Op.Pop) n--; Assert.True(n < 4); } }
+test "tree" (Expr e) { Assert.False(e.HasLow()); }
+test "refinement" (Port p) { Assert.True(p < 5000); }
+test "mixed" (Item i, Color c, (int, bool) t, int? n) { Assert.True(i.Count < 5 || c != Color.Blue || !t.Item2 || n == null); }
+test "record" (Rec r) { Assert.True(r.Y < 1000.0); }
+test "own generator" (Even e) { Assert.True(e.N < 100); }
+test "drawn in the body" (mut Tape t) { int n = t.Int(1, 50); int k = t.Pick(n); Property.Note("n and k"); Assert.True(k < 20); }
+test "overflow" (int a, int b) { int c = a + b; }
+test "same answers" (int a) { Property.Same(a, x => x / 2, x => x >> 1); }
+test "never reached" (int a) { Property.Sometimes("a prime", a == 1000003); }
+test "too few cases" (int a) { Property.Assume(a == 1000003); }
+[Skip("not today")] test "skipped" { Assert.Fail("ran"); }
+[Replay("bs1_AdAP")] test "a case that failed once" (int a) { Assert.True(a != 1000); }
+[Replay("bs1_Ad*")] test "a damaged token" (int a) { }

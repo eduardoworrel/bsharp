@@ -370,9 +370,12 @@ static bool lower_values(void) {
     bool any = false;
     for (int i = 0; i < s_best.len && shrinking(); i++) {
         if (s_best.val[i] == 0) continue;
-        if (set(i, 0)) { any = true; continue; }
+        // The simplest values first: a failure may need an odd number, or a negative one, that halving steps over.
+        bool found = false;
+        for (uint64_t v = 0; v <= 4 && v < s_best.val[i] && !found; v++) found = set(i, v);
+        if (found) { any = true; continue; }
         // Binary search for the smallest that still fails. Steps are even first, because the last bit is the sign of a signed number.
-        for (uint64_t step = 2; step > 0; step--) {
+        for (uint64_t step = 4; step > 0; step /= 2) {
             uint64_t passes = s_best.val[i] / step + 1; // in steps below the current value
             while (i < s_best.len && passes > 1 && shrinking()) {
                 uint64_t d = passes / 2, v = s_best.val[i];

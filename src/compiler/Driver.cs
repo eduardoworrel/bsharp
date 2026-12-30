@@ -24,6 +24,7 @@ public static class Driver
         var output = "a.out";
         var o = new BuildOptions(output);
         var rest = new List<string>();
+        bool all = false;
         for (int i = 1; i < args.Length; i++)
         {
             switch (args[i])
@@ -34,6 +35,7 @@ public static class Driver
                 case "--keep-c": o = o with { KeepC = true }; break;
                 case "--sanitize": o = o with { Sanitize = "address,undefined" }; break;
                 case "--sanitize-threads": o = o with { Sanitize = "thread" }; break;
+                case "--all": all = true; break;
                 case "--": rest.AddRange(args[(i + 1)..]); i = args.Length; break;
                 default:
                     if (Directory.Exists(args[i])) files.AddRange(Directory.EnumerateFiles(args[i], "*.bs", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
@@ -46,17 +48,37 @@ public static class Driver
         o = o with { Output = Path.GetFullPath(output), Tests = args[0] == "test" };
         try
         {
+            if (o.Tests) return Test(files, o, rest, all);
             if (!Build(files, o, args[0] == "check", Console.Error)) return 1;
-            if (args[0] is not ("run" or "test")) return 0;
-            var info = o.Wasm ? new ProcessStartInfo("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. rest]) : new ProcessStartInfo(o.Output, rest);
-            using var p = Process.Start(info)!;
-            p.WaitForExit();
-            return p.ExitCode;
+            return args[0] == "run" ? Run(o, rest) : 0;
         }
         finally { if (temp) Directory.Delete(Path.GetDirectoryName(output)!, true); }
     }
 
-    public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log)
+    private static int Run(BuildOptions o, IEnumerable<string> args)
+    {
+        var info = o.Wasm ? new ProcessStartInfo("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. args]) : new ProcessStartInfo(o.Output, args);
+        using var p = Process.Start(info)!;
+        p.WaitForExit();
+        return p.ExitCode;
+    }
+
+    /// <summary>Runs the tests that something changed for; with <paramref name="all"/>, every test.</summary>
+    private static int Test(IReadOnlyList<string> files, BuildOptions o, List<string> args, bool all)
+    {
+        TestPlan? plan = null;
+        if (!Build(files, o, false, Console.Error, (c, tests) => { plan = new TestPlan(c, tests, o, args, all); return !plan.Nothing; })) return 1;
+        if (plan!.Nothing) { Console.WriteLine($"0 passed, 0 failed, {plan.Unchanged} unchanged"); return 0; }
+        var report = o.Output + ".passed";
+        var command = $"bsharp test {string.Join(' ', files)}{(o.Wasm ? " --wasm" : "")}{(o.Release ? " --release" : "")} --";
+        int code = Run(o, [.. args, "--command", command, .. plan.Arguments(report)]);
+        plan.Finish(report);
+        File.Delete(report);
+        return code;
+    }
+
+    /// <param name="wanted">Sees the generated tests before the C compiler runs, and may say it is not needed.</param>
+    public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log, Func<string, IReadOnlyList<(string Row, string Entry)>, bool>? wanted = null)
     {
         var trees = files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), f)).ToList();
         var program = Analysis.Run(trees, o.Tests);
@@ -75,6 +97,8 @@ public static class Driver
         foreach (var d in program.Late) log.WriteLine(Render(d));
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
+
+        if (wanted != null && !wanted(c, gen.TestEntries)) return true;
 
         var cfile = o.Output + ".c";
         File.WriteAllText(cfile, c);

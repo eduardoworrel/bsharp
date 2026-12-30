@@ -42,7 +42,6 @@ public static class Msg
         ["BS6003"] = ("several tasks call this function at once, so it cannot change `{0}`", "use `Mutex<T>` or `Atomic<T>`, or return a value from each call"),
         ["BS6004"] = ("static `{0}` can be changed by any task", "make it `readonly`, use `Mutex<T>` or `Atomic<T>`, or pass the state as a service"),
         ["BS6005"] = ("`{0}` implements shareable service `{1}`, so it cannot be `mut`", "keep the changing state in `Mutex<T>` or `Atomic<T>`"),
-        ["BS7001"] = ("a test cannot declare `needs {0}`", "use `provide` inside the test"),
         ["BS9001"] = ("not implemented in code generation yet: {0}", null),
     };
 

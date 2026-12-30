@@ -1,0 +1,3 @@
+error: `Secret` cannot be drawn by a property test: implement `IArbitrary<Secret>`
+error: `Func<int, int>` cannot be drawn by a property test: it is not data
+exit 1

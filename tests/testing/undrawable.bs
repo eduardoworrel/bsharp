@@ -1,0 +1,4 @@
+service Clock { long Now(); }
+class Secret { private int _n; }
+test "a type without a generator" (Secret s) { }
+test "a function" (Func<int, int> f) { }

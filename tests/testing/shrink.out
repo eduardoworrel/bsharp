@@ -1,0 +1,69 @@
+FAIL number (case 1)
+  x = 1000
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "number" --replay bs1_Ac8P
+FAIL two numbers (case 2)
+  x = -57
+  y = 3
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "two numbers" --replay bs1_AnIF
+FAIL array (case 1)
+  xs = [0, 0, 100]
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "array" --replay bs1_BwEAAQABxwEA
+FAIL text (case 83)
+  s = Q
+panic: expected false
+  replay: bsharp test tests/testing/shrink.bs -- "text" --replay bs1_BAEANAA
+FAIL commands (case 4)
+  ops = [Push(0), Push(0), Push(0), Push(0)]
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "commands" --replay bs1_DQEBAAEBAAEBAAEBAAA
+FAIL tree (case 2)
+  e = Num(-11)
+panic: expected false
+  replay: bsharp test tests/testing/shrink.bs -- "tree" --replay bs1_AgAW
+FAIL refinement (case 1)
+  p = 5000
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "refinement" --replay bs1_AZ8f
+FAIL mixed (case 11)
+  i = Item { Name = , Count = 5 }
+  c = Blue
+  t = (0, true)
+  n = 0
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "mixed" --replay bs1_BwAJAgABAQA
+FAIL record (case 2)
+  r = Rec { X = 0, Y = 1000 }
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "record" --replay bs1_AwABv5oM
+FAIL own generator (case 1)
+  e = even 100
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "own generator" --replay bs1_ATI
+FAIL drawn in the body (case 5)
+  drew = 21
+  drew = 20
+  note = n and k
+panic: expected true
+  replay: bsharp test tests/testing/shrink.bs -- "drawn in the body" --replay bs1_AhQU
+FAIL overflow (case 6)
+  a = -1
+  b = -2147483648
+panic: arithmetic overflow
+  replay: bsharp test tests/testing/shrink.bs -- "overflow" --replay bs1_AgL_____Dw
+FAIL same answers (case 2)
+  a = -1
+panic: expected -1, got 0
+  replay: bsharp test tests/testing/shrink.bs -- "same answers" --replay bs1_AQI
+FAIL never reached
+  "a prime" never happened
+FAIL too few cases
+  only 0 of 1001 cases met the assumptions
+skip skipped: not today
+ok   a case that failed once (100 cases)
+FAIL a damaged token
+  damaged replay token: bs1_Ad*
+1 passed, 16 failed, 1 skipped
+exit 1

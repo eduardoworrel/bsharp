@@ -1,0 +1,12 @@
+using System.Testing;
+type Port = int where value > 1000 && value < 65536;
+type Small = int where value is >= -3 and <= 3;
+type Name = string where value.Length > 0 && value.Length < 20;
+test "refined values obey their rule" (Port p, Small s, Name n) { Assert.True(p > 1000 && p < 65536); Assert.True(s >= -3 && s <= 3); Assert.True(((string)n).Length > 0); }
+test "ranges include both ends" (mut Tape t) { int n = t.Int(-2, 2); Assert.True(n >= -2 && n <= 2); Property.Sometimes("low", n == -2); Property.Sometimes("high", n == 2); Property.Sometimes("zero", n == 0); }
+test "doubles in a range" (mut Tape t) { double d = t.Double(-1.5, 2.5); Assert.True(d >= -1.5 && d <= 2.5); }
+test "lists with a limit" (mut Tape t) { var l = t.List(5, (mut Tape u) => u.Bool()); Assert.True(l.Count <= 5); Property.Sometimes("full", l.Count == 5); Property.Sometimes("empty", l.Count == 0); }
+test "assumptions" (int a) { Property.Assume(a % 2 == 0); Assert.Equal(0, a % 2); }
+test "arguments by move and by mut" (move string s, mut string u) { string o = move s; u = "x"; Assert.True(o.Length >= 0); }
+[Trials(3)] test "three cases" (Option<string> o, bool? b, char c) { }
+test "nested" (string[][] all, (string, int[])[] pairs) { foreach (var x in all) foreach (var y in x) Assert.True(y.Length >= 0); }
