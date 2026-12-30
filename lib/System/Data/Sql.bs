@@ -1,0 +1,394 @@
+namespace System.Data;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Column of a member in SQL. Without it names match when they differ only in case and `_`: `created_at` is `CreatedAt`.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class ColumnAttribute : Attribute { public ColumnAttribute(string name) { } }
+
+/// Rows as values of any type with `@derive(SqlRow)`: columns go to the members with their names. A number, a text or
+/// another simple type takes the first column, and a tuple takes the columns in order.
+[ShapeTrait]
+public static class SqlRow
+{
+    internal static bool Matches(Shape shape, int member, string column)
+    {
+        if (shape.Attribute(member, "Column") is { } name) return name == column;
+        view string declared = shape.MemberName(member);
+        int i = 0;
+        int j = 0;
+        while (true)
+        {
+            while (i < declared.Length && declared[i] == '_') i++;
+            while (j < column.Length && column[j] == '_') j++;
+            if (i == declared.Length || j == column.Length) return i == declared.Length && j == column.Length;
+            if (Lower(declared[i]) != Lower(column[j])) return false;
+            i++;
+            j++;
+        }
+    }
+    private static int Lower(byte c) => c >= 'A' && c <= 'Z' ? c + 32 : c;
+
+    /// `CreatedAt` is written as `created_at`.
+    internal static string ColumnOf(Shape shape, int member)
+    {
+        if (shape.Attribute(member, "Column") is { } name) return name.Clone();
+        view string declared = shape.MemberName(member);
+        var sb = new StringBuilder();
+        for (int i = 0; i < declared.Length; i++)
+        {
+            byte c = declared[i];
+            bool upper = c >= 'A' && c <= 'Z';
+            if (upper && i > 0 && declared[i - 1] != '_' && !(declared[i - 1] >= 'A' && declared[i - 1] <= 'Z')) sb.Append('_');
+            sb.AppendByte((byte)Lower(c));
+        }
+        return sb.ToString();
+    }
+}
+
+/// Statements on the provided `Database`. Values go in place of each `?` and never become part of the statement's text.
+public static class Sql
+{
+    /// Every row of the result.
+    public static List<T> Query<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError
+    {
+        var rows = new SqlRows<T>(Database.Open(text, args, true)?);
+        var all = new List<T>();
+        while (rows.Next()? is Some(var row)) all.Add(move row);
+        return all;
+    }
+    /// The first row, if there is one.
+    public static Option<T> First<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError => Rows<T>(text, args)?.Next()?;
+
+    /// Rows one at a time, for results that should not be in memory at once.
+    public static SqlRows<T> Rows<[Derives(typeof(SqlRow))] T>(string text, params SqlValue[] args) needs Database fails SqlError => new SqlRows<T>(Database.Open(text, args, false)?);
+
+    /// Runs a statement; the result says how many rows changed and, where the database has it, the id of the last one added.
+    public static SqlDone Execute(string text, params SqlValue[] args) needs Database fails SqlError => Database.Execute(text, args)?;
+    /// Runs several statements separated by `;`.
+    public static void Script(string text) needs Database fails SqlError => Database.Script(text)?;
+
+    /// Starts a transaction: `var t = Sql.Begin()?; provide (t) { … } (move t).Commit()?;`.
+    public static SqlTransaction Begin() needs Database fails SqlError => Database.Begin()?;
+
+    /// Adds a row with the members of a value. Members that are null are left to the column's default.
+    public static SqlDone Insert<[Derives(typeof(SqlRow))] T>(string table, T row) needs Database fails SqlError
+    {
+        var writer = new SqlRowWriter();
+        Shape.Write(row, mut writer);
+        if (writer.Problem.Length > 0) fail new SqlError(SqlErrorKind.Conversion, "", writer.Problem);
+        var names = new StringBuilder();
+        var marks = new StringBuilder();
+        var values = new SqlValue[writer.Values.Count];
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (i > 0) { names.Append(", "); marks.Append(", "); }
+            names.Append(Quote(writer.Names[i]));
+            marks.Append("?");
+            values[i] = Memory.Replace(mut writer.Values[i], SqlValue.Null);
+        }
+        return Database.Execute(values.Length == 0 ? $"insert into {Quote(table)} default values" : $"insert into {Quote(table)} ({names.ToString()}) values ({marks.ToString()})", values)?;
+    }
+    /// A name of a table or column, for statements built by a program.
+    public static string Quote(string name) => $"\"{name.Replace("\"", "\"\"")}\"";
+
+    /// Brings the tables up to date: runs the scripts that this database has not seen, in order, each in its transaction.
+    /// Add new scripts at the end and leave the old ones as they are.
+    public static int Migrate(params string[] scripts) needs Database fails SqlError
+    {
+        // Another program may create it in the same moment, which some databases report as an error in spite of `if not exists`.
+        try { Script("create table if not exists bsharp_migrations (id bigint primary key, applied_at text not null default current_timestamp)")?; }
+        catch (SqlError e) { if (Execute("select 1 from bsharp_migrations").IsError) fail move e; }
+        int ran = 0;
+        for (int i = 0; i < scripts.Length; i++)
+        {
+            var t = Begin()?;
+            bool did = false;
+            provide (t)
+            {
+                // Two programs may start at the same time: the one that adds the row runs the script.
+                if (Execute("insert into bsharp_migrations (id) values (?) on conflict do nothing", (long)i + 1)?.Changes > 0) { Script(scripts[i])?; did = true; }
+            }
+            (move t).Commit()?;
+            if (did) ran++;
+        }
+        return ran;
+    }
+}
+
+/// Typed rows, read one at a time.
+public sealed class SqlRows<T>
+{
+    private SqlCursor _cursor;
+    private SqlRowReader _reader;
+    internal SqlRows(move SqlCursor cursor) { _cursor = move cursor; _reader = new SqlRowReader(); }
+    public mut Option<T> Next() fails SqlError
+    {
+        if (!_cursor.Next()?) return Option<T>.None;
+        _reader.Load(_cursor.Columns, Memory.Replace(mut _cursor.Row, new List<SqlValue>()));
+        return Option<T>.Some(Shape.Read<T, SqlRowReader, SqlError>(mut _reader)?);
+    }
+}
+
+/// Builds a value from the columns of a row.
+public sealed class SqlRowReader : IShapeReader<SqlError>
+{
+    private List<string> _names = new();
+    private List<SqlValue> _row = new();
+    // Member for each column, found once for all rows; -1 is a column that no member takes.
+    private List<int> _members = new();
+    private int _at;
+    private int _depth;
+    // Position inside the bytes of a blob or the items of an array.
+    private int _item = -1;
+    private List<SqlValue> _items = new();
+    private bool _tuple;
+
+    public SqlRowReader() { }
+    public mut void Load(List<string> names, move List<SqlValue> row)
+    {
+        if (_names.Count != names.Count) { _names.Clear(); _members.Clear(); foreach (var n in names) _names.Add(n.Clone()); }
+        _row = move row;
+        _at = 0;
+        _depth = 0;
+        _item = -1;
+        _tuple = false;
+    }
+
+    private SqlError Error(string message) => new SqlError(SqlErrorKind.Conversion, "", _at < _names.Count ? $"column {_names[_at]}: {message}" : message);
+    private mut SqlValue Take() fails SqlError
+    {
+        if (_item >= 0) { _item++; return Memory.Replace(mut _items[_item - 1], SqlValue.Null); }
+        if (_at >= _row.Count) fail new SqlError(SqlErrorKind.Conversion, "", $"the row has {_row.Count} columns and more were expected");
+        return Memory.Replace(mut _row[_at], SqlValue.Null);
+    }
+    private SqlError Wrong(SqlValue found, string expected) => Error(found.IsNull ? $"expected {expected}, found null" : $"expected {expected}, found {found}");
+
+    public mut bool ReadNull() fails SqlError
+    {
+        if (_item >= 0) { if (_items[_item].IsNull) { _item++; return true; } return false; }
+        if (_at >= _row.Count) fail new SqlError(SqlErrorKind.Conversion, "", $"the row has {_row.Count} columns and more were expected");
+        return _row[_at].IsNull;
+    }
+    public mut bool ReadBool() fails SqlError
+    {
+        var v = Take()?;
+        switch (v)
+        {
+            case Bool(var b): return b;
+            case Int(var n) when n == 0 || n == 1: return n == 1;
+            case Text(var s) when s == "t" || s == "true": return true;
+            case Text(var s) when s == "f" || s == "false": return false;
+            default: fail Wrong(v, "true or false");
+        }
+    }
+    public mut long ReadInt(long min, long max) fails SqlError
+    {
+        var v = Take()?;
+        long n = 0;
+        bool ok = false;
+        switch (v)
+        {
+            case Int(var i): n = i; ok = true; break;
+            case Bool(var b): n = b ? 1 : 0; ok = true; break;
+            case Text(var s): ok = Rt.ParseInt(s, mut n); break;
+            case Float(var f): if (f >= -9e15 && f <= 9e15 && (double)(long)f == f) { n = (long)f; ok = true; } break;
+            default: break;
+        }
+        if (!ok || n < min || n > max) fail Wrong(v, $"a whole number from {min} to {max}");
+        return n;
+    }
+    public mut ulong ReadUInt(ulong max) fails SqlError
+    {
+        var v = Take()?;
+        ulong n = 0;
+        bool ok = false;
+        switch (v)
+        {
+            case Int(var i): if (i >= 0) { n = (ulong)i; ok = true; } break;
+            case Text(var s): ok = Rt.ParseUInt(s, mut n); break;
+            default: break;
+        }
+        if (!ok || n > max) fail Wrong(v, $"a whole number from 0 to {max}");
+        return n;
+    }
+    public mut double ReadFloat() fails SqlError
+    {
+        var v = Take()?;
+        double d = 0.0;
+        switch (v)
+        {
+            case Float(var f): return f;
+            case Int(var n): return (double)n;
+            case Text(var s): if (Rt.ParseDouble(s, mut d)) return d; break;
+            default: break;
+        }
+        fail Wrong(v, "a number");
+    }
+    public mut char ReadChar() fails SqlError
+    {
+        var text = ReadText()?;
+        int n = 0;
+        char value = '\0';
+        foreach (var c in text) { value = c; n++; }
+        if (n != 1) fail Error($"expected a single character, found \"{text}\"");
+        return value;
+    }
+    public mut string ReadText() fails SqlError
+    {
+        var v = Take()?;
+        switch (v)
+        {
+            case Text(var s): return s.Clone();
+            case Int(var n): return n.ToString();
+            case Float(var f): return f.ToString();
+            case Bool(var b): return b.ToString();
+            default: fail Wrong(v, "text");
+        }
+    }
+    /// Enums are kept as their number or their name.
+    public mut int ReadChoice(Shape shape) fails SqlError
+    {
+        var v = Take()?;
+        if (v is Int(var n)) { for (int i = 0; i < shape.Count; i++) if (shape.MemberValue(i) == n) return i; }
+        else if (v is Text(var s)) { for (int i = 0; i < shape.Count; i++) if (shape.MemberName(i) == s) return i; }
+        fail Wrong(v, $"a `{shape.Name}`");
+    }
+
+    public mut void BeginSequence() fails SqlError
+    {
+        if (_item >= 0) fail Error("lists of lists are not supported");
+        // A tuple takes the columns themselves.
+        if (_depth == 0 && !(_row.Count == 1 && _row[0] is Blob or Text)) { _tuple = true; _depth++; _at = -1; return; }
+        _items.Clear();
+        var v = Take()?;
+        switch (v)
+        {
+            case Blob(var b): for (int i = 0; i < b.Length; i++) _items.Add(SqlValue.Int(b[i])); break;
+            case Text(var s) when s.Length >= 2 && s[0] == '{' && s[s.Length - 1] == '}': if (!SqlArray.Read(s, mut _items)) fail Wrong(v, "a list"); break;
+            default: fail Wrong(v, "bytes or a list");
+        }
+        _item = 0;
+    }
+    public mut bool NextItem() fails SqlError { if (_item < 0 && _tuple) { _at++; return _at < _row.Count; } if (_item < _items.Count) return true; _item = -1; return false; }
+    public mut void BeginMap() fails SqlError => fail Error("maps are not supported");
+    public mut bool NextEntry() fails SqlError => false;
+
+    public mut void BeginRecord(Shape shape) fails SqlError
+    {
+        if (_depth > 0) fail Error($"a `{shape.Name}` does not fit in one column");
+        _depth++;
+        _at = -1;
+        if (_members.Count > 0) return;
+        for (int c = 0; c < _names.Count; c++)
+        {
+            int found = -1;
+            for (int m = 0; m < shape.Count && found < 0; m++) if (SqlRow.Matches(shape, m, _names[c])) found = m;
+            _members.Add(found);
+        }
+    }
+    public mut int NextMember(Shape shape) fails SqlError
+    {
+        _at++;
+        while (_at < _members.Count && _members[_at] < 0) _at++;
+        return _at < _members.Count ? _members[_at] : -1;
+    }
+    public mut int BeginCase(Shape sum) fails SqlError => fail Error($"a `{sum.Name}` does not fit in one column");
+    public mut void EndCase(Shape sum, int index) fails SqlError { }
+
+    public mut SqlError Missing(Shape shape, int member) => new SqlError(SqlErrorKind.Conversion, "", $"no column for `{shape.MemberName(member)}` of `{shape.Name}`");
+    public mut SqlError Invalid(Shape shape, string message) => Error(message);
+}
+
+/// Names and values of the members of a record.
+public sealed class SqlRowWriter : IShapeWriter
+{
+    public List<string> Names = new();
+    public List<SqlValue> Values = new();
+    public string Problem = "";
+    private string _name = "";
+    private ByteBuffer _bytes = new();
+    // Lists of bytes are one value; others become the text of a PostgreSQL array, which `SqlRowReader` reads from any database.
+    private StringBuilder _list = new();
+    private bool _blob;
+    private bool _inside;
+    private bool _open;
+    public SqlRowWriter() { }
+
+    private mut void Put(move SqlValue value) { Names.Add(_name.Clone()); Values.Add(move value); }
+    private mut void Refuse(string what) { if (Problem.Length == 0) Problem = $"`{_name}`: {what} cannot be kept in one column"; }
+
+    public mut void Null() { if (_inside) _list.Append("NULL"); }
+    public mut void Bool(bool value) { if (_inside) _list.Append(value ? "true" : "false"); else Put(SqlValue.Bool(value)); }
+    public mut void Int(long value) { if (_inside) _list.Append(value); else Put(SqlValue.Int(value)); }
+    public mut void UInt(ulong value)
+    {
+        if (_inside) { if (_blob) _bytes.Add((byte)value); else _list.Append(value.ToString()); }
+        else if (value > (ulong)long.MaxValue) Put(SqlValue.Text(value.ToString()));
+        else Put(SqlValue.Int((long)value));
+    }
+    public mut void Float(double value) { if (_inside) _list.Append(value.ToString()); else Put(SqlValue.Float(value)); }
+    public mut void Char(char value) => Text(value.ToString());
+    public mut void Text(string value)
+    {
+        if (!_inside) { Put(SqlValue.Text(value.Clone())); return; }
+        _list.Append('"');
+        for (int i = 0; i < value.Length; i++) { if (value[i] == '"' || value[i] == '\\') _list.Append('\\'); _list.AppendByte(value[i]); }
+        _list.Append('"');
+    }
+    public mut void Choice(Shape shape, int index, long value) { if (index < 0) Int(value); else Text(shape.MemberName(index)); }
+    public mut void BeginSequence(int count) { if (_inside) Refuse("a list of lists"); _inside = true; _bytes.Clear(); _list.Clear(); _list.Append('{'); }
+    public mut void Item() { if (_list.Length > 1) _list.Append(','); }
+    public mut void EndSequence()
+    {
+        _inside = false;
+        _list.Append('}');
+        if (_blob) Put(SqlValue.Blob(_bytes.Take())); else Put(SqlValue.Text(_list.ToString()));
+    }
+    public mut void BeginMap(int count) => Refuse("a map");
+    public mut void Entry() { }
+    public mut void EndMap() { }
+    public mut void BeginRecord(Shape shape) { if (_open) Refuse("a record"); _open = true; }
+    public mut void Member(Shape shape, int index) 
+    {
+        if (Problem.Length == 0) _name = SqlRow.ColumnOf(shape, index);
+        var of = shape.MemberShape(index);
+        if (of.Kind == ShapeKind.Optional) of = of.Element;
+        _blob = of.Kind == ShapeKind.Sequence && of.Element.Kind == ShapeKind.UInt && of.Element.Bits == 8;
+    }
+    public mut void EndRecord() { }
+    public mut void BeginCase(Shape sum, int index) => Refuse($"a `{sum.Name}`");
+    public mut void EndCase(Shape sum, int index) { }
+}
+
+/// The text form of PostgreSQL's arrays: `{1,NULL,"a, b"}`.
+internal static class SqlArray
+{
+    internal static bool Read(string s, mut List<SqlValue> items)
+    {
+        int i = 1;
+        int end = s.Length - 1;
+        if (i == end) return true;
+        while (true)
+        {
+            var sb = new StringBuilder();
+            bool quoted = i < end && s[i] == '"';
+            if (quoted)
+            {
+                i++;
+                while (i < end && s[i] != '"') { if (s[i] == '\\') i++; if (i < end) sb.AppendByte(s[i]); i++; }
+                if (i >= end) return false;
+                i++;
+            }
+            else while (i < end && s[i] != ',') { if (s[i] == '{') return false; sb.AppendByte(s[i]); i++; }
+            var text = sb.ToString();
+            items.Add(!quoted && text == "NULL" ? SqlValue.Null : SqlValue.Text(move text));
+            if (i == end) return true;
+            if (s[i] != ',') return false;
+            i++;
+        }
+    }
+}
