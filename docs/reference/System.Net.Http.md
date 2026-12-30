@@ -145,6 +145,8 @@ static class HttpApi
 {
     /// The API at an address, with the options and the network of this client.
     static S Connect<[Derives(typeof(HttpApi))] S>(string address, move HttpClient http);
+    /// The API over any `Http`, such as `LoopbackHttp` in a test. That may borrow what is around it, so the service needs `[HoldsBorrows]`.
+    static S Connect<[Derives(typeof(HttpApi)), HoldsBorrows] S>(string address, move Http http);
     /// The same, over the network.
     static S Connect<[Derives(typeof(HttpApi))] S>(string address);
 }
