@@ -136,3 +136,20 @@ def test_downloaded_packages_have_no_native_code(b):
     url, _ = b.repo("r", {"bsharp.toml": manifest("lib"), "src/L.bs": HOST.format(ns="Lib", body='Rt.Write(1, "x");')}, "v1.0.0")
     b.bsharp("new", "app"); b.bsharp("pkg", "add", url, cwd="app")
     has(b.bsharp("check", cwd="app", code=1), "error BS8502: package `lib` uses `Rt`")
+
+def test_services_need_a_grant(b):
+    code = "namespace Lib;\npublic static class Notes {\n    public static bool Any() { provide (new HostFileSystem()) { return File.Exists(\"notes.txt\"); } }\n    public static bool Given() needs FileSystem => File.Exists(\"notes.txt\");\n}\n"
+    url, _ = b.repo("lib", {"bsharp.toml": manifest("lib"), "src/L.bs": "using System.IO;\n" + code}, "v1.0.0")
+    mid = b.repo("mid", {"bsharp.toml": manifest("mid", f'lib = {{ git = "{url}", version = "1.0.0", services = ["FileSystem"] }}'), "src/M.bs": "namespace Mid;\npublic static class Ask { public static bool Any() => Lib.Notes.Any(); }\n"}, "v1.0.0")[0]
+    b.write("app/src/M.bs", "Console.WriteLine(Lib.Notes.Any());\n")
+    # Who asks for the package decides, and only in the program's own file.
+    b.write("app/bsharp.toml", manifest("app", f'lib = "{url}@1.0.0"'))
+    has(b.bsharp("run", cwd="app", code=1), "error BS8501: package `lib` uses `HostFileSystem`", "`FileSystem`", "L.bs:4")
+    b.write("app/bsharp.toml", manifest("app", f'lib = {{ git = "{url}", version = "1.0.0", services = ["FileSystem"] }}'))
+    has(b.bsharp("run", cwd="app"), "false")
+    # A package cannot give away what the program did not.
+    b.write("app/src/M.bs", "Console.WriteLine(Mid.Ask.Any());\n")
+    b.write("app/bsharp.toml", manifest("app", f'mid = "{mid}@1.0.0"'))
+    has(b.bsharp("run", cwd="app", code=1), "error BS8501: package `lib`")
+    b.write("app/bsharp.toml", manifest("app", f'mid = "{mid}@1.0.0"') + '\n[grants]\nlib = ["FileSystem"]\n')
+    has(b.bsharp("run", cwd="app"), "false")
