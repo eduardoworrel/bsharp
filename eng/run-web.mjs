@@ -77,6 +77,14 @@ try {
       await button(p, 'Load'); await has(p, 'got héllo');
       await button(p, 'Work'); await has(p, 'sum 499500');
     }),
+    check('tasks outlive the event that starts them, and the page keeps answering', controls, async p => {
+      await button(p, 'Long'); await has(p, 'step 1');
+      await p.fill('[data-key=name]', '34');
+      assert.equal(await p.inputValue('[data-key=name]'), '34');
+      await has(p, 'step 1');
+      await button(p, 'Release');
+      await has(p, 'step 2');
+    }),
     check('a request that fails is a value', controls, async p => { await button(p, 'Missing'); await has(p, 'failed 404'); }, { errors: 1 }),
     check('keyed elements keep their identity when they move', controls, async p => {
       const rows = () => p.evaluate(() => [...document.querySelectorAll('[data-key=rows] > *')].map(e => [e.dataset.key.slice(1), e.textContent.slice(1), e.mark ??= e.textContent]));
