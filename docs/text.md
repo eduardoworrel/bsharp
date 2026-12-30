@@ -26,7 +26,20 @@ foreach (var word in text.Words()) counts.GetOrAdd(word.Clone(), 0)++;
 
 `char.IsLetter`, `IsUpper`, `IsNumber`, `IsPunctuation`, `IsWhiteSpace` and the others follow the Unicode categories. `ToUpper`, `ToLower`, `EqualsIgnoreCase` and `CompareIgnoreCase` map one character to one character and depend on no language: `ß` stays `ß` in upper case, and `İ` is not treated as in Turkish. `CompareTo` and sorting follow character order.
 
-Texts are compared byte by byte, so `é` written as one character differs from `e` followed by an accent.
+For patterns, see [regular expressions](regex.md); for formats of numbers and dates, [numbers and dates](numbers.md).
+
+## One character, many ways to write it
+
+Texts are compared byte by byte, so `é` written as one character differs from `e` followed by an accent. `Normalize()` gives one way of writing, for keys, searches and comparisons of text that comes from outside. The forms are those of .NET: `FormC` (the default) joins letters and marks, `FormD` separates them, and `FormKC` and `FormKD` also replace variants, such as `ﬁ` by `fi`.
+
+What people see as one character can also be several: `Graphemes()` goes through them as views, so a family emoji, a flag or a letter with accents is one item. Use it to count, cut or reverse text for display.
+
+```csharp
+"e\u0301" == "é"                  // false
+"e\u0301".Normalize() == "é"      // true
+"👍🏽🇧🇷".CharCount                 // 4
+"👍🏽🇧🇷".Graphemes().Count()       // 2
+```
 
 ## Bytes
 
@@ -36,4 +49,4 @@ Texts are compared byte by byte, so `é` written as one character differs from `
 
 `StringBuilder` appends in place, and has `AppendJoin`, `Insert`, `Remove`, `Replace` and `Truncate`. `string.Format("{0,8:F2}", x)` takes the same width and format as `$"{x,8:F2}"`; prefer interpolation, which the compiler checks. A format that names a missing argument ends the program.
 
-`eng/unicode_categories.py` generates the tables in `runtime/unicode.inc`.
+`eng/unicode_categories.py`, `eng/unicode_normalize.py` and `eng/unicode_graphemes.pl` generate the tables in `runtime/`.

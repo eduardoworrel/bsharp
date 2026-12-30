@@ -15,6 +15,7 @@ var order = Json.Parse<Order>(text)?;
 - A value goes straight to text and back. A wrong type or a missing member is a `JsonError` with its line and column. Keys that match no member are ignored unless `RejectUnknown` is set.
 - `JsonOptions` has indentation, `Camel` or `Snake` names, and leaving out null members. `[JsonName("...")]` names one member.
 - An `enum` with values inside becomes `{"Circle": {"Radius": 2}}`; with `[JsonTag("type")]` on it, `{"type": "Circle", "Radius": 2}`. A plain `enum` is its name.
+- `byte[]` is base64 text, and a list of numbers is accepted too.
 - `DateTime` is ISO text and `TimeSpan` an ISO duration such as `PT1M30S`.
 
 ## Without a type

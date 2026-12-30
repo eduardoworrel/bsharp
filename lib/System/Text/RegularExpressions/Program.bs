@@ -1,0 +1,233 @@
+namespace System.Text.RegularExpressions;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+internal enum Op
+{
+    Letter,     // A: character
+    FoldLetter, // A: character without case
+    Set,        // A: set
+    Split,      // A: preferred, B: other
+    Jump,       // A: target
+    Save,       // A: slot
+    At,         // A: Edge
+    Match,
+    // Only when the program backtracks:
+    Look,       // A: LookKind, B: end; its body is next
+    LookEnd,
+    Again,      // A: group, B: 1 to ignore case
+    Close,      // A: group, B: slot that keeps where it started
+    Mark,       // A: slot that keeps the position where a repetition begins
+    Check,      // A: slot, B: where to go when the repetition matched nothing
+}
+
+internal struct Step(Op op, int a, int b)
+{
+    internal Op Op = op;
+    internal int A = a;
+    internal int B = b;
+}
+
+/// What a pattern becomes: steps for one of the two matchers.
+internal sealed class Program
+{
+    private const int MaxSteps = 50000;
+
+    internal List<Step> Steps = new();
+    internal List<CharSet> Sets;
+    /// Start and end of each group; then the marks.
+    internal int Slots;
+    /// Look-around, atomic groups and references need the backtracking matcher.
+    internal bool Backtracks;
+    /// Text every match starts with, or empty.
+    internal string Prefix = "";
+    /// Bytes a match can start with. Null when it can be empty or start with anything.
+    internal bool[]? First;
+    /// Shortest and longest text of each look-behind, in characters, by the step that starts it.
+    internal Dictionary<int, (int Min, int Max)> Widths = new();
+    private int _marks;
+
+    internal Program(Node tree, mut PatternParser parser)
+    {
+        Sets = Memory.Replace(mut parser.Sets, new List<CharSet>());
+        Backtracks = NeedsBacktracking(tree);
+        _marks = parser.Groups * 2;
+        Emit(Op.Save, 0, 0);
+        Write(tree, parser);
+        Emit(Op.Save, 1, 0);
+        Emit(Op.Match, 0, 0);
+        Slots = _marks;
+        FindPrefix();
+        if (Prefix.Length == 0) FindFirst();
+    }
+
+    internal bool TooLarge => Steps.Count > MaxSteps;
+
+    private static bool NeedsBacktracking(Node node) => node switch
+    {
+        Node.Cat(var items) => items.Any(static x => NeedsBacktracking(x)),
+        Node.Alt(var items) => items.Any(static x => NeedsBacktracking(x)),
+        Node.Repeat(var body, _, _, _) => NeedsBacktracking(body),
+        Node.Group(_, var body) => NeedsBacktracking(body),
+        Node.Look or Node.Again => true,
+        _ => false,
+    };
+
+    private mut int Emit(Op op, int a, int b)
+    {
+        if (Steps.Count <= MaxSteps) Steps.Add(new Step(op, a, b));
+        return Steps.Count - 1;
+    }
+
+    private mut void Write(Node node, PatternParser parser)
+    {
+        // Past the limit the program is thrown away, so nothing more is needed.
+        if (TooLarge) return;
+        switch (node)
+        {
+            case Node.Empty: break;
+            case Node.Letter(var code, var fold): Emit(fold ? Op.FoldLetter : Op.Letter, fold ? CharSet.Fold(code) : code, 0); break;
+            case Node.Set(var set): Emit(Op.Set, set, 0); break;
+            case Node.At(var edge): Emit(Op.At, (int)edge, 0); break;
+            case Node.Again(var reference, var fold): Emit(Op.Again, parser.ReferencedGroup(reference), fold ? 1 : 0); break;
+            case Node.Cat(var items): foreach (var item in items) Write(item, parser); break;
+            case Node.Alt(var items):
+                var ends = new List<int>();
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (i == items.Count - 1) { Write(items[i], parser); break; }
+                    int split = Emit(Op.Split, Steps.Count + 1, 0);
+                    Write(items[i], parser);
+                    ends.Add(Emit(Op.Jump, 0, 0));
+                    Steps[split].B = Steps.Count;
+                }
+                foreach (int end in ends) Steps[end].A = Steps.Count;
+                break;
+            case Node.Group(var index, var inner):
+                if (Backtracks)
+                {
+                    // Until the group closes, a reference inside it sees the text of its last turn.
+                    int began = _marks++;
+                    Emit(Op.Mark, began, 0);
+                    Write(inner, parser);
+                    Emit(Op.Close, index, began);
+                    break;
+                }
+                Emit(Op.Save, index * 2, 0);
+                Write(inner, parser);
+                Emit(Op.Save, index * 2 + 1, 0);
+                break;
+            case Node.Look(var inner, var kind):
+                int start = Emit(Op.Look, (int)kind, 0);
+                if (kind is LookKind.Behind or LookKind.NotBehind) Widths.Set(start, Width(inner));
+                Write(inner, parser);
+                Emit(Op.LookEnd, 0, 0);
+                Steps[start].B = Steps.Count;
+                break;
+            case Node.Repeat(var body, var min, var max, var lazy):
+                for (int i = 0; i < min && !TooLarge; i++) Write(body, parser);
+                if (max < 0) Loop(body, lazy, parser);
+                else
+                {
+                    // Each optional copy can leave to the end of all of them.
+                    var exits = new List<int>();
+                    for (int i = min; i < max && !TooLarge; i++) { exits.Add(Emit(Op.Split, 0, 0)); Write(body, parser); }
+                    foreach (int at in exits) Aim(at, at + 1, Steps.Count, lazy);
+                }
+                break;
+        }
+    }
+
+    private mut void Aim(int split, int body, int exit, bool lazy)
+    {
+        Steps[split].A = lazy ? exit : body;
+        Steps[split].B = lazy ? body : exit;
+    }
+
+    private mut void Loop(Node body, bool lazy, PatternParser parser)
+    {
+        bool empty = Width(body).Min == 0;
+        int split = Emit(Op.Split, 0, 0);
+        int mark = _marks;
+        if (empty && Backtracks) { _marks++; Emit(Op.Mark, mark, 0); }
+        Write(body, parser);
+        int check = empty && Backtracks ? Emit(Op.Check, mark, 0) : -1;
+        // A turn that matches nothing ends the loop but counts, so it needs its own way out:
+        // going back to `split`, which was passed without taking a character, would discard it.
+        int again = empty ? Emit(Op.Split, 0, 0) : Emit(Op.Jump, split, 0);
+        if (check >= 0) Steps[check].B = Steps.Count;
+        if (empty) Aim(again, split + 1, Steps.Count, lazy);
+        Aim(split, split + 1, Steps.Count, lazy);
+    }
+
+    /// Fewest and most characters a node matches; the second is -1 without a limit.
+    private static (int Min, int Max) Width(Node node)
+    {
+        switch (node)
+        {
+            case Node.Letter or Node.Set: return (1, 1);
+            case Node.Group(_, var body): return Width(body);
+            case Node.Look(var body, LookKind.Atomic): return Width(body);
+            case Node.Again: return (0, -1);
+            case Node.Cat(var items):
+                var sum = (Min: 0, Max: 0);
+                foreach (var item in items) { var w = Width(item); sum.Min = Limit(sum.Min + w.Min); sum.Max = sum.Max < 0 || w.Max < 0 ? -1 : Limit(sum.Max + w.Max); }
+                return sum;
+            case Node.Alt(var items):
+                var both = Width(items[0]);
+                foreach (var item in items) { var w = Width(item); both.Min = Math.Min(both.Min, w.Min); both.Max = both.Max < 0 || w.Max < 0 ? -1 : Math.Max(both.Max, w.Max); }
+                return both;
+            case Node.Repeat(var body, var min, var max, _):
+                var one = Width(body);
+                return (Limit(one.Min * min), max < 0 || one.Max < 0 ? -1 : Limit(one.Max * max));
+            default: return (0, 0);
+        }
+    }
+    // Keeps nested repetitions from overflowing. Texts this long are cut off by MaxSteps anyway.
+    private static int Limit(int n) => Math.Min(n, 1000000);
+
+    private mut void FindPrefix()
+    {
+        var text = new StringBuilder();
+        for (int i = 1; i < Steps.Count; i++)
+        {
+            if (Steps[i].Op is Op.Save or Op.Mark or Op.Close) continue;
+            if (Steps[i].Op != Op.Letter) break;
+            text.Append((char)Steps[i].A);
+        }
+        Prefix = text.ToString();
+    }
+
+    private mut void FindFirst()
+    {
+        if (TooLarge) return;
+        var first = new bool[256];
+        var seen = new bool[Steps.Count];
+        var todo = new List<int> { 0 };
+        while (todo.Pop() is Some(var at))
+        {
+            if (seen[at]) continue;
+            seen[at] = true;
+            var step = Steps[at];
+            switch (step.Op)
+            {
+                case Op.Letter: first[LeadByte(step.A)] = true; break;
+                case Op.FoldLetter:
+                    for (int c = 0; c < 128; c++) if (CharSet.Fold(c) == step.A) first[c] = true;
+                    for (int c = 128; c < 256; c++) first[c] = true;
+                    break;
+                case Op.Set:
+                    for (int c = 0; c < 128; c++) if (Sets[step.A].Contains(c)) first[c] = true;
+                    for (int c = 128; c < 256; c++) first[c] = true;
+                    break;
+                case Op.Split: todo.Add(step.A); todo.Add(step.B); break;
+                case Op.Jump: todo.Add(step.A); break;
+                case Op.Save or Op.At or Op.Mark or Op.Close: todo.Add(at + 1); break;
+                default: return;
+            }
+        }
+        First = move first;
+    }
+    private static int LeadByte(int c) => c < 0x80 ? c : c < 0x800 ? 0xc0 | c >> 6 : c < 0x10000 ? 0xe0 | c >> 12 : 0xf0 | c >> 18;
+}

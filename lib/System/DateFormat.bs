@@ -1,0 +1,303 @@
+namespace System;
+
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Patterns of dates and lengths of time.
+internal static class DateFormat
+{
+    /// Three letters or the whole name.
+    [Static] private static view string Cut([Static] view string name, int letters) => name.Slice(0, letters == 3 ? 3 : name.Length);
+    [Static] private static view string Day(int i, int letters)
+    {
+        switch (i)
+        {
+            case 0: return Cut("Sunday", letters);
+            case 1: return Cut("Monday", letters);
+            case 2: return Cut("Tuesday", letters);
+            case 3: return Cut("Wednesday", letters);
+            case 4: return Cut("Thursday", letters);
+            case 5: return Cut("Friday", letters);
+            default: return Cut("Saturday", letters);
+        }
+    }
+    [Static] private static view string Month(int i, int letters)
+    {
+        switch (i)
+        {
+            case 1: return Cut("January", letters);
+            case 2: return Cut("February", letters);
+            case 3: return Cut("March", letters);
+            case 4: return Cut("April", letters);
+            case 5: return Cut("May", letters);
+            case 6: return Cut("June", letters);
+            case 7: return Cut("July", letters);
+            case 8: return Cut("August", letters);
+            case 9: return Cut("September", letters);
+            case 10: return Cut("October", letters);
+            case 11: return Cut("November", letters);
+            default: return Cut("December", letters);
+        }
+    }
+
+    [DoesNotReturn] private static void Wrong(string format, string kind) => Rt.Panic($"`{format}` is not a format for {kind}");
+
+    /// The pattern of a standard format, or the pattern itself.
+    private static view string PatternOf(string format)
+    {
+        if (format.Length != 1) return format;
+        switch ((char)format[0])
+        {
+            case 'd': return "MM/dd/yyyy";
+            case 'D': return "dddd, dd MMMM yyyy";
+            case 't': return "HH:mm";
+            case 'T': return "HH:mm:ss";
+            case 'f': return "dddd, dd MMMM yyyy HH:mm";
+            case 'F' or 'U': return "dddd, dd MMMM yyyy HH:mm:ss";
+            case 'g': return "MM/dd/yyyy HH:mm";
+            case 'G': return "MM/dd/yyyy HH:mm:ss";
+            case 'm' or 'M': return "MMMM dd";
+            case 'y' or 'Y': return "yyyy MMMM";
+            case 'o' or 'O': return "yyyy-MM-ddTHH:mm:ss.fffffffffK";
+            case 'r' or 'R': return "ddd, dd MMM yyyy HH:mm:ss 'GMT'";
+            case 's': return "yyyy-MM-ddTHH:mm:ss";
+            case 'u': return "yyyy-MM-dd HH:mm:ss'Z'";
+        }
+        Wrong(format, "a date");
+        return format;
+    }
+
+    /// How many times the letter at `at` repeats.
+    private static int Run(string p, int at)
+    {
+        int end = at + 1;
+        while (end < p.Length && p[end] == p[at]) end++;
+        return end - at;
+    }
+    /// The plain text at `at`, in quotes or after `\`, and where it ends.
+    private static view string Literal(string p, int at, mut int next)
+    {
+        if (p[at] == '\'' || p[at] == '"')
+        {
+            int end = at + 1;
+            while (end < p.Length && p[end] != p[at]) end++;
+            if (end == p.Length) Rt.Panic($"a quote is not closed in the format `{p}`");
+            next = end + 1;
+            return p.Slice(at + 1, end - at - 1);
+        }
+        if (p[at] == '\\')
+        {
+            if (at + 1 == p.Length) Rt.Panic($"the format `{p}` ends with `\\`");
+            next = at + 2;
+            return p.Slice(at + 1, 1);
+        }
+        next = at + 1;
+        return p.Slice(at, 1);
+    }
+
+    private static void Number(mut StringBuilder to, long value, int width)
+    {
+        string digits = value.ToString();
+        for (int i = digits.Length; i < width; i++) to.Append('0');
+        to.Append(digits);
+    }
+    /// `f` keeps every digit asked for and `F` drops zeros at the end, with the point before them.
+    private static void Fraction(mut StringBuilder to, int nanos, int count, bool all, string format)
+    {
+        if (count > 9) Wrong(format, "a date or time: a second has nine digits");
+        long digits = nanos;
+        int width = count;
+        for (int i = count; i < 9; i++) digits /= 10;
+        if (!all) while (width > 0 && digits % 10 == 0) { digits /= 10; width--; }
+        if (width > 0) Number(mut to, digits, width);
+        else if (to.Length > 0 && !all && to[to.Length - 1] == '.') to.Remove(to.Length - 1, 1);
+    }
+
+    internal static string Write(DateTime d, string format)
+    {
+        if (format.Length == 0) return d.ToString();
+        view string p = PatternOf(format);
+        var text = new StringBuilder();
+        // `%` lets a pattern have a single letter.
+        for (int at = p[0] == '%' && p.Length > 1 ? 1 : 0; at < p.Length; )
+        {
+            int n = Run(p, at);
+            int next = at + n;
+            switch ((char)p[at])
+            {
+                case 'd':
+                    if (n > 2) text.Append(Day((int)d.DayOfWeek, n));
+                    else Number(mut text, d.Day, n);
+                    break;
+                case 'M':
+                    if (n > 2) text.Append(Month(d.Month, n));
+                    else Number(mut text, d.Month, n);
+                    break;
+                case 'y': Number(mut text, n <= 2 ? d.Year % 100 : d.Year, n); break;
+                case 'H': Number(mut text, d.Hour, Math.Min(n, 2)); break;
+                case 'h': Number(mut text, (d.Hour + 11) % 12 + 1, Math.Min(n, 2)); break;
+                case 'm': Number(mut text, d.Minute, Math.Min(n, 2)); break;
+                case 's': Number(mut text, d.Second, Math.Min(n, 2)); break;
+                case 'f' or 'F': Fraction(mut text, d.Nanosecond, n, p[at] == 'f', format); break;
+                case 't': text.Append(d.Hour < 12 ? 'A' : 'P'); if (n > 1) text.Append('M'); break;
+                case 'K': for (int i = 0; i < n; i++) text.Append('Z'); break;
+                case 'z': text.Append(n == 1 ? "+0" : n == 2 ? "+00" : "+00:00"); break;
+                case 'g': text.Append("A.D."); break;
+                default: text.Append(Literal(p, at, mut next)); break;
+            }
+            at = next;
+        }
+        return text.ToString();
+    }
+
+    internal static string Write(TimeSpan t, string format)
+    {
+        if (format.Length == 0) return t.ToString();
+        var text = new StringBuilder();
+        // The lowest value has no positive counterpart as a `long`.
+        ulong size = t.Nanoseconds < 0 ? unchecked(0UL - (ulong)t.Nanoseconds) : (ulong)t.Nanoseconds;
+        long days = (long)(size / 86400000000000UL);
+        int hours = (int)(size / 3600000000000UL % 24UL);
+        int minutes = (int)(size / 60000000000UL % 60UL);
+        int seconds = (int)(size / 1000000000UL % 60UL);
+        int nanos = (int)(size % 1000000000UL);
+        if (format.Length == 1)
+        {
+            char letter = (char)format[0];
+            if (letter is not ('c' or 'g' or 'G')) Wrong(format, "a length of time; for one part use `%`, as in `%h`");
+            if (t.Nanoseconds < 0) text.Append('-');
+            if (days > 0 || letter == 'G') { text.Append(days.ToString()); text.Append(letter == 'c' ? '.' : ':'); }
+            Number(mut text, hours, letter == 'g' ? 1 : 2);
+            text.Append(':');
+            Number(mut text, minutes, 2);
+            text.Append(':');
+            Number(mut text, seconds, 2);
+            text.Append('.');
+            Fraction(mut text, nanos, 9, false, format);
+            return text.ToString();
+        }
+        for (int at = format[0] == '%' ? 1 : 0; at < format.Length; )
+        {
+            int n = Run(format, at);
+            int next = at + n;
+            switch ((char)format[at])
+            {
+                case 'd': Number(mut text, days, n); break;
+                case 'h': Number(mut text, hours, n); break;
+                case 'm': Number(mut text, minutes, n); break;
+                case 's': Number(mut text, seconds, n); break;
+                case 'f' or 'F': Fraction(mut text, nanos, n, format[at] == 'f', format); break;
+                default: text.Append(Literal(format, at, mut next)); break;
+            }
+            at = next;
+        }
+        return text.ToString();
+    }
+
+    // ---- reading ----
+
+    /// Up to `max` digits, or -1 with fewer than `min`.
+    private static long Digits(string s, mut int at, int min, int max)
+    {
+        int start = at;
+        long n = 0;
+        while (at < s.Length && at - start < max && s[at] >= '0' && s[at] <= '9') { n = n * 10 + (s[at] - '0'); at++; }
+        return at - start < min ? -1 : n;
+    }
+    private static bool Eat(string s, mut int at, string word)
+    {
+        if (s.Length - at < word.Length || !s.Slice(at, word.Length).EqualsIgnoreCase(word)) return false;
+        at += word.Length;
+        return true;
+    }
+
+    internal static DateTime? Read(string s, string format)
+    {
+        if (format.Length == 0) return null;
+        view string p = PatternOf(format);
+        long year = 1;
+        long month = 1;
+        long day = 1;
+        long hour = 0;
+        long minute = 0;
+        long second = 0;
+        long nanos = 0;
+        long offset = 0;
+        int half = -1;       // 0 before noon, 1 after
+        bool twelve = false;
+        int weekday = -1;
+        int i = 0;
+        for (int at = p[0] == '%' && p.Length > 1 ? 1 : 0; at < p.Length; )
+        {
+            int n = Run(p, at);
+            int next = at + n;
+            bool ok = true;
+            switch ((char)p[at])
+            {
+                case 'd' when n > 2:
+                    weekday = 0;
+                    while (weekday < 7 && !Eat(s, mut i, Day(weekday, n))) weekday++;
+                    ok = weekday < 7;
+                    break;
+                case 'd': day = Digits(s, mut i, n, 2); ok = day >= 0; break;
+                case 'M' when n > 2:
+                    month = 1;
+                    while (month < 13 && !Eat(s, mut i, Month((int)month, n))) month++;
+                    ok = month < 13;
+                    break;
+                case 'M': month = Digits(s, mut i, n, 2); ok = month >= 0; break;
+                case 'y':
+                    year = Digits(s, mut i, n, Math.Max(n, 2));
+                    ok = year >= 0;
+                    // Two digits are a year from 1950 to 2049.
+                    if (n <= 2) year += year < 50 ? 2000 : 1900;
+                    break;
+                case 'H': hour = Digits(s, mut i, Math.Min(n, 2), 2); ok = hour >= 0; break;
+                case 'h': hour = Digits(s, mut i, Math.Min(n, 2), 2); ok = hour >= 1 && hour <= 12; twelve = true; break;
+                case 'm': minute = Digits(s, mut i, Math.Min(n, 2), 2); ok = minute >= 0; break;
+                case 's': second = Digits(s, mut i, Math.Min(n, 2), 2); ok = second >= 0; break;
+                case 'f' or 'F':
+                    int from = i;
+                    nanos = Digits(s, mut i, p[at] == 'f' ? n : 0, Math.Min(n, 9));
+                    ok = nanos >= 0;
+                    for (int k = i - from; k < 9 && ok; k++) nanos *= 10;
+                    break;
+                case 't':
+                    if (Eat(s, mut i, n == 1 ? "A" : "AM")) half = 0;
+                    else if (Eat(s, mut i, n == 1 ? "P" : "PM")) half = 1;
+                    else ok = false;
+                    break;
+                case 'K' or 'z':
+                    if (p[at] == 'K' && (i == s.Length || Eat(s, mut i, "Z"))) break;
+                    bool minus = i < s.Length && s[i] == '-';
+                    if (!minus && !(i < s.Length && s[i] == '+')) { ok = false; break; }
+                    i++;
+                    long hours = Digits(s, mut i, 1, 2);
+                    long minutes = 0;
+                    if (p[at] == 'K' || n > 2) { Eat(s, mut i, ":"); minutes = Digits(s, mut i, 2, 2); }
+                    ok = hours >= 0 && hours <= 14 && minutes >= 0 && minutes < 60;
+                    offset = (hours * 60 + minutes) * (minus ? -60 : 60);
+                    break;
+                case 'g': ok = Eat(s, mut i, "A.D."); break;
+                // The point before `F` is there only when digits are.
+                case '.' when at + 1 < p.Length && p[at + 1] == 'F': next = at + 1; if (i < s.Length && s[i] == '.') i++; break;
+                default: ok = Eat(s, mut i, Literal(p, at, mut next)); break;
+            }
+            if (!ok) return null;
+            at = next;
+        }
+        if (i != s.Length) return null;
+        // Without a marker it is before noon.
+        if (twelve) hour = hour % 12 + Math.Max(half, 0) * 12;
+        else if (half >= 0 && hour / 12 != half) return null;
+        if (DateTime.Create((int)year, (int)month, (int)day, (int)hour, (int)minute, (int)second) is DateTime d)
+        {
+            if (weekday >= 0 && (int)d.DayOfWeek != weekday) return null;
+            long seconds = d.ToUnixTimeSeconds() - offset;
+            if (seconds < DateTime.MinValue.ToUnixTimeSeconds() || seconds > DateTime.MaxValue.ToUnixTimeSeconds()) return null;
+            return DateTime.FromUnixTime(seconds, (int)nanos);
+        }
+        return null;
+    }
+}
