@@ -15,7 +15,7 @@ B# is C# with the parts that set [Blood](https://github.com/anomalyco/blood) apa
 | [Targets and speed](building.md) | Native programs, WebAssembly, sanitizers, what is fast. |
 | [Diagnostics](diagnostics.md) | Every error code and how to fix it. |
 
-Libraries: [collections and queries](../collections.md), [text](../text.md), [HTTP](../http.md), [.NET libraries](../dotnet.md), and the [reference](../reference/README.md) of everything public.
+Libraries: [collections and queries](../collections.md), [text](../text.md), [HTTP](../http.md), [SQL](../sql.md), [user interfaces](../ui.md), [.NET libraries](../dotnet.md), and the [reference](../reference/README.md) of everything public.
 For a list of the differences from C# on one page, see [differences](../differences.md). Whole programs are in [examples](../../examples/README.md).
 
 `eng/run-guide.py` compiles every block of code in these pages and compares what it prints.

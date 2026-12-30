@@ -48,6 +48,7 @@ The signature is therefore complete: a function without `needs` does not touch f
 | `Network` | `HostNetwork` | `MemoryNetwork` |
 | `Processes` | `HostProcesses` | `ScriptedProcesses` |
 | `Http` | `HttpClient` | `LoopbackHttp` |
+| `Database` | `Sqlite.Open`, `Postgres.Open` | `Sqlite.Memory` |
 
 ## In a test
 

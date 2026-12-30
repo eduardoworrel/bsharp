@@ -301,7 +301,7 @@ static class Console
 A moment in UTC, from year 1 to year 9999, with nanoseconds. For the current one, use the `Clock` service.
 
 ```csharp
-readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashable
+readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashable, IShaped<DateTime>
 {
     /// Ends the program if the date does not exist; use `Create` for values that come from outside.
     DateTime(int year, int month, int day, int hour = 0, int minute = 0, int second = 0);

@@ -23,6 +23,19 @@ interface App<[Owned] M>
 }
 ```
 
+## AppRequest
+
+A request that an app made and that waits for `AppTester.Reply`.
+
+```csharp
+struct AppRequest
+{
+    string Method;
+    string Address;
+    string Body;
+}
+```
+
 ## AppTester<M>
 
 Uses an app the way a person would, without a screen. Time is virtual inside `test` blocks.
@@ -35,6 +48,8 @@ class AppTester<[Owned] M>
     string Clipboard { get; }
     /// Last address the app opened.
     string Opened { get; }
+    /// What the app asked for with `Commands.Fetch` and has no answer yet, oldest first. Tests never use the network.
+    view List<AppRequest> Requests { get; }
     /// The app in a terminal, with sizes in cells.
     AppTester(move App<M> app, int width = 60, int height = 20) : this(move app, new TerminalMetrics(), 1, width, height);
     /// The app in a window, with sizes in pixels. `scale` 2 is a screen with twice the usual density.
@@ -45,6 +60,8 @@ class AppTester<[Owned] M>
     mut void Paste(string text);
     mut void Point(Pointer pointer);
     mut void Resize(int width, int height);
+    /// Answers the oldest request. Status 0 is a request that failed, with the reason as body.
+    mut void Reply(int status, string body);
     /// Clicks the control with this text or key. Fails the test if there is none that can be used.
     mut void Click(string name);
     bool Has(string name);
@@ -736,6 +753,9 @@ struct Ui<[Owned] M>
     mut void Slider(string key, double value, double min, double max, move NumberMessage<M> change, double step = 0.0, Style style = default);
     /// Columns of text with a header. `widths` are shares of the room.
     mut void Table(string[] header, int[] widths, List<string[]> rows);
+    /// A number that moves smoothly to `target` whenever the app gives another one, fast at first and slower at the end.
+    /// The first time it is already there. The name tells movements apart.
+    mut double Motion(string name, double target, int milliseconds = 200);
     /// Sends a message when the key is pressed and nothing focused uses it.
     mut void Shortcut(Key key, move M message);
     /// Sends a message again and again, for as long as the view declares it. The name tells timers apart.

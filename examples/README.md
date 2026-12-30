@@ -17,7 +17,8 @@ bsharp test examples/ownership.bs
 | Structured concurrency, with tests that repeat the order of the tasks | [concurrency.bs](concurrency.bs) |
 | Code generated for JSON and command lines | [json_tool.bs](json_tool.bs) |
 | An HTTP API with typed JSON, tested without a socket | [http_api.bs](http_api.bs) |
-| One app for terminal, window and browser | [ui/tasks.bs](ui/tasks.bs) |
+| Typed SQL: an API with a database, concurrent orders and tests | [shop_api.bs](shop_api.bs) |
+| One app for terminal, window and browser | [ui/tasks.bs](ui/tasks.bs), [ui/counter.bs](ui/counter.bs), [ui/gallery.bs](ui/gallery.bs) |
 | Mistakes found before the program runs | [rejected/](rejected/) |
 
-Property tests, model checking and SQL get their examples when they are part of the library.
+Property tests and model checking get their examples when they are part of the library.

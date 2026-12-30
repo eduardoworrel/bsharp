@@ -3,7 +3,7 @@
 
 A ```csharp block must compile on its own, and its tests must pass. With an ```output block right after it, it runs and must print that.
 Lines that end in `//! CODE` must give exactly that error, as in tests/errors. `<!-- part -->` before a block says that it is not a whole program.
-Programs in examples/ and examples/ui/ must pass its tests, and print examples/expected/NAME.out where that file exists.
+Programs in examples/ (except rejected/, see run-errors.py) must pass its tests, and print examples/expected/NAME.out where that file exists.
 Every diagnostic of the compiler must be explained in docs/guide/diagnostics.md. Arguments choose files: eng/run-guide.py ownership.md services.bs
 """
 import glob, os, re, subprocess, sys, tempfile
@@ -57,7 +57,7 @@ def main():
             for m in BLOCK.finditer(text):
                 name = f"{os.path.basename(f)}:{text.count(chr(10), 0, m.start()) + 1}"
                 if not m[1]: jobs.append((name, pool.submit(check, name, m[2], m[3], folder)))
-        for f in filter(chosen, sorted(glob.glob(ROOT + "/examples/*.bs") + glob.glob(ROOT + "/examples/ui/*.bs"))): jobs.append((os.path.basename(f), pool.submit(example, f)))
+        for f in filter(chosen, sorted(set(glob.glob(ROOT + "/examples/**/*.bs", recursive=True)) - set(glob.glob(ROOT + "/examples/rejected/*.bs")))): jobs.append((os.path.basename(f), pool.submit(example, f)))
         bad = 0
         for name, job in jobs:
             if problem := job.result(): bad += 1; print(f"FAIL {name}\n" + "\n".join("     " + l for l in problem.strip().split("\n")[:25]))
