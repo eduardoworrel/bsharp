@@ -81,12 +81,6 @@ public abstract class Show { }
 /// `Clone()` duplicates the contents.
 public abstract class Clone { }
 
-public static class Structural
-{
-    /// Duplicates any value whose parts can be cloned.
-    public static extern T Clone<T>(this T value);
-}
-
 // ---- ownership ----
 
 /// Read-only borrow of T, written `view T`. Same representation as T; never frees anything.

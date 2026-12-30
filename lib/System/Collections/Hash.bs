@@ -1,0 +1,465 @@
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+/// Hash table that keeps insertion order. Keys and values sit in two dense arrays; a separate index finds them.
+[Shape(ShapeKind.Map)]
+public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<Dictionary<K, V>>, IHashable, ICloneable<Dictionary<K, V>>, IShaped<Dictionary<K, V>>
+{
+    private K* _keys;
+    private V* _values;
+    // One hash per entry; zero marks a removed entry.
+    private ulong* _hashes;
+    // Open addressing with linear probing: entry number plus one, zero for empty. Always a power of two.
+    private int* _index;
+    private int _slots;
+    private int _used;
+    private int _count;
+    private int _capacity;
+
+    public Dictionary() { }
+    public Dictionary(int capacity) { Reserve(capacity); }
+
+    ~Dictionary()
+    {
+        DropEntries();
+        Raw.Free(_keys);
+        Raw.Free(_values);
+        Raw.Free(_hashes);
+        Raw.Free(_index);
+    }
+
+    public int Count => _count;
+    public bool IsEmpty => _count == 0;
+
+    // ---- lookup ----
+
+    private static ulong HashOf(K key) { ulong h = Structural.Hash(key); return h == 0UL ? 1UL : h; }
+
+    /// Entry of a key, or -1.
+    private int Find(K key, ulong hash)
+    {
+        if (_slots == 0) return -1;
+        int mask = _slots - 1;
+        for (int i = (int)(hash & (ulong)mask); ; i = (i + 1) & mask)
+        {
+            int e = _index[i] - 1;
+            if (e < 0) return -1;
+            if (_hashes[e] == hash && Structural.Same(_keys[e], key)) return e;
+        }
+    }
+
+    public bool ContainsKey(K key) => Find(key, HashOf(key)) >= 0;
+    public bool ContainsValue(V value)
+    {
+        for (int e = 0; e < _used; e++) if (_hashes[e] != 0UL && Structural.Same(_values[e], value)) return true;
+        return false;
+    }
+
+    /// Reading or changing in place needs an existing key: a missing one ends the program, so use `Get` when it may be absent.
+    /// Assigning replaces the value or adds the key, cloning it; `Set` adds it by `move`.
+    public ref V this[K key]
+    {
+        get
+        {
+            int e = Find(key, HashOf(key));
+            if (e < 0) Rt.Panic($"key {key} is not in the dictionary");
+            return ref _values[e];
+        }
+        set
+        {
+            ulong hash = HashOf(key);
+            int e = Find(key, hash);
+            if (e < 0) Insert(Structural.Clone(key), hash, move value);
+            else { Raw.Drop(_values + e); Raw.Put(_values + e, move value); }
+        }
+    }
+
+    public Option<view V> Get(K key)
+    {
+        int e = Find(key, HashOf(key));
+        if (e < 0) return Option<view V>.None;
+        return Option<view V>.Some(_values[e]);
+    }
+
+    // ---- changes ----
+
+    /// Adds a new key. A key that already exists ends the program; use `TryAdd` or `Set` when it may.
+    public mut void Add(move K key, move V value)
+    {
+        ulong hash = HashOf(key);
+        if (Find(key, hash) >= 0) Rt.Panic($"key {key} is already in the dictionary");
+        Insert(move key, hash, move value);
+    }
+
+    /// Adds the pair and returns true, or changes nothing if the key exists.
+    public mut bool TryAdd(move K key, move V value)
+    {
+        ulong hash = HashOf(key);
+        if (Find(key, hash) >= 0) return false;
+        Insert(move key, hash, move value);
+        return true;
+    }
+
+    /// Adds the key or replaces its value.
+    public mut void Set(move K key, move V value)
+    {
+        ulong hash = HashOf(key);
+        int e = Find(key, hash);
+        if (e < 0) Insert(move key, hash, move value);
+        else { Raw.Drop(_values + e); Raw.Put(_values + e, move value); }
+    }
+
+    /// The value of a key, after adding it with `initial` if it was missing: `counts.GetOrAdd(word, 0)++`.
+    public mut ref V GetOrAdd(move K key, move V initial)
+    {
+        ulong hash = HashOf(key);
+        int e = Find(key, hash);
+        if (e < 0) { e = _capacity == _used ? _count : _used; Insert(move key, hash, move initial); }
+        return ref _values[e];
+    }
+
+    public mut bool Remove(K key) => Take(key).IsSome;
+
+    /// Removes a key and returns its value, with ownership.
+    public mut Option<V> Take(K key)
+    {
+        ulong hash = HashOf(key);
+        int e = Find(key, hash);
+        if (e < 0) return Option<V>.None;
+        Unlink(e, hash);
+        Raw.Drop(_keys + e);
+        _hashes[e] = 0UL;
+        _count--;
+        V value = Raw.Take(_values + e);
+        if (_count == 0) _used = 0;
+        return Option<V>.Some(move value);
+    }
+
+    /// Removes the pairs that pass the test.
+    public mut void RemoveAll(Func<K, V, bool> test)
+    {
+        for (int e = 0; e < _used; e++)
+        {
+            if (_hashes[e] == 0UL || !test(_keys[e], _values[e])) continue;
+            Unlink(e, _hashes[e]);
+            Raw.Drop(_keys + e);
+            Raw.Drop(_values + e);
+            _hashes[e] = 0UL;
+            _count--;
+        }
+        if (_count == 0) _used = 0;
+    }
+
+    public mut void Clear()
+    {
+        DropEntries();
+        for (int i = 0; i < _slots; i++) _index[i] = 0;
+        _used = 0;
+        _count = 0;
+    }
+
+    /// Makes room for `capacity` pairs without further growth.
+    public mut void Reserve(int capacity) { if (capacity > _capacity) Resize(capacity); }
+
+    private mut void DropEntries()
+    {
+        if (!Raw.NeedsDrop<K>() && !Raw.NeedsDrop<V>()) return;
+        for (int e = 0; e < _used; e++)
+            if (_hashes[e] != 0UL) { Raw.Drop(_keys + e); Raw.Drop(_values + e); }
+    }
+
+    private mut void Insert(move K key, ulong hash, move V value)
+    {
+        // Full: grow, or only squeeze out removed entries when they are many.
+        if (_used == _capacity) Resize(_count > _capacity / 2 ? _capacity * 2 : Math.Max(_capacity, 4));
+        Raw.Put(_keys + _used, move key);
+        Raw.Put(_values + _used, move value);
+        _hashes[_used] = hash;
+        Link(_used, hash);
+        _used++;
+        _count++;
+    }
+
+    private mut void Link(int entry, ulong hash)
+    {
+        int mask = _slots - 1;
+        int i = (int)(hash & (ulong)mask);
+        while (_index[i] != 0) i = (i + 1) & mask;
+        _index[i] = entry + 1;
+    }
+
+    /// Empties the index slot of an entry and pulls back the ones that had been pushed past it.
+    private mut void Unlink(int entry, ulong hash)
+    {
+        int mask = _slots - 1;
+        int hole = (int)(hash & (ulong)mask);
+        while (_index[hole] != entry + 1) hole = (hole + 1) & mask;
+        for (int i = (hole + 1) & mask; _index[i] != 0; i = (i + 1) & mask)
+        {
+            int home = (int)(_hashes[_index[i] - 1] & (ulong)mask);
+            // The entry may move back only if its home is not between the hole and its slot.
+            if (((i - home) & mask) < ((i - hole) & mask)) continue;
+            _index[hole] = _index[i];
+            hole = i;
+        }
+        _index[hole] = 0;
+    }
+
+    private mut void Resize(int capacity)
+    {
+        int n = 0;
+        for (int e = 0; e < _used; e++)
+        {
+            if (_hashes[e] == 0UL) continue;
+            if (n != e)
+            {
+                Raw.Move(_keys + n, _keys + e, 1);
+                Raw.Move(_values + n, _values + e, 1);
+                _hashes[n] = _hashes[e];
+            }
+            n++;
+        }
+        _used = n;
+        if (capacity != _capacity)
+        {
+            _keys = Raw.Realloc(_keys, capacity);
+            _values = Raw.Realloc(_values, capacity);
+            _hashes = Raw.Realloc(_hashes, capacity);
+            _capacity = capacity;
+            // At most two thirds full.
+            int slots = 8;
+            while ((long)slots * 2L < (long)capacity * 3L) slots = slots * 2;
+            _slots = slots;
+            _index = Raw.Realloc(_index, slots);
+        }
+        for (int i = 0; i < _slots; i++) _index[i] = 0;
+        for (int e = 0; e < _used; e++) Link(e, _hashes[e]);
+    }
+
+    // ---- walking ----
+
+    /// First live entry at or after a position; `_used` or more at the end.
+    internal int NextEntry(int from)
+    {
+        while (from < _used && _hashes[from] == 0UL) from++;
+        return from;
+    }
+    internal int Used => _used;
+    internal view K KeyAt(int entry) => _keys[entry];
+    internal view V ValueAt(int entry) => _values[entry];
+
+    public Seq<(view K Key, view V Value)> Iter() => new DictionarySeq<K, V>(this);
+    public DictionaryEnumerator<K, V> GetEnumerator() => new DictionaryEnumerator<K, V>(this);
+    public Seq<view K> Keys() => new KeySeq<K, V>(this);
+    public Seq<view V> Values() => new ValueSeq<K, V>(this);
+
+    /// Empties the dictionary into a sequence that owns the pairs.
+    public move Seq<(K Key, V Value)> Drain()
+    {
+        var pairs = new List<(K Key, V Value)>(_count);
+        for (int e = 0; e < _used; e++)
+            if (_hashes[e] != 0UL) pairs.Add((Raw.Take(_keys + e), Raw.Take(_values + e)));
+        _used = 0;
+        _count = 0;
+        return (move pairs).Drain();
+    }
+
+    internal mut Seq<K> DrainKeys()
+    {
+        var keys = new List<K>(_count);
+        for (int e = 0; e < _used; e++)
+            if (_hashes[e] != 0UL) { keys.Add(Raw.Take(_keys + e)); Raw.Drop(_values + e); }
+        _used = 0;
+        _count = 0;
+        return (move keys).Drain();
+    }
+
+    // ---- whole value ----
+
+    void IShaped<Dictionary<K, V>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginMap(_count);
+        for (int e = NextEntry(0); e < _used; e = NextEntry(e + 1))
+        {
+            writer.Entry();
+            Shape.Write(_keys[e], mut writer);
+            Shape.Write(_values[e], mut writer);
+        }
+        writer.EndMap();
+    }
+
+    static Dictionary<K, V> IShaped<Dictionary<K, V>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var map = new Dictionary<K, V>();
+        reader.BeginMap()?;
+        while (reader.NextEntry()?)
+        {
+            K key = Shape.Read<K, R, E>(mut reader)?;
+            if (map.ContainsKey(key)) fail reader.Invalid(Shape.Of<Dictionary<K, V>>(), "the key is repeated");
+            map.Add(move key, Shape.Read<V, R, E>(mut reader)?);
+        }
+        return map;
+    }
+
+    public Dictionary<K, V> Clone()
+    {
+        var copy = new Dictionary<K, V>(_count);
+        for (int e = 0; e < _used; e++)
+            if (_hashes[e] != 0UL) copy.Insert(Structural.Copy(_keys + e), _hashes[e], Structural.Copy(_values + e));
+        return copy;
+    }
+
+    /// Same pairs, in any order.
+    public bool Equals(Dictionary<K, V> other)
+    {
+        if (_count != other._count) return false;
+        for (int e = 0; e < _used; e++)
+        {
+            if (_hashes[e] == 0UL) continue;
+            int o = other.Find(_keys[e], _hashes[e]);
+            if (o < 0 || !Structural.Same(_values[e], other._values[o])) return false;
+        }
+        return true;
+    }
+
+    public ulong Hash()
+    {
+        ulong sum = (ulong)_count;
+        for (int e = 0; e < _used; e++)
+            if (_hashes[e] != 0UL) sum = unchecked(sum + Rt.Mix(_hashes[e] ^ Structural.Hash(_values[e])));
+        return sum;
+    }
+
+    public override string ToString()
+    {
+        var text = new System.Text.StringBuilder();
+        text.Append("{");
+        bool first = true;
+        foreach (var (key, value) in this)
+        {
+            text.Append(first ? "" : ", ");
+            text.Append($"{key}: {value}");
+            first = false;
+        }
+        text.Append("}");
+        return text.ToString();
+    }
+}
+
+public struct DictionaryEnumerator<K, V>
+{
+    private view Dictionary<K, V> _map;
+    private int _at;
+    internal DictionaryEnumerator(view Dictionary<K, V> map) { _map = map; _at = -1; }
+    public mut bool MoveNext() { _at = _map.NextEntry(_at + 1); return _at < _map.Used; }
+    public (view K Key, view V Value) Current => (_map.KeyAt(_at), _map.ValueAt(_at));
+}
+
+internal sealed unsafe class DictionarySeq<K, V>(view Dictionary<K, V> map) : Seq<(view K Key, view V Value)>
+{
+    private int _at = -1;
+    internal override mut bool Advance((view K Key, view V Value)* slot)
+    {
+        _at = map.NextEntry(_at + 1);
+        if (_at >= map.Used) { _at--; return false; }
+        Raw.Put(slot, (map.KeyAt(_at), map.ValueAt(_at)));
+        return true;
+    }
+}
+
+internal sealed unsafe class KeySeq<K, V>(view Dictionary<K, V> map) : Seq<view K>
+{
+    private int _at = -1;
+    internal override mut bool Advance(View<K>* slot)
+    {
+        _at = map.NextEntry(_at + 1);
+        if (_at >= map.Used) { _at--; return false; }
+        Raw.Put(slot, map.KeyAt(_at));
+        return true;
+    }
+}
+
+internal sealed unsafe class ValueSeq<K, V>(view Dictionary<K, V> map) : Seq<view V>
+{
+    private int _at = -1;
+    internal override mut bool Advance(View<V>* slot)
+    {
+        _at = map.NextEntry(_at + 1);
+        if (_at >= map.Used) { _at--; return false; }
+        Raw.Put(slot, map.ValueAt(_at));
+        return true;
+    }
+}
+
+/// Unique items in insertion order.
+[Shape(ShapeKind.Sequence)]
+public sealed class HashSet<T> : IEnumerable<view T>, IEquatable<HashSet<T>>, IHashable, ICloneable<HashSet<T>>, IShaped<HashSet<T>>
+{
+    private Dictionary<T, Unit> _map;
+
+    public HashSet() { _map = new(); }
+    public HashSet(int capacity) { _map = new(capacity); }
+    private HashSet(move Dictionary<T, Unit> map) { _map = move map; }
+
+    public int Count => _map.Count;
+    public bool IsEmpty => _map.Count == 0;
+    public bool Contains(T item) => _map.ContainsKey(item);
+
+    /// True if the item was not there yet.
+    public mut bool Add(move T item) => _map.TryAdd(move item, new Unit());
+    public mut void AddRange(move Seq<T> items) { while (items.Next() is Some(var item)) Add(move item); }
+    public mut bool Remove(T item) => _map.Remove(item);
+    public mut void RemoveAll(Func<T, bool> test) => _map.RemoveAll((T item, Unit u) => test(item));
+    public mut void Clear() => _map.Clear();
+    public mut void Reserve(int capacity) => _map.Reserve(capacity);
+
+    public bool IsSubsetOf(HashSet<T> other)
+    {
+        if (Count > other.Count) return false;
+        foreach (var item in this) if (!other.Contains(item)) return false;
+        return true;
+    }
+    public bool IsSupersetOf(HashSet<T> other) => other.IsSubsetOf(this);
+    public bool Overlaps(HashSet<T> other)
+    {
+        foreach (var item in this) if (other.Contains(item)) return true;
+        return false;
+    }
+
+    public Seq<view T> Iter() => _map.Keys();
+    public HashSetEnumerator<T> GetEnumerator() => new HashSetEnumerator<T>(_map);
+    /// Empties the set into a sequence that owns the items.
+    public move Seq<T> Drain() => _map.DrainKeys();
+
+    void IShaped<HashSet<T>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginSequence(Count);
+        foreach (var item in this) { writer.Item(); Shape.Write(item, mut writer); }
+        writer.EndSequence();
+    }
+
+    /// A repeated item counts once.
+    static HashSet<T> IShaped<HashSet<T>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var items = new HashSet<T>();
+        reader.BeginSequence()?;
+        while (reader.NextItem()?) items.Add(Shape.Read<T, R, E>(mut reader)?);
+        return items;
+    }
+
+    public HashSet<T> Clone() => new HashSet<T>(_map.Clone());
+    /// Same items, in any order.
+    public bool Equals(HashSet<T> other) => Count == other.Count && IsSubsetOf(other);
+    public ulong Hash() => _map.Hash();
+    public override string ToString() => $"{{{Iter().Join(", ")}}}";
+}
+
+public struct HashSetEnumerator<T>
+{
+    private view Dictionary<T, Unit> _map;
+    private int _at;
+    internal HashSetEnumerator(view Dictionary<T, Unit> map) { _map = map; _at = -1; }
+    public mut bool MoveNext() { _at = _map.NextEntry(_at + 1); return _at < _map.Used; }
+    public view T Current => _map.KeyAt(_at);
+}
