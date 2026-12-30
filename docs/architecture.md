@@ -80,6 +80,7 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp test dir        run `test` blocks, one process per test
 ./bsharp corlib          check the base library
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
+eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-errors.py        tests/errors: programs that must not compile
 eng/regen.sh             regenerate Roslyn's derived sources
 ```
