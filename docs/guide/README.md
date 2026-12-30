@@ -6,7 +6,7 @@ B# is C# with the parts that set [Blood](https://github.com/anomalyco/blood) apa
 |---|---|
 | [Start](start.md) | Build the compiler, write a program, test it. |
 | [Ownership](ownership.md) | Who frees a value, `mut`, `move`, `view` and `Clone`. |
-| [Types](types.md) | Records, sum types, patterns, refinements, null, numbers and text. |
+| [Types](types.md) | Records, sum types, refinements, null, numbers, text and iterators. |
 | [Errors](errors.md) | `fails`, `fail`, `?`, `??`, `catch`, `defer`. |
 | [Services](services.md) | `needs`, `provide`, layers, and doubles for tests. |
 | [Tasks](tasks.md) | `fork`, `scope`, `all`, `race`, `any`, time limits, sharing. |

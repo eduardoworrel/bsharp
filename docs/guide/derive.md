@@ -6,12 +6,12 @@
 
 ```csharp
 @derive(Json, Show)
-record User(string Name, [JsonName("e-mail")] string? Email = null, List<string>? Tags = null);
+record User(string Name, [JsonName("e-mail")] string? Email = null, bool Admin = false);
 
 var user = Json.Parse<User>("""{"Name": "ann", "e-mail": "ann@example.com"}""");
 if (user is { IsOk: true } ok)
 {
-    Console.WriteLine(ok.Value.Email);
+    Console.WriteLine(ok.Value.Email ?? "no address");
     Console.WriteLine(Json.Write(ok.Value));
 }
 if (Json.Parse<User>("""{"Name": 5}""") is { IsError: true } bad) Console.WriteLine(bad.Error);
@@ -19,8 +19,8 @@ if (Json.Parse<User>("""{"Name": 5}""") is { IsError: true } bad) Console.WriteL
 
 ```output
 ann@example.com
-{"Name":"ann","e-mail":"ann@example.com","Tags":null}
-expected a string, found `5` at line 1, column 10
+{"Name":"ann","e-mail":"ann@example.com","Admin":false}
+expected text, found `5` at line 1, column 10
 ```
 
 The type of each member decides what is accepted. Refinements are checked too, and `T?` members, parameters with a default and members with an initializer may be missing. `JsonOptions` chooses indentation, the style of the names, and whether unknown members are refused.
@@ -44,7 +44,7 @@ if (Args.Parse<Copy>("copy", new List<string> { "a.txt" }) is { IsError: true } 
 
 ```output
 2 files to out, 4 jobs
---target is required
+--target is missing
 Run `copy --help` for the options.
 ```
 

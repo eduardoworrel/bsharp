@@ -1,6 +1,6 @@
 // Structured concurrency: a task never outlives the block that started it, so nothing leaks and tasks can borrow.
 //   bsharp run examples/concurrency.bs
-//   bsharp test examples/concurrency.bs -- --seeds 100
+//   bsharp test examples/concurrency.bs --seeds 100
 using System.Threading;
 using System.Threading.Tasks;
 

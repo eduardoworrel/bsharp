@@ -46,13 +46,26 @@ test "one is not plural"
 ./bsharp test plural.bs
 ```
 
+## A project
+
+`bsharp new hello` makes a folder with `bsharp.toml`, a program in `src/` and a test in `tests/`. Inside it, commands need no file names:
+
+```sh
+bsharp test
+bsharp run
+bsharp build --release
+```
+
 ## Commands
 
 | | |
 |---|---|
-| `bsharp check FILES` | Finds errors without producing a program. |
-| `bsharp run FILES [-- ARGUMENTS]` | Builds and runs. |
-| `bsharp test FILES [-- OPTIONS]` | Runs the `test` blocks, each in its own process. |
-| `bsharp build FILES -o NAME [--release]` | Writes a native program. |
+| `new` | Creates a project. |
+| `check` | Finds errors without producing a program. |
+| `run`, `build` | Builds, and runs or keeps the program. See [targets and speed](building.md). |
+| `test` | Runs the `test` blocks. See [tests](testing.md). |
+| `lint` | Finds code that compiles but can be better; `--fix` corrects it. |
+| `benchmark`, `profile` | Time functions, and show where a program spends time or memory. |
+| `pkg` | Adds, updates and explains dependencies. |
 
-`FILES` can be folders: every `.bs` file in them belongs to the program. [Targets and speed](building.md) has the other options of `build`.
+`bsharp help COMMAND` lists the options. Files can also be named one by one, or by folder: `bsharp run hello.bs`, `bsharp test src tests`. Arguments for the program come after `--`.

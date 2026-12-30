@@ -134,3 +134,24 @@ Console.WriteLine(items[0]);
 ```output
 Item { Name = nail, Count = 7 }
 ```
+
+## Iterators
+
+A function with `yield return` gives a `Seq<T>`: one walk over items made while they are asked for. Every collection has the query methods of LINQ on top of it.
+
+```csharp
+static Seq<int> Doubles(int start)
+{
+    for (int n = start; ; n *= 2) yield return n;
+}
+
+Console.WriteLine(Doubles(3).Take(5).Join(" "));
+Console.WriteLine(new List<int> { 5, 8, 2 }.Where(n => n > 2).Select(n => n * 10).Sum());
+```
+
+```output
+3 6 12 24 48
+130
+```
+
+[Collections and queries](../collections.md) has the methods and what is lazy.

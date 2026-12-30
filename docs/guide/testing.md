@@ -14,7 +14,7 @@ test "twice"
 
 ```sh
 bsharp test src                    # every test in the folder
-bsharp test src -- "twice"         # one test, by its whole name
+bsharp test src -k twice           # those with "twice" in the name
 ```
 
 Every test runs in its own process, so a crash ends only that test. A test may use `?`: an error that reaches the end fails it.
@@ -43,10 +43,10 @@ One task runs at a time, and the next one is chosen by a number. The same number
 
 | | |
 |---|---|
-| `bsharp test x.bs -- --seeds 100` | Tries 100 orders. A failure says which one it was. |
-| `bsharp test x.bs -- --seed 17` | Repeats one order. |
-| `bsharp test x.bs -- --explore 2` | Visits every order with up to two interruptions. |
-| `bsharp test x.bs -- --threads` | Uses real threads and real time. |
+| `bsharp test x.bs --seeds 100` | Tries 100 orders. A failure says which one it was. |
+| `bsharp test x.bs --seed 17` | Repeats one order. |
+| `bsharp test x.bs --explore 2` | Visits every order with up to two interruptions. |
+| `bsharp test x.bs --threads` | Uses real threads and real time. |
 
 This one passes in the usual order and fails in others, because another task can run between the read and the write:
 

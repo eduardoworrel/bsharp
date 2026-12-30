@@ -55,7 +55,7 @@ Console.WriteLine(done.Load());
 ```csharp
 using System.Threading.Tasks;
 
-static string Ask(string host, int milliseconds) { Task.Sleep(milliseconds); return host; }
+static string Ask(string host, int milliseconds) { Task.Sleep(milliseconds); return host.Clone(); }
 
 var (user, posts) = all { Ask("users", 5), Ask("posts", 5) };
 Console.WriteLine($"{user} and {posts}");
@@ -116,7 +116,7 @@ scope
         sums.With((mut s) => s.Add(sum));
     };
 }
-Console.WriteLine((move sums).IntoInner().Sum());
+Console.WriteLine(sums.Lock().Value.Sum());
 ```
 
 ```output
