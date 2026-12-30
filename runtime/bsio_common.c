@@ -40,3 +40,68 @@ bs_str bsio_argument(int32_t i) {
     bs_free(all);
     return r;
 }
+
+// ---- certificate authorities of the system ----
+
+#if defined __APPLE__ || defined _WIN32
+typedef struct { uint8_t* p; int64_t len, cap; } pack;
+static void pack_add(pack* k, const uint8_t* p, uint32_t n) {
+    if (k->len + 4 + n > k->cap) {
+        k->cap = (k->len + 4 + n) * 2;
+        uint8_t* q = bs_alloc_raw(k->cap);
+        if (k->len) memcpy(q, k->p, (size_t)k->len);
+        bs_free(k->p);
+        k->p = q;
+    }
+    uint8_t head[4] = { (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n };
+    memcpy(k->p + k->len, head, 4);
+    memcpy(k->p + k->len + 4, p, n);
+    k->len += 4 + n;
+}
+#endif
+
+#ifdef __APPLE__
+// Security.framework is opened by name, so that programs that never ask do not link it.
+#include <dlfcn.h>
+static void collect(pack* k) {
+    void* security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+    void* core = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY);
+    if (!security || !core) return;
+    int32_t (*anchors)(const void**) = dlsym(security, "SecTrustCopyAnchorCertificates");
+    const void* (*data_of)(const void*) = dlsym(security, "SecCertificateCopyData");
+    long (*count)(const void*) = dlsym(core, "CFArrayGetCount");
+    const void* (*at)(const void*, long) = dlsym(core, "CFArrayGetValueAtIndex");
+    const uint8_t* (*bytes)(const void*) = dlsym(core, "CFDataGetBytePtr");
+    long (*length)(const void*) = dlsym(core, "CFDataGetLength");
+    void (*release)(const void*) = dlsym(core, "CFRelease");
+    const void* all = NULL;
+    if (!anchors || !data_of || !count || !at || !bytes || !length || !release || anchors(&all) || !all) return;
+    for (long i = 0; i < count(all); i++) {
+        const void* d = data_of(at(all, i));
+        if (d) { pack_add(k, bytes(d), (uint32_t)length(d)); release(d); }
+    }
+    release(all);
+}
+#elif defined _WIN32
+#include <windows.h>
+#include <wincrypt.h>
+static void collect(pack* k) {
+    HMODULE lib = LoadLibraryExW(L"crypt32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!lib) return;
+    HCERTSTORE (WINAPI *open)(HCRYPTPROV_LEGACY, LPCWSTR) = (void*)GetProcAddress(lib, "CertOpenSystemStoreW");
+    PCCERT_CONTEXT (WINAPI *next)(HCERTSTORE, PCCERT_CONTEXT) = (void*)GetProcAddress(lib, "CertEnumCertificatesInStore");
+    BOOL (WINAPI *close)(HCERTSTORE, DWORD) = (void*)GetProcAddress(lib, "CertCloseStore");
+    HCERTSTORE store = open && next && close ? open(0, L"ROOT") : NULL;
+    if (!store) return;
+    for (PCCERT_CONTEXT c = NULL; (c = next(store, c));) if (c->dwCertEncodingType & X509_ASN_ENCODING) pack_add(k, c->pbCertEncoded, c->cbCertEncoded);
+    close(store, 0);
+}
+#endif
+bsio_bytes bsio_system_certificates(void) {
+#if defined __APPLE__ || defined _WIN32
+    pack k = {0};
+    collect(&k);
+    if (k.len) return (bsio_bytes){ k.p, k.len };
+#endif
+    return (bsio_bytes){ bs_array(0, 1), 0 };
+}

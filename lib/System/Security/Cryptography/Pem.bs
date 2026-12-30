@@ -1,0 +1,50 @@
+namespace System.Security.Cryptography;
+
+using System.Collections.Generic;
+using System.Text;
+
+/// One block of a PEM text: `-----BEGIN label-----`, Base64 and `-----END label-----`.
+public sealed class PemBlock
+{
+    public readonly string Label;
+    public readonly byte[] Data;
+    public PemBlock(string label, move byte[] data) { Label = label.Clone(); Data = move data; }
+}
+
+public static class Pem
+{
+    public static string Write(string label, byte[] data)
+    {
+        var text = new StringBuilder();
+        text.Append($"-----BEGIN {label}-----\n");
+        var body = Base64.Encode(data);
+        for (int at = 0; at < body.Length; at += 64) { text.Append(body.Substring(at, Math.Min(64, body.Length - at))); text.Append("\n"); }
+        text.Append($"-----END {label}-----\n");
+        return text.ToString();
+    }
+
+    /// Every block of the text, in order. What is outside the blocks is ignored, as files often carry comments.
+    public static List<PemBlock> Read(string text) fails FormatError
+    {
+        const string Begin = "-----BEGIN ";
+        var all = new List<PemBlock>();
+        int at = 0;
+        while (true)
+        {
+            int start = text.IndexOf(Begin, at);
+            if (start < 0) return all;
+            int name = start + Begin.Length;
+            int nameEnd = text.IndexOf("-----", name);
+            if (nameEnd < 0) fail new FormatError(text.Substring(start).Clone(), "PEM block");
+            var label = text.Substring(name, nameEnd - name);
+            int body = nameEnd + 5;
+            int end = text.IndexOf($"-----END {label}-----", body);
+            if (end < 0) fail new FormatError(text.Substring(start, body - start).Clone(), "PEM block with an end");
+            // Old encrypted keys have headers before the content; they are not supported, and the colon makes Base64 fail.
+            var packed = new StringBuilder();
+            for (int i = body; i < end; i++) if (text[i] > ' ') packed.AppendByte(text[i]);
+            all.Add(new PemBlock(label, Base64.Decode(packed.ToString())?));
+            at = end;
+        }
+    }
+}
