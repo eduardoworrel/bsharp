@@ -311,3 +311,33 @@ test "dictionary: many texts of every length are found again"
     for (int i = 1; i < 2000; i += 2) Assert.True(all[$"k{i}"] == i);
     Assert.True(!all.ContainsKey("k0") && all["abcdefgh"] == 8 && all["abcdefghi"] == 9 && all["abc"] == 3 && all[""] == 0);
 }
+
+test "arrays: sorting and reversing in place"
+{
+    string[] names = ["bea", "ana", "", "carl", "ana"];
+    Array.Sort(mut names);
+    Assert.Equal(",ana,ana,bea,carl", string.Join(",", names));
+    Assert.Equal(3, Array.BinarySearch(names, "bea"));
+    Assert.Equal(~4, Array.BinarySearch(names, "bz"));
+    Array.Sort(mut names, (a, b) => b.Length - a.Length);
+    Assert.Equal("carl,ana,ana,bea,", string.Join(",", names));
+    Array.Reverse(mut names);
+    Assert.Equal(",bea,ana,ana,carl", string.Join(",", names));
+    int[] many = new int[1000];
+    for (int i = 0; i < many.Length; i++) many[i] = i * 7919 % 1000;
+    Array.Sort(mut many);
+    for (int i = 0; i < many.Length; i++) Assert.Equal(i, many[i]);
+    Array.Fill(mut many, 5);
+    Assert.Equal(5000, many.Sum());
+    string[] none = [];
+    Array.Sort(mut none);
+    Array.Reverse(mut none);
+    Assert.Equal(0, none.Length);
+}
+
+test "string.Join over a query"
+{
+    int[] xs = [3, 1, 2];
+    Assert.Equal("1,2,3", string.Join(",", xs.OrderBy(x => x)));
+    Assert.Equal("6 4", string.Join(" ", xs.Where(x => x > 1).Select(x => x * 2)));
+}

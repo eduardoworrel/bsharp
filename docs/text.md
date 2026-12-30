@@ -50,3 +50,7 @@ What people see as one character can also be several: `Graphemes()` goes through
 `StringBuilder` appends in place, and has `AppendJoin`, `Insert`, `Remove`, `Replace` and `Truncate`. `string.Format("{0,8:F2}", x)` takes the same width and format as `$"{x,8:F2}"`; prefer interpolation, which the compiler checks. A format that names a missing argument ends the program.
 
 `eng/unicode_categories.py`, `eng/unicode_normalize.py` and `eng/unicode_graphemes.pl` generate the tables in `runtime/`.
+
+## Identifiers
+
+`Guid.NewGuid()` gives a random identifier and `Guid.CreateVersion7()` one that starts with the time, so that new ones sort after old ones. Both need the `Random` service, so a test with `SeededRandom` always gets the same ones. `Guid.Parse` reads them, and JSON and SQL carry them as text. `ToBytes()` keeps the order of the text, as RFC 9562 asks; `ToByteArray()` of .NET swaps the first three groups.
