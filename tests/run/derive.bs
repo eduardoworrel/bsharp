@@ -19,3 +19,8 @@ Console.WriteLine($"{low < five} {five < six} {six > Level.High}");
 record struct Point(int X, bool Up) { public static Point Zero => new Point(0, false); }
 static int Shift(Point p) { Point q = p; q.X += 5; var r = q; r.X++; return r.X + p.X; }
 Console.WriteLine($"{Point.Zero with { X = 2 }} {Shift(new Point(1, true))}");
+@derive(Eq) class Empty { }
+@derive(Eq) class Primary(int m) { public int M = m; }
+Console.WriteLine($"{new Empty() == new Empty()} {new Primary(1) == new Primary(1)} {new Primary(1) != new Primary(2)}");
+object left = new object(), right = new object();
+Console.WriteLine($"{left == right}");
