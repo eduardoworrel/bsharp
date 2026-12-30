@@ -204,7 +204,7 @@ public sealed class Ty
             else if (Def != null && Kind is TyKind.Struct or TyKind.Class or TyKind.Case)
             {
                 foreach (var f in Def.GetMembers().OfType<IFieldSymbol>())
-                    if (!f.IsStatic && !f.IsConst) b.Add((FieldName(f), Of(f.Type).Subst(Map), f));
+                    if (!f.IsStatic && !f.IsConst && !(f.IsImplicitlyDeclared && f.Name.EndsWith(">P"))) b.Add((FieldName(f), Of(f.Type).Subst(Map), f));
                 foreach (var p in CapturedPrimaryParameters(Def)) b.Add((CaptureName(p), Of(p.Type).Subst(Map), null));
             }
             return _fields = b.ToImmutable();
