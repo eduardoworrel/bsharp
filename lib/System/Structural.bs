@@ -12,8 +12,8 @@ public static unsafe class Structural
     /// Negative, zero or positive. Uses `IComparable<T>` when the type implements it.
     public static extern int CompareTo<T>(T a, T b);
 
-    /// Owned duplicate. A view duplicates to the same view.
-    public static extern T Clone<T>(T value);
+    /// Duplicates any value whose parts can be cloned. A view duplicates to the same view.
+    public static extern T Clone<T>(this T value);
 
     /// Duplicates the value at an address.
     internal static T Copy<T>(T* at) => Clone(*at);

@@ -3,7 +3,8 @@ namespace System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 /// Hash table that keeps insertion order. Keys and values sit in two dense arrays; a separate index finds them.
-public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<Dictionary<K, V>>, IHashable, ICloneable<Dictionary<K, V>>
+[Shape(ShapeKind.Map)]
+public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<Dictionary<K, V>>, IHashable, ICloneable<Dictionary<K, V>>, IShaped<Dictionary<K, V>>
 {
     private K* _keys;
     private V* _values;
@@ -276,6 +277,31 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
 
     // ---- whole value ----
 
+    void IShaped<Dictionary<K, V>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginMap(_count);
+        for (int e = NextEntry(0); e < _used; e = NextEntry(e + 1))
+        {
+            writer.Entry();
+            Shape.Write(_keys[e], mut writer);
+            Shape.Write(_values[e], mut writer);
+        }
+        writer.EndMap();
+    }
+
+    static Dictionary<K, V> IShaped<Dictionary<K, V>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var map = new Dictionary<K, V>();
+        reader.BeginMap()?;
+        while (reader.NextEntry()?)
+        {
+            K key = Shape.Read<K, R, E>(mut reader)?;
+            if (map.ContainsKey(key)) fail reader.Invalid(Shape.Of<Dictionary<K, V>>(), "the key is repeated");
+            map.Add(move key, Shape.Read<V, R, E>(mut reader)?);
+        }
+        return map;
+    }
+
     public Dictionary<K, V> Clone()
     {
         var copy = new Dictionary<K, V>(_count);
@@ -367,7 +393,8 @@ internal sealed unsafe class ValueSeq<K, V>(view Dictionary<K, V> map) : Seq<vie
 }
 
 /// Unique items in insertion order.
-public sealed class HashSet<T> : IEnumerable<view T>, IEquatable<HashSet<T>>, IHashable, ICloneable<HashSet<T>>
+[Shape(ShapeKind.Sequence)]
+public sealed class HashSet<T> : IEnumerable<view T>, IEquatable<HashSet<T>>, IHashable, ICloneable<HashSet<T>>, IShaped<HashSet<T>>
 {
     private Dictionary<T, Unit> _map;
 
@@ -404,6 +431,22 @@ public sealed class HashSet<T> : IEnumerable<view T>, IEquatable<HashSet<T>>, IH
     public HashSetEnumerator<T> GetEnumerator() => new HashSetEnumerator<T>(_map);
     /// Empties the set into a sequence that owns the items.
     public move Seq<T> Drain() => _map.DrainKeys();
+
+    void IShaped<HashSet<T>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginSequence(Count);
+        foreach (var item in this) { writer.Item(); Shape.Write(item, mut writer); }
+        writer.EndSequence();
+    }
+
+    /// A repeated item counts once.
+    static HashSet<T> IShaped<HashSet<T>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var items = new HashSet<T>();
+        reader.BeginSequence()?;
+        while (reader.NextItem()?) items.Add(Shape.Read<T, R, E>(mut reader)?);
+        return items;
+    }
 
     public HashSet<T> Clone() => new HashSet<T>(_map.Clone());
     /// Same items, in any order.

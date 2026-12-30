@@ -3,7 +3,8 @@ namespace System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 /// First in, first out. A ring buffer that also works from both ends.
-public sealed unsafe class Queue<T> : IEnumerable<view T>, IEquatable<Queue<T>>, IHashable, ICloneable<Queue<T>>
+[Shape(ShapeKind.Sequence)]
+public sealed unsafe class Queue<T> : IEnumerable<view T>, IEquatable<Queue<T>>, IHashable, ICloneable<Queue<T>>, IShaped<Queue<T>>
 {
     private T* _items;
     private int _head;
@@ -101,6 +102,21 @@ public sealed unsafe class Queue<T> : IEnumerable<view T>, IEquatable<Queue<T>>,
     public Seq<view T> Iter() => new QueueSeq<T>(this);
     public QueueEnumerator<T> GetEnumerator() => new QueueEnumerator<T>(this);
 
+    void IShaped<Queue<T>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginSequence(Count);
+        foreach (var item in this) { writer.Item(); Shape.Write(item, mut writer); }
+        writer.EndSequence();
+    }
+
+    static Queue<T> IShaped<Queue<T>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var items = new Queue<T>();
+        reader.BeginSequence()?;
+        while (reader.NextItem()?) items.Enqueue(Shape.Read<T, R, E>(mut reader)?);
+        return items;
+    }
+
     public Queue<T> Clone()
     {
         var copy = new Queue<T>(_count);
@@ -144,7 +160,8 @@ internal sealed unsafe class QueueSeq<T>(view Queue<T> queue) : Seq<view T>
 }
 
 /// Last in, first out. Walks from the newest item to the oldest.
-public sealed class Stack<T> : IEnumerable<view T>, IEquatable<Stack<T>>, IHashable, ICloneable<Stack<T>>
+[Shape(ShapeKind.Sequence)]
+public sealed class Stack<T> : IEnumerable<view T>, IEquatable<Stack<T>>, IHashable, ICloneable<Stack<T>>, IShaped<Stack<T>>
 {
     private List<T> _items;
 
@@ -161,6 +178,22 @@ public sealed class Stack<T> : IEnumerable<view T>, IEquatable<Stack<T>>, IHasha
 
     public Seq<view T> Iter() => new StackSeq<T>(_items);
     public StackEnumerator<T> GetEnumerator() => new StackEnumerator<T>(_items);
+    /// Bottom first, the order that pushes them back.
+    void IShaped<Stack<T>>.WriteShape<W>(mut W writer)
+    {
+        writer.BeginSequence(Count);
+        for (int i = 0; i < _items.Count; i++) { writer.Item(); Shape.Write(_items[i], mut writer); }
+        writer.EndSequence();
+    }
+
+    static Stack<T> IShaped<Stack<T>>.ReadShape<R, E>(mut R reader) fails E
+    {
+        var items = new Stack<T>();
+        reader.BeginSequence()?;
+        while (reader.NextItem()?) items.Push(Shape.Read<T, R, E>(mut reader)?);
+        return items;
+    }
+
     public Stack<T> Clone() => new Stack<T>(_items.Clone());
     public bool Equals(Stack<T> other) => _items.Equals(other._items);
     public ulong Hash() => _items.Hash();

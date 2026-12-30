@@ -10,6 +10,15 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
     public extern int Length { get; }
     public extern byte this[int index] { get; }
     public view string Slice(int start, int length) => StringOps.Slice(this, start, length);
+    /// Bytes in a range, as a view: `text[2..]`, `text[..^1]`.
+    public view string this[Range range]
+    {
+        get
+        {
+            int start = range.Start.GetOffset(Length);
+            return StringOps.Slice(this, start, range.End.GetOffset(Length) - start);
+        }
+    }
     public view string Substring(int start) => StringOps.Slice(this, start, Length - start);
     public view string Substring(int start, int length) => StringOps.Slice(this, start, length);
 
@@ -318,10 +327,11 @@ internal static class FormatOps
     {
         int colon = hole.IndexOf(":");
         view string head = StringOps.Slice(hole, 0, colon < 0 ? hole.Length : colon);
-        view string spec = colon < 0 ? "" : StringOps.Slice(hole, colon + 1, hole.Length - colon - 1);
+        int from = colon < 0 ? hole.Length : colon + 1;
+        view string spec = StringOps.Slice(hole, from, hole.Length - from);
         int comma = head.IndexOf(",");
         int width = comma < 0 ? 0 : Number(StringOps.Slice(head, comma + 1, head.Length - comma - 1));
-        int index = Number(comma < 0 ? head : StringOps.Slice(head, 0, comma));
+        int index = Number(StringOps.Slice(head, 0, comma < 0 ? head.Length : comma));
         if (index < 0 || index >= args.Length) Rt.Panic($"invalid format: there is no argument {index}");
         string value = Show(args[index], spec);
         text.Append(width < 0 ? value.PadRight(-width) : value.PadLeft(width));

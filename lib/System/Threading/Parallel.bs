@@ -40,8 +40,8 @@ public static unsafe class Parallel
     /// Changes every element in place; each one belongs to a single call.
     public static void Update<T>(mut List<T> items, [Concurrent] MutAction<T> body)
     {
+        if (items.Count == 0) return;
         int count = items.Count;
-        if (count == 0) return;
         T* p = Raw.AddressOf(mut items[0]);
         For(0, count, i => body(mut p[i]));
     }

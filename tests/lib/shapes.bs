@@ -1,0 +1,60 @@
+// Collections inside derived types: every one is written and read through its shape.
+
+@derive(Json, Eq)
+class Stock
+{
+    public Dictionary<string, int> Counts { get; set; } = new();
+    public Dictionary<string, List<double>> Prices { get; set; } = new();
+    public HashSet<string> Tags { get; set; } = new();
+    public Queue<int> Waiting { get; set; } = new();
+    public Stack<int> Undo { get; set; } = new();
+}
+
+static class Text
+{
+    public static string Failure<[Derives(typeof(Json))] T>(string json)
+    {
+        var r = Json.Parse<T>(json);
+        return r.IsOk ? "accepted" : r.Error.ToString();
+    }
+}
+
+test "collections go to JSON and come back"
+{
+    var s = new Stock();
+    s.Counts["pear"] = 3;
+    s.Counts["fig"] = 5;
+    s.Prices["pear"] = [1.5, 2.0];
+    s.Tags.Add("fruit");
+    s.Waiting.Enqueue(1); s.Waiting.Enqueue(2);
+    s.Undo.Push(7); s.Undo.Push(8);
+    string json = Json.Write(s);
+    Assert.Equal("{\"Counts\":{\"pear\":3,\"fig\":5},\"Prices\":{\"pear\":[1.5,2]},\"Tags\":[\"fruit\"],\"Waiting\":[1,2],\"Undo\":[7,8]}", json);
+    var back = Json.Parse<Stock>(json);
+    Assert.True(back.IsOk);
+    Assert.Equal(s.Undo, back.Value.Undo);
+    Assert.Equal(s.Counts, back.Value.Counts);
+    Assert.Equal(s, back.Value);
+    Assert.Equal(json, Json.Write(back.Value));
+}
+
+test "empty collections"
+{
+    Assert.Equal("{}", Json.Write(new Dictionary<string, int>()));
+    Assert.Equal("[]", Json.Write(new HashSet<int>()));
+    Assert.Equal(0, Json.Parse<Dictionary<string, int>>("{}").Value.Count);
+    Assert.Equal(0, Json.Parse<Queue<int>>("[]").Value.Count);
+}
+
+test "a repeated key is an error, a repeated set item is not"
+{
+    Assert.True(Text.Failure<Dictionary<string, int>>("{\"a\": 1, \"a\": 2}").Contains("the key is repeated"));
+    Assert.Equal(2, Json.Parse<HashSet<int>>("[1, 2, 1]").Value.Count);
+}
+
+test "a bad item frees what was read before it"
+{
+    Assert.True(Text.Failure<Dictionary<string, List<string>>>("{\"a\": [\"x\"], \"b\": [\"y\", 3]}") != "accepted");
+    Assert.True(Text.Failure<HashSet<string>>("[\"x\", null]") != "accepted");
+    Assert.True(Text.Failure<Stack<string>>("[\"x\"") != "accepted");
+}

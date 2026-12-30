@@ -20,6 +20,8 @@ foreach (var (name, age) in ages) { … }
 
 A missing key in `ages[name]`, a repeated key in `Add` and an index out of range end the program. Use `Get`, `TryAdd` or `Set` when that can happen.
 
+A type with `@derive(Json)` can hold any of them except `PriorityQueue`. A `Dictionary` becomes an object and the others an array; reading an object that repeats a key is an error.
+
 ## Queries
 
 Every collection and array has the LINQ methods. They are lazy, and items are views, so nothing is copied:
