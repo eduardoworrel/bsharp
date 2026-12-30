@@ -33,7 +33,7 @@ When a case fails, the runner looks for a simpler one that fails in the same way
 FAIL number (case 1)
   x = 1000
 panic: expected true
-  replay: bsharp test a.bs -- "number" --replay bs1_Ac8P
+  replay: bsharp test a.bs -k "number" --replay bs1_Ac8P
 ```
 
 Paste the token in `[Replay("bs1_Ac8P")]` to run that case first from then on.

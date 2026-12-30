@@ -131,8 +131,7 @@ public sealed class Affected
 
     // ---- keys of the tests that passed ----
 
-    private static string Store => Path.Combine(Environment.GetEnvironmentVariable("BSHARP_CACHE") is { Length: > 0 } d ? d
-        : Path.Combine(Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } x ? x : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"), "bsharp"), "passed-tests");
+    private static string Store => Path.Combine(PackageCache.Root, "passed-tests");
 
     public static HashSet<string> Passed()
     {

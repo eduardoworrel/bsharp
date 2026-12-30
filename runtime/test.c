@@ -697,7 +697,7 @@ int bs_test_main(const bs_test* tests, int count, int argc, char** argv) {
     }
 #endif
     options* o = &s_opt;
-    *o = (options){ .seeds = 1, .bound = -1, .shrink = 4000, .timeout = 60, .command = "bsharp test ... --" };
+    *o = (options){ .seeds = 1, .bound = -1, .shrink = 4000, .timeout = 60, .command = "bsharp test ... -k" };
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : 0;
         bool number = v && v[0] >= '0' && v[0] <= '9';
