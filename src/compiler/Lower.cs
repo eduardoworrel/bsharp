@@ -494,6 +494,16 @@ public static class Models
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<SyntaxTree, SemanticModel> s_models = new();
     private static readonly List<CSharpCompilation> s_compilations = [];
 
+    private static HashSet<SyntaxTree>? s_markedModels;
+    private static HashSet<CSharpCompilation>? s_markedCompilations;
+    /// <summary>See <see cref="Analysis.Mark"/>.</summary>
+    public static void Mark() { lock (s_compilations) { s_markedModels = [.. s_models.Keys]; s_markedCompilations = [.. s_compilations]; } }
+    public static void Release()
+    {
+        lock (s_compilations) s_compilations.RemoveAll(c => s_markedCompilations?.Contains(c) == false);
+        foreach (var t in s_models.Keys) if (s_markedModels?.Contains(t) == false) s_models.TryRemove(t, out _);
+    }
+
     public static void Register(CSharpCompilation c) { lock (s_compilations) if (!s_compilations.Contains(c)) s_compilations.Add(c); }
 
     public static SemanticModel For(SyntaxTree tree) => s_models.GetOrAdd(tree, static t =>

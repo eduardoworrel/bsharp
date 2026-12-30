@@ -10,6 +10,7 @@ public static class Driver
 {
     public static int Main(string[] args)
     {
+        if (args is ["lsp", ..]) return Tools.LanguageServer.Main(args);
         if (args is ["corlib"])
         {
             var errs = Frontend.Library.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();

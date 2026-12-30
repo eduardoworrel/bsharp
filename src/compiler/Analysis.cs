@@ -18,11 +18,32 @@ public sealed class Analysis
 
     public MirBody? Body(IMethodSymbol m) => _bodies.GetOrAdd(m, x => Lowering.Lower(x, Late));
 
-    public static Analysis Run(IReadOnlyList<SyntaxTree> trees, bool tests)
+    /// <summary>The bodies lowered so far.</summary>
+    public IEnumerable<MirBody> Bodies => _bodies.Values.OfType<MirBody>();
+
+    /// <summary>
+    /// For processes that analyse many times: remembers what the shared tables hold now, so that <see cref="Release"/> can drop everything a later analysis adds.
+    /// Types and symbols of that analysis must not be used after the release.
+    /// </summary>
+    public static void Mark()
+    {
+        Models.Register(Frontend.Core);
+        Ty.Mark();
+        Models.Mark();
+    }
+    public static void Release()
+    {
+        Ty.Release();
+        Models.Release();
+    }
+
+    public static Analysis Run(IReadOnlyList<SyntaxTree> trees, bool tests) => Run(
+        Frontend.Create("program", trees, trees.Any(t => t.GetCompilationUnitRoot().Members.Any(m => m is GlobalStatementSyntax)) || !tests ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
+
+    public static Analysis Run(CSharpCompilation compilation)
     {
         var a = new Analysis();
         Models.Register(Frontend.Core);
-        var compilation = Frontend.Create("program", trees, trees.Any(t => t.GetCompilationUnitRoot().Members.Any(m => m is GlobalStatementSyntax)) || !tests ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary);
         Models.Register(compilation);
         foreach (var d in compilation.GetDiagnostics())
         {
