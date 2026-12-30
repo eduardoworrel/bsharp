@@ -57,9 +57,9 @@ jobs:
       matrix:
         include:
           - { name: linux-x64, os: ubuntu-24.04, suites: "", wine: true }
-          - { name: linux-arm64, os: ubuntu-24.04-arm, suites: "--except windows --except windows-library --except testing-windows" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, suites: "--except windows --except windows-library --except testing-windows --except window-windows" }
           # Apple's Clang cannot build WebAssembly, and the window test drives an X server.
-          - { name: macos-arm64, os: macos-15, suites: "--except wasm --except testing-wasm --except web --except window --except text --except postgres --except windows --except windows-library --except testing-windows" }
+          - { name: macos-arm64, os: macos-15, suites: "--except wasm --except testing-wasm --except web --except window --except text --except postgres --except windows --except windows-library --except testing-windows --except window-windows" }
           - { name: windows-x64, os: windows-2025, suites: "corlib errors programs library testing cli guide dotnet dotnet-library" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -73,7 +73,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq clang-18 lld-18 llvm-18 libclang-rt-18-dev libclang-rt-18-dev-wasm32 wasi-libc binaryen xvfb xdotool xclip x11-xkb-utils x11-xserver-utils imagemagick postgresql lldb-18 mingw-w64 libharfbuzz-bin fonts-noto-core fonts-noto-color-emoji ibus ibus-hangul ibus-libpinyin dbus-daemon at-spi2-core python3-pyatspi libglib2.0-bin
+          sudo apt-get install -yq clang-18 lld-18 llvm-18 libclang-rt-18-dev libclang-rt-18-dev-wasm32 wasi-libc binaryen xvfb xdotool xclip x11-xkb-utils x11-xserver-utils imagemagick postgresql lldb-18 mingw-w64 libharfbuzz-bin fonts-noto-core fonts-noto-color-emoji ibus ibus-hangul ibus-libpinyin dbus-daemon at-spi2-core python3-pyatspi libglib2.0-bin libgnustep-gui-dev gnustep-back0.30-cairo gobjc
           if [ "${{ matrix.wine }}" = true ]; then sudo apt-get install -yq wine wine64; fi
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           npm install -g playwright

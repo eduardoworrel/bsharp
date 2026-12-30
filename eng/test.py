@@ -40,6 +40,10 @@ def wine():
 def window():
     if sys.platform != "linux": return "drives an X server, so it needs Linux"
     return missing("Xvfb", "xdotool", "xclip", "setxkbmap", "xrdb", "import")
+def cocoa():
+    if sys.platform == "darwin": return None
+    if windows: return "needs a Mac, or GNUstep on Linux"
+    return missing("Xvfb", "clang") or (None if glob.glob("/usr/lib/GNUstep/Bundles/libgnustep-back*") and os.path.isdir("/usr/include/GNUstep/AppKit") and glob.glob("/usr/lib/gcc/*/*/include/objc") else "needs libgnustep-gui-dev, gnustep-back0.30-cairo and gobjc")
 def web():
     if missing("npm", "node"): return missing("npm", "node")
     return wasi() or (None if os.path.isdir(os.path.join(output("npm", "root", "-g").strip(), "playwright")) else "needs Playwright")
@@ -56,6 +60,8 @@ suites = {
     "tools": (["bash", "eng/run-tools.sh"], lambda: "the debugger's tests need a Unix system" if windows else None if any(shutil.which(l) for l in ("lldb-dap", "lldb", "lldb-18")) else "needs LLDB"),
     "tty": ([python, "eng/run-tty.py"], lambda: "Windows has no pseudo-terminal devices" if windows else None),
     "window": ([python, "eng/run-window.py"], window),
+    "window-windows": ([python, "eng/run-uia.py"], lambda: wine() or missing("Xvfb", "x86_64-w64-mingw32-gcc")),
+    "window-macos": ([python, "eng/run-cocoa.py"], cocoa),
     "text": ([python, "eng/run-text.py"], lambda: missing("hb-shape", "clang") or (None if sys.platform == "linux" else "compares with the fonts of Linux")),
     "wasm": ([python, "eng/run-tests.py", "-w"], lambda: wasi() or missing("node")),
     "testing-wasm": ([python, "eng/run-testing.py", "-w"], lambda: wasi() or missing("node")),

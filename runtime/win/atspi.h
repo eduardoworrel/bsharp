@@ -35,13 +35,17 @@ static uint64_t at_state(const part* p) {
 
 // ---- news ----
 
-static void at_emit(const part* p, const char* face, const char* member, const char* detail, int32_t a, int32_t b, const char* sig, const dbuf* value) {
+static void at_emit_from(const char* path, const char* face, const char* member, const char* detail, int32_t a, int32_t b, const char* sig, const dbuf* value) {
     if (s_reader.fd < 0) return;
-    char path[64]; dbuf m = { 0 }; snprintf(path, sizeof path, AT_PART "%llu", (unsigned long long)p->id);
+    dbuf m = { 0 };
     put_str(&m, detail); put_u32(&m, (uint32_t)a); put_u32(&m, (uint32_t)b);
     put_sig(&m, sig); put_align(&m, dbus_align(*sig)); if (value) memcpy(dbuf_more(&m, value->n), value->p, value->n); else put_u32(&m, 0);
     size_t more = put_array(&m, 8); end_array(&m, more, 8);
     dbus_send(&s_reader, DBUS_SIGNAL, 0, 0, path, face, member, "siiva{sv}", &m); free(m.p);
+}
+static void at_emit(const part* p, const char* face, const char* member, const char* detail, int32_t a, int32_t b, const char* sig, const dbuf* value) {
+    char path[64]; snprintf(path, sizeof path, AT_PART "%llu", (unsigned long long)p->id);
+    at_emit_from(path, face, member, detail, a, b, sig, value);
 }
 static void at_state_news(const part* p, const char* name, bool on) { at_emit(p, AT "Event.Object", "StateChanged", name, on, 0, "i", 0); }
 static void at_text_news(const part* p, const part* text, const char* what, int32_t from, int32_t n) {
@@ -52,7 +56,7 @@ static void at_text_news(const part* p, const part* text, const char* what, int3
 static void sys_news(int what, const part* p, const part* o, int32_t from, int32_t gone, int32_t come) {
     dbuf v = { 0 }; const char* object = AT "Event.Object";
     switch (what) {
-        case N_ADDED: at_part(&v, p); at_emit(s_parts.p + p->parent, object, "ChildrenChanged", "add", index_in(&s_parts, p), 0, "(so)", &v); break;
+        case N_ADDED: at_part(&v, p); if (p->parent < 0) at_emit_from(AT_ROOT, object, "ChildrenChanged", "add", 0, 0, "(so)", &v); else at_emit(s_parts.p + p->parent, object, "ChildrenChanged", "add", index_in(&s_parts, p), 0, "(so)", &v); break;
         case N_REMOVED: at_state_news(o, "defunct", true); at_part(&v, o); at_emit(s_was.p + o->parent, object, "ChildrenChanged", "remove", index_in(&s_was, o), 0, "(so)", &v); break;
         case N_NAME: put_str(&v, p->name); at_emit(p, object, "PropertyChange", "accessible-name", 0, 0, "s", &v); break;
         case N_TEXT: at_text_news(p, o, "delete", from, gone); at_text_news(p, p, "insert", from, come); break;
