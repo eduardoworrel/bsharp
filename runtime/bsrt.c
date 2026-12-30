@@ -667,6 +667,8 @@ bool bs_read_line(bs_str* line) {
 #ifdef _WIN32
 static UINT s_code_page;
 static void restore_console(void) { SetConsoleOutputCP(s_code_page); }
+static int s_args_made;
+static void free_args(void) { for (int i = 0; i < s_args_made; i++) free(s_argv[i]); free(s_argv); s_argc = 0; }
 void bs_start(int argc, char** argv) {
     // Text is UTF-8 on every stream, and the bytes go through unchanged.
     for (int i = 0; i < 3; i++) _setmode(i, _O_BINARY);
@@ -679,8 +681,11 @@ void bs_start(int argc, char** argv) {
     if (!wide) return;
     static char* none[] = { 0 };
     s_argc = argc < given ? argc : given; // a test program keeps its own arguments from the tests
-    s_argv = argc ? malloc((size_t)argc * sizeof *s_argv) : none;
+    if (!argc) { s_argv = none; LocalFree(wide); return; }
+    s_argv = malloc((size_t)argc * sizeof *s_argv);
     if (!s_argv) bs_fail("out of memory");
+    s_args_made = argc;
+    bs_at_exit(free_args);
     for (int i = 0; i < argc; i++) s_argv[i] = bs_from_wide(wide[i], -1, 0);
     LocalFree(wide);
 }

@@ -82,6 +82,7 @@ public static partial class Cli
         return [.. raw.GroupBy(r => string.Join(' ', r.Pcs)).Select(g =>
         {
             var list = g.First().Pcs.SelectMany(p => p[0] == '@' ? [new Frame(p[1..], "", 0, p[1..])] : frames[p]).ToList();
+            if (list.Count == 0) list.Add(new("?", "", 0, "?"));
             // The allocator's own frames say nothing about who asked for the memory.
             while (list.Count > 1 && (list[0].Symbol.StartsWith("bs_perf_") || list[0].Symbol is "note" or "find_site" or "bs_alloc" or "bs_alloc_raw" or "bs_realloc" or "bs_array")) list.RemoveAt(0);
             return new Stack(list, g.Sum(x => x.Weight), g.Sum(x => x.Count));
@@ -197,7 +198,7 @@ public static partial class Cli
             // Recursion counts once for each stack.
             foreach (var k in s.Frames.Select(Key).Distinct()) with[k] = with.GetValueOrDefault(k) + s.Weight;
         }
-        var rows = with.Select(w => (w.Key, Own: own.GetValueOrDefault(w.Key), With: w.Value)).Where(r => r.Key is not ("main" or ":0") && !r.Key.StartsWith("libc_start") && !r.Key.StartsWith("__libc_start"))
+        var rows = with.Select(w => (w.Key, Own: own.GetValueOrDefault(w.Key), With: w.Value)).Where(r => r.Key is not ("main" or ":0" or "mainCRTStartup" or "__tmainCRTStartup") && !r.Key.StartsWith("libc_start") && !r.Key.StartsWith("__libc_start"))
             .Where(r => !lines || r.Own.At != null).OrderByDescending(r => r.Own.Weight).ThenByDescending(r => r.With).Take(top).ToList();
         Console.WriteLine(alloc ? $"\n{"own",7} {"total",7} {"count",10} {"bytes",10}  {(lines ? "line" : "function")}" : $"\n{"own",7} {"total",7}  {(lines ? "line" : "function")}");
         var texts = new Dictionary<string, string[]>();
