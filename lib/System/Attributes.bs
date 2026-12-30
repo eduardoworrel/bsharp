@@ -26,6 +26,7 @@ namespace System.Runtime.CompilerServices
 {
     public sealed class IsReadOnlyAttribute : Attribute { }
     public sealed class IsExternalInit { }
+    public sealed class TupleElementNamesAttribute : Attribute { public TupleElementNamesAttribute(string?[] names) { } }
     public sealed class ExtensionAttribute : Attribute { }
     public sealed class CompilerGeneratedAttribute : Attribute { }
     public sealed class RequiredMemberAttribute : Attribute { }

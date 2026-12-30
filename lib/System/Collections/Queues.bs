@@ -1,0 +1,247 @@
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+/// First in, first out. A ring buffer that also works from both ends.
+public sealed unsafe class Queue<T> : IEnumerable<view T>, IEquatable<Queue<T>>, IHashable
+{
+    private T* _items;
+    private int _head;
+    private int _count;
+    private int _capacity;
+
+    public Queue() { }
+    public Queue(int capacity) { Reserve(capacity); }
+
+    ~Queue()
+    {
+        Clear();
+        Raw.Free(_items);
+    }
+
+    public int Count => _count;
+    public bool IsEmpty => _count == 0;
+
+    private T* Slot(int index)
+    {
+        long at = (long)_head + (long)index;
+        return _items + (at >= (long)_capacity ? at - (long)_capacity : at);
+    }
+
+    /// Item by position, counted from the front.
+    public ref T this[int index]
+    {
+        get
+        {
+            if ((uint)index >= (uint)_count) Rt.Panic($"index {index} is outside a queue of {_count} items");
+            return ref *Slot(index);
+        }
+    }
+
+    public mut void Reserve(int capacity)
+    {
+        if (capacity <= _capacity) return;
+        T* items = Raw.Alloc<T>(capacity);
+        int first = Math.Min(_count, _capacity - _head);
+        if (_count > 0)
+        {
+            Raw.Move(items, _items + _head, first);
+            Raw.Move(items + first, _items, _count - first);
+        }
+        Raw.Free(_items);
+        _items = items;
+        _capacity = capacity;
+        _head = 0;
+    }
+
+    private mut void Grow() { if (_count == _capacity) Reserve(_capacity < 4 ? 4 : _capacity * 2); }
+
+    public mut void Enqueue(move T item)
+    {
+        Grow();
+        Raw.Put(Slot(_count), move item);
+        _count++;
+    }
+
+    /// Puts an item ahead of the others.
+    public mut void EnqueueFirst(move T item)
+    {
+        Grow();
+        _head = _head == 0 ? _capacity - 1 : _head - 1;
+        _count++;
+        Raw.Put(Slot(0), move item);
+    }
+
+    public mut Option<T> Dequeue()
+    {
+        if (_count == 0) return Option<T>.None;
+        T* at = Slot(0);
+        _head = _head + 1 == _capacity ? 0 : _head + 1;
+        _count--;
+        return Option<T>.Some(Raw.Take(at));
+    }
+
+    /// Takes the newest item.
+    public mut Option<T> DequeueLast()
+    {
+        if (_count == 0) return Option<T>.None;
+        _count--;
+        return Option<T>.Some(Raw.Take(Slot(_count)));
+    }
+
+    public Option<view T> Peek() { if (_count == 0) return Option<view T>.None; return Option<view T>.Some(*Slot(0)); }
+
+    public mut void Clear()
+    {
+        if (Raw.NeedsDrop<T>()) for (int i = 0; i < _count; i++) Raw.Drop(Slot(i));
+        _head = 0;
+        _count = 0;
+    }
+
+    public Seq<view T> Iter() => new QueueSeq<T>(this);
+    public QueueEnumerator<T> GetEnumerator() => new QueueEnumerator<T>(this);
+
+    public Queue<T> Clone()
+    {
+        var copy = new Queue<T>(_count);
+        for (int i = 0; i < _count; i++) copy.Enqueue(Structural.Copy(Slot(i)));
+        return copy;
+    }
+    public bool Equals(Queue<T> other)
+    {
+        if (_count != other._count) return false;
+        for (int i = 0; i < _count; i++) if (!Structural.Same(*Slot(i), *other.Slot(i))) return false;
+        return true;
+    }
+    public ulong Hash()
+    {
+        ulong h = (ulong)_count;
+        for (int i = 0; i < _count; i++) h = Rt.Mix(h ^ Structural.Hash(*Slot(i)));
+        return h;
+    }
+    public override string ToString() => $"[{Iter().Join(", ")}]";
+}
+
+public struct QueueEnumerator<T>
+{
+    private view Queue<T> _queue;
+    private int _at;
+    internal QueueEnumerator(view Queue<T> queue) { _queue = queue; _at = -1; }
+    public mut bool MoveNext() { _at++; return _at < _queue.Count; }
+    public ref T Current => ref _queue[_at];
+}
+
+internal sealed unsafe class QueueSeq<T>(view Queue<T> queue) : Seq<view T>
+{
+    private int _at;
+    internal override mut bool Advance(View<T>* slot)
+    {
+        if (_at >= queue.Count) return false;
+        Raw.Put(slot, queue[_at]);
+        _at++;
+        return true;
+    }
+}
+
+/// Last in, first out. Walks from the newest item to the oldest.
+public sealed class Stack<T> : IEnumerable<view T>, IEquatable<Stack<T>>, IHashable
+{
+    private List<T> _items;
+
+    public Stack() { _items = new(); }
+    public Stack(int capacity) { _items = new(capacity); }
+    private Stack(move List<T> items) { _items = move items; }
+
+    public int Count => _items.Count;
+    public bool IsEmpty => _items.Count == 0;
+    public mut void Push(move T item) => _items.Add(move item);
+    public mut Option<T> Pop() => _items.Pop();
+    public Option<view T> Peek() { if (_items.Count == 0) return Option<view T>.None; return Option<view T>.Some(_items[_items.Count - 1]); }
+    public mut void Clear() => _items.Clear();
+
+    public Seq<view T> Iter() => new StackSeq<T>(_items);
+    public StackEnumerator<T> GetEnumerator() => new StackEnumerator<T>(_items);
+    public Stack<T> Clone() => new Stack<T>(_items.Clone());
+    public bool Equals(Stack<T> other) => _items.Equals(other._items);
+    public ulong Hash() => _items.Hash();
+    public override string ToString() => $"[{Iter().Join(", ")}]";
+}
+
+public struct StackEnumerator<T>
+{
+    private view List<T> _items;
+    private int _at;
+    internal StackEnumerator(view List<T> items) { _items = items; _at = items.Count; }
+    public mut bool MoveNext() { _at--; return _at >= 0; }
+    public ref T Current => ref _items[_at];
+}
+
+internal sealed unsafe class StackSeq<T>(view List<T> items) : Seq<view T>
+{
+    private int _taken;
+    internal override mut bool Advance(View<T>* slot)
+    {
+        if (_taken >= items.Count) return false;
+        _taken++;
+        Raw.Put(slot, items[items.Count - _taken]);
+        return true;
+    }
+}
+
+/// Gives back the item with the lowest priority value first; equal priorities come out in the order they went in.
+public sealed class PriorityQueue<T, P>
+{
+    private List<(T Item, P Priority, long Order)> _heap = new();
+    private long _next;
+
+    public PriorityQueue() { }
+
+    public int Count => _heap.Count;
+    public bool IsEmpty => _heap.Count == 0;
+
+    private bool Before(int a, int b)
+    {
+        int c = Structural.CompareTo(_heap[a].Priority, _heap[b].Priority);
+        return c < 0 || c == 0 && _heap[a].Order < _heap[b].Order;
+    }
+
+    public mut void Enqueue(move T item, move P priority)
+    {
+        _heap.Add((move item, move priority, _next));
+        _next++;
+        int i = _heap.Count - 1;
+        while (i > 0 && Before(i, (i - 1) / 2))
+        {
+            _heap.Swap(i, (i - 1) / 2);
+            i = (i - 1) / 2;
+        }
+    }
+
+    public mut Option<T> Dequeue()
+    {
+        int last = _heap.Count - 1;
+        if (last < 0) return Option<T>.None;
+        _heap.Swap(0, last);
+        var (item, priority, order) = _heap.RemoveAt(last);
+        int i = 0;
+        while (true)
+        {
+            int child = 2 * i + 1;
+            if (child >= last) break;
+            if (child + 1 < last && Before(child + 1, child)) child++;
+            if (!Before(child, i)) break;
+            _heap.Swap(i, child);
+            i = child;
+        }
+        return Option<T>.Some(move item);
+    }
+
+    /// Next item and its priority, without removing it.
+    public Option<(view T Item, view P Priority)> Peek()
+    {
+        if (_heap.Count == 0) return Option<(view T Item, view P Priority)>.None;
+        return Option<(view T Item, view P Priority)>.Some((_heap[0].Item, _heap[0].Priority));
+    }
+
+    public mut void Clear() => _heap.Clear();
+}

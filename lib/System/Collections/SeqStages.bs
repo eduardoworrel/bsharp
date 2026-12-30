@@ -1,0 +1,428 @@
+// The stages behind the query methods of Seq<T>. Each `Advance` fills an empty slot or reports the end.
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+// ---- sources ----
+
+internal sealed unsafe class ListSeq<T>(view List<T> list) : Seq<view T>
+{
+    private int _at;
+    internal override mut bool Advance(View<T>* slot)
+    {
+        if (_at >= list.Count) return false;
+        Raw.Put(slot, list[_at]);
+        _at++;
+        return true;
+    }
+}
+
+internal sealed unsafe class ArraySeq<T>(view T[] array) : Seq<view T>
+{
+    private int _at;
+    internal override mut bool Advance(View<T>* slot)
+    {
+        if (_at >= array.Length) return false;
+        Raw.Put(slot, array[_at]);
+        _at++;
+        return true;
+    }
+}
+
+/// Gives away the items of a list it owns.
+internal sealed unsafe class OwnedSeq<T>(move List<T> list) : Seq<T>
+{
+    private int _at;
+    private bool _started;
+    internal override mut bool Advance(T* slot)
+    {
+        // Reversed once, so each item comes off the end.
+        if (!_started) { list.Reverse(); _started = true; }
+        if (list.Count == 0) return false;
+        Raw.Put(slot, list.RemoveAt(list.Count - 1));
+        return true;
+    }
+}
+
+internal sealed unsafe class RangeSeq(int next, int count) : Seq<int>
+{
+    private int _next = next;
+    private int _left = count;
+    internal override mut bool Advance(int* slot)
+    {
+        if (_left <= 0) return false;
+        _left--;
+        *slot = _next;
+        if (_left > 0) _next++;
+        return true;
+    }
+}
+
+internal sealed unsafe class RepeatSeq<T>(move T item, int count) : Seq<T>
+{
+    private T _item = move item;
+    private int _left = count;
+    internal override mut bool Advance(T* slot)
+    {
+        if (_left <= 0) return false;
+        _left--;
+        Raw.Put(slot, Structural.Copy(Raw.AddressOf(mut _item)));
+        return true;
+    }
+}
+
+internal sealed unsafe class UnfoldSeq<S, T>(move S state, move Step<S, T> step) : Seq<T>
+{
+    private Option<S> _state = Option<S>.Some(move state);
+    internal override mut bool Advance(T* slot)
+    {
+        if (Memory.Replace(mut _state, Option<S>.None) is not Some(var state)) return false;
+        if (step(move state) is not Some(var pair)) return false;
+        var (item, next) = move pair;
+        Raw.Put(slot, move item);
+        _state = Option<S>.Some(move next);
+        return true;
+    }
+}
+
+// ---- one source ----
+
+internal sealed unsafe class WhereSeq<T>(move Seq<T> source, move Func<T, bool> test) : Seq<T>
+{
+    internal override mut bool Advance(T* slot)
+    {
+        while (source.Advance(slot))
+        {
+            if (test(*slot)) return true;
+            Raw.Drop(slot);
+        }
+        return false;
+    }
+}
+
+internal sealed unsafe class SelectSeq<T, R>(move Seq<T> source, move Mapper<T, R> map) : Seq<R>
+{
+    internal override mut bool Advance(R* slot)
+    {
+        if (source.Next() is not Some(var item)) return false;
+        Raw.Put(slot, map(move item));
+        return true;
+    }
+}
+
+internal sealed unsafe class SelectManySeq<T, R>(move Seq<T> source, move Mapper<T, Seq<R>> map) : Seq<R>
+{
+    private Seq<R>? _inner;
+    internal override mut bool Advance(R* slot)
+    {
+        while (true)
+        {
+            if (_inner != null && _inner.Advance(slot)) return true;
+            if (source.Next() is not Some(var item)) return false;
+            _inner = map(move item);
+        }
+    }
+}
+
+internal sealed unsafe class TakeSeq<T>(move Seq<T> source, int count) : Seq<T>
+{
+    private int _left = count;
+    internal override mut bool Advance(T* slot)
+    {
+        if (_left <= 0) return false;
+        _left--;
+        return source.Advance(slot);
+    }
+}
+
+internal sealed unsafe class SkipSeq<T>(move Seq<T> source, int count) : Seq<T>
+{
+    private int _left = count;
+    internal override mut bool Advance(T* slot)
+    {
+        while (_left > 0)
+        {
+            _left--;
+            if (!source.Advance(slot)) { _left = 0; return false; }
+            Raw.Drop(slot);
+        }
+        return source.Advance(slot);
+    }
+}
+
+internal sealed unsafe class TakeWhileSeq<T>(move Seq<T> source, move Func<T, bool> test) : Seq<T>
+{
+    private bool _done;
+    internal override mut bool Advance(T* slot)
+    {
+        if (_done || !source.Advance(slot)) return false;
+        if (test(*slot)) return true;
+        Raw.Drop(slot);
+        _done = true;
+        return false;
+    }
+}
+
+internal sealed unsafe class SkipWhileSeq<T>(move Seq<T> source, move Func<T, bool> test) : Seq<T>
+{
+    private bool _started;
+    internal override mut bool Advance(T* slot)
+    {
+        while (source.Advance(slot))
+        {
+            if (_started || !test(*slot)) { _started = true; return true; }
+            Raw.Drop(slot);
+        }
+        return false;
+    }
+}
+
+internal sealed unsafe class IndexSeq<T>(move Seq<T> source) : Seq<(int Index, T Item)>
+{
+    private int _next;
+    internal override mut bool Advance((int Index, T Item)* slot)
+    {
+        if (source.Next() is not Some(var item)) return false;
+        Raw.Put(slot, (_next, move item));
+        _next++;
+        return true;
+    }
+}
+
+internal sealed unsafe class ChunkSeq<T>(move Seq<T> source, int size) : Seq<List<T>>
+{
+    internal override mut bool Advance(List<T>* slot)
+    {
+        if (size <= 0) Rt.Panic("the chunk size must be positive");
+        var chunk = new List<T>();
+        while (chunk.Count < size && source.Next() is Some(var item)) chunk.Add(move item);
+        if (chunk.Count == 0) return false;
+        Raw.Put(slot, move chunk);
+        return true;
+    }
+}
+
+internal sealed unsafe class DistinctSeq<T>(move Seq<T> source) : Seq<T>
+{
+    private HashSet<T> _seen = new();
+    internal override mut bool Advance(T* slot)
+    {
+        while (source.Advance(slot))
+        {
+            if (!_seen.Contains(*slot)) { _seen.Add(Structural.Copy(slot)); return true; }
+            Raw.Drop(slot);
+        }
+        return false;
+    }
+}
+
+internal sealed unsafe class DistinctBySeq<T, K>(move Seq<T> source, move Mapper<T, K> key) : Seq<T>
+{
+    private HashSet<K> _seen = new();
+    internal override mut bool Advance(T* slot)
+    {
+        while (source.Advance(slot))
+        {
+            if (_seen.Add(key(Structural.Copy(slot)))) return true;
+            Raw.Drop(slot);
+        }
+        return false;
+    }
+}
+
+/// Keeps the items whose presence in a set is `wanted`.
+internal sealed unsafe class FilterSeq<T>(move Seq<T> source, move HashSet<T> set, bool wanted) : Seq<T>
+{
+    internal override mut bool Advance(T* slot)
+    {
+        while (source.Advance(slot))
+        {
+            if (set.Contains(*slot) == wanted) return true;
+            Raw.Drop(slot);
+        }
+        return false;
+    }
+}
+
+// ---- two sources ----
+
+internal sealed unsafe class ConcatSeq<T>(move Seq<T> first, move Seq<T> second) : Seq<T>
+{
+    private bool _onSecond;
+    internal override mut bool Advance(T* slot)
+    {
+        if (!_onSecond)
+        {
+            if (first.Advance(slot)) return true;
+            _onSecond = true;
+        }
+        return second.Advance(slot);
+    }
+}
+
+internal sealed unsafe class ZipSeq<T, U>(move Seq<T> first, move Seq<U> second) : Seq<(T First, U Second)>
+{
+    internal override mut bool Advance((T First, U Second)* slot)
+    {
+        if (first.Next() is not Some(var a) || second.Next() is not Some(var b)) return false;
+        Raw.Put(slot, (move a, move b));
+        return true;
+    }
+}
+
+internal sealed unsafe class JoinSeq<T, U, K>(move Seq<T> left, move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey) : Seq<(T Left, U Right)>
+{
+    private Dictionary<K, List<U>> _byKey = new();
+    private bool _started;
+    // The left item being matched and its key.
+    private List<T> _left = new();
+    private List<K> _key = new();
+    private int _at;
+
+    internal override mut bool Advance((T Left, U Right)* slot)
+    {
+        if (!_started)
+        {
+            _started = true;
+            while (right.MoveNext()) _byKey.GetOrAdd(rightKey(Structural.Copy(right.Found)), new List<U>()).Add(right.TakeCurrent());
+        }
+        while (true)
+        {
+            if (_left.Count > 0 && _byKey.Get(_key[0]) is Some(var matches) && _at < matches.Count)
+            {
+                Raw.Put(slot, (Structural.Copy(_left.Data), Structural.Copy(matches.Data + _at)));
+                _at++;
+                return true;
+            }
+            _left.Clear();
+            _key.Clear();
+            _at = 0;
+            if (left.Next() is not Some(var item)) return false;
+            _left.Add(move item);
+            _key.Add(leftKey(Structural.Copy(_left.Data)));
+        }
+    }
+}
+
+// ---- whole source first ----
+
+internal sealed unsafe class ReverseSeq<T>(move Seq<T> source) : Seq<T>
+{
+    private List<T> _items = new();
+    private bool _started;
+    internal override mut bool Advance(T* slot)
+    {
+        if (!_started)
+        {
+            while (source.Next() is Some(var item)) _items.Add(move item);
+            _started = true;
+        }
+        if (_items.Count == 0) return false;
+        Raw.Put(slot, _items.RemoveAt(_items.Count - 1));
+        return true;
+    }
+}
+
+internal sealed unsafe class GroupSeq<K, T>(move Seq<T> source, move Mapper<T, K> key) : Seq<Grouping<K, T>>
+{
+    private Dictionary<K, List<T>> _groups = new();
+    private Seq<(K Key, List<T> Value)>? _out;
+    internal override mut bool Advance(Grouping<K, T>* slot)
+    {
+        if (_out == null)
+        {
+            while (source.MoveNext())
+            {
+                K k = key(Structural.Copy(source.Found));
+                _groups.GetOrAdd(move k, new List<T>()).Add(source.TakeCurrent());
+            }
+            _out = Memory.Replace(mut _groups, new()).Drain();
+        }
+        if (_out.Next() is not Some(var pair)) return false;
+        var (k2, items) = move pair;
+        Raw.Put(slot, new Grouping<K, T>(move k2, move items));
+        return true;
+    }
+}
+
+// ---- sorting ----
+
+/// One sorting criterion over a fixed block of items.
+internal abstract unsafe class SortOrder<T>(bool descending)
+{
+    protected readonly bool Descending = descending;
+    internal abstract mut void Load(T* items, int count);
+    protected abstract int Compare(int a, int b);
+    internal int Order(int a, int b) => Descending ? Compare(b, a) : Compare(a, b);
+}
+
+internal sealed unsafe class NaturalOrder<T>(bool descending) : SortOrder<T>(descending)
+{
+    private T* _items;
+    internal override mut void Load(T* items, int count) { _items = items; }
+    protected override int Compare(int a, int b) => Structural.CompareTo(_items[a], _items[b]);
+}
+
+/// Computes each key once. Keys may borrow from the items, so they are freed before any item leaves.
+internal sealed unsafe class KeyOrder<T, K>(move Func<T, K> key, bool descending) : SortOrder<T>(descending)
+{
+    private List<K> _keys = new();
+    internal override mut void Load(T* items, int count)
+    {
+        _keys.Reserve(count);
+        for (int i = 0; i < count; i++) _keys.Add(key(items[i]));
+    }
+    protected override int Compare(int a, int b) => Structural.CompareTo(_keys[a], _keys[b]);
+}
+
+/// A sorted sequence, which can take more criteria for ties.
+public sealed unsafe class OrderedSeq<T> : Seq<T>
+{
+    private Seq<T> _source;
+    private List<SortOrder<T>> _orders = new();
+    private List<T> _items = new();
+    private int[]? _sorted;
+    private int _at;
+
+    internal OrderedSeq(move Seq<T> source, move SortOrder<T> order) { _source = move source; _orders.Add(move order); }
+
+    ~OrderedSeq()
+    {
+        // Items already handed out are not the list's any more.
+        T* items = _items.Release();
+        if (_sorted != null) for (int i = _at; i < _sorted.Length; i++) Raw.Drop(items + _sorted[i]);
+        Raw.Free(items);
+    }
+
+    public move OrderedSeq<T> ThenBy<K>(move Func<T, K> key) { _orders.Add(new KeyOrder<T, K>(move key, false)); return this; }
+    public move OrderedSeq<T> ThenByDescending<K>(move Func<T, K> key) { _orders.Add(new KeyOrder<T, K>(move key, true)); return this; }
+
+    private mut void Sort()
+    {
+        while (_source.Next() is Some(var item)) _items.Add(move item);
+        int n = _items.Count;
+        for (int i = 0; i < _orders.Count; i++) _orders[i].Load(_items.Data, n);
+        var order = new List<int>(n);
+        for (int i = 0; i < n; i++) order.Add(i);
+        order.Sort((a, b) =>
+        {
+            for (int i = 0; i < _orders.Count; i++)
+            {
+                int c = _orders[i].Order(a, b);
+                if (c != 0) return c;
+            }
+            return 0;
+        });
+        _sorted = (move order).ToArray();
+        _orders.Clear();
+    }
+
+    internal override mut bool Advance(T* slot)
+    {
+        if (_sorted == null) Sort();
+        if (_sorted == null || _at >= _sorted.Length) return false;
+        Raw.Move(slot, _items.Data + _sorted[_at], 1);
+        _at++;
+        return true;
+    }
+}

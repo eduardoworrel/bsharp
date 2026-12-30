@@ -1,17 +1,16 @@
 namespace System.Collections
 {
     public interface IEnumerator { bool MoveNext(); object Current { get; } }
-    public interface IEnumerable { IEnumerator GetEnumerator(); }
+    public interface IEnumerable { }
 }
 
 namespace System.Collections.Generic
 {
     using System.Runtime.CompilerServices;
 
-    public interface IEnumerable<T> { }
     public interface IEnumerator<T> { }
 
-    public sealed unsafe class List<T>
+    public sealed unsafe class List<T> : IEnumerable<view T>, IEquatable<List<T>>, IHashable, IComparable<List<T>>
     {
         private T* _items;
         private int _count;
@@ -84,6 +83,69 @@ namespace System.Collections.Generic
             return Option<T>.Some(Raw.Take(_items + _count));
         }
 
+        /// Removes `count` items starting at a position.
+        public mut void RemoveRange(int index, int count)
+        {
+            if (index < 0 || count < 0 || (long)index + (long)count > (long)_count) Bounds(count < 0 ? count : index);
+            for (int i = index; i < index + count; i++) Raw.Drop(_items + i);
+            Raw.Move(_items + index, _items + index + count, _count - index - count);
+            _count -= count;
+        }
+
+        /// Removes the items that pass the test and says how many they were.
+        public mut int RemoveAll(Func<T, bool> test)
+        {
+            int kept = 0;
+            for (int i = 0; i < _count; i++)
+            {
+                if (test(_items[i])) { Raw.Drop(_items + i); continue; }
+                if (kept != i) Raw.Move(_items + kept, _items + i, 1);
+                kept++;
+            }
+            int removed = _count - kept;
+            _count = kept;
+            return removed;
+        }
+
+        /// Removes the first item equal to this one.
+        public mut bool Remove(T item)
+        {
+            int at = IndexOf(item);
+            if (at < 0) return false;
+            RemoveRange(at, 1);
+            return true;
+        }
+
+        /// Adds every item of a sequence: `a.AddRange(b.Iter())` for views, `a.AddRange(b.Drain())` to move them.
+        public mut void AddRange(move Seq<T> items) { while (items.Next() is Some(var item)) Add(move item); }
+
+        public int IndexOf(T item)
+        {
+            for (int i = 0; i < _count; i++) if (Structural.Same(_items[i], item)) return i;
+            return -1;
+        }
+        public int FindIndex(Func<T, bool> test)
+        {
+            for (int i = 0; i < _count; i++) if (test(_items[i])) return i;
+            return -1;
+        }
+        public bool Contains(T item) => IndexOf(item) >= 0;
+
+        /// Position of an item in a sorted list, or the complement (`~`) of where it would go.
+        public int BinarySearch(T item)
+        {
+            int lo = 0;
+            int hi = _count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                int c = Structural.CompareTo(_items[mid], item);
+                if (c == 0) return mid;
+                if (c < 0) lo = mid + 1; else hi = mid - 1;
+            }
+            return ~lo;
+        }
+
         public mut void Clear()
         {
             if (Raw.NeedsDrop<T>())
@@ -105,6 +167,9 @@ namespace System.Collections.Generic
             Raw.Put(_items + i, Raw.Take(_items + j));
             Raw.Put(_items + j, move a);
         }
+
+        /// Sorts by the natural order. The sort is stable.
+        public mut void Sort() => Sort(static (T a, T b) => Structural.CompareTo(a, b));
 
         /// Stable merge sort.
         public mut void Sort(Func<T, T, int> compare)
@@ -132,6 +197,60 @@ namespace System.Collections.Generic
         }
 
         public ListEnumerator<T> GetEnumerator() => new ListEnumerator<T>(this);
+        public Seq<view T> Iter() => new ListSeq<T>(this);
+        /// Empties the list into a sequence that owns the items.
+        public move Seq<T> Drain() => new OwnedSeq<T>(move this);
+
+        /// Moves the items to an array.
+        public move T[] ToArray()
+        {
+            var array = new T[_count];
+            for (int i = 0; i < _count; i++) Raw.Put(Raw.AddressOf(mut array[i]), Raw.Take(_items + i));
+            _count = 0;
+            return array;
+        }
+
+        internal T* Data => _items;
+        /// Hands the memory over, items included.
+        internal mut T* Release() { T* items = _items; _items = null; _count = 0; _capacity = 0; return items; }
+
+        internal static List<T> Of(move T item) { var list = new List<T>(1); list.Add(move item); return list; }
+
+        // ---- whole value ----
+
+        public List<T> Clone()
+        {
+            var copy = new List<T>(_count);
+            for (int i = 0; i < _count; i++) copy.Add(Structural.Copy(_items + i));
+            return copy;
+        }
+
+        public bool Equals(List<T> other)
+        {
+            if (_count != other._count) return false;
+            for (int i = 0; i < _count; i++) if (!Structural.Same(_items[i], other._items[i])) return false;
+            return true;
+        }
+
+        public ulong Hash()
+        {
+            ulong h = (ulong)_count;
+            for (int i = 0; i < _count; i++) h = Rt.Mix(h ^ Structural.Hash(_items[i]));
+            return h;
+        }
+
+        /// Item by item; a list that is the start of another comes first.
+        public int CompareTo(List<T> other)
+        {
+            for (int i = 0; i < _count && i < other._count; i++)
+            {
+                int c = Structural.CompareTo(_items[i], other._items[i]);
+                if (c != 0) return c;
+            }
+            return _count.CompareTo(other._count);
+        }
+
+        public override string ToString() => $"[{Iter().Join(", ")}]";
     }
 
     public struct ListEnumerator<T>
