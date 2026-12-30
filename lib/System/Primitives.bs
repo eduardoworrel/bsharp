@@ -32,7 +32,7 @@ public struct Char : IEquatable<char>, IHashable, IComparable<char>
     public bool Equals(char other) => m_value == other;
     public ulong Hash() => (ulong)m_value;
     public int CompareTo(char other) => m_value < other ? -1 : m_value > other ? 1 : 0;
-    // Categories in the order of eng/unicode.py: letters 1-5, marks 6-8, numbers 9-11, punctuation 12-18, symbols 19-22, separators 23-25, control 26.
+    // Categories in the order of eng/unicode_categories.py: letters 1-5, marks 6-8, numbers 9-11, punctuation 12-18, symbols 19-22, separators 23-25, control 26.
     private static bool In(char c, int first, int last) { int k = Rt.CharCategory(c); return k >= first && k <= last; }
     /// 0 to 9 only, the digits number parsing accepts. `IsNumber` covers every script.
     public static bool IsDigit(char c) => c >= '0' && c <= '9';

@@ -147,6 +147,7 @@ bs_str bs_buf_done(bs_sbuf* b);
 void bs_sb_append(bs_obj* sb, bs_str s);
 void bs_sb_append_char(bs_obj* sb, uint32_t c);
 void bs_sb_splice(bs_obj* sb, int32_t at, int32_t remove, bs_str s);
+void bs_sb_append_byte(bs_obj* sb, uint8_t b);
 bs_str bs_sb_to_string(uint8_t* data, int32_t len);
 
 // ---- process ----
@@ -157,7 +158,38 @@ void bs_start(int argc, char** argv);
 bs_str* bs_args(void);
 int64_t bs_arg_count(void);
 int bs_finish(int code);
+void bs_flush(void);
+void bs_at_exit(void (*f)(void)); // also runs on failure; at most 8, each once
 int bs_run_tests(const bs_test* tests, int count);
+
+// ---- modules: runtime/NAME.c is linked when the program uses bs_NAME_... ----
+
+int32_t bs_text_char_width(uint32_t c);
+int32_t bs_text_cluster(bs_str s, int32_t at, int32_t* width);
+int32_t bs_text_width(bs_str s);
+
+int64_t bs_tty_now(void);
+void bs_tty_write(bs_str s);
+bool bs_tty_is_terminal(void);
+void bs_tty_size(int32_t* w, int32_t* h);
+bool bs_tty_enter(bs_str on, bs_str off);
+void bs_tty_leave(void);
+int32_t bs_tty_read(bs_str* into, int32_t timeout);
+int32_t bs_tty_colors(void);
+
+bool bs_web_available(void);
+void bs_web_loop(bs_fn* handler);
+void bs_web_create(int32_t id, bs_str tag);
+void bs_web_insert(int32_t parent, int32_t id, int32_t before);
+void bs_web_remove(int32_t id);
+void bs_web_set(int32_t id, bs_str name, bs_str value);
+void bs_web_unset(int32_t id, bs_str name);
+void bs_web_text(int32_t id, bs_str text);
+void bs_web_value(int32_t id, bs_str text);
+void bs_web_draw(int32_t id, bs_str commands);
+void bs_web_focus(int32_t id, bool inside);
+void bs_web_ask(int32_t what, int32_t number, bs_str a, bs_str b);
+int32_t bs_web_size(bool height);
 
 // ---- tasks (bstask.c) ----
 

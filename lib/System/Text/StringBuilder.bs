@@ -16,6 +16,10 @@ public sealed unsafe class StringBuilder
 
     public mut void Append(string? text) { if (text != null) Ops.Append(this, text); }
     public mut void Append(char c) => Ops.AppendChar(this, c);
+    /// Byte at a position.
+    public byte this[int index] { get { if ((uint)index >= (uint)_length) Rt.Panic($"index {index} is outside a text of {_length} bytes"); return _data[index]; } }
+    /// One byte of UTF-8 text; whole characters may arrive in pieces.
+    public mut void AppendByte(byte value) => Ops.AppendByte(this, value);
     public mut void Append(int value) => Append(value.ToString());
     public mut void Append(long value) => Append(value.ToString());
     public mut void Append(double value) => Append(value.ToString());
@@ -33,9 +37,6 @@ public sealed unsafe class StringBuilder
             first = false;
         }
     }
-
-    /// Byte at a position.
-    public byte this[int index] { get { if ((uint)index >= (uint)_length) Rt.Panic($"index {index} is outside a text of {_length} bytes"); return _data[index]; } }
 
     /// The bytes must be valid UTF-8.
     internal mut void AppendBytes(byte[] bytes)
@@ -61,6 +62,7 @@ public sealed unsafe class StringBuilder
         [Native("bs_sb_append")] internal static extern void Append(StringBuilder sb, string text);
         [Native("bs_sb_append_char")] internal static extern void AppendChar(StringBuilder sb, char c);
         [Native("bs_sb_splice")] internal static extern void Splice(StringBuilder sb, int at, int remove, string text);
+        [Native("bs_sb_append_byte")] internal static extern void AppendByte(StringBuilder sb, byte value);
         [Native("bs_sb_to_string")] internal static extern string ToText(byte* data, int length);
     }
 }

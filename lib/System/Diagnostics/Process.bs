@@ -1,0 +1,284 @@
+namespace System.Diagnostics;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+
+/// Where a stream of a child process goes.
+public enum StreamMode
+{
+    /// The same place as this program's.
+    Inherit,
+    /// To this program, through `TakeInput`, `TakeOutput` and `TakeErrors`.
+    Pipe,
+    Discard,
+    /// Only for errors: into the output, in the order written.
+    WithOutput,
+}
+
+/// A program to run. Arguments go to it as they are: no shell reads them, so nothing needs quoting.
+public sealed class ProcessStart
+{
+    /// A path, or a name looked up in `PATH`.
+    public string Program;
+    public List<string> Arguments = new();
+    /// Null keeps this program's directory.
+    public string? WorkingDirectory;
+    /// Variables to set for the child; a null value removes one.
+    public List<(string, string?)> Variables = new();
+    /// Whether the child also sees this program's variables.
+    public bool InheritVariables = true;
+    /// Used by `Start`; `Run` captures and `Execute` inherits.
+    public StreamMode Input = StreamMode.Inherit;
+    public StreamMode Output = StreamMode.Inherit;
+    public StreamMode Errors = StreamMode.Inherit;
+
+    public ProcessStart(string program, params string[] arguments)
+    {
+        Program = program.Clone();
+        foreach (var a in arguments) Arguments.Add(a.Clone());
+    }
+    public mut void Add(string argument) => Arguments.Add(argument.Clone());
+    public mut void SetVariable(string name, string value) => Variables.Add((name.Clone(), value.Clone()));
+    public mut void RemoveVariable(string name) => Variables.Add((name.Clone(), null));
+
+    /// For messages: arguments with spaces are quoted.
+    public override string ToString()
+    {
+        var text = new StringBuilder();
+        text.Append(Program);
+        foreach (var a in Arguments) { text.Append(' '); if (a.Length == 0 || a.Contains(" ")) text.Append($"\"{a}\""); else text.Append(a); }
+        return text.ToString();
+    }
+}
+
+/// How a process ended. `Signal` is 0 unless a signal ended it, and then the code is 128 plus the signal, as shells show it.
+public readonly record struct ExitStatus(int Code, int Signal)
+{
+    public bool IsSuccess => Code == 0;
+}
+
+public sealed class ProcessResult
+{
+    public readonly ExitStatus Status;
+    public readonly byte[] Output;
+    public readonly byte[] Errors;
+    public ProcessResult(ExitStatus status, move byte[] output, move byte[] errors) { Status = status; Output = move output; Errors = move errors; }
+    public ProcessResult(int code, string output, string errors = "") { Status = new ExitStatus(code, 0); Output = Utf8.GetBytes(output); Errors = Utf8.GetBytes(errors); }
+    public string OutputText() => Utf8.GetString(Output);
+    public string ErrorText() => Utf8.GetString(Errors);
+}
+
+/// A running program. If its owner's scope ends first, it is killed: a child does not outlive what started it, unless detached.
+public abstract class Process
+{
+    public abstract long Id { get; }
+    /// The pipes asked for in `ProcessStart`, once each. Dropping the input tells the child that it has ended.
+    public abstract mut Option<Stream> TakeInput();
+    public abstract mut Option<Stream> TakeOutput();
+    public abstract mut Option<Stream> TakeErrors();
+    /// Waits for the end. After `timeout` fails with `TimedOut`, and the child goes on.
+    public abstract mut ExitStatus Wait(TimeSpan? timeout = null) fails IoError;
+    /// Asks the child to end. It may take its time or refuse.
+    public abstract mut void Terminate() fails IoError;
+    public abstract mut void Kill() fails IoError;
+    /// Lets the child live on its own.
+    public abstract mut void Detach();
+}
+
+/// Other programs as a service. `HostProcesses` runs them; `ScriptedProcesses` answers what the test says.
+public shareable service Processes
+{
+    Process Start(ProcessStart start) fails IoError;
+    /// Runs to the end, giving `input` and collecting the output and the errors. After `timeout` the child is killed.
+    ProcessResult Run(ProcessStart start, byte[] input, TimeSpan? timeout) fails IoError;
+
+    ProcessResult Run(ProcessStart start) fails IoError => Run(start, new byte[0], null)?;
+    ProcessResult Run(ProcessStart start, string input) fails IoError => Run(start, Utf8.View(input), null)?;
+    /// Runs to the end with this program's own input and output.
+    ExitStatus Execute(ProcessStart start) fails IoError;
+}
+
+/// Mirrors `bsio_child`.
+internal struct Child { public long Id; public long In; public long Out; public long Err; }
+
+[Host]
+public layer HostProcesses : Processes
+{
+    public Process Start(ProcessStart start) fails IoError => new HostProcess(Spawn(start, start.Input, start.Output, start.Errors)?, start.Program);
+    public ExitStatus Execute(ProcessStart start) fails IoError
+    {
+        var p = new HostProcess(Spawn(start, StreamMode.Inherit, StreamMode.Inherit, StreamMode.Inherit)?, start.Program);
+        return p.Wait()?;
+    }
+    public ProcessResult Run(ProcessStart start, byte[] input, TimeSpan? timeout) fails IoError
+    {
+        long deadline = Sys.Deadline(timeout);
+        var child = Spawn(start, StreamMode.Pipe, StreamMode.Pipe, StreamMode.Pipe)?;
+        var output = new byte[0];
+        var errors = new byte[0];
+        long collected = ProcessNative.Capture(mut child, input, deadline, mut output, mut errors);
+        var p = new HostProcess(child, start.Program);
+        Sys.Check(collected, "run", start.Program)?;
+        return new ProcessResult(p.WaitUntil(deadline)?, move output, move errors);
+    }
+
+    private static Child Spawn(ProcessStart start, StreamMode input, StreamMode output, StreamMode errors) fails IoError
+    {
+        var arguments = new string[start.Arguments.Count];
+        for (int i = 0; i < arguments.Length; i++) arguments[i] = start.Arguments[i].Clone();
+        var variables = new string[start.Variables.Count];
+        for (int i = 0; i < variables.Length; i++)
+        {
+            var name = start.Variables[i].Item1;
+            if (name.Length == 0 || name.Contains("=")) fail new IoError(IoErrorKind.InvalidInput, "run", start.Program, "bad variable name");
+            // The last one set wins.
+            for (int k = 0; k < i; k++) if (start.Variables[k].Item1 == name) variables[k] = name.Clone();
+            if (start.Variables[i].Item2 is string value) variables[i] = $"{name}={value}";
+            else variables[i] = name.Clone();
+        }
+        var child = new Child();
+        Sys.Check(ProcessNative.Spawn(start.Program, arguments, start.WorkingDirectory ?? "", variables, start.InheritVariables, (int)input, (int)output, (int)errors, mut child), "run", start.Program)?;
+        return child;
+    }
+}
+
+internal sealed class HostProcess : Process
+{
+    private Child _child;
+    private readonly string _program;
+    private ExitStatus? _ended;
+    private bool _detached;
+    internal HostProcess(Child child, string program) { _child = child; _program = program.Clone(); }
+    ~HostProcess()
+    {
+        if (_child.In >= 0) NetNative.Close(_child.In);
+        if (_child.Out >= 0) NetNative.Close(_child.Out);
+        if (_child.Err >= 0) NetNative.Close(_child.Err);
+        if (_ended == null) ProcessNative.Release(_child.Id, !_detached);
+    }
+
+    public override long Id => _child.Id;
+    private Option<Stream> Piped(long handle) => handle < 0 ? Option.None<Stream>() : Option.Some<Stream>(new PipeStream(handle));
+    public override mut Option<Stream> TakeInput() { long h = _child.In; _child.In = -1; return Piped(h); }
+    public override mut Option<Stream> TakeOutput() { long h = _child.Out; _child.Out = -1; return Piped(h); }
+    public override mut Option<Stream> TakeErrors() { long h = _child.Err; _child.Err = -1; return Piped(h); }
+
+    public override mut ExitStatus Wait(TimeSpan? timeout = null) fails IoError => WaitUntil(Sys.Deadline(timeout))?;
+    internal mut ExitStatus WaitUntil(long deadline) fails IoError
+    {
+        if (_ended is ExitStatus done) return done;
+        int signal = 0;
+        var status = new ExitStatus((int)Sys.Check(ProcessNative.Wait(_child.Id, deadline, mut signal), "wait for", _program)?, signal);
+        _ended = status;
+        return status;
+    }
+    public override mut void Terminate() fails IoError { if (_ended == null) Sys.Check(ProcessNative.Kill(_child.Id, false), "end", _program)?; }
+    public override mut void Kill() fails IoError { if (_ended == null) Sys.Check(ProcessNative.Kill(_child.Id, true), "kill", _program)?; }
+    public override mut void Detach() { _detached = true; }
+}
+
+internal sealed class PipeStream : Stream
+{
+    private readonly long _handle;
+    internal PipeStream(long handle) { _handle = handle; }
+    ~PipeStream() { NetNative.Close(_handle); }
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+        => (int)Sys.Check(ProcessNative.PipeRead(_handle, mut buffer, offset, count, Sched.Forever), "read from", "pipe")?;
+    public override mut void Write(byte[] data, int offset, int count) fails IoError { Sys.Check(ProcessNative.PipeWrite(_handle, data, offset, count, Sched.Forever), "write to", "pipe")?; }
+}
+
+internal static class ProcessNative
+{
+    [Native("bsio_spawn")] internal static extern long Spawn(string program, string[] arguments, string directory, string[] variables, bool inherit, int input, int output, int errors, mut Child child);
+    [Native("bsio_wait_child")] internal static extern long Wait(long id, long deadline, mut int signal);
+    [Native("bsio_kill")] internal static extern long Kill(long id, bool force);
+    [Native("bsio_release_child")] internal static extern void Release(long id, bool kill);
+    [Native("bsio_capture")] internal static extern long Capture(mut Child child, byte[] input, long deadline, mut byte[] output, mut byte[] errors);
+    [Native("bsio_pipe_read")] internal static extern long PipeRead(long handle, mut byte[] buffer, long offset, long count, long deadline);
+    [Native("bsio_pipe_write")] internal static extern long PipeWrite(long handle, byte[] data, long offset, long count, long deadline);
+}
+
+/// Answers instead of running anything. A command without an answer fails with `NotFound`.
+public layer ScriptedProcesses : Processes
+{
+    private sealed class Answer
+    {
+        public string Command;
+        public int Code;
+        public string Output;
+        public string Errors;
+        public IoErrorKind? Failure;
+        public Answer(string command, int code, string output, string errors, IoErrorKind? failure) { Command = command.Clone(); Code = code; Output = output.Clone(); Errors = errors.Clone(); Failure = failure; }
+    }
+    private sealed class State
+    {
+        public List<Answer> Answers = new();
+        public List<string> Calls = new();
+        public List<string> Inputs = new();
+        public long NextId = 1000;
+        public State() { }
+    }
+    private readonly Mutex<State> _state = new(new State());
+
+    /// Answers any command line that starts with these words. The last answer added that fits is used.
+    public void On(string command, string output, int code = 0, string errors = "") { var s = _state.Lock(); s.Value.Answers.Add(new Answer(command, code, output, errors, null)); }
+    public void FailOn(string command, IoErrorKind kind) { var s = _state.Lock(); s.Value.Answers.Add(new Answer(command, 0, "", "", kind)); }
+    /// Command lines run so far.
+    public List<string> Calls() => Copy(false);
+    /// What each of them received as input through `Run`.
+    public List<string> Inputs() => Copy(true);
+    private List<string> Copy(bool inputs)
+    {
+        var all = new List<string>();
+        var s = _state.Lock();
+        if (inputs) foreach (var c in s.Value.Inputs) all.Add(c.Clone());
+        else foreach (var c in s.Value.Calls) all.Add(c.Clone());
+        return all;
+    }
+
+    public ProcessResult Run(ProcessStart start, byte[] input, TimeSpan? timeout) fails IoError
+    {
+        var line = start.ToString();
+        var s = _state.Lock();
+        s.Value.Calls.Add(line.Clone());
+        s.Value.Inputs.Add(Utf8.GetString(input));
+        for (int i = s.Value.Answers.Count - 1; i >= 0; i--)
+        {
+            var a = s.Value.Answers[i];
+            if (!(line == a.Command || line.StartsWith(a.Command) && line[a.Command.Length] == ' ')) continue;
+            if (a.Failure is IoErrorKind kind) fail new IoError(kind, "run", start.Program);
+            return new ProcessResult(a.Code, a.Output, a.Errors);
+        }
+        fail new IoError(IoErrorKind.NotFound, "run", start.Program, "no answer was given for it");
+    }
+    public ExitStatus Execute(ProcessStart start) fails IoError { var r = Run(start, new byte[0], null)?; return r.Status; }
+    public Process Start(ProcessStart start) fails IoError
+    {
+        var r = Run(start, new byte[0], null)?;
+        var s = _state.Lock();
+        s.Value.NextId++;
+        return new ScriptedProcess(s.Value.NextId, move r, start.Input == StreamMode.Pipe, start.Output == StreamMode.Pipe, start.Errors == StreamMode.Pipe);
+    }
+}
+
+internal sealed class ScriptedProcess : Process
+{
+    private readonly long _id;
+    private readonly ProcessResult _result;
+    private bool _input;
+    private bool _output;
+    private bool _errors;
+    internal ScriptedProcess(long id, move ProcessResult result, bool input, bool output, bool errors) { _id = id; _result = move result; _input = input; _output = output; _errors = errors; }
+    public override long Id => _id;
+    public override mut Option<Stream> TakeInput() { if (!_input) return Option.None<Stream>(); _input = false; return Option.Some<Stream>(new MemoryStream()); }
+    public override mut Option<Stream> TakeOutput() { if (!_output) return Option.None<Stream>(); _output = false; return Option.Some<Stream>(new MemoryStream(_result.Output)); }
+    public override mut Option<Stream> TakeErrors() { if (!_errors) return Option.None<Stream>(); _errors = false; return Option.Some<Stream>(new MemoryStream(_result.Errors)); }
+    public override mut ExitStatus Wait(TimeSpan? timeout = null) fails IoError => _result.Status;
+    public override mut void Terminate() fails IoError { }
+    public override mut void Kill() fails IoError { }
+    public override mut void Detach() { }
+}

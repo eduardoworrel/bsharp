@@ -1,0 +1,41 @@
+namespace System
+{
+    using System.Runtime.CompilerServices;
+
+    /// Block operations on byte arrays.
+    public static class Bytes
+    {
+        [Native("bsio_copy_bytes")] public static extern void Copy(byte[] from, int fromIndex, mut byte[] to, int toIndex, int count);
+        /// Moves bytes inside one array; the ranges may overlap.
+        [Native("bsio_move_bytes")] public static extern void Move(mut byte[] data, int from, int to, int count);
+        [Native("bsio_fill_bytes")] public static extern void Fill(mut byte[] data, int start, int count, byte value);
+        [Native("bsio_same_bytes")] public static extern bool Equal(byte[] a, byte[] b);
+        public static byte[] Slice(byte[] data, int start, int count) { var r = new byte[count]; Copy(data, start, mut r, 0, count); return r; }
+        public static byte[] Clone(byte[] data) => Slice(data, 0, data.Length);
+        public static byte[] Concat(byte[] a, byte[] b)
+        {
+            var r = new byte[a.Length + b.Length];
+            Copy(a, 0, mut r, 0, a.Length);
+            Copy(b, 0, mut r, a.Length, b.Length);
+            return r;
+        }
+    }
+}
+
+namespace System.Text
+{
+    using System.Runtime.CompilerServices;
+
+    /// Text and its bytes. Strings are UTF-8 already, so no conversion happens.
+    public static class Utf8
+    {
+        /// The bytes of a text without copying.
+        [Native("bsio_utf8_view")] public static extern view byte[] View(string text);
+        [Native("bsio_utf8_valid")] public static extern bool IsValid(byte[] data);
+        [Native("bsio_utf8_string")] private static extern string Text(byte[] data, int start, int count);
+        public static byte[] GetBytes(string text) => Bytes.Clone(View(text));
+        /// Invalid sequences are kept as they are; test with `IsValid` when the bytes come from outside.
+        public static string GetString(byte[] data) => Text(data, 0, data.Length);
+        public static string GetString(byte[] data, int start, int count) => Text(data, start, count);
+    }
+}

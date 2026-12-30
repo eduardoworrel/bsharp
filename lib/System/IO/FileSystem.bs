@@ -1,0 +1,316 @@
+namespace System.IO;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+public enum FileMode
+{
+    /// Read an existing file.
+    Read,
+    /// Write from the start; what the file had is gone.
+    Create,
+    /// Read and write a file that must not exist yet.
+    CreateNew,
+    /// Write after the end; the file is created if needed.
+    Append,
+    /// Read and write; the file is created if needed and keeps its content.
+    ReadWrite,
+}
+
+public enum FileKind { File, Directory, SymbolicLink, Other }
+
+public readonly record struct FileInfo(FileKind Kind, long Length, DateTime Modified, int Permissions)
+{
+    public bool IsFile => Kind == FileKind.File;
+    public bool IsDirectory => Kind == FileKind.Directory;
+}
+
+public record struct DirectoryEntry(string Name, FileKind Kind);
+
+/// An open file. Closed when its owner's scope ends.
+public abstract class FileStream : Stream
+{
+    public abstract mut long Position() fails IoError;
+    /// Moves to a byte counted from the start.
+    public abstract mut void Seek(long position) fails IoError;
+    public abstract mut void SeekToEnd() fails IoError;
+    public abstract mut long Length() fails IoError;
+    public abstract mut void SetLength(long length) fails IoError;
+    /// Waits until the content is safe on the device.
+    public abstract mut void Sync() fails IoError;
+    /// Takes the file's advisory lock, held until `Unlock` or close.
+    public abstract mut void Lock(bool shared = false) fails IoError;
+    /// Same without waiting; false when someone else holds it.
+    public abstract mut bool TryLock(bool shared = false) fails IoError;
+    public abstract mut void Unlock() fails IoError;
+    /// Closes now and reports what the destructor would have to ignore.
+    public abstract mut void Close() fails IoError;
+}
+
+/// Files as a service. `HostFileSystem` is the disk; `MemoryFileSystem` lives in memory, for tests.
+public shareable service FileSystem
+{
+    FileStream Open(string path, FileMode mode) fails IoError;
+    /// Follows links.
+    FileInfo GetInfo(string path) fails IoError;
+    /// Describes a link itself.
+    FileInfo GetLinkInfo(string path) fails IoError;
+    /// Entries in name order, without `.` and `..`.
+    List<DirectoryEntry> List(string directory) fails IoError;
+    /// Creates one directory; its parent must exist.
+    void CreateDirectory(string path) fails IoError;
+    /// Removes a file or a link.
+    void Remove(string path) fails IoError;
+    /// Removes an empty directory.
+    void RemoveDirectory(string path) fails IoError;
+    /// Renames in one step, replacing a file that has the new name.
+    void Rename(string from, string to) fails IoError;
+    void Copy(string from, string to) fails IoError;
+    void CreateLink(string path, string target) fails IoError;
+    string ReadLink(string path) fails IoError;
+    void SetPermissions(string path, int mode) fails IoError;
+    void SetModified(string path, DateTime time) fails IoError;
+    /// Absolute path without links.
+    string GetRealPath(string path) fails IoError;
+}
+
+/// Common file work, through whatever `FileSystem` is provided.
+public static class File
+{
+    public static bool Exists(string path) needs FileSystem => FileSystem.GetInfo(path) is { IsOk: true };
+    public static FileStream Open(string path) needs FileSystem fails IoError => FileSystem.Open(path, FileMode.Read)?;
+    public static FileStream Create(string path) needs FileSystem fails IoError => FileSystem.Open(path, FileMode.Create)?;
+
+    public static byte[] ReadAllBytes(string path) needs FileSystem fails IoError
+    {
+        var file = FileSystem.Open(path, FileMode.Read)?;
+        return file.ReadToEnd()?;
+    }
+    /// The file must be UTF-8; a byte order mark at the start is dropped.
+    public static string ReadAllText(string path) needs FileSystem fails IoError
+    {
+        var bytes = ReadAllBytes(path)?;
+        if (!Utf8.IsValid(bytes)) fail new IoError(IoErrorKind.InvalidData, "read", path, "the text is not UTF-8");
+        int start = bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+        return Utf8.GetString(bytes, start, bytes.Length - start);
+    }
+    /// Lines without their ends (`\n` or `\r\n`).
+    public static List<string> ReadAllLines(string path) needs FileSystem fails IoError
+    {
+        var text = ReadAllText(path)?;
+        var lines = new List<string>();
+        int at = 0;
+        while (at < text.Length)
+        {
+            int end = text.IndexOf("\n", at);
+            if (end < 0) end = text.Length;
+            int stop = end > at && text[end - 1] == '\r' ? end - 1 : end;
+            lines.Add(text.Substring(at, stop - at).Clone());
+            at = end + 1;
+        }
+        return lines;
+    }
+
+    public static void WriteAllBytes(string path, byte[] data) needs FileSystem fails IoError
+    {
+        var file = FileSystem.Open(path, FileMode.Create)?;
+        file.Write(data)?;
+        file.Close()?;
+    }
+    public static void WriteAllText(string path, string text) needs FileSystem fails IoError { WriteAllBytes(path, Utf8.View(text))?; }
+    public static void AppendAllText(string path, string text) needs FileSystem fails IoError
+    {
+        var file = FileSystem.Open(path, FileMode.Append)?;
+        file.Write(text)?;
+        file.Close()?;
+    }
+
+    /// Replaces the content in one step: whoever reads sees the old file or the new one, never half of it.
+    public static void WriteAtomically(string path, byte[] data) needs FileSystem, Random fails IoError
+    {
+        var temp = $"{path}.{Random.NextUInt64():x16}.tmp";
+        errdefer { _ = FileSystem.Remove(temp); }
+        WriteTemp(temp, data)?;
+        FileSystem.Rename(temp, path)?;
+    }
+    private static void WriteTemp(string path, byte[] data) needs FileSystem fails IoError
+    {
+        var file = FileSystem.Open(path, FileMode.CreateNew)?;
+        file.Write(data)?;
+        file.Sync()?;
+        file.Close()?;
+    }
+}
+
+public static class Directory
+{
+    public static bool Exists(string path) needs FileSystem => FileSystem.GetInfo(path) is { IsOk: true } r && r.Value.IsDirectory;
+
+    /// Creates the directory and any missing parent. An existing one is fine.
+    public static void Create(string path) needs FileSystem fails IoError
+    {
+        var made = FileSystem.CreateDirectory(path);
+        if (made.IsOk) return;
+        if (made.Error.Kind == IoErrorKind.AlreadyExists && Exists(path)) return;
+        if (made.Error.Kind != IoErrorKind.NotFound) { (move made)?; return; }
+        if (Path.GetDirectoryName(path) is string parent) Create(parent)?;
+        else (move made)?;
+        var again = FileSystem.CreateDirectory(path);
+        // Another task may have created it in the meantime.
+        if (again.IsError && again.Error.Kind == IoErrorKind.AlreadyExists && Exists(path)) return;
+        (move again)?;
+    }
+
+    /// Removes the directory and everything inside. Links are removed, not followed.
+    public static void Delete(string path) needs FileSystem fails IoError
+    {
+        foreach (var e in FileSystem.List(path)?)
+        {
+            var inner = Path.Join(path, e.Name);
+            if (e.Kind == FileKind.Directory) Delete(inner)?;
+            else FileSystem.Remove(inner)?;
+        }
+        FileSystem.RemoveDirectory(path)?;
+    }
+
+    /// Paths of all files below the directory, in name order. Links to directories are listed, not entered.
+    public static List<string> Walk(string path) needs FileSystem fails IoError
+    {
+        var found = new List<string>();
+        Walk(path, mut found)?;
+        return found;
+    }
+    private static void Walk(string path, mut List<string> found) needs FileSystem fails IoError
+    {
+        foreach (var e in FileSystem.List(path)?)
+        {
+            var inner = Path.Join(path, e.Name);
+            if (e.Kind == FileKind.Directory) Walk(inner, mut found)?;
+            else found.Add(move inner);
+        }
+    }
+
+    public static void Copy(string from, string to) needs FileSystem fails IoError
+    {
+        Create(to)?;
+        foreach (var e in FileSystem.List(from)?)
+        {
+            var source = Path.Join(from, e.Name);
+            var target = Path.Join(to, e.Name);
+            if (e.Kind == FileKind.Directory) Copy(source, target)?;
+            else if (e.Kind == FileKind.SymbolicLink) FileSystem.CreateLink(target, FileSystem.ReadLink(source)?)?;
+            else FileSystem.Copy(source, target)?;
+        }
+    }
+
+    /// New empty directory with an unused name inside the system's temporary one.
+    public static string CreateTemp(string prefix) needs FileSystem, Random, Environment fails IoError
+    {
+        while (true)
+        {
+            var path = Path.Join(Environment.TempDirectory(), $"{prefix}{Random.NextUInt64():x16}");
+            var made = FileSystem.CreateDirectory(path);
+            if (made.IsOk)
+            {
+                var closed = FileSystem.SetPermissions(path, 448);
+                if (closed.IsError && closed.Error.Kind != IoErrorKind.Unsupported) (move closed)?; // WebAssembly has no permissions
+                return path;
+            }
+            if (made.Error.Kind != IoErrorKind.AlreadyExists) { (move made)?; }
+        }
+    }
+}
+
+[Host]
+public layer HostFileSystem : FileSystem
+{
+    public FileStream Open(string path, FileMode mode) fails IoError => new HostFile(Sys.Check(Native.Open(path, (int)mode), "open", path)?, path);
+    public FileInfo GetInfo(string path) fails IoError => Info(path, true)?;
+    public FileInfo GetLinkInfo(string path) fails IoError => Info(path, false)?;
+    private static FileInfo Info(string path, bool follow) fails IoError
+    {
+        var s = new FileStat();
+        Sys.Check(Native.Stat(path, follow, mut s), "inspect", path)?;
+        return new FileInfo((FileKind)s.Kind, s.Size, DateTime.FromUnixTime(s.Seconds, s.Nanos), s.Mode);
+    }
+    public List<DirectoryEntry> List(string directory) fails IoError
+    {
+        long handle = Sys.Check(Native.DirOpen(directory), "list", directory)?;
+        defer { Native.DirClose(handle); }
+        var all = new List<DirectoryEntry>();
+        string name = "";
+        int kind = 0;
+        while (Sys.Check(Native.DirNext(handle, mut name, mut kind), "list", directory)? == 1)
+            all.Add(new DirectoryEntry(Memory.Replace(mut name, ""), (FileKind)kind));
+        all.Sort((a, b) => a.Name.CompareTo(b.Name));
+        return all;
+    }
+    public void CreateDirectory(string path) fails IoError { Sys.Check(Native.MakeDir(path), "create directory", path)?; }
+    public void Remove(string path) fails IoError { Sys.Check(Native.Unlink(path), "remove", path)?; }
+    public void RemoveDirectory(string path) fails IoError { Sys.Check(Native.RemoveDir(path), "remove directory", path)?; }
+    public void Rename(string from, string to) fails IoError { Sys.Check(Native.Rename(from, to), "rename", from)?; }
+    public void Copy(string from, string to) fails IoError { Sys.Check(Native.Copy(from, to), "copy", from)?; }
+    public void CreateLink(string path, string target) fails IoError { Sys.Check(Native.Link(target, path), "create link", path)?; }
+    public string ReadLink(string path) fails IoError { string to = ""; Sys.Check(Native.ReadLink(path, mut to), "read link", path)?; return to; }
+    public void SetPermissions(string path, int mode) fails IoError { Sys.Check(Native.Chmod(path, mode), "change permissions of", path)?; }
+    public void SetModified(string path, DateTime time) fails IoError { Sys.Check(Native.SetModified(path, time.ToUnixTimeSeconds(), time.Nanosecond), "set the time of", path)?; }
+    public string GetRealPath(string path) fails IoError { string to = ""; Sys.Check(Native.RealPath(path, mut to), "resolve", path)?; return to; }
+}
+
+/// Mirrors `bsio_stat_t`.
+internal struct FileStat { public long Size; public long Seconds; public int Nanos; public int Kind; public int Mode; }
+
+internal sealed class HostFile : FileStream
+{
+    private long _handle;
+    private readonly string _path;
+    internal HostFile(long handle, string path) { _handle = handle; _path = path.Clone(); }
+    ~HostFile() { if (_handle >= 0) Native.Close(_handle); }
+
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError => (int)Sys.Check(Native.Read(_handle, mut buffer, offset, count), "read", _path)?;
+    public override mut void Write(byte[] data, int offset, int count) fails IoError { Sys.Check(Native.Write(_handle, data, offset, count), "write", _path)?; }
+    public override mut long Position() fails IoError => Sys.Check(Native.Seek(_handle, 0, 1), "seek in", _path)?;
+    public override mut void Seek(long position) fails IoError { Sys.Check(Native.Seek(_handle, position, 0), "seek in", _path)?; }
+    public override mut void SeekToEnd() fails IoError { Sys.Check(Native.Seek(_handle, 0, 2), "seek in", _path)?; }
+    public override mut long Length() fails IoError { var s = new FileStat(); Sys.Check(Native.StatOpen(_handle, mut s), "inspect", _path)?; return s.Size; }
+    public override mut void SetLength(long length) fails IoError { Sys.Check(Native.Truncate(_handle, length), "resize", _path)?; }
+    public override mut void Sync() fails IoError { Sys.Check(Native.Sync(_handle), "sync", _path)?; }
+    public override mut void Lock(bool shared = false) fails IoError { Sys.Check(Native.Lock(_handle, !shared, true), "lock", _path)?; }
+    public override mut bool TryLock(bool shared = false) fails IoError => Sys.Check(Native.Lock(_handle, !shared, false), "lock", _path)? == 1;
+    public override mut void Unlock() fails IoError { Sys.Check(Native.Unlock(_handle), "unlock", _path)?; }
+    public override mut void Close() fails IoError
+    {
+        long h = _handle;
+        _handle = -1;
+        Sys.Check(Native.Close(h), "close", _path)?;
+    }
+}
+
+internal static class Native
+{
+    [Native("bsio_open")] internal static extern long Open(string path, int mode);
+    [Native("bsio_close")] internal static extern long Close(long handle);
+    [Native("bsio_read")] internal static extern long Read(long handle, mut byte[] buffer, long offset, long count);
+    [Native("bsio_write")] internal static extern long Write(long handle, byte[] data, long offset, long count);
+    [Native("bsio_seek")] internal static extern long Seek(long handle, long offset, int origin);
+    [Native("bsio_truncate")] internal static extern long Truncate(long handle, long length);
+    [Native("bsio_sync")] internal static extern long Sync(long handle);
+    [Native("bsio_fstat")] internal static extern long StatOpen(long handle, mut FileStat stat);
+    [Native("bsio_lock")] internal static extern long Lock(long handle, bool exclusive, bool wait);
+    [Native("bsio_unlock")] internal static extern long Unlock(long handle);
+    [Native("bsio_stat")] internal static extern long Stat(string path, bool follow, mut FileStat stat);
+    [Native("bsio_mkdir")] internal static extern long MakeDir(string path);
+    [Native("bsio_rmdir")] internal static extern long RemoveDir(string path);
+    [Native("bsio_unlink")] internal static extern long Unlink(string path);
+    [Native("bsio_chmod")] internal static extern long Chmod(string path, int mode);
+    [Native("bsio_set_modified")] internal static extern long SetModified(string path, long seconds, int nanos);
+    [Native("bsio_rename")] internal static extern long Rename(string from, string to);
+    [Native("bsio_copy")] internal static extern long Copy(string from, string to);
+    [Native("bsio_symlink")] internal static extern long Link(string target, string path);
+    [Native("bsio_readlink")] internal static extern long ReadLink(string path, mut string target);
+    [Native("bsio_real_path")] internal static extern long RealPath(string path, mut string target);
+    [Native("bsio_dir_open")] internal static extern long DirOpen(string path);
+    [Native("bsio_dir_next")] internal static extern long DirNext(long handle, mut string name, mut int kind);
+    [Native("bsio_dir_close")] internal static extern void DirClose(long handle);
+}

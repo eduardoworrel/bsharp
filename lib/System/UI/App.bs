@@ -1,0 +1,233 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// A program with a user interface. The object holds the state; `View` describes it and `On` changes it.
+/// The same app runs in a terminal (`TerminalApp.Run`), a window (`WindowApp.Run`) and a browser (`WebApp.Run`).
+public interface App<[Owned] M>
+{
+    void View(mut Ui<M> ui);
+    mut void On(move M message, mut Commands<M> commands);
+    /// Runs once, before the first view.
+    mut void Start(mut Commands<M> commands) { }
+}
+
+/// Something for the backend to do.
+internal enum Effect { Quit, Title(string Text), Copy(string Text), Focus(string Key), Open(string Address), Request(int Id, string Method, string Address, string Body) }
+
+/// Answer to a request made with `Commands.Fetch`. `Status` 0 means there was no answer; `Body` then says why.
+public struct Response
+{
+    public int Status;
+    public string Body;
+    public bool IsOk => Status >= 200 && Status < 300;
+}
+public delegate M ResponseMessage<M>(move Response response);
+internal struct PendingRequest<M> { public int Id; public ResponseMessage<M> Answer; }
+
+internal struct Delayed<M> { public long Due; public M Message; }
+
+/// What `On` can ask for besides changing the state.
+public sealed class Commands<[Owned] M>
+{
+    internal List<Effect> Effects = new();
+    internal List<Delayed<M>> Later = new();
+    internal List<PendingRequest<M>> Requests = new();
+    private int _nextRequest = 1;
+    internal List<Task<Unit>> Tasks = new();
+    internal Shared<Channel<M>> Inbox = new Shared<Channel<M>>(new Channel<M>());
+    internal long Now;
+
+    public mut void Quit() => Effects.Add(Effect.Quit);
+    public mut void SetTitle(string title) => Effects.Add(Effect.Title(title.Clone()));
+    public mut void Copy(string text) => Effects.Add(Effect.Copy(text.Clone()));
+    /// Moves the keyboard to the element with this key.
+    public mut void Focus(string key) => Effects.Add(Effect.Focus(key.Clone()));
+    /// Opens an address outside the app.
+    public mut void Open(string address) => Effects.Add(Effect.Open(address.Clone()));
+    /// Sends the message once, later.
+    public mut void After(int milliseconds, move M message) => Later.Add(new Delayed<M> { Due = Now + milliseconds, Message = move message });
+    /// Makes an HTTP request without blocking the interface and sends the message made from the answer.
+    public mut void Fetch(string address, move ResponseMessage<M> answer) => Fetch("GET", address, "", move answer);
+    public mut void Fetch(string method, string address, string body, move ResponseMessage<M> answer)
+    {
+        int id = _nextRequest++;
+        Requests.Add(new PendingRequest<M> { Id = id, Answer = move answer });
+        Effects.Add(Effect.Request(id, method.Clone(), address.Clone(), body.Clone()));
+    }
+    /// Runs `work` in its own task and sends what it returns. The interface stays responsive meanwhile.
+    public mut void Run(move Func<M> work)
+    {
+        var inbox = Inbox.Share();
+        Action body = move () => { inbox.Value.TrySend(work()); };
+        Tasks.Add(Task.Fork(move body));
+    }
+    /// Like `Run`, for work that sends messages as it advances.
+    public mut void Run(move Action<Sender<M>> work)
+    {
+        var sender = new Sender<M>(Inbox.Share());
+        Action body = move () => { work(sender); };
+        Tasks.Add(Task.Fork(move body));
+    }
+}
+
+/// Lets a task talk to the interface.
+public sealed class Sender<[Owned] M>
+{
+    private readonly Shared<Channel<M>> _inbox;
+    internal Sender(move Shared<Channel<M>> inbox) { _inbox = move inbox; }
+    public void Send(move M message) { _inbox.Value.TrySend(move message); }
+}
+
+internal struct RunningTimer { public ulong Name; public long Due; public bool Seen; }
+
+/// Runs an app apart from any screen: turns actions into messages, keeps timers and collects what the app asks for.
+internal sealed class Host<[Owned] M>
+{
+    private App<M> _app;
+    private Commands<M> _commands = new();
+    private List<Option<M>> _messages = new();
+    private TextHandlers<M> _texts = new();
+    private NumberHandlers<M> _numbers = new();
+    private List<Shortcut> _shortcuts = new();
+    private List<Timer> _timers = new();
+    private List<RunningTimer> _running = new();
+    public bool IsRunning { get; private set; }
+
+    public Host(move App<M> app, long now)
+    {
+        _app = move app;
+        IsRunning = true;
+        _commands.Now = now;
+        _app.Start(mut _commands);
+    }
+
+    ~Host() { for (int i = 0; i < _commands.Tasks.Count; i++) _commands.Tasks[i].Cancel(); }
+
+    public mut void Stop() { IsRunning = false; }
+
+    /// Asks the app for its view.
+    public mut Tree View(int width, int height, int lineUnits, move List<ScrollPosition> scrolls, long now)
+    {
+        var ui = new Ui<M>(width, height);
+        ui.LineUnits = lineUnits;
+        ui.Scrolls = move scrolls;
+        _app.View(mut ui);
+        _messages = move ui.Messages;
+        _texts = move ui.Texts;
+        _numbers = move ui.Numbers;
+        _shortcuts = move ui.Shortcuts;
+        _timers = move ui.Timers;
+        KeepTimers(now);
+        return move ui.Tree;
+    }
+
+    private mut void KeepTimers(long now)
+    {
+        for (int i = 0; i < _running.Count; i++) _running[i].Seen = false;
+        foreach (var t in _timers)
+        {
+            bool found = false;
+            for (int i = 0; i < _running.Count; i++) if (_running[i].Name == t.Name) { _running[i].Seen = true; found = true; }
+            if (!found) _running.Add(new RunningTimer { Name = t.Name, Due = now + t.Every, Seen = true });
+        }
+        for (int i = _running.Count - 1; i >= 0; i--) if (!_running[i].Seen) _running.RemoveAt(i);
+    }
+
+    private mut void Send(move M message, long now)
+    {
+        _commands.Now = now;
+        _app.On(move message, mut _commands);
+    }
+
+    /// Sends a message of the current view. Each can be sent once; the next view brings new ones.
+    private mut bool SendAt(int index, long now)
+    {
+        if (index < 0 || index >= _messages.Count) return false;
+        var taken = Memory.Replace(mut _messages[index], Option<M>.None);
+        switch (move taken)
+        {
+            case Some(var message): Send(move message, now); return true;
+            default: return false;
+        }
+    }
+
+    /// Returns whether the app got a message, which makes the current view out of date.
+    public mut bool Do(move UiAction action, long now)
+    {
+        switch (move action)
+        {
+            case Press(var index): return SendAt(index, now);
+            case Change(var handler, var text): { M m = _texts.Call(handler, move text); Send(move m, now); return true; }
+            case Slide(var handler, var value): { M m = _numbers.Call(handler, value); Send(move m, now); return true; }
+            case Copy(var text): _commands.Copy(text); break;
+            case Open(var address): _commands.Open(address); break;
+        }
+        return false;
+    }
+
+    /// The answer to a request arrived.
+    public mut bool Answer(int request, move Response response, long now)
+    {
+        for (int i = 0; i < _commands.Requests.Count; i++)
+        {
+            if (_commands.Requests[i].Id != request) continue;
+            var pending = _commands.Requests.RemoveAt(i);
+            M message = pending.Answer(move response);
+            Send(move message, now);
+            return true;
+        }
+        return false;
+    }
+
+    public mut bool Shortcut(Key key, long now)
+    {
+        // The last one declared wins, so that a dialog can take over a key.
+        for (int i = _shortcuts.Count - 1; i >= 0; i--) if (_shortcuts[i].Key == key) return SendAt(_shortcuts[i].Message, now);
+        return false;
+    }
+
+    /// Sends what is due: one timer, delayed message or task result. Returns false when there is nothing.
+    public mut bool Advance(long now)
+    {
+        for (int i = 0; i < _commands.Tasks.Count; i++)
+            if (_commands.Tasks[i].IsFinished) { _commands.Tasks.RemoveAt(i); break; }
+        var arrived = _commands.Inbox.Value.TryReceive();
+        switch (move arrived)
+        {
+            case Some(var message): Send(move message, now); return true;
+            default: break;
+        }
+        int next = -1;
+        for (int i = 0; i < _commands.Later.Count; i++)
+            if (_commands.Later[i].Due <= now && (next < 0 || _commands.Later[i].Due < _commands.Later[next].Due)) next = i;
+        if (next >= 0) { var d = _commands.Later.RemoveAt(next); Send(move d.Message, now); return true; }
+        foreach (var t in _timers)
+            for (int i = 0; i < _running.Count; i++)
+                if (_running[i].Name == t.Name && _running[i].Due <= now)
+                {
+                    // After a long pause, continue from now instead of catching up.
+                    _running[i].Due = Math.Max(_running[i].Due + t.Every, now);
+                    if (_running[i].Due <= now) _running[i].Due = now + t.Every;
+                    return SendAt(t.Message, now);
+                }
+        return false;
+    }
+
+    /// Milliseconds until something is due; -1 when only the person can make something happen.
+    public int Wait(long now)
+    {
+        const int TaskCheck = 15;
+        long wait = long.MaxValue;
+        foreach (var d in _commands.Later) wait = Math.Min(wait, d.Due - now);
+        foreach (var r in _running) wait = Math.Min(wait, r.Due - now);
+        if (!_commands.Tasks.IsEmpty || _commands.Inbox.Value.Count > 0) wait = Math.Min(wait, (long)TaskCheck);
+        return wait == long.MaxValue ? -1 : (int)Math.Max(0L, Math.Min(wait, 1000000000L));
+    }
+
+    public bool HasEffects => !_commands.Effects.IsEmpty;
+    public mut Effect TakeEffect() => _commands.Effects.RemoveAt(0);
+}

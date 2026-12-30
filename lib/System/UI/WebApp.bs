@@ -1,0 +1,501 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+
+/// The page an app is shown in. Elements are numbers chosen by the app: 0 is none, 1 the main content, 2 the layer for dialogs.
+public service Dom
+{
+    mut void Create(int element, string tag);
+    /// Puts an element inside `parent`, before a sibling or at the end (0).
+    mut void Insert(int parent, int element, int before);
+    mut void Remove(int element);
+    mut void Set(int element, string attribute, string value);
+    mut void Unset(int element, string attribute);
+    mut void Text(int element, string text);
+    /// Text or number inside an input, without disturbing the cursor.
+    mut void Value(int element, string text);
+    mut void Draw(int element, string commands);
+    /// Gives the keyboard to an element, or to the first control inside it.
+    mut void Focus(int element, bool inside);
+    mut void SetTitle(string title);
+    mut void Copy(string text);
+    mut void Open(string address);
+    mut void Request(int id, string method, string address, string body);
+    /// Size of the room for the app, in pixels.
+    int Width();
+    int Height();
+}
+
+public sealed layer BrowserDom : Dom
+{
+    public mut void Create(int element, string tag) => Page.Create(element, tag);
+    public mut void Insert(int parent, int element, int before) => Page.Insert(parent, element, before);
+    public mut void Remove(int element) => Page.Remove(element);
+    public mut void Set(int element, string attribute, string value) => Page.Set(element, attribute, value);
+    public mut void Unset(int element, string attribute) => Page.Unset(element, attribute);
+    public mut void Text(int element, string text) => Page.Text(element, text);
+    public mut void Value(int element, string text) => Page.Value(element, text);
+    public mut void Draw(int element, string commands) => Page.Draw(element, commands);
+    public mut void Focus(int element, bool inside) => Page.Focus(element, inside);
+    public mut void SetTitle(string title) => Page.Ask(1, 0, title, "");
+    public mut void Copy(string text) => Page.Ask(2, 0, text, "");
+    public mut void Open(string address) => Page.Ask(3, 0, address, "");
+    public mut void Request(int id, string method, string address, string body) => Page.Ask(4, id, $"{method} {address}", body);
+    public int Width() => Page.Size(false);
+    public int Height() => Page.Size(true);
+}
+
+internal delegate int PageEvent(int kind, int target, string text, double number, int mods);
+
+internal static class Page
+{
+    [Native("bs_web_available")] internal static extern bool Available();
+    [Native("bs_web_loop")] internal static extern void Loop(PageEvent handler);
+    [Native("bs_web_create")] internal static extern void Create(int element, string tag);
+    [Native("bs_web_insert")] internal static extern void Insert(int parent, int element, int before);
+    [Native("bs_web_remove")] internal static extern void Remove(int element);
+    [Native("bs_web_set")] internal static extern void Set(int element, string name, string value);
+    [Native("bs_web_unset")] internal static extern void Unset(int element, string name);
+    [Native("bs_web_text")] internal static extern void Text(int element, string text);
+    [Native("bs_web_value")] internal static extern void Value(int element, string text);
+    [Native("bs_web_draw")] internal static extern void Draw(int element, string commands);
+    [Native("bs_web_focus")] internal static extern void Focus(int element, bool inside);
+    [Native("bs_web_ask")] internal static extern void Ask(int what, int number, string a, string b);
+    [Native("bs_web_size")] internal static extern int Size(bool height);
+}
+
+internal record struct Attribute(string Name, string Value);
+
+/// An element that is on the page now.
+internal sealed class Shown
+{
+    public ulong Id;
+    public int Element;
+    public int Parent;
+    public int Before = -1;
+    public int Node;
+    public string Text = "";
+    public string Drawing = "";
+    public List<Attribute> Attributes = new();
+}
+
+/// Finds elements by the identity of their node.
+internal sealed class IdIndex
+{
+    private int[] _slots;
+    public IdIndex(List<Shown> shown)
+    {
+        int size = 16;
+        while (size < shown.Count * 2) size *= 2;
+        _slots = new int[size];
+        for (int i = 0; i < shown.Count; i++)
+        {
+            int at = (int)(shown[i].Id & (ulong)(size - 1));
+            while (_slots[at] != 0) at = (at + 1) % size;
+            _slots[at] = i + 1;
+        }
+    }
+    public int Find(List<Shown> shown, ulong id)
+    {
+        int at = (int)(id & (ulong)(_slots.Length - 1));
+        while (_slots[at] != 0)
+        {
+            if (shown[_slots[at] - 1].Id == id) return _slots[at] - 1;
+            at = (at + 1) % _slots.Length;
+        }
+        return -1;
+    }
+}
+
+/// Keeps a page equal to the tree of elements, changing only what is different.
+internal sealed class PageRenderer
+{
+    private const int MainElement = 1;
+    private const int DialogLayer = 2;
+    private List<Shown> _shown = new();
+    private int _next = 3;
+    private bool _modal;
+
+    public view List<Shown> Shown => _shown;
+
+    public mut void Show(Tree tree) needs Dom
+    {
+        var index = new IdIndex(_shown);
+        var next = new List<Shown>(tree.Nodes.Count);
+        var kept = new bool[_shown.Count];
+        for (int i = 0; i < tree.Nodes.Count; i++)
+        {
+            var n = tree.Nodes[i];
+            int old = index.Find(_shown, n.Id);
+            Shown s;
+            if (old >= 0 && !kept[old])
+            {
+                kept[old] = true;
+                s = Memory.Replace(mut _shown[old], new Shown());
+            }
+            else
+            {
+                s = new Shown { Id = n.Id, Element = i == 0 ? MainElement : _next };
+                if (i > 0) { Dom.Create(_next, Tag(n)); _next++; }
+            }
+            s.Node = i;
+            next.Add(move s);
+        }
+        // Removing an element takes what is inside with it.
+        for (int i = 0; i < _shown.Count; i++) if (!kept[i]) Dom.Remove(_shown[i].Element);
+
+        // From the end, so that each element finds its next sibling in place.
+        var following = new int[tree.Nodes.Count];
+        int dialogs = 0;
+        int newDialog = 0;
+        for (int i = tree.Nodes.Count - 1; i > 0; i--)
+        {
+            bool overlay = tree.Nodes[i].Kind == NodeKind.Overlay;
+            int parent = overlay ? DialogLayer : next[tree.Nodes[i].Parent].Element;
+            int before = overlay ? dialogs : following[tree.Nodes[i].Parent];
+            if (next[i].Parent != parent || next[i].Before != before)
+            {
+                if (overlay && next[i].Parent == 0 && newDialog == 0) newDialog = next[i].Element;
+                Dom.Insert(parent, next[i].Element, before);
+                next[i].Parent = parent;
+                next[i].Before = before;
+            }
+            if (overlay) dialogs = next[i].Element; else following[tree.Nodes[i].Parent] = next[i].Element;
+        }
+        int focus = 0;
+        for (int i = 1; i < tree.Nodes.Count; i++)
+        {
+            bool isNew = next[i].Attributes.IsEmpty;
+            Update(tree, i, mut next[i]);
+            if (isNew && tree.Nodes[i].AutoFocus && focus == 0) focus = next[i].Element;
+        }
+        bool modal = dialogs != 0;
+        if (modal != _modal)
+        {
+            // Nothing behind a dialog can be reached.
+            if (modal) Dom.Set(MainElement, "inert", ""); else Dom.Unset(MainElement, "inert");
+            _modal = modal;
+        }
+        if (newDialog != 0) Dom.Focus(newDialog, true); else if (focus != 0) Dom.Focus(focus, false);
+        _shown = move next;
+    }
+
+    private static string Tag(Node n) => n.Kind switch
+    {
+        NodeKind.Button or NodeKind.Checkbox or NodeKind.Switch or NodeKind.Radio or NodeKind.Item => "button",
+        NodeKind.Input or NodeKind.Slider => "input",
+        NodeKind.TextArea => "textarea",
+        NodeKind.Progress => "progress",
+        NodeKind.Divider => "hr",
+        NodeKind.Canvas => "canvas",
+        NodeKind.Link => "a",
+        NodeKind.Text => n.Style.Scale >= 1.5 ? "h1" : "p",
+        _ => "div",
+    };
+
+    private static string Class(NodeKind kind) => kind switch
+    {
+        NodeKind.Column => "bs bs-col", NodeKind.Row => "bs bs-row", NodeKind.Scroll => "bs bs-scroll", NodeKind.Overlay => "bs bs-overlay",
+        NodeKind.Text => "bs bs-text", NodeKind.Button => "bs bs-button", NodeKind.Item => "bs bs-item", NodeKind.Link => "bs bs-link",
+        NodeKind.Checkbox or NodeKind.Switch or NodeKind.Radio => "bs bs-check", NodeKind.Input or NodeKind.TextArea => "bs bs-field",
+        NodeKind.Slider => "bs bs-range", NodeKind.Progress => "bs bs-progress", NodeKind.Divider => "bs bs-divider", NodeKind.Canvas => "bs bs-canvas",
+        _ => "bs",
+    };
+
+    private static void Update(Tree tree, int i, mut Shown s) needs Dom
+    {
+        var n = tree.Nodes[i];
+        var a = new List<Attribute>();
+        a.Add(new Attribute("class", Class(n.Kind)));
+        string css = Css(tree, i);
+        if (css.Length > 0) a.Add(new Attribute("style", move css));
+        if (n.Disabled) a.Add(new Attribute("disabled", ""));
+        switch (n.Kind)
+        {
+            case NodeKind.Checkbox: Check(mut a, "checkbox", n.Checked); break;
+            case NodeKind.Switch: Check(mut a, "switch", n.Checked); break;
+            case NodeKind.Radio: Check(mut a, "radio", n.Checked); break;
+            case NodeKind.Item: a.Add(new Attribute("aria-current", n.Checked ? "true" : "false")); break;
+            case NodeKind.Input or NodeKind.TextArea:
+                if (n.Kind == NodeKind.Input) a.Add(new Attribute("type", n.Secret ? "password" : "text"));
+                if (n.Extra.Length > 0) { a.Add(new Attribute("placeholder", n.Extra.Clone())); a.Add(new Attribute("aria-label", n.Extra.Clone())); }
+                else if (n.Key.Length > 0) a.Add(new Attribute("aria-label", n.Key.Clone()));
+                if (n.AutoFocus) a.Add(new Attribute("autofocus", ""));
+                break;
+            case NodeKind.Slider:
+                a.Add(new Attribute("type", "range"));
+                a.Add(new Attribute("min", n.Min.ToString()));
+                a.Add(new Attribute("max", n.Max.ToString()));
+                a.Add(new Attribute("step", n.Step > 0.0 ? n.Step.ToString() : "any"));
+                if (n.Key.Length > 0) a.Add(new Attribute("aria-label", n.Key.Clone()));
+                break;
+            case NodeKind.Progress: a.Add(new Attribute("value", n.Value.ToString())); break;
+            case NodeKind.Link:
+                a.Add(new Attribute("href", SafeAddress(n.Extra)));
+                a.Add(new Attribute("target", "_blank"));
+                a.Add(new Attribute("rel", "noopener"));
+                break;
+            case NodeKind.Scroll: if (n.Key.Length > 0) a.Add(new Attribute("data-watch", "1")); break;
+            case NodeKind.Overlay: a.Add(new Attribute("role", "dialog")); a.Add(new Attribute("aria-modal", "true")); break;
+            default: break;
+        }
+        if (n.Key.Length > 0) a.Add(new Attribute("data-key", n.Key.Clone()));
+        if (n.IsContainer && n.Kind != NodeKind.Overlay && n.Extra.Length > 0)
+        {
+            a.Add(new Attribute("data-title", n.Extra.Clone()));
+            a.Add(new Attribute("role", "group"));
+            a.Add(new Attribute("aria-label", n.Extra.Clone()));
+        }
+
+        foreach (var x in a) if (Lookup(s.Attributes, x.Name) is not Some(var was) || was != x.Value) Dom.Set(s.Element, x.Name, x.Value);
+        foreach (var x in s.Attributes) if (Lookup(a, x.Name).IsNone) Dom.Unset(s.Element, x.Name);
+        s.Attributes = move a;
+
+        if (n.IsEditor || n.Kind == NodeKind.Slider)
+        {
+            // Always sent: the page changes these by itself, and the app has the last word.
+            Dom.Value(s.Element, n.Kind == NodeKind.Slider ? n.Value.ToString() : n.Text.Clone());
+        }
+        else if (n.Kind == NodeKind.Canvas)
+        {
+            string drawing = Drawing(n);
+            if (drawing != s.Drawing) { Dom.Draw(s.Element, drawing); s.Drawing = move drawing; }
+        }
+        else if (n.Text != s.Text) { Dom.Text(s.Element, n.Text); s.Text = n.Text.Clone(); }
+    }
+
+    private static Option<view string> Lookup(List<Attribute> list, string name)
+    {
+        foreach (var a in list) if (a.Name == name) return Option<view string>.Some(a.Value);
+        return Option<view string>.None;
+    }
+    private static void Check(mut List<Attribute> a, string role, bool on)
+    {
+        a.Add(new Attribute("role", role.Clone()));
+        a.Add(new Attribute("aria-checked", on ? "true" : "false"));
+    }
+    /// Addresses that would run code are dropped.
+    private static string SafeAddress(string address)
+    {
+        string low = address.ToLower();
+        return low.StartsWith("https://") || low.StartsWith("http://") || low.StartsWith("mailto:") || low.StartsWith("/") || low.StartsWith("#") ? address.Clone() : "#";
+    }
+
+    // ---- looks ----
+
+    private static string ColorOf(Color c)
+    {
+        if (c.IsDefault) return "";
+        if (!c.IsRole) return $"#{(int)c.ToRgb():x6}";
+        return c.Role switch
+        {
+            Role.Text => "--text", Role.Muted => "--muted", Role.Accent => "--accent", Role.OnAccent => "--on-accent", Role.Surface => "--surface",
+            Role.Raised => "--raised", Role.Border => "--border", Role.Success => "--success", Role.Warning => "--warning", _ => "--danger",
+        };
+    }
+    private static string CssColor(Color c) { string s = ColorOf(c); return s.StartsWith("--") ? $"var({s})" : move s; }
+
+    private static void Rule(mut System.Text.StringBuilder css, string name, string value)
+    {
+        css.Append(name); css.Append(':'); css.Append(value); css.Append(';');
+    }
+    private static void Length(mut System.Text.StringBuilder css, string name, int units) { if (units > 0) Rule(mut css, name, $"{units * 8}px"); }
+
+    private static string Css(Tree tree, int i)
+    {
+        var n = tree.Nodes[i];
+        var s = n.Style;
+        var css = new System.Text.StringBuilder();
+        if (!s.Fg.IsDefault) Rule(mut css, "color", CssColor(s.Fg));
+        if (!s.Bg.IsDefault) Rule(mut css, "background", CssColor(s.Bg));
+        if (s.Border != BorderKind.None)
+        {
+            string color = s.BorderColor.IsDefault ? "var(--border)" : CssColor(s.BorderColor);
+            Rule(mut css, "border", $"{(s.Border == BorderKind.Thick ? "2px solid" : s.Border == BorderKind.Double ? "3px double" : "1px solid")} {color}");
+            if (s.Border == BorderKind.Rounded) Rule(mut css, "border-radius", "10px");
+        }
+        if (s.Bold) Rule(mut css, "font-weight", "600");
+        if (s.Italic) Rule(mut css, "font-style", "italic");
+        if (s.Underline || s.Strike) Rule(mut css, "text-decoration", s.Underline ? s.Strike ? "underline line-through" : "underline" : "line-through");
+        if (s.Dim) Rule(mut css, "opacity", "0.65");
+        if (s.Mono) Rule(mut css, "font-family", "ui-monospace,Consolas,monospace");
+        if (s.Scale > 0.0) Rule(mut css, "font-size", $"{s.Scale}em");
+        if (s.NoWrap) Rule(mut css, "white-space", "nowrap;overflow:hidden;text-overflow:ellipsis");
+        if (s.TextAlign == Align.Center) Rule(mut css, "text-align", "center");
+        if (s.TextAlign == Align.End) Rule(mut css, "text-align", "end");
+        if (s.Padding != default)
+        {
+            // A panel says "one cell at the sides" in a terminal; here it needs the same room above and below.
+            int least = s.Border == BorderKind.None ? 0 : 1;
+            Rule(mut css, "padding", $"{Math.Max(s.Padding.Top, least) * 8}px {s.Padding.Right * 8}px {Math.Max(s.Padding.Bottom, least) * 8}px {s.Padding.Left * 8}px");
+        }
+        Length(mut css, "gap", s.Gap);
+        Length(mut css, "width", s.Width);
+        Length(mut css, "height", s.Height);
+        Length(mut css, "min-width", s.MinWidth);
+        Length(mut css, "max-width", s.MaxWidth);
+        Length(mut css, "min-height", s.MinHeight);
+        Length(mut css, "max-height", s.MaxHeight);
+        if (s.Grow > 0) Rule(mut css, "flex", $"{s.Grow} 1 0px");
+        else if (s.Width > 0 && tree.Vertical(i) || s.Height > 0 && !tree.Vertical(i)) Rule(mut css, "flex", "none");
+        if (s.Justify != Justify.Start) Rule(mut css, "justify-content", s.Justify switch { Justify.Center => "center", Justify.End => "flex-end", _ => "space-between" });
+        if (n.Kind != NodeKind.Overlay && n.Kind != NodeKind.Divider && tree.Nodes[n.Parent].Kind != NodeKind.Overlay)
+            Rule(mut css, "align-self", tree.CrossAlign(i) switch { Align.Center => "center", Align.End => "flex-end", Align.Stretch => "stretch", _ => "flex-start" });
+        return css.ToString();
+    }
+
+    /// One shape per line, for the page to paint: name, colour and numbers.
+    private static string Drawing(Node n)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"{n.Max} {n.Step}");
+        foreach (var shape in n.Shapes)
+            switch (shape)
+            {
+                case Line(var x1, var y1, var x2, var y2, var t, var c): sb.Append($"\nL {ColorOf(c)} {x1} {y1} {x2} {y2} {t}"); break;
+                case Box(var x, var y, var w, var h, var c): sb.Append($"\nB {ColorOf(c)} {x} {y} {w} {h}"); break;
+                case Circle(var x, var y, var r, var c): sb.Append($"\nC {ColorOf(c)} {x} {y} {r}"); break;
+                case Label(var x, var y, var text, var c): sb.Append($"\nT {ColorOf(c)} {x} {y} {text.Replace("%", "%25").Replace("\n", " ")}"); break;
+            }
+        return sb.ToString();
+    }
+}
+
+/// An app inside a page: each event changes it and brings the page up to date.
+internal sealed class WebSession<[Owned] M>
+{
+    // The names of the events in runtime/web/app.js.
+    private const int Click = 1;
+    private const int Input = 2;
+    private const int Slide = 3;
+    private const int Press = 4;
+    private const int Scrolled = 5;
+    private const int Resized = 6;
+    private const int Tick = 7;
+    private const int Wait = 8;
+    private const int Fetched = 9;
+    private const int LineUnits = 4;
+
+    private Host<M> _host;
+    private Tree _tree = new();
+    private PageRenderer _page = new();
+    private List<ScrollPosition> _scrolls = new();
+
+    public WebSession(move App<M> app) { _host = new Host<M>(move app, Now); }
+    private static long Now => Task.Elapsed.Nanoseconds / 1000000;
+    public bool IsRunning => _host.IsRunning;
+
+    public mut void Refresh() needs Dom
+    {
+        var scrolls = new List<ScrollPosition>();
+        foreach (var s in _scrolls) scrolls.Add(s);
+        var tree = _host.View(Dom.Width() / 8, Dom.Height() / 8, LineUnits, move scrolls, Now);
+        tree.AssignIds();
+        _page.Show(tree);
+        _tree = move tree;
+    }
+
+    /// Runs what the app asked for and what is due, until nothing is left.
+    public mut void Settle() needs Dom
+    {
+        while (_host.IsRunning)
+        {
+            Refresh();
+            while (_host.HasEffects) Apply(_host.TakeEffect());
+            if (!_host.IsRunning || !_host.Advance(Now)) break;
+        }
+    }
+
+    private mut void Apply(move Effect effect) needs Dom
+    {
+        switch (effect)
+        {
+            case Quit: _host.Stop(); break;
+            case Title(var text): Dom.SetTitle(text); break;
+            case Copy(var text): Dom.Copy(text); break;
+            case Open(var address): Dom.Open(address); break;
+            case Request(var id, var method, var address, var body): Dom.Request(id, method, address, body); break;
+            case Focus(var key):
+                int at = _tree.FindKey(key);
+                if (at > 0) Dom.Focus(_page.Shown[at].Element, false);
+                break;
+        }
+    }
+
+    private int NodeOf(int element)
+    {
+        for (int i = 0; i < _page.Shown.Count; i++) if (_page.Shown[i].Element == element) return _page.Shown[i].Node;
+        return -1;
+    }
+
+    /// Something happened in the page. The answer depends on the event: whether a key was used, or milliseconds until the next timer.
+    public mut int Handle(int kind, int element, string text, double number, int mods) needs Dom
+    {
+        if (kind == Wait) return _host.IsRunning ? _host.Wait(Now) : -2;
+        if (!_host.IsRunning) return 0;
+        int node = NodeOf(element);
+        bool used = false;
+        switch (kind)
+        {
+            case Click: used = node > 0 && !_tree.Nodes[node].Disabled && _host.Do(UiAction.Press(_tree.Nodes[node].Message), Now); break;
+            case Input: used = node > 0 && _tree.Nodes[node].Change >= 0 && _host.Do(UiAction.Change(_tree.Nodes[node].Change, text.Clone()), Now); break;
+            case Slide: used = node > 0 && _tree.Nodes[node].Change >= 0 && _host.Do(UiAction.Slide(_tree.Nodes[node].Change, number), Now); break;
+            case Press: used = OnKey(node, text, (int)number, mods); break;
+            case Scrolled: used = node > 0 && Remember(_tree.Nodes[node].Key.Hash(), (int)number / 8, (int.Parse(text) ?? 0) / 8); break;
+            case Fetched: used = _host.Answer(element, new Response { Status = (int)number, Body = text.Clone() }, Now); break;
+            case Resized or Tick: used = true; break;
+            default: break;
+        }
+        if (used) Settle();
+        return used ? 1 : 0;
+    }
+
+    private mut bool OnKey(int node, string text, int code, int mods)
+    {
+        char c = '\0';
+        foreach (var x in text) c = x;
+        var key = new Key((KeyCode)code, c, (KeyMods)mods);
+        // Shift is already in the character.
+        if (key.Code == KeyCode.Char && key.IsText) key = Key.Of(c);
+        if (node > 0 && _tree.Nodes[node].IsEditor)
+        {
+            if (key == Key.Enter && _tree.Nodes[node].Submit >= 0) return _host.Do(UiAction.Press(_tree.Nodes[node].Submit), Now);
+            if (key.IsText || key.Mods == KeyMods.None && key.Code <= KeyCode.PageDown && key.Code != KeyCode.Escape) return false;
+        }
+        else if (node > 0 && _tree.Nodes[node].CanFocus && (key == Key.Enter || key == Key.Of(' '))) return false;
+        return _host.Shortcut(key, Now);
+    }
+
+    private mut bool Remember(ulong key, int offset, int height)
+    {
+        for (int i = 0; i < _scrolls.Count; i++)
+            if (_scrolls[i].Key == key)
+            {
+                bool changed = _scrolls[i].Offset != offset || _scrolls[i].Height != height;
+                _scrolls[i] = new ScrollPosition(key, offset, height);
+                return changed;
+            }
+        _scrolls.Add(new ScrollPosition(key, offset, height));
+        return true;
+    }
+}
+
+/// Runs apps in a browser page. Build the program with `--web`.
+public static class WebApp
+{
+    /// The program is running inside a page.
+    public static bool IsAvailable => Page.Available();
+
+    /// Shows the app in the page. It does not return: the page keeps the program alive and calls it when something happens.
+    public static void Run<[Owned] M>(move App<M> app)
+    {
+        provide (new BrowserDom())
+        {
+            var session = new WebSession<M>(move app);
+            session.Settle();
+            Page.Loop((kind, element, text, number, mods) => session.Handle(kind, element, text, number, mods));
+        }
+    }
+}
