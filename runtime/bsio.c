@@ -1,11 +1,10 @@
 // System services: files, clock, randomness, environment, processes and sockets, for POSIX and WASI.
-// Windows is in bsio_win.c.
+// Windows is in bsio_win.c, and sockets are in bsio_net.c.
 #ifndef _WIN32
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
-#include "bsio.h"
+#include "bsio_inner.h"
 #include <dirent.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -17,17 +16,11 @@
 #ifdef __wasm__
 #include <sys/random.h>
 #else
-#include <arpa/inet.h>
-#include <net/if.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <pwd.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/random.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 #endif
 #ifdef __linux__
@@ -36,12 +29,13 @@
 #ifdef __APPLE__
 #include <copyfile.h>
 #include <crt_externs.h>
+#include <mach-o/dyld.h>
 #define environ (*_NSGetEnviron())
 #else
 extern char** environ;
 #endif
 
-static int64_t failure(int e) {
+int64_t bsio_failure(int e) {
     int k = IO_OTHER;
     switch (e) {
         case ENOENT: k = IO_NOT_FOUND; break;
@@ -73,26 +67,13 @@ static int64_t failure(int e) {
     }
     return IO_FAIL(k, e);
 }
-static int64_t last(void) { return failure(errno); }
+static int64_t last(void) { return bsio_failure(errno); }
 
 bs_str bsio_error_text(int32_t code) {
     if (!code) return (bs_str){ (char*)"", 0, 0 };
     const char* s = strerror(code);
     return bs_string_new(s, (int64_t)strlen(s));
 }
-
-// NUL-terminated copy of a B# string for one system call. Text with a NUL inside never reaches the system.
-#define CSTR(name, s) if (!(s).len) return IO_FAIL(IO_NOT_FOUND, ENOENT); char name##_b[512]; char* name = cstr(s, name##_b, sizeof name##_b); if (!name) return IO_FAIL(IO_INVALID, EINVAL)
-#define CFREE(name) do { if (name != name##_b) free(name); } while (0)
-static char* cstr(bs_str s, char* b, size_t room) {
-    if (s.len && memchr(s.p, 0, (size_t)s.len)) return 0;
-    char* p = (size_t)s.len < room ? b : malloc((size_t)s.len + 1);
-    if (!p) bs_fail("out of memory");
-    if (s.len) memcpy(p, s.p, (size_t)s.len);
-    p[s.len] = 0;
-    return p;
-}
-static void set_str(bs_str* out, const char* p, int64_t len) { bs_str_drop(out); *out = bs_string_new(p, len); }
 
 int64_t bsio_wait(int64_t fd, int32_t events, int64_t deadline) {
     int r = bs_wait_fd((int)fd, events == WAIT_READ ? POLLIN : POLLOUT, deadline);
@@ -170,6 +151,23 @@ int32_t bsio_processor_count(void) {
     return n > 0 ? (int32_t)n : 1;
 #endif
 }
+int64_t bsio_executable(bs_str* out) {
+#if defined __linux__
+    char b[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", b, sizeof b);
+    if (n < 0) return last();
+    set_str(out, b, n);
+    return 0;
+#elif defined __APPLE__
+    char b[PATH_MAX], whole[PATH_MAX];
+    uint32_t n = sizeof b;
+    if (_NSGetExecutablePath(b, &n) || !realpath(b, whole)) return last();
+    set_str(out, whole, (int64_t)strlen(whole));
+    return 0;
+#else
+    return IO_FAIL(IO_UNSUPPORTED, ENOSYS);
+#endif
+}
 int64_t bsio_process_id(void) {
 #ifdef __wasm__
     return 1;
@@ -206,7 +204,7 @@ int64_t bsio_user(bs_str* name, bs_str* home) {
     char b[4096];
     struct passwd p, *found = 0;
     int e = getpwuid_r(getuid(), &p, b, sizeof b, &found);
-    if (!found) return failure(e ? e : ENOENT);
+    if (!found) return bsio_failure(e ? e : ENOENT);
     set_str(name, p.pw_name, (int64_t)strlen(p.pw_name));
     set_str(home, p.pw_dir, (int64_t)strlen(p.pw_dir));
     return 0;
@@ -238,9 +236,9 @@ int64_t bsio_open(bs_str path, int32_t mode) {
     if (r >= 0 && fstat(fd, &s) == 0 && S_ISDIR(s.st_mode)) { close(fd); return IO_FAIL(IO_IS_DIR, EISDIR); }
     return r;
 }
+int64_t bsio_standard(int32_t which) { return which; }
 int64_t bsio_close(int64_t fd) { return close((int)fd) != 0 && errno != EINTR ? last() : 0; }
 
-#define SLICE(b, off, n) if ((off) < 0 || (n) < 0 || (off) > (b).len - (n)) bs_index_fail((off) + (n), (b).len)
 int64_t bsio_read(int64_t fd, bsio_bytes* b, int64_t off, int64_t n) {
     SLICE(*b, off, n);
     ssize_t r;
@@ -419,13 +417,6 @@ int64_t bsio_dir_next(int64_t dir, bs_str* name, int32_t* kind) {
 }
 void bsio_dir_close(int64_t dir) { closedir((DIR*)(intptr_t)dir); }
 
-#ifndef __wasm__
-static int64_t nonblocking(int fd) {
-    int f = fcntl(fd, F_GETFL);
-    return f < 0 || fcntl(fd, F_SETFL, f | O_NONBLOCK) || fcntl(fd, F_SETFD, FD_CLOEXEC) ? last() : 0;
-}
-#endif
-
 void bsio_close_socket(int64_t s) { close((int)s); }
 
 // ---- pipes and sockets: never block outside bsio_wait ----
@@ -586,6 +577,11 @@ int64_t bsio_spawn(bs_str file, bsio_strs args, bs_str cwd, bsio_strs env, bool 
     }
     // An entry without `=` removes the variable.
     int kept = 0;
+    for (int i = 0; i < given; i++) {
+        // Of two for the same variable, the last one counts.
+        size_t n = strcspn(envp[i], "=");
+        for (int j = i + 1; j < given; j++) if (!strncmp(envp[j], envp[i], n) && strcspn(envp[j], "=") == n) { envp[i][0] = 0; break; }
+    }
     for (int i = 0; i < envc; i++) if (strchr(envp[i], '=')) envp[kept++] = envp[i]; else free(envp[i]);
     envp[kept] = 0;
 
@@ -601,7 +597,7 @@ int64_t bsio_spawn(bs_str file, bsio_strs args, bs_str cwd, bsio_strs env, bool 
         if (theirs >= 0) close(theirs);
         if (ours >= 0 && e) close(ours);
     }
-    if (e) return failure(e);
+    if (e) return bsio_failure(e);
     *child = (bsio_child){ pid, pipes[0][1], pipes[1][0], pipes[2][0] };
     return 0;
 }
@@ -679,190 +675,6 @@ int64_t bsio_capture(bsio_child* c, bsio_bytes input, int64_t deadline, bsio_byt
     *out = (bsio_bytes){ b[0].p ? (uint8_t*)b[0].p : bs_array(0, 1), b[0].len };
     *err = (bsio_bytes){ b[1].p ? (uint8_t*)b[1].p : bs_array(0, 1), b[1].len };
     return result;
-}
-
-// ---- sockets ----
-
-static socklen_t to_sys(const bsio_addr* a, int32_t port, struct sockaddr_storage* s) {
-    memset(s, 0, sizeof *s);
-    if (!a->v6) {
-        struct sockaddr_in* v = (struct sockaddr_in*)s;
-        v->sin_family = AF_INET;
-        v->sin_port = htons((uint16_t)port);
-        memcpy(&v->sin_addr, a->bytes, 4);
-        return sizeof *v;
-    }
-    struct sockaddr_in6* v = (struct sockaddr_in6*)s;
-    v->sin6_family = AF_INET6;
-    v->sin6_port = htons((uint16_t)port);
-    v->sin6_scope_id = a->scope;
-    memcpy(&v->sin6_addr, a->bytes, 16);
-    return sizeof *v;
-}
-static void from_sys(const struct sockaddr_storage* s, bsio_addr* a, int32_t* port) {
-    memset(a, 0, sizeof *a);
-    if (s->ss_family == AF_INET6) {
-        const struct sockaddr_in6* v = (const struct sockaddr_in6*)s;
-        a->v6 = true;
-        a->scope = v->sin6_scope_id;
-        memcpy(a->bytes, &v->sin6_addr, 16);
-        *port = ntohs(v->sin6_port);
-    } else {
-        const struct sockaddr_in* v = (const struct sockaddr_in*)s;
-        memcpy(a->bytes, &v->sin_addr, 4);
-        *port = ntohs(v->sin_port);
-    }
-}
-// Fills records of 17 bytes: 4 or 6, then the address.
-int64_t bsio_resolve(bs_str host, bsio_bytes* out) {
-    CSTR(h, host);
-    struct addrinfo hint = { .ai_socktype = SOCK_STREAM, .ai_flags = AI_ADDRCONFIG }, *list = 0;
-    bs_block_enter();
-    int e = getaddrinfo(h, 0, &hint, &list);
-    if (e == EAI_NONAME) { hint.ai_flags = 0; e = getaddrinfo(h, 0, &hint, &list); } // a machine with only loopback
-    bs_block_exit();
-    CFREE(h);
-    if (e) return e == EAI_SYSTEM ? last() : IO_FAIL(e == EAI_AGAIN ? IO_UNREACHABLE : IO_HOST, 0);
-    int64_t n = 0;
-    for (struct addrinfo* i = list; i && (n + 1) * 17 <= out->len; i = i->ai_next) {
-        if (i->ai_family != AF_INET && i->ai_family != AF_INET6) continue;
-        bsio_addr a;
-        int32_t port;
-        from_sys((struct sockaddr_storage*)i->ai_addr, &a, &port);
-        out->p[n * 17] = a.v6 ? 6 : 4;
-        memcpy(out->p + n * 17 + 1, a.bytes, 16);
-        n++;
-    }
-    freeaddrinfo(list);
-    return n;
-}
-static int64_t new_socket(bool v6, int type) {
-    int fd = socket(v6 ? AF_INET6 : AF_INET, type, 0);
-    if (fd < 0) return last();
-    int64_t r = nonblocking(fd);
-    if (r) { close(fd); return r; }
-#ifdef SO_NOSIGPIPE
-    int on = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-#endif
-    return fd;
-}
-static int64_t closing(int64_t fd, int64_t result) { close((int)fd); return result; }
-
-int64_t bsio_connect(bsio_addr* a, int32_t port, int64_t deadline) {
-    int64_t fd = new_socket(a->v6, SOCK_STREAM);
-    if (fd < 0) return fd;
-    struct sockaddr_storage s;
-    socklen_t n = to_sys(a, port, &s);
-    if (connect((int)fd, (struct sockaddr*)&s, n) == 0) return fd;
-    if (errno != EINPROGRESS && errno != EINTR) return closing(fd, last());
-    int64_t w = bsio_wait(fd, WAIT_WRITE, deadline);
-    if (w) return closing(fd, w);
-    int e = 0;
-    socklen_t len = sizeof e;
-    if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &e, &len)) return closing(fd, last());
-    return e ? closing(fd, failure(e)) : fd;
-}
-int64_t bsio_listen(bsio_addr* a, int32_t port, int32_t backlog) {
-    int64_t fd = new_socket(a->v6, SOCK_STREAM);
-    if (fd < 0) return fd;
-    int on = 1;
-    setsockopt((int)fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    struct sockaddr_storage s;
-    socklen_t n = to_sys(a, port, &s);
-    if (bind((int)fd, (struct sockaddr*)&s, n) || listen((int)fd, backlog)) return closing(fd, last());
-    return fd;
-}
-int64_t bsio_accept(int64_t fd, int64_t deadline) {
-    for (;;) {
-#ifdef __linux__
-        int c = accept4((int)fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC);
-        if (c >= 0) return c;
-#else
-        int c = accept((int)fd, 0, 0);
-        if (c >= 0) {
-            int on = 1;
-            setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-            int64_t r = nonblocking(c);
-            return r ? closing(c, r) : c;
-        }
-#endif
-        if (errno == EINTR || errno == ECONNABORTED) continue;
-        if (!WOULD_BLOCK(errno)) return last();
-        int64_t w = bsio_wait(fd, WAIT_READ, deadline);
-        if (w) return w;
-    }
-}
-int64_t bsio_socket_name(int64_t fd, bool peer, bsio_addr* a, int32_t* port) {
-    struct sockaddr_storage s;
-    socklen_t n = sizeof s;
-    if (peer ? getpeername((int)fd, (struct sockaddr*)&s, &n) : getsockname((int)fd, (struct sockaddr*)&s, &n)) return last();
-    from_sys(&s, a, port);
-    return 0;
-}
-int64_t bsio_recv(int64_t fd, bsio_bytes* b, int64_t off, int64_t n, int64_t deadline) {
-    SLICE(*b, off, n);
-    for (;;) {
-        ssize_t r = recv((int)fd, b->p + off, (size_t)n, 0);
-        if (r >= 0) return r;
-        if (errno == EINTR) continue;
-        if (!WOULD_BLOCK(errno)) return last();
-        int64_t w = bsio_wait(fd, WAIT_READ, deadline);
-        if (w) return w;
-    }
-}
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
-int64_t bsio_send(int64_t fd, bsio_bytes b, int64_t off, int64_t n, int64_t deadline) {
-    SLICE(b, off, n);
-    int64_t done = 0;
-    while (done < n) {
-        ssize_t r = send((int)fd, b.p + off + done, (size_t)(n - done), MSG_NOSIGNAL);
-        if (r >= 0) { done += r; continue; }
-        if (errno == EINTR) continue;
-        if (!WOULD_BLOCK(errno)) return last();
-        int64_t w = bsio_wait(fd, WAIT_WRITE, deadline);
-        if (w) return w;
-    }
-    return done;
-}
-int64_t bsio_shutdown_write(int64_t fd) { return shutdown((int)fd, SHUT_WR) ? last() : 0; }
-// 0 send without delay, 1 keep alive, 2 broadcast
-int64_t bsio_set_option(int64_t fd, int32_t option, int32_t value) {
-    int level = option == 0 ? IPPROTO_TCP : SOL_SOCKET, name = option == 0 ? TCP_NODELAY : option == 1 ? SO_KEEPALIVE : SO_BROADCAST;
-    return setsockopt((int)fd, level, name, &value, sizeof value) ? last() : 0;
-}
-int64_t bsio_udp(bsio_addr* a, int32_t port) {
-    int64_t fd = new_socket(a->v6, SOCK_DGRAM);
-    if (fd < 0) return fd;
-    struct sockaddr_storage s;
-    socklen_t n = to_sys(a, port, &s);
-    return bind((int)fd, (struct sockaddr*)&s, n) ? closing(fd, last()) : fd;
-}
-int64_t bsio_send_to(int64_t fd, bsio_bytes b, bsio_addr* a, int32_t port, int64_t deadline) {
-    struct sockaddr_storage s;
-    socklen_t len = to_sys(a, port, &s);
-    for (;;) {
-        ssize_t r = sendto((int)fd, b.p, (size_t)b.len, MSG_NOSIGNAL, (struct sockaddr*)&s, len);
-        if (r >= 0) return r;
-        if (errno == EINTR) continue;
-        if (!WOULD_BLOCK(errno)) return last();
-        int64_t w = bsio_wait(fd, WAIT_WRITE, deadline);
-        if (w) return w;
-    }
-}
-int64_t bsio_recv_from(int64_t fd, bsio_bytes* b, bsio_addr* a, int32_t* port, int64_t deadline) {
-    for (;;) {
-        struct sockaddr_storage s;
-        socklen_t len = sizeof s;
-        ssize_t r = recvfrom((int)fd, b->p, (size_t)b->len, 0, (struct sockaddr*)&s, &len);
-        if (r >= 0) { from_sys(&s, a, port); return r; }
-        if (errno == EINTR) continue;
-        if (!WOULD_BLOCK(errno)) return last();
-        int64_t w = bsio_wait(fd, WAIT_READ, deadline);
-        if (w) return w;
-    }
 }
 #endif
 #endif

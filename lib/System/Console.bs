@@ -1,5 +1,6 @@
 namespace System;
 
+using System.IO;
 using System.Runtime.CompilerServices;
 
 public static class Console
@@ -9,6 +10,14 @@ public static class Console
     public static void WriteLine<T>(T value) => WriteLine($"{value}");
     public static void WriteLine() => Rt.Write(1, "\n");
     public static void WriteLine(string text) { Rt.Write(1, text); Rt.Write(1, "\n"); }
+
+    /// The next line of the input without its end, or null after the last one.
+    public static string? ReadLine() { string line = ""; if (!Rt.ReadLine(mut line)) return null; return line; }
+
+    /// The input as bytes. `ReadLine` reads ahead, so a program uses one or the other.
+    public static Stream OpenStandardInput() => new StandardStream(0);
+    public static Stream OpenStandardOutput() => new StandardStream(1);
+    public static Stream OpenStandardError() => new StandardStream(2);
 }
 
 public static class Math

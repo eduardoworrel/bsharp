@@ -23,3 +23,4 @@ enum { WAIT_READ = 1, WAIT_WRITE = 2 };
 int64_t bsio_wait(int64_t fd, int32_t events, int64_t deadline); // 0 or a failure
 
 void bsio_random(bsio_bytes out);
+uint64_t bsio_random_u64(void);
