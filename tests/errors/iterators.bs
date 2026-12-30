@@ -12,3 +12,11 @@ layer Fixed : Clock { public mut long Now() => 1; }
 static Seq<long> Ticks() needs Clock { yield return Clock.Now(); }
 static Seq<long> Escapes() { provide (new Fixed()) { return Ticks(); } } //! BS1006
 static void Inside() { Seq<int> Local(int n) { yield return n; yield return n + 1; } foreach (var x in Local(3)) Console.WriteLine(x); }
+
+// What an iterator makes ends with the turn of the loop; what it lends from its source does not.
+static Seq<string> Made(List<string> a) { foreach (var x in a) yield return x + "!"; }
+static Seq<view string> Lent(List<string> a) { foreach (var x in a) yield return x; }
+static Seq<view string> PassesOn(List<string> a) { foreach (var x in Lent(a)) yield return x; }
+static Seq<view string> Keeps(List<string> a) { foreach (var x in Made(a)) yield return x; } //! BS1006
+static view string Last(List<string> a) { view string v = ""; foreach (var x in Made(a)) v = x; return v; } //! BS1006
+static void Clears() { List<string> l = ["a".Clone()]; foreach (var x in Lent(l)) { l.Clear(); Console.WriteLine(x); } } //! BS1004

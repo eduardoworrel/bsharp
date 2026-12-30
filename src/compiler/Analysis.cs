@@ -75,7 +75,7 @@ public sealed class Analysis
             // A switch with an arm for every named value of an enum is complete; a number that is not one of them ends the program.
             if (d.Id == "CS8524") continue;
             if (d.Id is "CS8509" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
-            var text = d.GetMessage(System.Globalization.CultureInfo.InvariantCulture);
+            var text = Hints.InWords(d.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
             if (d.Id == "CS1061" && text.Contains("'GetAwaiter'"))
             {
                 if (d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan).StartsWith("await")) a.Diagnostics.Add(Diag.Create("BS9002", d.Location, "await", "a call waits for its result; `fork F(x)` runs it at the same time, and `(move task).Join()` gives what it returned"));
@@ -161,10 +161,14 @@ public sealed class Analysis
         {
             var given = Signature.Needs(declared.OriginalDefinition);
             foreach (var n in Signature.ClauseTypes(m.OriginalDefinition, "needs"))
-                if (!given.Contains(n)) Diagnostics.Add(Diag.Create("BS2003", at, m.Name, n, $"{declared.ContainingType.Name}.{declared.Name}"));
+                if (!given.Contains(n)) Diagnostics.Add(Diag.Create("BS2003", at, m.ExplicitInterfaceImplementations.IsEmpty ? m.Name : $"{m.ContainingType.Name}.{declared.Name}", n, $"{declared.ContainingType.Name}.{declared.Name}"));
         }
         foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
+        {
             if (m.OverriddenMethod is { } over) Compare(m, over, m.Locations[0]);
+            // `interface J : I { int I.G() { … } }`: a class takes this one where it does not write its own.
+            if (t.TypeKind == TypeKind.Interface) foreach (var declared in m.ExplicitInterfaceImplementations) Compare(m, declared, m.Locations[0]);
+        }
         if (t.TypeKind == TypeKind.Interface) return;
         foreach (var i in t.AllInterfaces)
             foreach (var x in i.GetMembers().OfType<IMethodSymbol>())

@@ -243,7 +243,7 @@ public sealed class HttpOutput : Stream
             _left -= count;
         }
         if (_chunked) { _out.Add(ToHex(count)); _out.Add("\r\n"); }
-        if (count >= Block && _link != null) { Send()?; _link.Write(data, offset, count)?; }
+        if (count >= Block && _link != null) { Send()?; _link!.Write(data, offset, count)?; }
         else _out.Add(data, offset, count);
         if (_chunked) _out.Add("\r\n");
         if (_out.Length >= Block) Send()?;

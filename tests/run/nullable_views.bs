@@ -1,0 +1,37 @@
+// A view of something that may be missing works like the value it borrows: null tests, `?.`, `??`, and what they prove.
+var list = new Node { V = 1, Next = new Node { V = 2 } };
+Console.WriteLine(Sum(list) + SumFor(list) + Sum(null));
+List<Node> nodes = [new Node { V = 3 }, new Node { V = 9 }, new Node { V = 4 }];
+Console.WriteLine(Best(nodes)?.V ?? -1);
+Console.WriteLine(Best([])?.V ?? -1);
+Console.WriteLine(Best(nodes) == null);
+var holder = new Holder(list);
+if (holder.Item != null) Console.WriteLine(holder.Item.V);
+Console.WriteLine(Assigned(list));
+
+static int Sum(Node? head)
+{
+    int sum = 0;
+    view Node? n = head;
+    while (n != null) { sum += n.V; n = n.Next; }
+    return sum;
+}
+
+static int SumFor(Node? head)
+{
+    int sum = 0;
+    for (var n = head; n is not null; n = n.Next) sum += n.V;
+    return sum;
+}
+
+static view Node? Best(List<Node> nodes)
+{
+    view Node? best = null;
+    foreach (var n in nodes) if (best is null || n.V > best.V) best = n;
+    return best;
+}
+
+static int Assigned(Node a) { view Node? n = null; n = a; return n.V; }
+
+class Node { public int V; public Node? Next; }
+struct Holder { public view Node? Item; public Holder(view Node? item) { Item = item; } }

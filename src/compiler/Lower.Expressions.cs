@@ -35,10 +35,13 @@ public sealed partial class Lowering
         IUnaryOperation { OperatorKind: UnaryOperatorKind.None } => true,
         ISimpleAssignmentOperation => true,
         IDeclarationExpressionOperation d => IsPlace(d.Expression),
-        IConversionOperation c => PassThrough(c) && IsPlace(c.Operand),
+        IConversionOperation c => (PassThrough(c) || Unrefines(c)) && IsPlace(c.Operand),
         IDiscardOperation or IConditionalOperation { IsRef: true } => true,
         _ => op.Kind == OperationKind.None && (op.ChildOperations.Count == 1 || op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2), // *p, p[i]
     };
+
+    /// <summary>A refined text or list as its base type: it is the value inside, with the same owner.</summary>
+    internal static bool Unrefines(IConversionOperation c) => c.OperatorMethod is { } m && m.ContainingType.IsRefinement() && Ty.Of(c.Operand.Type).Bare.Def.IsRefinement() && !Ty.Of(c.Type).IsCopy;
 
     /// <summary>Conversion that does not change the representation.</summary>
     private static bool PassThrough(IConversionOperation c)
@@ -120,6 +123,8 @@ public sealed partial class Lowering
             }
             case IConversionOperation c when PassThrough(c) && IsPlace(c.Operand):
                 return PlaceOf(c.Operand, hoist);
+            case IConversionOperation c when Unrefines(c) && IsPlace(c.Operand):
+                return Strip(PlaceOf(c.Operand, hoist)).Field("f_Value", Ty.Of(c.Type));
         }
         if (op.Kind == OperationKind.None && op.ChildOperations.Count == 1 && op.ChildOperations.First().Type is IPointerTypeSymbol) return Pointee(op.ChildOperations.First());
         if (op.Kind == OperationKind.None && op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2)
@@ -241,7 +246,7 @@ public sealed partial class Lowering
             var p = Strip(PlaceOf(op));
             if (p.Ty.IsCopy && !(p.Ty.Kind == TyKind.View && !ty.IsBorrow)) return Operand.Of(Use.Copy, p);
             if (p.Ty.Kind == TyKind.View && (ty.IsBorrow || p.Ty.Elem!.IsCopy)) return Operand.Of(Use.Copy, p);
-            if (p.Ty.Kind == TyKind.View || !(IsMoved(op) || implicitMove && IsWholeLocal(p)))
+            if (p.Ty.Kind == TyKind.View || !(IsMoved(op) || implicitMove && (IsWholeLocal(p) || op is IConversionOperation inside && Unrefines(inside) && p.Projs.Length == 1)))
                 Report(IsMoved(op) ? "BS1003" : "BS1007", op, Describe(op));
             return Operand.Of(Use.Move, p);
         }
@@ -254,6 +259,7 @@ public sealed partial class Lowering
 
         var v = Rvalue(op, ty);
         if (v is RUse { Value: { Use: Use.Const, Ty.Kind: TyKind.View } } && !ty.IsBorrow) Report("BS1007", op, Describe(op));
+        if (v is RUse { Value: { Use: not Use.Const, Ty: { Kind: TyKind.View, Elem.IsCopy: false } } } && !ty.IsBorrow) Report("BS1007", op, Describe(op));
         if (v is RUse u) return u.Value;
         var held = Hold(v);
         if (held.Ty.Kind == TyKind.View && !ty.IsBorrow && !held.Ty.Elem!.IsCopy) Report("BS1007", op, Describe(op));

@@ -316,9 +316,21 @@ public sealed partial class Lowering
         var info = Signature2.ForEach(source);
         if (info is null) { Report("BS9001", at, "a walk over " + source.Type); _cur = exit; return; }
         var (get, moveNext, current) = info.Value;
-        var recv = Receiver(source, get, hoist: true);
-        var en = Temp(Signature.ReturnTy(get).Subst(MethodRef.Of(get).Map), block: true);
-        Emit(en, new RCall(MethodRef.Of(get), KindOf(get, source), [recv], Ty.Of(source.Type).Bare, [], en.Ty));
+        Place en;
+        if (Signature2.OwnSteps(source) is { } own)
+        {
+            // A sequence walks itself. What it lends then depends on what it reads from, and not on the sequence.
+            (moveNext, current) = own;
+            var from = MutPlaceOf(source, hoist: true);
+            en = Temp(Ty.ViewOf(from.Ty.Bare, true), block: true);
+            Emit(en, new RUse(Operand.Of(Use.Mut, from)));
+        }
+        else
+        {
+            var recv = Receiver(source, get, hoist: true);
+            en = Temp(Signature.ReturnTy(get).Subst(MethodRef.Of(get).Map), block: true);
+            Emit(en, new RCall(MethodRef.Of(get), KindOf(get, source), [recv], Ty.Of(source.Type).Bare, [], en.Ty));
+        }
         var step = NewBlock();
         Goto(next); _cur = next;
         var more = Hold(new RCall(MethodRef.Of(moveNext), KindOf(moveNext, en.Ty.Bare), [ReceiverOf(en, moveNext, true)], en.Ty.Bare, [], Ty.Bool));
@@ -551,6 +563,14 @@ internal static class Signature2
     {
         for (var t = type; t != null; t = t.BaseType) if (t.GetMembers(name).OfType<T>().FirstOrDefault(ok) is { } m) return m;
         return type?.AllInterfaces.SelectMany(i => i.GetMembers(name).OfType<T>()).FirstOrDefault(ok);
+    }
+
+    /// <summary>MoveNext and Current of a `Seq`.</summary>
+    public static (IMethodSymbol, IPropertySymbol)? OwnSteps(IOperation source)
+    {
+        var type = source.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : source.Type;
+        if (type is not INamedTypeSymbol { Name: "Seq", Arity: 1 } s || s.ContainingNamespace?.ToDisplayString() != "System.Collections.Generic") return null;
+        return (Find<IMethodSymbol>(type, "MoveNext", m => m.Parameters.IsEmpty)!, Find<IPropertySymbol>(type, "Current", _ => true)!);
     }
 
     /// <summary>GetEnumerator, MoveNext and Current of a pattern-based foreach.</summary>

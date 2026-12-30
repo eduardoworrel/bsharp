@@ -408,7 +408,7 @@ public sealed class Checker
                     for (int i = 0; i < ops.Count; i++)
                         if (ops[i] is { Use: Use.Mut or Use.RefMut, Place: { } kept } && Keeps(kept))
                         {
-                            var others = held.Where((_, j) => j != i && !IsService(made, j)).Aggregate(ImmutableHashSet<int>.Empty, (all, h) => all.Union(h.All));
+                            var others = held.Where((_, j) => j != i && !KeepsToItself(made, j)).Aggregate(ImmutableHashSet<int>.Empty, (all, h) => all.Union(h.All));
                             if (others.Count > 0) Store(kept, others);
                         }
                 if (a.Value is RClosure { Frame: { } frame })
@@ -454,7 +454,9 @@ public sealed class Checker
     }
 
     /// <summary>Services are used and never kept.</summary>
-    private static bool IsService(RClosure c, int capture) => capture < c.Body.Captures.Count && c.Body.Captures[capture].Symbol is INamedTypeSymbol { TypeKind: TypeKind.Interface };
+    /// <summary>A service that lends nothing: no call to it gives a view, so what the closure keeps does not come from it.</summary>
+    private static bool KeepsToItself(RClosure c, int capture) => capture < c.Body.Captures.Count && c.Body.Captures[capture].Symbol is INamedTypeSymbol { TypeKind: TypeKind.Interface } service
+        && !service.AllInterfaces.Prepend(service).SelectMany(i => i.GetMembers().OfType<IMethodSymbol>()).Any(m => Signature.ReturnTy(m).HoldsViews || m.Parameters.Any(p => p.RefKind is RefKind.Ref or RefKind.Out && Ty.Of(p.Type).HoldsViews));
 
     /// <summary>A borrow can be put in this place.</summary>
     private static bool Keeps(Place p) => p.Ty.Bare.HoldsViews || p.Ty is { Kind: TyKind.View, Mut: false };

@@ -71,7 +71,9 @@ public sealed partial class Lowering
     private void AddSignature()
     {
         NewReturn(Signature.ReturnTy(_method));
-        if (Signature.ThisTy(_method) is { } t) _this = NewLocal("this", t, LocalKind.Param);
+        if (Signature.ThisTy(_method) is { } t)
+            if (Signature.Extended(_method) is { } x) _vars[x] = NewLocal(x.Name, t, LocalKind.Param, x);
+            else _this = NewLocal("this", t, LocalKind.Param);
         foreach (var p in _method.Parameters) _vars[p] = NewLocal(p.Name, Signature.ParamTy(p), LocalKind.Param, p);
         _body.ParamCount = _body.Locals.Count - 1;
         // The services come after the parameters, in the order in which callers pass them.
@@ -299,7 +301,7 @@ public sealed partial class Lowering
 
     private Place Hold(Rvalue v, bool block = false) { var t = Temp(v.Ty, block); Emit(t, v); return t; }
 
-    private Location Loc(IOperation op) => op.Syntax.Where();
+    private Location Loc(IOperation? op) => op?.Syntax.Where() ?? _method.Locations[0];
     private void Report(string id, IOperation op, params object?[] args) => _diags.Add(Diag.Create(id, Loc(op), args));
 
     /// <summary>Removes references: the place it points to.</summary>
@@ -345,6 +347,7 @@ public sealed partial class Lowering
             case IDelegateCreationOperation or IUtf8StringOperation: return Cat.Place;
             case IConversionOperation c:
                 if (c.OperatorMethod?.ContainingType.IsSystem("View", 1) == true) return Cat.Place;
+                if (Unrefines(c)) return Category(c.Operand);
                 if (c.OperatorMethod != null || c.GetConversion().IsUnion) return Cat.Own;
                 return c.Conversion.IsIdentity || c.Conversion.IsReference && !(c.Operand.Type is IArrayTypeSymbol && c.Type is { TypeKind: TypeKind.Interface }) ? Category(c.Operand) : Cat.Own;
             case IConditionalOperation { WhenFalse: { } f } c: return Join(Category(c.WhenTrue), Category(f));
@@ -485,12 +488,16 @@ public static class Signature
         return (s as MemberDeclarationSyntax ?? s?.FirstAncestorOrSelf<BasePropertyDeclarationSyntax>())?.Modifiers.Any(x => x.Text == text) ?? false;
     }
 
-    public static bool IsMut(IMethodSymbol m) => m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet or MethodKind.Destructor || Modifier(m, "mut") || m.ContainingType.IsService() && !m.ContainingType.IsShareableService();
+    public static bool IsMut(IMethodSymbol m) => m.ContainingType is not { IsExtension: true } && (m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet or MethodKind.Destructor || Modifier(m, "mut") || m.ContainingType.IsService() && !m.ContainingType.IsShareableService());
+
+    /// <summary>`x` of the block `extension(int x) { … }` where the member is written. It takes the place of `this`.</summary>
+    public static IParameterSymbol? Extended(IMethodSymbol m) => m.IsStatic ? null : m.ContainingType?.ExtensionParameter;
 
     /// <summary>Receiver type, or null for static methods.</summary>
     public static Ty? ThisTy(IMethodSymbol m)
     {
         if (m.IsStatic || m.MethodKind is MethodKind.LocalFunction or MethodKind.AnonymousFunction) return null;
+        if (Extended(m.OriginalDefinition) is { } extended) return ParamTy(extended);
         var t = m.ContainingType is { } c ? Self(c.OriginalDefinition) : Ty.Error;
         if (Modifier(m, "move")) return t;
         bool mut = IsMut(m);
@@ -502,6 +509,9 @@ public static class Signature
     public static ImmutableArray<Ty> Needs(IMethodSymbol m)
     {
         for (; m.OverriddenMethod != null; m = m.OverriddenMethod) { }
+        // The constructor of a class that writes none only calls the one of its base, with what that one needs.
+        while (m is { MethodKind: MethodKind.Constructor, IsImplicitlyDeclared: true, Parameters.IsEmpty: true, ContainingType: { TypeKind: TypeKind.Class, BaseType: { } up } }
+            && up.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty) is { } inherited) m = inherited.OriginalDefinition;
         return ClauseTypes(m, "needs").OrderBy(t => t.ToString(), StringComparer.Ordinal).ToImmutableArray();
     }
 

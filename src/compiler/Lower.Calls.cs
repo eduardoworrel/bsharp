@@ -18,6 +18,7 @@ public sealed partial class Lowering
 
     private static CallKind KindOf(IMethodSymbol m, Ty recv)
     {
+        if (m.ContainingType is { IsExtension: true }) return CallKind.Direct;
         if (recv.Kind == TyKind.Param) return CallKind.Constrained;
         if (!recv.IsObject && (IsRootType(m.ContainingType) || m.ContainingType.TypeKind == TypeKind.Interface)) return CallKind.Constrained;
         if (m.ContainingType.TypeKind == TypeKind.Interface) return CallKind.Interface;
@@ -28,6 +29,7 @@ public sealed partial class Lowering
     private Operand ReceiverOf(Place p, IMethodSymbol m, bool mut = false)
     {
         p = Strip(p);
+        if (Signature.Extended(m) is { } x) return Signature.ParamTy(x) is { Kind: TyKind.Ref } by ? Operand.Of(by.Mut ? Use.RefMut : Use.RefShare, p) : Borrow(p);
         mut |= Signature.IsMut(m);
         var bare = p.Ty.Bare;
         bool pointer = bare.IsObject || bare.Kind is TyKind.String or TyKind.Delegate or TyKind.Array && KindOf(m, bare) != CallKind.Constrained;
@@ -36,6 +38,7 @@ public sealed partial class Lowering
 
     private Operand Receiver(IOperation op, IMethodSymbol m, bool hoist = false, bool mut = false)
     {
+        if (Signature.Extended(m) is { } x) return Argument(x, op);
         if (Signature.Modifier(m, "move")) return Eval(op, Ty.Of(op.Type), implicitMove: IsMoved(op));
         mut |= Signature.IsMut(m);
         var at = mut ? MutPlaceOf(op, hoist) : PlaceOf(op, hoist);
@@ -95,7 +98,7 @@ public sealed partial class Lowering
     private ImmutableArray<Operand> ServicesOf(IMethodSymbol m, IOperation at)
     {
         var needs = Signature.Needs(m.OriginalDefinition);
-        return needs.IsEmpty ? [] : [.. needs.Select(n => ServiceOperand(n.Def!, at, m.Name))];
+        return needs.IsEmpty ? [] : [.. needs.Select(n => ServiceOperand(n.Def!, at, m.MethodKind == MethodKind.Constructor ? m.ContainingType.Name : m.Name))];
     }
 
     // ---- calls ----

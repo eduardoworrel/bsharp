@@ -1,0 +1,32 @@
+// A refined text or list is the value inside it: converting lends it or gives it away, never both.
+type Name = string where value.Length > 0;
+
+Name n = (Name)("ab" + 1);
+string lent = n;
+Console.WriteLine($"{lent} {n}");
+string s = move n;
+Console.WriteLine(s);
+Console.WriteLine(Given(Make(2)) + Kept(Make(3)));
+Console.WriteLine(Length(Make(4)));
+string direct = Make(5);
+Console.WriteLine(direct);
+var box = new Box(Make(6));
+Console.WriteLine(box.Text);
+string v = box.Kept;
+Console.WriteLine(v + "!");
+List<string> all = [Make(7), "x"];
+Console.WriteLine(all.Count);
+string either = all.Count > 1 ? Make(8) : "none";
+Console.WriteLine(either);
+
+static Name Make(int i) => (Name)("made" + i);
+static string Given(move Name n) => move n;
+static string Kept(move string s) => move s;
+static int Length(string s) => s.Length;
+
+class Box
+{
+    public string Text;
+    public Name Kept = (Name)("k" + 9);
+    public Box(move Name n) { Text = move n; }
+}

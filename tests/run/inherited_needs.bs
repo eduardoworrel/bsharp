@@ -1,0 +1,9 @@
+// A class without a constructor of its own needs what the one of its base needs.
+service Log { void W(string s); }
+layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class B { public B() needs Log { Log.W("b"); } }
+class D : B { }
+class E : D { public int Y = 3; }
+class F : E { public F() needs Log { Log.W("f"); } }
+static T Make<T>() where T : new() => new T();
+provide (new Con()) { var e = new E(); Console.WriteLine(e.Y); var f = new F(); }

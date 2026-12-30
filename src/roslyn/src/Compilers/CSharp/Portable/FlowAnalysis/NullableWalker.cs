@@ -2226,6 +2226,8 @@ namespace Microsoft.CodeAnalysis.CSharp
                                     // No need to create a slot for the boxed value (in the Boxing case) since assignment already
                                     // clones slots and there is not another scenario where creating a slot is observable.
                                     return MakeSlot(conv.Operand);
+                                case ConversionKind.ImplicitUserDefined when LooksThroughView(conv): // B#
+                                    return ViewedSlot(conv.Operand);
                             }
                         }
                         break;
@@ -2719,6 +2721,12 @@ namespace Microsoft.CodeAnalysis.CSharp
                         InheritNullableStateOfTrackableStruct(targetType.Type, targetSlot, valueSlot, isDefaultValue: !(valueOpt is null) && IsDefaultValue(valueOpt), skipSlot: targetSlot);
                     }
                 }
+
+                if (targetType.Type.IsView() && valueOpt != null && _lent.value is { } lent && ReferenceEquals(lent, valueOpt is BoundConversion c ? RemoveConversion(c, includeExplicitConversions: true).expression : valueOpt))
+                {
+                    int viewed = ViewedSlot(targetSlot, targetType.Type);
+                    if (viewed > 0) SetStateAndTrackForFinally(ref this.State, viewed, _lent.state);
+                }
             }
 
             static bool areEquivalentTypes(TypeWithAnnotations target, TypeWithState assignedValue) =>
@@ -3184,6 +3192,9 @@ namespace Microsoft.CodeAnalysis.CSharp
             if (!expr.IsSuppressed && RemoveConversion(expr, includeExplicitConversions: false).expression.Kind != BoundKind.ThrowExpression)
             {
                 var lvalueResultType = LvalueResultType;
+                // B#: `var` says nothing about null, so what counts is the value it has now. Nobody else changes it while it is lent.
+                if (expr is BoundLocal { LocalSymbol: SourceLocalSymbol { IsVar: true } } && resultType.State.IsNotNull() && lvalueResultType.Type.IsReferenceType)
+                    lvalueResultType = TypeWithAnnotations.Create(lvalueResultType.Type, destinationType.NullableAnnotation);
                 if (IsNullabilityMismatch(lvalueResultType, destinationType))
                 {
                     // declared types must match
@@ -3748,6 +3759,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             if (local.IsRef)
             {
                 valueType = VisitRefExpression(initializer, type);
+                if (local.RefKind == RefKind.Ref) ForgetLent(initializer, type);
             }
             else
             {
@@ -5930,6 +5942,8 @@ namespace Microsoft.CodeAnalysis.CSharp
                     int slot;
                     switch (operand.Kind)
                     {
+                        case BoundKind.Conversion when LooksThroughView((BoundConversion)operand): // B#
+                            goto default;
                         case BoundKind.Conversion:
                             // https://github.com/dotnet/roslyn/issues/33879 Detect when conversion has a nullable operand
                             operand = ((BoundConversion)operand).Operand;
@@ -7007,6 +7021,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             Debug.Assert(reinferenceResult.Completion is null);
             var newMethod = reinferenceResult.Member;
             Debug.Assert(newMethod is not null);
+            ForgetAfter(receiverOpt, newMethod, arguments); // B#
             ApplyMemberPostConditions(receiverOpt, newMethod);
 
             return reinferenceResult;
@@ -9887,6 +9902,17 @@ namespace Microsoft.CodeAnalysis.CSharp
 #nullable disable
 
             TypeSymbol targetType = targetTypeWithNullability.Type;
+            if (targetType.IsView() && operandType.Type.IsView() && conversion.Kind is ConversionKind.Identity or ConversionKind.ImplicitReference)
+            {
+                // B#: a view of a value stands for a view of a value that may be missing, and the other way around once it was tested.
+                int viewed = trackMembers || !IsConditionalState ? ViewedSlot(conversionOperand) : -1;
+                var lent = ((NamedTypeSymbol)operandType.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
+                var state = viewed > 0 ? GetState(ref this.State, viewed) : lent.ToTypeWithState().State;
+                var wanted = ((NamedTypeSymbol)targetType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
+                if (lent.Type.IsReferenceType && wanted.Type.IsReferenceType && (state.IsNotNull() || wanted.NullableAnnotation.IsAnnotated()))
+                    operandType = TypeWithState.Create(((NamedTypeSymbol)operandType.Type).WithTypeArguments(ImmutableArray.Create(TypeWithAnnotations.Create(lent.Type, wanted.NullableAnnotation))), operandType.State);
+                _lent = (conversionOperand, state);
+            }
             switch (conversion.Kind)
             {
                 case ConversionKind.MethodGroup:
@@ -10569,9 +10595,39 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             LearnFromPostConditions(conversionOperand, parameterAnnotations);
 
+            // B#: a view may be null exactly when what it borrows may be.
+            if (conversionOperand.Type.IsView() && !targetType.IsView())
+            {
+                int viewed = ViewedSlot(conversionOperand);
+                if (viewed > 0) operandType = TypeWithState.Create(operandType.Type, GetState(ref this.State, viewed));
+            }
+            else if (targetType.IsView())
+            {
+                _lent = (conversionOperand, operandState);
+            }
+
             TrackAnalyzedNullabilityThroughConversionGroup(operandType, conversionOpt, conversionOperand);
 
             return operandType;
+        }
+
+        /// <summary>B#: the last value lent to a view, and whether it may be null.</summary>
+        private (BoundExpression? value, NullableFlowState state) _lent;
+
+        private static bool LooksThroughView(BoundConversion conversion) => conversion.Conversion.IsUserDefined && conversion.Operand.Type.IsView() && !conversion.Type.IsView();
+
+        /// <summary>B#: the slot of what a view borrows.</summary>
+        private int ViewedSlot(BoundExpression view)
+        {
+            int slot = MakeSlot(view);
+            return slot > 0 ? ViewedSlot(slot, view.Type!) : -1;
+        }
+
+        private int ViewedSlot(int slot, TypeSymbol view)
+        {
+            foreach (var member in view.GetMembers("value"))
+                if (member is FieldSymbol field) return GetOrCreateSlot(field, slot);
+            return -1;
         }
 
         private TypeWithState GetConversionReturnTypeWithState(MethodSymbol method, bool isLiftedConversion, NullableFlowState operandState)
@@ -11278,6 +11334,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 else
                 {
                     rightState = VisitRefExpression(right, leftLValueType);
+                    if (left is BoundLocal { LocalSymbol.RefKind: RefKind.Ref } or BoundFieldAccess { FieldSymbol.RefKind: RefKind.Ref }) ForgetLent(right, leftLValueType);
                 }
 
                 // If the LHS has annotations, we perform an additional check for nullable value types
@@ -11295,6 +11352,9 @@ namespace Microsoft.CodeAnalysis.CSharp
                 }
 
                 AdjustSetValue(left, ref rightState);
+                // B#: a setter is code like any other.
+                if (left is BoundPropertyAccess { PropertySymbol.SetMethod: { } setter, ReceiverOpt: { } changed } && IsMut(setter)) ForgetMembers(changed);
+                if (NullForOuterVar(left, rightState)) ReportDiagnostic(ErrorCode.WRN_ConvertingNullableToNonNullable, right.Syntax);
                 TrackNullableStateForAssignment(right, leftLValueType, MakeSlot(left), rightState, MakeSlot(right));
             }
 
@@ -13656,7 +13716,8 @@ namespace Microsoft.CodeAnalysis.CSharp
                 // null
                 // null!
                 // Other (typed) expression, including suppressed ones
-                if (result.MayBeNull)
+                // B#: `fail e` with an `E` of the function's own is as good as what the caller chose for it.
+                if (result.State == NullableFlowState.MaybeDefault || result.State == NullableFlowState.MaybeNull && result.Type is not TypeParameterSymbol)
                 {
                     ReportDiagnostic(ErrorCode.WRN_ThrowPossibleNull, expr.Syntax);
                 }

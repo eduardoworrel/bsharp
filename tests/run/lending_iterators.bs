@@ -1,0 +1,10 @@
+// An iterator that goes through another one, or through itself, passes on what that one lends.
+class N { public string V = "v" + 1; public List<N> Kids = []; }
+static Seq<view string> Flat(List<string> a) { foreach (var x in a) yield return x; }
+static Seq<view string> Two(List<string> a) { foreach (var x in Flat(a)) yield return x; }
+static view string FirstOf(List<string> a) { foreach (var x in Flat(a)) return x; return ""; }
+static List<view string> All(List<string> a) { List<view string> r = []; foreach (var x in Flat(a)) r.Add(x); return r; }
+static Seq<view string> Go(M? n) { if (n == null) yield break; foreach (var x in Go(n.L)) yield return x; yield return n.V; }
+List<string> l = ["a", "b"]; foreach (var s in Two(l)) Console.WriteLine(s); Console.WriteLine(FirstOf(l)); Console.WriteLine(All(l).Count);
+var n = new M { L = new M() }; foreach (var s in Go(n)) Console.WriteLine(s);
+class M { public string V = "v" + 1; public M? L; }

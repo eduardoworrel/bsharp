@@ -390,7 +390,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Symbols
             }
 
             // For ref and ref-readonly extension members and classic extension methods, receivers need to be of the correct types to be considered in lookup
-            if (thisParam.RefKind == RefKind.Ref && !thisParam.Type.IsValueType)
+            if (thisParam.RefKind == RefKind.Ref && !thisParam.Type.IsValueType && !(thisParam.DeclaringSyntaxReferences is [var written, ..] && Syntax.InternalSyntax.BSharpTokenRewriter.IsEnabled((CSharpParseOptions)written.SyntaxTree.Options))) // B#: `mut` on an object
             {
                 return false;
             }

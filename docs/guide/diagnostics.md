@@ -49,4 +49,4 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 
 ## Null
 
-Using a `T?` that may be null is an error (`CS8602` and its relatives), where C# gives a warning. Test it first, or give another value with `??`.
+Using a `T?` that may be null is an error (`CS8602` and its relatives), where C# gives a warning. Test it first, or give another value with `??`. So is a type that hides one: `List<string?>` where `List<string>` is expected (`CS8619`, `CS8620`).
