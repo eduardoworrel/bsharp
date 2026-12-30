@@ -123,7 +123,7 @@ def test_benchmark(b):
     assert r["Concat"]["allocations"] == 1 and r["Concat"]["bytes"] == 6 and len(r["Concat"]["times_ns"]) == 5, out
     assert 0 < r["Concat"]["median_ns"] < 5000, out
     b.write("a.bs", BENCH.replace("SIZE", "1000"))
-    out = b.bsharp("benchmark", "a.bs", *FAST, "--compare", "base", "-k", "push", code=1)
+    out = b.bsharp("benchmark", "a.bs", "--samples", "31", "--sample-ms", "4", "--compare", "base", "-k", "push", code=1) # enough to see through what else the machine does
     has(out, "slower", "allocations rose from", "1 benchmark got worse"); lacks(out, "Concat")
     assert b.bsharp("benchmark", "--list", "a.bs").split() == ["Concat", "Push"]
 

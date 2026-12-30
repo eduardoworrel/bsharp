@@ -111,6 +111,15 @@ static bool peek(uintptr_t at, void* to, size_t n) {
 #endif
 }
 
+static void keep(const uintptr_t* s, int n) {
+    int64_t at = atomic_fetch_add(&s_used, n + 1);
+    if (at + n + 1 > WORDS) { atomic_fetch_sub(&s_used, n + 1); atomic_fetch_add(&s_lost, 1); return; }
+    memcpy(s_words + at + 1, s, (size_t)n * sizeof *s);
+    atomic_thread_fence(memory_order_release);
+    s_words[at] = (uintptr_t)n;
+}
+
+#ifndef _WIN32
 static void record(uintptr_t pc, uintptr_t fp, uintptr_t sp, uintptr_t link) {
     uintptr_t s[DEPTH];
     int n = 0;
@@ -128,12 +137,9 @@ static void record(uintptr_t pc, uintptr_t fp, uintptr_t sp, uintptr_t link) {
         if (f[0] <= fp) break;
         fp = f[0];
     }
-    int64_t at = atomic_fetch_add(&s_used, n + 1);
-    if (at + n + 1 > WORDS) { atomic_fetch_sub(&s_used, n + 1); atomic_fetch_add(&s_lost, 1); return; }
-    memcpy(s_words + at + 1, s, (size_t)n * sizeof *s);
-    atomic_thread_fence(memory_order_release);
-    s_words[at] = (uintptr_t)n;
+    keep(s, n);
 }
+#endif
 
 #if defined __linux__ || defined __APPLE__
 static void on_tick(int sig, siginfo_t* info, void* context) {
@@ -163,6 +169,51 @@ static void stop_sampling(void) {
     signal(SIGPROF, SIG_IGN);
 }
 #elif defined _WIN32
+// On Windows the frame pointer does not point at the saved one. The system's tables say how to leave each function instead.
+static bool leave(CONTEXT* x) {
+#if defined __aarch64__
+    DWORD64* pc = &x->Pc;
+#else
+    DWORD64* pc = &x->Rip;
+#endif
+    DWORD64 base = 0, frame = 0;
+    void* handler = 0;
+    RUNTIME_FUNCTION* f = RtlLookupFunctionEntry(*pc, &base, 0);
+    if (f) { RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, *pc, f, x, &handler, &frame, 0); return *pc != 0; }
+    // A function without an entry calls nothing and leaves the stack alone.
+#if defined __aarch64__
+    if (*pc == x->Lr) return false;
+    *pc = x->Lr;
+#else
+    if (!peek(x->Rsp, pc, sizeof *pc)) return false;
+    x->Rsp += 8;
+#endif
+    return *pc != 0;
+}
+static void record_thread(CONTEXT* x) {
+    uintptr_t s[DEPTH];
+    int n = 0;
+    // System code at the top counts as one frame; what called `main` is of no interest.
+    for (int steps = 0; n < DEPTH && steps < 4 * DEPTH; steps++) {
+#if defined __aarch64__
+        uintptr_t pc = x->Pc;
+#else
+        uintptr_t pc = x->Rip;
+#endif
+        if (ours(pc) || n == 0) s[n++] = pc; else if (n > 1 || ours(s[0])) break;
+        if (!leave(x)) break;
+    }
+    if (n) keep(s, n);
+}
+/// Grows when a thread runs. Some systems do not count cycles.
+static ULONG64 effort(HANDLE h) {
+    ULONG64 c = 0;
+    if (QueryThreadCycleTime(h, &c) && c) return c;
+    ULARGE_INTEGER kernel = { 0 }, user = { 0 };
+    FILETIME a, b, k, u;
+    if (GetThreadTimes(h, &a, &b, &k, &u)) { kernel.LowPart = k.dwLowDateTime; kernel.HighPart = k.dwHighDateTime; user.LowPart = u.dwLowDateTime; user.HighPart = u.dwHighDateTime; }
+    return kernel.QuadPart + user.QuadPart;
+}
 static volatile bool s_stop;
 static HANDLE s_sampler;
 static int64_t s_period;
@@ -181,20 +232,20 @@ static DWORD WINAPI sample_threads(void* p) {
             for (BOOL ok = Thread32First(all, &e); ok && n < 64; ok = Thread32Next(all, &e))
                 if (e.th32OwnerProcessID == process && e.th32ThreadID != me) {
                     HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, e.th32ThreadID);
-                    if (h) { t[n].id = e.th32ThreadID; t[n].h = h; QueryThreadCycleTime(h, &t[n].cycles); n++; }
+                    if (h) { t[n].id = e.th32ThreadID; t[n].h = h; t[n].cycles = effort(h); n++; }
                 }
             CloseHandle(all);
         }
         Sleep((DWORD)(s_period / 1000 ? s_period / 1000 : 1));
         for (int i = 0; i < n; i++) {
-            ULONG64 c;
             // Only threads that ran since the last look.
-            if (!QueryThreadCycleTime(t[i].h, &c) || c == t[i].cycles) continue;
+            ULONG64 c = effort(t[i].h);
+            if (c == t[i].cycles) continue;
             t[i].cycles = c;
             if (SuspendThread(t[i].h) == (DWORD)-1) continue;
             CONTEXT x;
-            x.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-            if (GetThreadContext(t[i].h, &x)) record(x.Rip, x.Rbp, x.Rsp, 0);
+            x.ContextFlags = CONTEXT_FULL;
+            if (GetThreadContext(t[i].h, &x)) record_thread(&x);
             ResumeThread(t[i].h);
         }
     }
@@ -223,8 +274,14 @@ static _Atomic int s_counting;
 __attribute__((noinline)) static uint32_t find_site(void) {
     uintptr_t pc[SITE_DEPTH];
     int n = 0;
+#ifdef _WIN32
+    void* all[SITE_DEPTH];
+    int found = RtlCaptureStackBackTrace(1, SITE_DEPTH, all, 0);
+    while (n < found && ours((uintptr_t)all[n])) { pc[n] = (uintptr_t)all[n]; n++; }
+#else
     // The program's functions all keep frame pointers; the walk ends at the first caller outside it.
     for (uintptr_t* fp = __builtin_frame_address(0); fp && n < SITE_DEPTH && ours(fp[1]); fp = (uintptr_t*)fp[0]) pc[n++] = fp[1];
+#endif
     uint64_t h = 1469598103934665603ull;
     for (int i = 0; i < n; i++) h = (h ^ pc[i]) * 1099511628211ull;
     // Slot 0 gathers what does not fit.
