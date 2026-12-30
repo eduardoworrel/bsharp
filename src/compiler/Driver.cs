@@ -94,7 +94,7 @@ public static class Driver
 
     /// <summary>runtime/bsrt.c and bstask.c, plus runtime/NAME.c for every NAME whose functions (`bs_NAME_...`) the program calls.</summary>
     private static IEnumerable<string> RuntimeFiles(string dir, string c)
-        => Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n && (n is "bsrt" or "bstask" || c.Contains($"bs_{n}_")));
+        => Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n && (n is "bsrt" or "bstask" || c.Contains(n.StartsWith("bs") ? n.Split('_')[0] + "_" : $"bs_{n}_")));
 
     public static string Render(Diag d)
     {

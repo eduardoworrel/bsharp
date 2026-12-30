@@ -1,0 +1,129 @@
+namespace System.IO;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Path text. Nothing here touches the disk. `/` separates everywhere; `\` and drive letters are also understood on Windows.
+public static class Path
+{
+    [Native("bsio_platform")] private static extern int Platform();
+    private static bool Windows => Platform() == 2;
+    private static bool IsSeparator(byte c) => c == '/' || c == '\\' && Windows;
+
+    /// Bytes at the start that say where the path begins: `/`, `C:/`, `C:` or `\\server\share`.
+    private static int RootLength(string path)
+    {
+        if (path.Length == 0) return 0;
+        if (!Windows) return path[0] == '/' ? 1 : 0;
+        if (path.Length >= 2 && IsSeparator(path[0]) && IsSeparator(path[1]))
+        {
+            int at = 2;
+            for (int part = 0; part < 2; part++)
+            {
+                while (at < path.Length && !IsSeparator(path[at])) at++;
+                if (at < path.Length && part == 0) at++;
+            }
+            return at;
+        }
+        if (path.Length >= 2 && path[1] == ':') return path.Length >= 3 && IsSeparator(path[2]) ? 3 : 2;
+        return IsSeparator(path[0]) ? 1 : 0;
+    }
+
+    public static bool IsAbsolute(string path)
+    {
+        int root = RootLength(path);
+        return Windows ? root >= 3 : root == 1;
+    }
+
+    /// Joins with one separator. An absolute second part replaces the first.
+    public static string Join(string a, string b)
+    {
+        if (a.Length == 0 || RootLength(b) > 0) return b.Clone();
+        if (b.Length == 0) return a.Clone();
+        return IsSeparator(a[a.Length - 1]) ? $"{a}{b}" : $"{a}/{b}";
+    }
+    public static string Join(string a, string b, string c) => Join(Join(a, b), c);
+
+    private static int NameStart(string path)
+    {
+        int root = RootLength(path);
+        int at = path.Length;
+        while (at > root && !IsSeparator(path[at - 1])) at--;
+        return at;
+    }
+
+    /// Last part of the path: `c.txt` in `/a/b/c.txt`.
+    public static view string GetFileName(string path) => path.Substring(NameStart(path));
+
+    /// Everything before the last part, or null for a root or a bare name.
+    public static view string? GetDirectoryName(string path)
+    {
+        int root = RootLength(path);
+        int at = NameStart(path);
+        if (at == path.Length && at == root) return null;
+        while (at > root && IsSeparator(path[at - 1])) at--;
+        if (at == 0) return null;
+        return path.Substring(0, at);
+    }
+
+    private static int ExtensionStart(string path)
+    {
+        int name = NameStart(path);
+        for (int i = path.Length - 1; i > name; i--) if (path[i] == '.') return i;
+        return path.Length;
+    }
+    /// With the dot, as in `.txt`; empty when there is none. `.profile` is a name, not an extension.
+    public static view string GetExtension(string path) => path.Substring(ExtensionStart(path));
+    public static view string GetFileNameWithoutExtension(string path) { int at = NameStart(path); return path.Substring(at, ExtensionStart(path) - at); }
+    public static string ChangeExtension(string path, string extension) => $"{path.Substring(0, ExtensionStart(path))}{extension}";
+
+    /// Resolves `.` and `..` in the text and removes repeated separators. Links are not followed.
+    public static string Normalize(string path)
+    {
+        int root = RootLength(path);
+        var parts = new List<view string>();
+        int at = root;
+        while (at < path.Length)
+        {
+            int end = at;
+            while (end < path.Length && !IsSeparator(path[end])) end++;
+            var part = path.Substring(at, end - at);
+            at = end + 1;
+            if (part.Length == 0 || part == ".") continue;
+            if (part == ".." && parts.Count > 0 && parts[parts.Count - 1] != "..") { parts.Pop(); continue; }
+            if (part == ".." && root > 0) continue;
+            parts.Add(part);
+        }
+        var text = new StringBuilder();
+        string start = path.Substring(0, root).Clone();
+        foreach (var c in start) text.Append(c == '\\' ? '/' : c);
+        for (int i = 0; i < parts.Count; i++) { if (i > 0) text.Append('/'); text.Append(parts[i]); }
+        if (text.Length == 0) return ".";
+        return text.ToString();
+    }
+
+    /// How to reach `path` from the directory `from`. Both must be absolute or both relative.
+    public static string GetRelative(string from, string path)
+    {
+        var a = Normalize(from);
+        var b = Normalize(path);
+        int root = RootLength(a);
+        if (root != RootLength(b) || a.Substring(0, root) != b.Substring(0, root)) return b;
+        var x = Parts(a, root);
+        var y = Parts(b, root);
+        int same = 0;
+        while (same < x.Count && same < y.Count && x[same] == y[same]) same++;
+        var text = new StringBuilder();
+        for (int i = same; i < x.Count; i++) text.Append(i == same ? ".." : "/..");
+        for (int i = same; i < y.Count; i++) { if (text.Length > 0) text.Append('/'); text.Append(y[i]); }
+        if (text.Length == 0) return ".";
+        return text.ToString();
+    }
+    private static List<view string> Parts(string path, int root)
+    {
+        var rest = path.Substring(root);
+        if (rest.Length == 0 || rest == ".") return new List<view string>();
+        return rest.Split("/");
+    }
+}

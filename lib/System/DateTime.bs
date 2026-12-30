@@ -1,0 +1,207 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+public enum DayOfWeek { Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday }
+
+/// A moment in UTC, from year 1 to year 9999, with nanoseconds. For the current one, use the `Clock` service.
+public readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashable
+{
+    private const long MinSeconds = -62135596800;
+    private const long MaxSeconds = 253402300799;
+    private readonly long _seconds; // since 1970-01-01T00:00:00Z
+    private readonly int _nanos;
+
+    private DateTime(long seconds, long nanos)
+    {
+        seconds += nanos / 1000000000;
+        nanos %= 1000000000;
+        if (nanos < 0) { nanos += 1000000000; seconds--; }
+        if (seconds < MinSeconds || seconds > MaxSeconds) Rt.Panic("date outside years 1 to 9999");
+        _seconds = seconds;
+        _nanos = (int)nanos;
+    }
+
+    /// Ends the program if the date does not exist; use `Create` for values that come from outside.
+    public DateTime(int year, int month, int day, int hour = 0, int minute = 0, int second = 0)
+    {
+        if (!Exists(year, month, day, hour, minute, second)) Rt.Panic($"no such date: {year}-{month}-{day} {hour}:{minute}:{second}");
+        _seconds = Days(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+        _nanos = 0;
+    }
+    public static DateTime? Create(int year, int month, int day, int hour = 0, int minute = 0, int second = 0)
+    {
+        if (!Exists(year, month, day, hour, minute, second)) return null;
+        return new DateTime(year, month, day, hour, minute, second);
+    }
+
+    public static DateTime UnixEpoch => new DateTime(0L, 0L);
+    public static DateTime FromUnixTimeSeconds(long seconds) => new DateTime(seconds, 0L);
+    public static DateTime FromUnixTimeMilliseconds(long ms) => new DateTime(ms / 1000, ms % 1000 * 1000000);
+    public static DateTime FromUnixTime(long seconds, int nanoseconds) => new DateTime(seconds, (long)nanoseconds);
+    public long ToUnixTimeSeconds() => _seconds;
+    public long ToUnixTimeMilliseconds() => _seconds * 1000 + _nanos / 1000000;
+
+    public int Year => Civil().Year;
+    public int Month => Civil().Month;
+    public int Day => Civil().Day;
+    public int Hour => (int)(OfDay / 3600);
+    public int Minute => (int)(OfDay / 60 % 60);
+    public int Second => (int)(OfDay % 60);
+    public int Millisecond => _nanos / 1000000;
+    public int Nanosecond => _nanos;
+    public DayOfWeek DayOfWeek => (DayOfWeek)(int)(((DayNumber + 4) % 7 + 7) % 7);
+    public int DayOfYear => (int)(DayNumber - Days(Year, 1, 1)) + 1;
+    public DateTime Date => new DateTime(DayNumber * 86400, 0L);
+    public TimeSpan TimeOfDay => new TimeSpan(OfDay * 1000000000 + _nanos);
+
+    private long DayNumber => _seconds >= 0 ? _seconds / 86400 : (_seconds - 86399) / 86400;
+    private long OfDay => _seconds - DayNumber * 86400;
+
+    public DateTime AddSeconds(long n) => new DateTime(_seconds + n, (long)_nanos);
+    public DateTime AddMinutes(long n) => AddSeconds(n * 60);
+    public DateTime AddHours(long n) => AddSeconds(n * 3600);
+    public DateTime AddDays(long n) => AddSeconds(n * 86400);
+    /// Same day in another month, or that month's last day when it is shorter.
+    public DateTime AddMonths(int n)
+    {
+        var c = Civil();
+        long months = (long)c.Year * 12 + c.Month - 1 + n;
+        int year = (int)(months / 12);
+        int month = (int)(months % 12) + 1;
+        if (year < 1 || year > 9999) Rt.Panic("date outside years 1 to 9999");
+        return new DateTime(Days(year, month, Math.Min(c.Day, DaysInMonth(year, month))) * 86400 + OfDay, (long)_nanos);
+    }
+    public DateTime AddYears(int n) => AddMonths(n * 12);
+
+    public static DateTime operator +(DateTime a, TimeSpan b) => new DateTime(a._seconds + b.Nanoseconds / 1000000000, a._nanos + b.Nanoseconds % 1000000000);
+    public static DateTime operator -(DateTime a, TimeSpan b) => new DateTime(a._seconds - b.Nanoseconds / 1000000000, a._nanos - b.Nanoseconds % 1000000000);
+    /// Ends the program if the dates are more than 292 years apart.
+    public static TimeSpan operator -(DateTime a, DateTime b) => new TimeSpan((a._seconds - b._seconds) * 1000000000 + (a._nanos - b._nanos));
+    public static bool operator ==(DateTime a, DateTime b) => a._seconds == b._seconds && a._nanos == b._nanos;
+    public static bool operator !=(DateTime a, DateTime b) => !(a == b);
+    public static bool operator <(DateTime a, DateTime b) => a.CompareTo(b) < 0;
+    public static bool operator >(DateTime a, DateTime b) => a.CompareTo(b) > 0;
+    public static bool operator <=(DateTime a, DateTime b) => a.CompareTo(b) <= 0;
+    public static bool operator >=(DateTime a, DateTime b) => a.CompareTo(b) >= 0;
+    public bool Equals(DateTime other) => this == other;
+    public int CompareTo(DateTime other) => _seconds != other._seconds ? _seconds.CompareTo(other._seconds) : _nanos.CompareTo(other._nanos);
+    public ulong Hash() => Rt.Mix(unchecked((ulong)_seconds * 31UL + (ulong)_nanos));
+
+    public static bool IsLeapYear(int year) => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    public static int DaysInMonth(int year, int month) => month == 2 ? (IsLeapYear(year) ? 29 : 28) : month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;
+
+    /// ISO 8601: `2026-12-30T16:12:47Z`, with a fraction only when there is one.
+    public override string ToString()
+    {
+        var c = Civil();
+        var text = $"{c.Year:D4}-{c.Month:D2}-{c.Day:D2}T{Hour:D2}:{Minute:D2}:{Second:D2}";
+        if (_nanos == 0) return $"{text}Z";
+        if (_nanos % 1000000 == 0) return $"{text}.{_nanos / 1000000:D3}Z";
+        if (_nanos % 1000 == 0) return $"{text}.{_nanos / 1000:D6}Z";
+        return $"{text}.{_nanos:D9}Z";
+    }
+
+    /// The date format of HTTP headers: `Wed, 30 Dec 2026 16:12:47 GMT`.
+    public string ToHttpDate()
+    {
+        var c = Civil();
+        return $"{"SunMonTueWedThuFriSat".Substring((int)DayOfWeek * 3, 3)}, {c.Day:D2} {"JanFebMarAprMayJunJulAugSepOctNovDec".Substring((c.Month - 1) * 3, 3)} {c.Year:D4} {Hour:D2}:{Minute:D2}:{Second:D2} GMT";
+    }
+
+    /// Reads ISO 8601: a date, optionally with a time, a fraction and `Z` or an offset. Without an offset the time is UTC.
+    public static DateTime Parse(string text) fails FormatError
+    {
+        var r = Read(text);
+        if (r is DateTime d) return d;
+        fail new FormatError(text.Clone(), "date");
+    }
+
+    private static DateTime? Read(string s)
+    {
+        if (s.Length < 10 || s[4] != '-' || s[7] != '-') return null;
+        int year = Digits(s, 0, 4);
+        int month = Digits(s, 5, 2);
+        int day = Digits(s, 8, 2);
+        if (year < 0 || month < 0 || day < 0) return null;
+        if (s.Length == 10) return Create(year, month, day);
+        if (s.Length < 16 || s[10] != 'T' && s[10] != ' ' && s[10] != 't' || s[13] != ':') return null;
+        int hour = Digits(s, 11, 2);
+        int minute = Digits(s, 14, 2);
+        int second = 0;
+        int at = 16;
+        long nanos = 0;
+        if (at < s.Length && s[at] == ':')
+        {
+            if (s.Length < 19) return null;
+            second = Digits(s, 17, 2);
+            at = 19;
+            if (at < s.Length && (s[at] == '.' || s[at] == ','))
+            {
+                at++;
+                int from = at;
+                long unit = 100000000;
+                while (at < s.Length && s[at] >= '0' && s[at] <= '9') { nanos += (s[at] - '0') * unit; unit /= 10; at++; }
+                if (at == from) return null;
+            }
+        }
+        if (hour < 0 || minute < 0 || second < 0) return null;
+        long offset = 0;
+        if (at < s.Length)
+        {
+            if (s[at] == 'Z' || s[at] == 'z') at++;
+            else if (s[at] == '+' || s[at] == '-')
+            {
+                bool colon = at + 3 < s.Length && s[at + 3] == ':';
+                int size = colon ? 6 : 5;
+                if (at + size != s.Length) return null;
+                int h = Digits(s, at + 1, 2);
+                int m = Digits(s, at + (colon ? 4 : 3), 2);
+                if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+                offset = (h * 60 + m) * 60 * (s[at] == '-' ? -1 : 1);
+                at += size;
+            }
+            if (at != s.Length) return null;
+        }
+        if (!Exists(year, month, day, hour, minute, second)) return null;
+        long seconds = Days(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset;
+        if (seconds < MinSeconds || seconds > MaxSeconds) return null;
+        return new DateTime(seconds, nanos);
+    }
+
+    private static int Digits(string s, int at, int count)
+    {
+        int v = 0;
+        for (int i = at; i < at + count; i++)
+        {
+            if (s[i] < '0' || s[i] > '9') return -1;
+            v = v * 10 + (s[i] - '0');
+        }
+        return v;
+    }
+
+    private static bool Exists(int year, int month, int day, int hour, int minute, int second)
+        => year >= 1 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= DaysInMonth(year, month)
+            && hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60;
+
+    // Proleptic Gregorian calendar, counted in 400-year eras that start in March.
+    private static long Days(int year, int month, int day)
+    {
+        long y = month <= 2 ? year - 1 : year;
+        long era = y / 400;
+        long yoe = y - era * 400;
+        long doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+        return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    }
+    private (int Year, int Month, int Day) Civil()
+    {
+        long z = DayNumber + 719468;
+        long era = z / 146097;
+        long doe = z - era * 146097;
+        long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        long mp = (5 * doy + 2) / 153;
+        int month = (int)(mp < 10 ? mp + 3 : mp - 9);
+        return ((int)(yoe + era * 400) + (month <= 2 ? 1 : 0), month, (int)(doy - (153 * mp + 2) / 5) + 1);
+    }
+}
