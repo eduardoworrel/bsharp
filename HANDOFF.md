@@ -22,16 +22,16 @@ What ran where:
 
 | System | Evidence |
 |---|---|
-| Linux x64, WebAssembly | Everything, 25 suites, at 0afbdd7. On 9707574, in a clean container: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm` pass |
-| Windows x64 | Only in Wine. Never on real Windows |
-| Linux arm64 | Only in qemu |
+| Linux x64, WebAssembly | Everything, 25 suites, at 61e65a1 (main plus pull request 46). On 9707574, in a clean container: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm` pass |
+| Windows x64 | Only in Wine: 6 suites at 0afbdd7, being repeated on 61e65a1. Never on real Windows |
+| Linux arm64 | Only in qemu: 6 suites at 0afbdd7, being repeated on 61e65a1 |
 | macOS arm64 | Builds and links. **Has never run on a Mac** |
 
 ## Work not in main
 
 | Branch | What | Next step |
 |---|---|---|
-| `claude/project-thread-hurkkr` (`61e65a1`, pull request 46) | Endless recursion ends with its message in Wine too (`runtime/bsrt.c`) | Merge when the rehearsal of the release passes on it |
+| `claude/project-thread-hurkkr` (`61e65a1`, pull request 46) | Endless recursion ends with its message in Wine too (`runtime/bsrt.c`) | The 25 Linux suites pass on it. Merge when the Wine and arm64 ones do |
 | `claude/drops-in-registers` (`deb75db`) | Unfinished. Small drops stay in registers, `Result` reordered, faster JSON and text | Only benchmarks ran. Run `./bsharp corlib`, then `eng/test.sh`, then merge |
 | `claude/project-thread-v5kjs5` (`386f873`) | Unfinished. About 200 audit programs in `tests/audit`, with a runner | Write `expected.txt` |
 
@@ -42,7 +42,7 @@ The other `claude/project-thread-*` branches are fully in main.
 1. Merge pull request 46 and finish the branches above.
 2. Run the macOS package on a real Mac and the Windows package on real Windows. The commands are in [releasing.md](docs/releasing.md).
 3. Publish 0.1.0. Nothing is published: no tag and no release, so `install.sh`, `install.ps1` and `bsharp update` find nothing yet. Rehearse the newest main with `eng/release.py`, then `eng/release.py --publish`, which has never run. Then change the line "No version has been published yet" in the README.
-4. Close the distance to Blood in JSON, text and allocation. On the unfinished branch, in ms, B# and Blood: JSON 126 and 70, words 108 and 67, trees 340 and 321. Ideas: quote JSON straight into the `StringBuilder`, write `double` without allocating, skip drops of locals that are proved empty. The time of `words` is in `Dictionary.Find` and in making the text.
+4. Close the distance to Blood in JSON, text and allocation. On the unfinished branch at `a948d97`, in ms, B# and Blood: JSON 126 and 70, words 108 and 67, trees 340 and 321. Its next commit already writes JSON text and numbers in place; measure again. Another idea: skip drops of locals that are proved empty. The time of `words` is in `Dictionary.Find` and in making the text.
 5. Add to `examples/rejected` a case of undeclared `needs` through an interface, of a borrow that leaves `provide`, and of the default value of a refined type. The compiler refuses all three now.
 6. Publish the VS Code extension. It is not in the Marketplace.
 
@@ -56,7 +56,7 @@ The other `claude/project-thread-*` branches are fully in main.
 - The help of BS1003 does not mention `Memory.Replace`.
 - `bs_itab` searches in a line.
 - A class whose primary constructor parameter is used by its methods stores it twice (reported at 17:56 UTC; not checked since).
-- `needs` on a `test` does not parse. Tests use `provide`.
+- `needs` on a `test` does not parse, on purpose: tests use `provide`.
 - The packages have no paid signature. The macOS one is signed ad hoc, so a browser download needs `xattr -dr com.apple.quarantine`, and Windows may warn.
 - Not tried: Narrator, NVDA and VoiceOver; the settings for Neovim, Emacs and Helix. The scripts whose letter rules were never compared are listed at the end of [ui.md](docs/ui.md).
 
