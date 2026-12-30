@@ -19,7 +19,10 @@ public struct TerminalModes
     /// Tells Ctrl+Enter from Enter and similar pairs, where the terminal can.
     public bool KeyDetails;
 
-    public static TerminalModes App => new TerminalModes { FullScreen = true, Mouse = true, Paste = true, Focus = true, KeyDetails = true };
+    public static TerminalModes App => new TerminalModes { FullScreen = true, Mouse = true, Paste = true, Focus = true, KeyDetails = true, AskBackground = true };
+
+    /// Asks for the background colour; terminals that know it answer with `TerminalEvent.Background`.
+    public bool AskBackground;
 
     public string On()
     {
@@ -29,6 +32,7 @@ public struct TerminalModes
         if (Paste) sb.Append("\e[?2004h");
         if (Focus) sb.Append("\e[?1004h");
         if (KeyDetails) sb.Append("\e[>1u");
+        if (AskBackground) sb.Append("\e]11;?\e\\");
         return sb.ToString();
     }
     public string Off()

@@ -18,6 +18,7 @@ static string Decode(string bytes, bool flush = true)
             case Resized: sb.Append("resized"); break;
             case Focused: sb.Append("focus"); break;
             case Unfocused: sb.Append("blur"); break;
+            case Background(var c): sb.Append($"background({c.R},{c.G},{c.B})"); break;
             case Closed: sb.Append("closed"); break;
         }
     }
@@ -30,6 +31,7 @@ test "decode enhanced key reports" { Assert.Equal("Ctrl+Enter Shift+Enter Ctrl+i
 test "a lone escape waits for time to pass" { Assert.Equal("", Decode("\e", false)); Assert.Equal("Escape", Decode("\e")); }
 test "decode mouse" { Assert.Equal("Down/Left@4,2/0 Up/Left@4,2/0 Wheel/None@0,0/1 Move/None@1,1/0", Decode("\e[<0;5;3M\e[<0;5;3m\e[<65;1;1M\e[<35;2;2M")); }
 test "decode paste and focus" { Assert.Equal("paste(a\nb\e[A) focus blur", Decode("\e[200~a\r\nb\e[A\e[201~\e[I\e[O")); }
+test "decode the background colour" { Assert.Equal("background(255,240,16) x Alt+]", Decode("\e]11;rgb:ffff/f0f0/1010\e\\x\e]")); }
 test "bytes may arrive one at a time"
 {
     string all = "é\e[1;5C\e[200~hi\e[201~\e[<0;5;3M";

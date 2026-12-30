@@ -10,6 +10,7 @@ using System.Runtime.CompilerServices;
 public record struct CellStyle(Color Fg, Color Bg, TextAttributes Attributes)
 {
     public static CellStyle Plain => new CellStyle(Color.Default, Color.Default, TextAttributes.None);
+    public static CellStyle Ink(Color fg, TextAttributes attributes = TextAttributes.None) => new CellStyle(fg, Color.Default, attributes);
 }
 
 /// One column of the screen. `Glyph` is a character, a cluster of the grid, or 0 for the right half of a wide character.

@@ -3,6 +3,7 @@ namespace System.Tty;
 using System.Collections.Generic;
 using System.UI;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 
 /// Interprets terminal output into a grid of cells: what a person would see.
 public sealed class Emulator
@@ -230,13 +231,14 @@ public sealed class Emulator
     }
 }
 
-/// A terminal for tests: it draws on an `Emulator`, its events come from a script and its clock only moves when read with a time limit.
+internal enum ScriptStep { Happen(TerminalEvent Event), Pause(int Milliseconds) }
+
+/// A terminal for tests: it draws on an `Emulator` and its events come from a script. Its time is the time of tasks, virtual inside `test` blocks.
 public sealed layer FakeTerminal : Terminal
 {
     private Emulator _emulator;
     private InputDecoder _input = new();
-    private List<TerminalEvent> _script = new();
-    private long _now;
+    private List<ScriptStep> _script = new();
     private int _width;
     private int _height;
     public bool IsActive { get; private set; }
@@ -259,16 +261,18 @@ public sealed layer FakeTerminal : Terminal
     {
         _input.Feed(bytes);
         _input.Flush();
-        while (!_input.IsEmpty) _script.Add(_input.Take());
+        while (!_input.IsEmpty) _script.Add(ScriptStep.Happen(_input.Take()));
     }
-    public mut void Send(Key key) => _script.Add(TerminalEvent.Press(key));
-    public mut void Type(string text) { foreach (var c in text) _script.Add(TerminalEvent.Press(Key.Of(c))); }
+    public mut void Send(Key key) => _script.Add(ScriptStep.Happen(TerminalEvent.Press(key)));
+    public mut void Type(string text) { foreach (var c in text) _script.Add(ScriptStep.Happen(TerminalEvent.Press(Key.Of(c)))); }
+    /// Nothing happens for a while: the program can draw and work.
+    public mut void Pause(int milliseconds) => _script.Add(ScriptStep.Pause(milliseconds));
     public mut void Resize(int width, int height)
     {
         _width = width;
         _height = height;
         _emulator = new Emulator(width, height);
-        _script.Add(TerminalEvent.Resized);
+        _script.Add(ScriptStep.Happen(TerminalEvent.Resized));
     }
 
     public Size Size() => new Size(_width, _height);
@@ -276,13 +280,24 @@ public sealed layer FakeTerminal : Terminal
     public mut bool Enter(TerminalModes modes) { IsActive = true; Write(modes.On()); return true; }
     public mut void Leave() { IsActive = false; }
     public mut void Write(string text) { Output.Append(text); _emulator.Feed(text); }
-    public long Now() => _now;
+    public long Now() => Task.Elapsed.Nanoseconds / 1000000;
     public mut Option<TerminalEvent> Read(int timeout)
     {
-        if (!_script.IsEmpty) return Option<TerminalEvent>.Some(_script.RemoveAt(0));
         // Nobody will ever type again: end instead of waiting forever.
-        if (timeout < 0) return Option<TerminalEvent>.Some(TerminalEvent.Closed);
-        _now += timeout;
-        return Option<TerminalEvent>.None;
+        if (_script.IsEmpty && timeout < 0) return Option<TerminalEvent>.Some(TerminalEvent.Closed);
+        if (_script.IsEmpty) { Task.Sleep(timeout); return Option<TerminalEvent>.None; }
+        if (_script[0] is Pause(var left))
+        {
+            int time = timeout < 0 ? left : Math.Min(left, timeout);
+            Task.Sleep(time);
+            if (time == left) _script.RemoveAt(0); else _script[0] = ScriptStep.Pause(left - time);
+            return Option<TerminalEvent>.None;
+        }
+        var step = _script.RemoveAt(0);
+        switch (move step)
+        {
+            case Happen(var e): return Option<TerminalEvent>.Some(move e);
+            default: return Option<TerminalEvent>.None;
+        }
     }
 }

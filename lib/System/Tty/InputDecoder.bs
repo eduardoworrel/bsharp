@@ -12,6 +12,8 @@ public enum TerminalEvent
     Resized,
     Focused,
     Unfocused,
+    /// Answer to `TerminalModes.AskBackground`: the background colour of the terminal.
+    Background(Color Color),
     Closed
 }
 
@@ -104,9 +106,43 @@ public sealed class InputDecoder
             Named((char)_pending[at + 2], KeyMods.None);
             return 3;
         }
+        if (next == 93)
+        {
+            int answer = Osc(at);
+            // Alt+] is the only thing it could be otherwise.
+            if (answer > 0 || !final) return answer;
+        }
         if (next == 27) { Emit(Key.Escape); return 1; }
         int used = Plain(at + 1, KeyMods.Alt, final);
         return used == 0 ? 0 : used + 1;
+    }
+
+    /// `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` ended by BEL or `ESC \`.
+    private mut int Osc(int at)
+    {
+        for (int i = at + 2; i < _pending.Count; i++)
+        {
+            bool bell = _pending[i] == 7;
+            if (!bell && !(_pending[i] == 92 && _pending[i - 1] == 27)) continue;
+            string body = Text(at + 2, bell ? i : i - 1);
+            if (body.StartsWith("11;rgb:"))
+            {
+                var parts = body.Substring(7).Split("/");
+                if (parts.Count == 3) _ready.Add(TerminalEvent.Background(Color.Rgb(HexByte(parts[0]), HexByte(parts[1]), HexByte(parts[2]))));
+            }
+            return i + 1 - at;
+        }
+        return 0;
+    }
+    private static int HexByte(string digits)
+    {
+        int v = 0;
+        for (int i = 0; i < 2 && i < digits.Length; i++)
+        {
+            int d = digits[i] | 32;
+            v = v * 16 + (d >= 97 && d <= 102 ? d - 87 : d >= 48 && d <= 57 ? d - 48 : 0);
+        }
+        return v;
     }
 
     private mut int Plain(int at, KeyMods mods, bool final)
