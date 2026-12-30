@@ -1,6 +1,6 @@
 # Handoff
 
-State of B# on 2026-12-30, 23:35 UTC, for someone who has never seen it. Main was at `9707574`. Work was still going on, so compare with `git log origin/main` before trusting a line here.
+State of B# on 2026-12-30, 23:50 UTC, for someone who has never seen it. Main was at `00a0ca9`. Work was still going on, so compare with `git log origin/main` before trusting a line here.
 
 B# is C# with what sets the [Blood](https://github.com/anomalyco/blood) language apart. The code comes from Roslyn, and programs become C, then native code or WebAssembly, without a garbage collector. Read in this order: [README](README.md), [differences from C#](docs/differences.md), [architecture](docs/architecture.md), [guide](docs/guide/README.md).
 
@@ -10,7 +10,7 @@ Every item of the scope exists and has tests: the language, the compiler and run
 
 | Completion criterion | State |
 |---|---|
-| Every item exists and has tests | Yes, on Linux x64 |
+| Every item exists and has tests | Yes, on Linux x64. Other systems: see below |
 | An API with a database, concurrency and tests compiles to native code without a GC | Yes: `examples/shop_api.bs` |
 | A web app in B# runs through WebAssembly | Yes: `examples/ui`, tested in Chromium |
 | Invalid ownership, undeclared services and broken refinements do not compile | Yes for ownership, services and refinements, over 300 audit programs on 9707574. Three smaller gaps with null are open, see below |
@@ -22,27 +22,33 @@ What ran where:
 
 | System | Evidence |
 |---|---|
-| Linux x64, WebAssembly | Everything, 25 suites, at 61e65a1 (main plus pull request 46). On 9707574, in a clean container: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm` pass |
-| Windows x64 | Only in Wine: 6 suites at 0afbdd7. On 9707574 only the program `deep_recursion` fails, which pull request 46 fixes. Never on real Windows |
-| Linux arm64 | Only in qemu: 6 suites at 0afbdd7, being repeated on 61e65a1 |
-| macOS arm64 | Builds and links. **Has never run on a Mac** |
+| Linux x64, WebAssembly | Everything, 25 suites, at 61e65a1. On main 00a0ca9, in a clean container: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm` pass |
+| Windows x64 | Only in Wine: the 6 suites pass at 61e65a1. Never on real Windows |
+| Linux arm64 | Only in qemu: the 6 suites pass at 61e65a1 |
+| macOS arm64 | Reported from a real Apple Silicon Mac on 2026-12-30, built from source at 566cda5 with .NET SDK 10.0.405: of 22 suites, 12 passed, 1 failed and 9 were skipped. The 0.1.0 package has **not** run on a Mac |
+
+On that Mac:
+
+- Passed: `corlib`, `programs`, `errors`, `guide`, `library`, `testing`, `postgres`, `cli`, `tools`, `tty`, `window-macos`, `dotnet-library`.
+- Failed: `dotnet`. Its program `library` prints decimals with a comma when the locale of the machine does. It passes with `LANG` and `LC_ALL` set to `en_US.UTF-8`. A fix was being looked at.
+- Skipped: `wasm`, `testing-wasm`, `web` (no WASI libraries); `windows`, `windows-library`, `testing-windows`, `window-windows` (no Wine); `window`, `text` (Linux only).
 
 ## Work not in main
 
 | Branch | What | Next step |
 |---|---|---|
-| `claude/project-thread-hurkkr` (`61e65a1`, pull request 46) | Endless recursion ends with its message in Wine too (`runtime/bsrt.c`) | The 25 Linux suites pass on it. Merge when the Wine and arm64 ones do |
-| `claude/drops-in-registers` (`deb75db`) | Unfinished. Small drops stay in registers, `Result` reordered, faster JSON and text | Only benchmarks ran. Run `./bsharp corlib`, then `eng/test.sh`, then merge |
 | `claude/project-thread-v5kjs5` (`f624733`) | 300 audit programs in `tests/audit`, with a runner and the results on 9707574 | Decide whether it joins main, and open a pull request |
 
-The other `claude/project-thread-*` branches are fully in main.
+The fixes for the open null gaps (`audit/48` to `50`, and `view C y = x!` with an empty `x`) were being written and were in no branch yet.
+
+Pull request 46 and `claude/drops-in-registers` are in main, and so are the other `claude/project-thread-*` branches.
 
 ## What to do next
 
-1. Merge pull request 46 and finish the branches above.
-2. Run the macOS package on a real Mac and the Windows package on real Windows. The commands are in [releasing.md](docs/releasing.md).
-3. Publish 0.1.0. Nothing is published: no tag and no release, so `install.sh`, `install.ps1` and `bsharp update` find nothing yet. Rehearse the newest main with `eng/release.py`, then `eng/release.py --publish`, which has never run. Then change the line "No version has been published yet" in the README.
-4. Close the distance to Blood in JSON, text and allocation. On the unfinished branch at `a948d97`, in ms, B# and Blood: JSON 126 and 70, words 108 and 67, trees 340 and 321. Its next commit already writes JSON text and numbers in place; measure again. Another idea: skip drops of locals that are proved empty. The time of `words` is in `Dictionary.Find` and in making the text.
+1. Finish the null fixes and decide about `tests/audit`, both above. Fix the `dotnet` suite for locales that write decimals with a comma.
+2. Run the macOS package of 0.1.0 on a real Mac and the Windows package on real Windows. The commands are in [releasing.md](docs/releasing.md).
+3. Publish 0.1.0. Nothing is published: no tag and no release, so `install.sh`, `install.ps1` and `bsharp update` find nothing yet. The last complete rehearsal passed at 61e65a1; main has newer changes, so rehearse again with `eng/release.py`, then `eng/release.py --publish`, which has never run. Then change the line "No version has been published yet" in the README.
+4. Close the distance to Blood. Last figures of whoever works on it, in ms: JSON 128 (Blood about 70), words 99 (about 65), trees 349 (313). An idea: skip drops of locals that are proved empty. Then measure the tables of `bench/README.md` again.
 5. Add to `examples/rejected` a case of undeclared `needs` through an interface, of a borrow that leaves `provide`, and of the default value of a refined type. The compiler refuses all three now.
 6. Publish the VS Code extension. It is not in the Marketplace.
 
