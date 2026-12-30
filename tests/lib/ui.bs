@@ -277,3 +277,72 @@ test "an app drives the terminal and leaves it as it was"
     Assert.Equal("Panel", t.Emulator.Title);
     Assert.True(t.Output.ToString().Contains("\e[?1049h"));
 }
+
+// ---- requests ----
+
+enum Net { Got(Response Response), Load, Post }
+class Reader : App<Net>
+{
+    private string _base;
+    private string _text = "nothing";
+    public Reader(string at) { _base = at.Clone(); }
+    public void View(mut Ui<Net> ui) { ui.Text(_text); ui.Button("Load", Net.Load); ui.Button("Post", Net.Post); }
+    public mut void On(move Net m, mut Commands<Net> commands)
+    {
+        switch (move m)
+        {
+            case Got(var r): _text = $"{r.Status} {r.Body}"; break;
+            case Load: _text = "loading"; commands.Fetch($"{_base}/data", r => Net.Got(move r)); break;
+            case Post: commands.Fetch("POST", $"{_base}/echo", "hi there", r => Net.Got(move r)); break;
+        }
+    }
+}
+test "requests go to who runs the test"
+{
+    var app = new AppTester<Net>(new Reader("http://api.example"));
+    app.Click("Load");
+    Assert.True(app.Shows("loading"));
+    Assert.Equal(1, app.Requests.Count);
+    Assert.Equal("GET http://api.example/data", $"{app.Requests[0].Method} {app.Requests[0].Address}");
+    app.Reply(200, "fresh");
+    Assert.True(app.Shows("200 fresh"));
+    app.Click("Load");
+    app.Click("Post");
+    Assert.Equal("hi there", app.Requests[1].Body);
+    app.Reply(0, "no network");
+    Assert.True(app.Shows("0 no network"));
+    app.Reply(500, "");
+    Assert.True(app.Requests.IsEmpty);
+}
+
+// ---- movement ----
+
+class Slide : App<bool>
+{
+    private bool _open;
+    public void View(mut Ui<bool> ui)
+    {
+        double w = ui.Motion("side", _open ? 100.0 : 0.0, 300);
+        ui.Text($"[{(int)(w + 0.5)}]");
+        ui.Button("Go", true);
+    }
+    public mut void On(move bool m, mut Commands<bool> commands) { _open = !_open; }
+}
+test "numbers move from one view to the next, and stop"
+{
+    var app = new AppTester<bool>(new Slide());
+    Assert.True(app.Shows("[0]"));
+    app.Click("Go");
+    app.Advance(100);
+    // One third of the time covers more than two thirds of the way.
+    Assert.False(app.Shows("[0]"));
+    Assert.False(app.Shows("[100]"));
+    app.Click("Go");
+    app.Advance(20);
+    Assert.False(app.Shows("[0]"));
+    app.Advance(400);
+    Assert.True(app.Shows("[0]"));
+    app.Click("Go");
+    app.Advance(320);
+    Assert.True(app.Shows("[100]"));
+}

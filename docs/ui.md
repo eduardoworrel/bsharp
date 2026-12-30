@@ -1,0 +1,152 @@
+# User interfaces
+
+One app runs in a terminal, in a window and in a browser page. It holds its state, describes what is on screen and changes when something happens:
+
+```csharp
+using System.UI;
+
+enum Msg { More, Less }
+
+class Counter : App<Msg>
+{
+    private int _count;
+
+    public void View(mut Ui<Msg> ui)
+    {
+        ui.Text($"Count: {_count}");
+        ui.Row((mut ui) =>
+        {
+            ui.Button("Less", Msg.Less, default, _count == 0);
+            ui.PrimaryButton("More", Msg.More);
+        }, new Style { Gap = 1 });
+    }
+
+    public mut void On(move Msg message, mut Commands<Msg> commands) => _count += message is Msg.More ? 1 : -1;
+}
+
+UiApp.Run(new Counter(), "Counter", 320, 160);
+```
+
+```
+bsharp run counter.bs                   # terminal
+bsharp run counter.bs -- --window       # window
+bsharp run counter.bs --web             # page, served on this machine
+bsharp build counter.bs --web -o site   # page to publish: static files
+```
+
+`View` only reads the state (`this` is a read-only borrow there), so describing the screen can never change the app. `On` gets each message once, by `move`. After every message the app is asked for a new view and only what is different is drawn.
+
+Complete programs: [counter](../examples/ui/counter.bs), [task list](../examples/ui/tasks.bs), [gallery of controls](../examples/ui/gallery.bs).
+
+## Where it runs
+
+| Call | Runs in |
+|---|---|
+| `UiApp.Run(app, title)` | the page in a browser; elsewhere the terminal, or a window when there is no terminal. `--window` and `--terminal` choose |
+| `TerminalApp.Run(app)` | the terminal, on a separate screen that goes away at the end |
+| `WindowApp.Run(app, title, width, height)` | a window; returns false when there is no screen |
+| `WebApp.Run(app)` | the page, in programs built with `--web` |
+
+- **Terminal**: colours up to 24 bits, mouse, pasted text, and the terminal back as it was even when the program fails or is killed.
+- **Window**: drawn by the library, with no other libraries to install. Linux (X11, also under Wayland), Windows and macOS. Follows the light or dark theme and the density of the screen.
+- **Page**: real elements, so the browser gives its own text editing, selection and accessibility. Text is never read as HTML and links that would run code are dropped.
+
+## Elements
+
+All of them are methods of `Ui<M>`. Messages are values of the app's own type; controls that carry data take a function that makes the message.
+
+| Containers | |
+|---|---|
+| `Column`, `Row` | children one below the other or side by side |
+| `Panel(title, …)` | a column with a border and a title |
+| `Scroll(key, …)` | scrolls when the content does not fit |
+| `VirtualList(key, count, row)` | long lists: only the rows in sight are described |
+| `Dialog(title, …)`, `Overlay` | over everything else; takes all input |
+| `Tabs(names, selected, select)`, `Table(header, widths, rows)` | |
+
+| Content | |
+|---|---|
+| `Text`, `Heading`, `Muted`, `Link` | |
+| `Progress(part)`, `Divider()`, `Spacer()` | |
+| `Canvas(width, height, draw)` | lines, boxes, circles and text in coordinates of your own. In a terminal they become braille dots |
+
+| Controls | Sends |
+|---|---|
+| `Button`, `PrimaryButton`, `Checkbox`, `Switch`, `Radio`, `Item` | the message, when pressed |
+| `Input`, `Password`, `TextArea` | the whole new text. The app keeps it and passes it back as `value`, so it can also refuse it |
+| `Slider` | the new number |
+
+`OnEnter(message)` after an `Input` sends a message when Enter is pressed there.
+
+Two calls belong to no element: `Shortcut(key, message)`, for keys that nothing focused uses, and `Every(name, milliseconds, message)`, a timer that lives while the view declares it.
+
+`double x = ui.Motion("name", target, milliseconds)` gives a number that moves smoothly to `target` each time the target changes. Use it for a size, a colour (`Color.Mix`) or a drawing.
+
+### Keys
+
+Focus, scroll position and cursor belong to an element. Without a key, an element is known by its place among its siblings. Give a `key` to what can move, appear or go away, and to what `Commands.Focus` must find.
+
+## Looks
+
+`Style` holds colours, border, text look and layout. Lengths are in units: one cell in a terminal, 8 pixels (1/12 inch) in windows and pages.
+
+- `Grow` shares the room that is left; `Width`, `Height`, `MinWidth`, `MaxWidth`, `MinHeight` and `MaxHeight` set limits.
+- `Align` places children across the container, `Self` overrides it for one element, `Justify` spreads them along it.
+- `Color.Accent`, `Muted`, `Border`, `Danger` and the other roles follow the theme. `Color.Rgb` and `Color.Hex` do not.
+
+`ui.Width` and `ui.Height` tell the room there is, for views that adapt to it.
+
+## Commands
+
+`On` receives `Commands<M>` to ask for more than a change of state:
+
+| | |
+|---|---|
+| `Run(() => …)` | works in another task and sends the message it returns; `Run(sender => …)` sends several |
+| `Fetch(address, r => …)` | makes an HTTP request. The browser makes it in a page; elsewhere `HttpClient` does. `Status` 0 means there was no answer |
+| `After(milliseconds, message)` | sends the message once, later |
+| `Focus(key)`, `SetTitle`, `Copy`, `Open(address)`, `Quit()` | |
+
+The interface goes on while tasks and requests run. When the app ends, tasks that still run are cancelled.
+
+A function given to `Run` must own what it uses, because it runs on another task: the compiler refuses one that borrows the app's state.
+
+## Testing
+
+`AppTester` uses an app the way a person would, without a screen. Time is virtual in `test` blocks.
+
+```csharp
+test "counts"
+{
+    var app = new AppTester<Msg>(new Counter());
+    app.Click("More");
+    app.Press(Key.Tab);
+    Assert.True(app.Shows("Count: 1"));
+}
+```
+
+- `Click(name)` finds a control by text or key and fails when it is not there or something covers it.
+- `Advance(milliseconds)` lets timers, tasks and movements run.
+- `Requests` lists what the app asked for with `Fetch`, and `Reply(status, body)` answers. Tests never use the network.
+- `new AppTester<Msg>(app, 600, 400, scale: 1.0)` tests the app as a window: sizes are pixels, and `Draw()` gives the picture.
+
+`FakeTerminal` and `FakeWindow` replace the whole terminal or window. They play a script of events, and `TerminalApp.RunOn` and `WindowApp.RunOn` use them through `provide`.
+
+## Lower levels
+
+- `System.Tty`: the `Terminal` service, decoded keys and mouse, a `Grid` of cells that writes only its differences, and an `Emulator` that reads what a program wrote.
+- `Picture`: shapes and text on pixels, `Save` as PNG. It does not need a window.
+- `Window`: the window as a service, for programs that draw by themselves.
+
+## How it works
+
+`Ui` records a flat `Tree` of nodes. `Tree.Layout` places them with a few rules of flexbox, measuring text with the backend (`TextMetrics`). `Scene` keeps focus, scrolling and text editing for terminals and windows. `TerminalPainter` and `WindowPainter` draw the scene; `WebApp` turns the same tree into changes to the page. `Host` turns input into messages and keeps timers, tasks and movements.
+
+In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts), `runtime/win.c` with one file for each system in `runtime/win/`, and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`.
+
+Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen) and `eng/run-web.mjs` (Chromium).
+
+## Not there yet
+
+- Windows: right-to-left text and scripts whose letters change shape (Arabic, Devanagari), colour emoji, input methods on Linux (needed to write Chinese, Japanese and Korean), and screen readers.
+- The macOS window has not been tried on a Mac.

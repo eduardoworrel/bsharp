@@ -9,3 +9,7 @@ The compiler is derived from [Roslyn](https://github.com/dotnet/roslyn) (`src/ro
 ## Using it with .NET
 
 A B# program can call .NET, NuGet packages and C# projects without writing bindings. See [docs/dotnet.md](docs/dotnet.md).
+
+## User interfaces
+
+The same app runs in a terminal, in a native window and in a browser page through WebAssembly. See [docs/ui.md](docs/ui.md) and [examples/ui](examples/ui).

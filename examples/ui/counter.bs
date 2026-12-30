@@ -1,0 +1,35 @@
+// The smallest app: a number and two buttons.
+//   bsharp run examples/ui/counter.bs
+//   bsharp run examples/ui/counter.bs -- --window
+//   bsharp run examples/ui/counter.bs --web
+using System.UI;
+
+enum Msg { More, Less }
+
+class Counter : App<Msg>
+{
+    private int _count;
+
+    public void View(mut Ui<Msg> ui)
+    {
+        ui.Text($"Count: {_count}");
+        ui.Row((mut ui) =>
+        {
+            ui.Button("Less", Msg.Less, default, _count == 0);
+            ui.PrimaryButton("More", Msg.More);
+        }, new Style { Gap = 1 });
+    }
+
+    public mut void On(move Msg message, mut Commands<Msg> commands) => _count += message is Msg.More ? 1 : -1;
+}
+
+test "counts"
+{
+    var app = new AppTester<Msg>(new Counter());
+    app.Click("More");
+    app.Click("More");
+    app.Click("Less");
+    Assert.True(app.Shows("Count: 1"));
+}
+
+UiApp.Run(new Counter(), "Counter", 320, 160);

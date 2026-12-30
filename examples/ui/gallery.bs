@@ -1,0 +1,172 @@
+// Every control, a chart that moves, a request and work in the background.
+//   bsharp run examples/ui/gallery.bs
+//   bsharp run examples/ui/gallery.bs -- --window
+//   bsharp run examples/ui/gallery.bs --web
+using System.Threading.Tasks;
+using System.UI;
+
+enum Msg
+{
+    Page(int Index), Name(string Text), Notes(string Text), Key(string Text), Level(double Value), Agree, Sound, Size(int Index), Pick(int Index),
+    Shuffle, Count, Counted(int Primes), Fetch, Fetched(Response Response), Ask, Close, Tick
+}
+
+class Gallery : App<Msg>
+{
+    private int _page;
+    private string _name = "";
+    private string _notes = "Several lines of text.\nThe same keys work everywhere.";
+    private string _key = "";
+    private double _level = 0.4;
+    private bool _agree;
+    private bool _sound = true;
+    private int _size = 1;
+    private int _picked;
+    private uint _seed = 1;
+    private double[] _bars = [0.3, 0.8, 0.5, 0.95, 0.2, 0.6];
+    private string _work = "Nothing counted yet.";
+    private bool _working;
+    private int _turn;
+    private string _answer = "";
+    private bool _asking;
+
+    public void View(mut Ui<Msg> ui)
+    {
+        ui.Column((mut ui) =>
+        {
+            ui.Tabs(["Controls", "Chart", "List", "Work"], _page, i => Msg.Page(i));
+            switch (_page)
+            {
+                case 0: Controls(mut ui); break;
+                case 1: Chart(mut ui); break;
+                case 2: ui.VirtualList("list", 100000, (mut ui, i) => ui.Item($"Row {i} of a hundred thousand", i == _picked, Msg.Pick(i)), 0, new Style { Grow = 1 }); break;
+                default: Work(mut ui); break;
+            }
+        }, new Style { Padding = 1, Gap = 1, Grow = 1 });
+        if (_asking) ui.Dialog("A dialog", (mut ui) =>
+        {
+            ui.Text("It takes all input until it is closed.");
+            ui.PrimaryButton("Close", Msg.Close);
+        });
+    }
+
+    private void Controls(mut Ui<Msg> ui)
+    {
+        ui.Input("name", _name, t => Msg.Name(move t), "Your name", focus: true);
+        ui.Password("key", _key, t => Msg.Key(move t), "A secret");
+        ui.TextArea("notes", _notes, t => Msg.Notes(move t), "", default, 3);
+        ui.Row((mut ui) => { ui.Checkbox("Agree", _agree, Msg.Agree); ui.Switch("Sound", _sound, Msg.Sound); }, new Style { Gap = 2 });
+        ui.Row((mut ui) =>
+        {
+            string[] names = ["Small", "Medium", "Large"];
+            for (int i = 0; i < names.Length; i++) ui.Radio(names[i], i == _size, Msg.Size(i));
+        }, new Style { Gap = 2 });
+        ui.Row((mut ui) =>
+        {
+            ui.Slider("level", _level, 0.0, 1.0, v => Msg.Level(v), 0.05, new Style { Grow = 1 });
+            ui.Text($"{(int)(_level * 100.0 + 0.5)}%", new Style { Width = 5, TextAlign = Align.End });
+        }, new Style { Gap = 1 });
+        ui.Progress(_level);
+        ui.Row((mut ui) => { ui.PrimaryButton("Open a dialog", Msg.Ask); ui.Button("Disabled", Msg.Ask, default, true, "off"); }, new Style { Gap = 1 });
+        ui.Link("The B# repository", "https://github.com/eduardoworrel/bsharp");
+    }
+
+    private void Chart(mut Ui<Msg> ui)
+    {
+        // The bars take a moment to reach their new heights.
+        var heights = new double[_bars.Length];
+        for (int i = 0; i < _bars.Length; i++) heights[i] = ui.Motion($"bar{i}", _bars[i], 400);
+        ui.Canvas(100.0, 100.0, (mut p) =>
+        {
+            for (int i = 1; i < 4; i++) p.Line(0.0, (double)i * 25.0, 100.0, (double)i * 25.0, Color.Border);
+            double w = 100.0 / (double)heights.Length;
+            for (int i = 0; i < heights.Length; i++) p.Box(((double)i + 0.15) * w, 100.0 - heights[i] * 100.0, w * 0.7, heights[i] * 100.0, i % 2 == 0 ? Color.Accent : Color.Success);
+        }, new Style { Grow = 1 });
+        ui.Button("Shuffle", Msg.Shuffle);
+    }
+
+    private void Work(mut Ui<Msg> ui)
+    {
+        ui.Panel("Background work", (mut ui) =>
+        {
+            ui.Text(_working ? $"Counting {"|/-\\".Substring(_turn % 4, 1)}" : _work);
+            ui.Button("Count the primes below 200000", Msg.Count, default, _working, "count");
+        }, new Style { Gap = 1 });
+        ui.Panel("Request", (mut ui) =>
+        {
+            ui.Text(_answer.Length == 0 ? "No answer yet." : _answer, new Style { MaxHeight = 8 });
+            ui.Button("Fetch", Msg.Fetch);
+        }, new Style { Gap = 1 });
+        if (_working) ui.Every("turn", 80, Msg.Tick);
+    }
+
+    public mut void On(move Msg message, mut Commands<Msg> commands)
+    {
+        switch (move message)
+        {
+            case Page(var i): _page = i; break;
+            case Name(var t): _name = move t; break;
+            case Notes(var t): _notes = move t; break;
+            case Key(var t): _key = move t; break;
+            case Level(var v): _level = v; break;
+            case Agree: _agree = !_agree; break;
+            case Sound: _sound = !_sound; break;
+            case Size(var i): _size = i; break;
+            case Pick(var i): _picked = i; break;
+            case Shuffle:
+                for (int i = 0; i < _bars.Length; i++) { _seed = unchecked(_seed * 1103515245u + 12345u); _bars[i] = 0.1 + (double)(_seed >> 16 & 1023u) / 1137.0; }
+                break;
+            case Count: _working = true; commands.Run(() => Msg.Counted(Primes(200000))); break;
+            case Counted(var n): _working = false; _work = $"There are {n} primes."; break;
+            case Tick: _turn++; break;
+            case Fetch: _answer = "Asking…"; commands.Fetch("https://example.com/", r => Msg.Fetched(move r)); break;
+            case Fetched(var r): _answer = r.IsOk ? $"{r.Body.Length} bytes" : $"It failed: {r.Status} {r.Body}"; break;
+            case Ask: _asking = true; break;
+            case Close: _asking = false; break;
+        }
+    }
+
+    private static int Primes(int below)
+    {
+        int count = 0;
+        for (int n = 2; n < below; n++)
+        {
+            bool prime = true;
+            for (int d = 2; d * d <= n && prime; d++) prime = n % d != 0;
+            if (prime) count++;
+        }
+        return count;
+    }
+}
+
+test "pages, background work and requests"
+{
+    var app = new AppTester<Msg>(new Gallery(), 60, 30);
+    app.Type("Ana");
+    app.Click("Agree");
+    app.Click("Open a dialog");
+    Assert.False(app.Has("Agree"));
+    app.Click("Close");
+    app.Click("List");
+    app.Click("Row 3 of a hundred thousand");
+    app.Click("Work");
+    app.Click("count");
+    app.Advance(100);
+    Assert.True(app.Shows("There are 17984 primes."));
+    app.Click("Fetch");
+    app.Reply(200, "hello");
+    Assert.True(app.Shows("5 bytes"));
+}
+
+test "the chart is drawn in a window"
+{
+    var app = new AppTester<Msg>(new Gallery(), 600, 600, 1.0);
+    app.Click("Chart");
+    app.Click("Shuffle");
+    app.Advance(500);
+    // The first bar stands at the bottom of the room above the button.
+    var button = app.Bounds("Shuffle");
+    Assert.Equal(0x2f6fdeu, app.Draw().At(50, button.Y - 14).ToRgb());
+}
+
+UiApp.Run(new Gallery(), "Gallery", 640, 640);

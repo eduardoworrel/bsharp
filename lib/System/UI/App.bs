@@ -1,6 +1,8 @@
 namespace System.UI;
 
 using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,6 +39,14 @@ public sealed class Commands<[Owned] M>
     internal List<Delayed<M>> Later = new();
     internal List<PendingRequest<M>> Requests = new();
     private int _nextRequest = 1;
+    /// Leaves requests to who runs the app, as tests do, instead of using the network.
+    internal bool KeepRequests;
+    private Shared<HttpClient>? _client;
+    private mut Shared<HttpClient> Client()
+    {
+        if (_client == null) _client = new Shared<HttpClient>(new HttpClient());
+        return _client.Share();
+    }
     internal List<Task<Unit>> Tasks = new();
     internal Shared<Channel<M>> Inbox = new Shared<Channel<M>>(new Channel<M>());
     internal long Now;
@@ -54,6 +64,15 @@ public sealed class Commands<[Owned] M>
     public mut void Fetch(string address, move ResponseMessage<M> answer) => Fetch("GET", address, "", move answer);
     public mut void Fetch(string method, string address, string body, move ResponseMessage<M> answer)
     {
+        if (!WebApp.IsAvailable && !KeepRequests)
+        {
+            var client = Client();
+            string verb = method.Clone();
+            string to = address.Clone();
+            string content = body.Clone();
+            Run(move () => answer(Transport.Send(client.Value, verb, to, content)));
+            return;
+        }
         int id = _nextRequest++;
         Requests.Add(new PendingRequest<M> { Id = id, Answer = move answer });
         Effects.Add(Effect.Request(id, method.Clone(), address.Clone(), body.Clone()));
@@ -71,6 +90,25 @@ public sealed class Commands<[Owned] M>
         var sender = new Sender<M>(Inbox.Share());
         Action body = move () => { work(sender); };
         Tasks.Add(Task.Fork(move body));
+    }
+}
+
+/// Requests of apps that are not in a browser, which has its own way to make them.
+internal static class Transport
+{
+    public static Response Send(HttpClient client, string method, string address, string body)
+    {
+        var sent = Try(client, method, address, body);
+        if (sent.IsError) return new Response { Status = 0, Body = $"{sent.Error}" };
+        return Memory.Replace(mut sent.Value, new Response { Body = "" });
+    }
+    private static Response Try(HttpClient client, string method, string address, string body) fails IoError
+    {
+        var request = HttpRequest.Create(method, address)?;
+        if (body.Length > 0) request.SetContent("application/json", HttpBody.Of(body));
+        var answer = client.Send(move request)?;
+        string text = answer.ReadText()?;
+        return new Response { Status = answer.Status, Body = move text };
     }
 }
 
@@ -95,10 +133,14 @@ internal sealed class Host<[Owned] M>
     private List<Shortcut> _shortcuts = new();
     private List<Timer> _timers = new();
     private List<RunningTimer> _running = new();
+    private List<Movement> _movements = new();
+    /// When the next picture of something that moves is due; -1 when nothing does.
+    private long _frame = -1;
     public bool IsRunning { get; private set; }
 
-    public Host(move App<M> app, long now)
+    public Host(move App<M> app, long now, bool keepRequests = false)
     {
+        _commands.KeepRequests = keepRequests;
         _app = move app;
         IsRunning = true;
         _commands.Now = now;
@@ -115,7 +157,14 @@ internal sealed class Host<[Owned] M>
         var ui = new Ui<M>(width, height);
         ui.LineUnits = lineUnits;
         ui.Scrolls = move scrolls;
+        for (int i = 0; i < _movements.Count; i++) { var m = _movements[i]; _movements[i] = new Movement(m.Name, m.From, m.To, m.Start, m.Length, false); }
+        ui.Movements = Memory.Replace(mut _movements, new List<Movement>());
+        ui.Now = now;
         _app.View(mut ui);
+        _movements = move ui.Movements;
+        bool moving = false;
+        for (int i = _movements.Count - 1; i >= 0; i--) if (!_movements[i].Seen) _movements.RemoveAt(i); else moving |= _movements[i].IsMoving(now);
+        _frame = moving ? now + 16 : -1;
         _messages = move ui.Messages;
         _texts = move ui.Texts;
         _numbers = move ui.Numbers;
@@ -201,6 +250,7 @@ internal sealed class Host<[Owned] M>
             case Some(var message): Send(move message, now); return true;
             default: break;
         }
+        if (_frame >= 0 && _frame <= now) { _frame = -1; return true; }
         int next = -1;
         for (int i = 0; i < _commands.Later.Count; i++)
             if (_commands.Later[i].Due <= now && (next < 0 || _commands.Later[i].Due < _commands.Later[next].Due)) next = i;
@@ -221,7 +271,7 @@ internal sealed class Host<[Owned] M>
     public int Wait(long now)
     {
         const int TaskCheck = 15;
-        long wait = long.MaxValue;
+        long wait = _frame >= 0 ? _frame - now : long.MaxValue;
         foreach (var d in _commands.Later) wait = Math.Min(wait, d.Due - now);
         foreach (var r in _running) wait = Math.Min(wait, r.Due - now);
         if (!_commands.Tasks.IsEmpty || _commands.Inbox.Value.Count > 0) wait = Math.Min(wait, (long)TaskCheck);
