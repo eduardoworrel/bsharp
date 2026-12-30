@@ -16,7 +16,20 @@ static void paste(void) {
     if ([s length]) { const char* t = [s UTF8String]; push_text(EV_PASTE, t, (int32_t)strlen(t)); }
 }
 
-static BOOL marked;
+// Input methods: how people write Chinese, Japanese, Korean and others.
+static BOOL marked; static bool s_typing; static area s_caret;
+static NSString* s_marked;
+static int32_t bytes_of(NSString* s, NSUInteger chars) { return (int32_t)strlen([[s substringToIndex:chars < [s length] ? chars : [s length]] UTF8String]); }
+static void compose(NSString* s, NSRange part) {
+    bool was = [s_marked length] > 0;
+    [s_marked release]; s_marked = [s copy]; marked = [s length] > 0;
+    if (!marked && !was) return;
+    const char* t = [s UTF8String];
+    push_text(EV_COMPOSE, t, (int32_t)strlen(t));
+    event* e = &s_queue[s_last - 1]; NSUInteger end = part.location == NSNotFound ? [s length] : NSMaxRange(part);
+    // Without a part chosen, the range is only where the cursor stands.
+    e->code = bytes_of(s, end); e->x = part.length ? bytes_of(s, part.location) : 0; e->y = part.length ? e->code : 0;
+}
 @interface BSharpView : NSView <NSTextInputClient, NSWindowDelegate>
 @end
 @implementation BSharpView
@@ -89,7 +102,7 @@ static BOOL marked;
 - (void)insertText:(id)text replacementRange:(NSRange)r {
     (void)r;
     NSString* s = [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
-    marked = NO;
+    compose(@"", NSMakeRange(0, 0));
     for (NSUInteger i = 0; i < [s length]; i++) {
         uint32_t c = [s characterAtIndex:i];
         if (c >= 0xd800 && c < 0xdc00 && i + 1 < [s length]) c = 0x10000 + ((c - 0xd800) << 10) + ([s characterAtIndex:++i] - 0xdc00u);
@@ -97,17 +110,28 @@ static BOOL marked;
     }
 }
 - (void)doCommandBySelector:(SEL)s { (void)s; }
-- (void)setMarkedText:(id)text selectedRange:(NSRange)a replacementRange:(NSRange)b { (void)a; (void)b; marked = [text length] > 0; }
-- (void)unmarkText { marked = NO; }
+- (void)setMarkedText:(id)text selectedRange:(NSRange)a replacementRange:(NSRange)b { (void)b; compose([text isKindOfClass:[NSAttributedString class]] ? [text string] : text, a); }
+- (void)unmarkText { [self finish]; }
+- (void)finish {
+    if (!marked) return;
+    NSString* s = [s_marked copy];
+    [self insertText:s replacementRange:NSMakeRange(NSNotFound, 0)];
+    [s release];
+    [[self inputContext] discardMarkedText];
+}
+// Without a field the keys are commands: no input method takes them.
+- (NSTextInputContext*)inputContext { return s_typing ? [super inputContext] : nil; }
+- (void)windowDidResignKey:(NSNotification*)n { (void)n; [self finish]; }
 - (BOOL)hasMarkedText { return marked; }
-- (NSRange)markedRange { return marked ? NSMakeRange(0, 1) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)markedRange { return marked ? NSMakeRange(0, [s_marked length]) : NSMakeRange(NSNotFound, 0); }
 - (NSRange)selectedRange { return NSMakeRange(NSNotFound, 0); }
 - (NSArray*)validAttributesForMarkedText { return [NSArray array]; }
 - (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)a { (void)r; (void)a; return nil; }
 - (NSUInteger)characterIndexForPoint:(NSPoint)p { (void)p; return 0; }
-- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a { (void)r; (void)a; return [[self window] convertRectToScreen:NSMakeRect(0, 0, 1, 1)]; }
+- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a { (void)r; (void)a; return [[self window] convertRectToScreen:[self convertRect:NSMakeRect(s_caret.x / s_scale, s_caret.y / s_scale, s_caret.w / s_scale, s_caret.h / s_scale) toView:nil]]; }
 
 - (void)pointer:(NSEvent*)e kind:(int32_t)kind button:(int32_t)button {
+    if (kind == EV_DOWN) [self finish];
     NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
     push((event){ .kind = kind, .code = button, .mods = mods_of([e modifierFlags]), .x = (int32_t)(p.x * s_scale), .y = (int32_t)(p.y * s_scale) });
 }
@@ -139,6 +163,13 @@ static BOOL marked;
 }
 @end
 
+static void sys_caret(const area* a) {
+    @autoreleasepool {
+        if (!a && marked) { [[s_view inputContext] discardMarkedText]; compose(@"", NSMakeRange(0, 0)); }
+        s_typing = a != 0;
+        if (a) { s_caret = *a; [[s_view inputContext] invalidateCharacterCoordinates]; }
+    }
+}
 static void sys_wait(int32_t ms) {
     @autoreleasepool {
         NSDate* until = ms < 0 ? [NSDate distantFuture] : ms == 0 ? [NSDate distantPast] : [NSDate dateWithTimeIntervalSinceNow:ms / 1000.0];

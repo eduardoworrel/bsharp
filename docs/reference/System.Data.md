@@ -105,6 +105,14 @@ static class Sql
     static SqlDone Execute(string text, params SqlValue[] args) needs Database fails SqlError;
     /// Runs several statements separated by `;`.
     static void Script(string text) needs Database fails SqlError;
+    static List<T> Query<[Derives(typeof(SqlRow))] T>(move SqlText text) needs Database fails SqlError;
+    static Option<T> First<[Derives(typeof(SqlRow))] T>(move SqlText text) needs Database fails SqlError;
+    static SqlRows<T> Rows<[Derives(typeof(SqlRow))] T>(move SqlText text) needs Database fails SqlError;
+    static SqlDone Execute(move SqlText text) needs Database fails SqlError;
+    /// The name of a table or column, inside an interpolated statement.
+    static SqlRaw Name(string name);
+    /// Text that is part of the statement itself. It must never come from outside the program.
+    static SqlRaw Raw(string text);
     /// Starts a transaction: `var t = Sql.Begin()?; provide (t) { … } (move t).Commit()?;`.
     static SqlTransaction Begin() needs Database fails SqlError;
     /// Adds a row with the members of a value. Members that are null are left to the column's default.
@@ -194,6 +202,17 @@ class SqlError
 enum SqlErrorKind { Other, Connection, Syntax, Unique, ForeignKey, NotNull, Check, Busy, Conversion, ReadOnly, Cancelled }
 ```
 
+## SqlRaw
+
+Text that goes into a statement as it is.
+
+```csharp
+class SqlRaw
+{
+    readonly string Text;
+}
+```
+
 ## SqlRow
 
 Rows as values of any type with `@derive(SqlRow)`: columns go to the members with their names. A number, a text or
@@ -221,6 +240,7 @@ class SqlRowReader : IShapeReader<SqlError>
     mut string ReadText() fails SqlError;
     /// Enums are kept as their number or their name.
     mut int ReadChoice(Shape shape) fails SqlError;
+    mut byte[]? ReadBytes() fails SqlError;
     mut void BeginSequence() fails SqlError;
     mut bool NextItem() fails SqlError;
     mut void BeginMap() fails SqlError;
@@ -252,6 +272,7 @@ class SqlRowWriter : IShapeWriter
     mut void Float(double value);
     mut void Char(char value);
     mut void Text(string value);
+    mut bool Bytes(byte[] value);
     mut void Choice(Shape shape, int index, long value);
     mut void BeginSequence(int count);
     mut void Item();
@@ -292,6 +313,23 @@ abstract class SqlSession
     abstract void Script(string text) fails SqlError;
     /// False when the connection cannot be used again.
     abstract bool IsHealthy { get; }
+}
+```
+
+## SqlText
+
+A statement written as `$"select * from t where id = {id}"`: the values are kept apart from the text and never become part of it.
+`{Sql.Name(table)}` and `{Sql.Raw(text)}` are the exceptions.
+
+```csharp
+class SqlText
+{
+    SqlText(int literalLength, int formattedCount);
+    mut void AppendLiteral(string text);
+    mut void AppendFormatted(move SqlValue value);
+    mut void AppendFormatted(SqlRaw text);
+    /// The statement with `?` for each value.
+    string ToString();
 }
 ```
 

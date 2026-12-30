@@ -69,8 +69,9 @@ public static partial class Cli
 
         int One(Unit? u, IReadOnlyList<string> files)
         {
-            var trees = u is null ? Projects.Trees(files) : null;
-            var c = u is null ? Frontend.Create("program", trees!) : Projects.Compile(u, files, true);
+            var trees = Projects.Trees(files);
+            // Problems with .NET are reported by the check below; here they only leave names unresolved.
+            var c = u is null ? Frontend.Create("program", trees) : Projects.Compile(u, trees, true, Projects.Net(t.Project!, u, trees, true, [])?.Declarations);
             var found = Find(c, out var problem);
             if (problem != null) { Console.Error.WriteLine(Driver.Render(problem)); return 1; }
             found = [.. found.Where(m => a.Get("--filter") is not { } k || Name(m).Contains(k, StringComparison.OrdinalIgnoreCase))];
@@ -86,7 +87,7 @@ public static partial class Cli
             Analysis? program;
             if (u is null)
             {
-                program = Analysis.Run(Frontend.Create("program", [.. trees!, extra]));
+                program = Analysis.Run(Frontend.Create("program", [.. trees, extra]));
                 foreach (var d in program.Diagnostics) Console.Error.WriteLine(Driver.Render(d));
             }
             else program = Check(t.Project!, u, files, true, [extra]);

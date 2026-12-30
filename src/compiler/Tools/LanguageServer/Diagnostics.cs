@@ -16,7 +16,7 @@ public sealed class AnalysisResult
         Analysis.Mark();
         try
         {
-            var (compilation, net, problems) = program.Exact();
+            var (compilation, _, net, problems) = program.Exact();
             if (problems.Count > 0) return new AnalysisResult { Diagnostics = problems, Borrowed = [] };
             var a = Analysis.Run(compilation, net);
             var borrowed = new HashSet<(string, int)>();

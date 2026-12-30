@@ -5,12 +5,13 @@
 #include <time.h>
 
 // The numbers of the events and keys are those of lib/System/UI/Window.bs and Input.bs.
-enum { EV_NONE, EV_KEY, EV_PASTE, EV_DOWN, EV_UP, EV_MOVE, EV_WHEEL, EV_RESIZED, EV_THEME, EV_CLOSE };
+enum { EV_NONE, EV_KEY, EV_PASTE, EV_DOWN, EV_UP, EV_MOVE, EV_WHEEL, EV_RESIZED, EV_THEME, EV_CLOSE, EV_COMPOSE };
 enum { K_CHAR, K_ENTER, K_TAB, K_BACKSPACE, K_DELETE, K_INSERT, K_ESCAPE, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_HOME, K_END, K_PAGE_UP, K_PAGE_DOWN, K_F1 };
 enum { M_SHIFT = 1, M_ALT = 2, M_CTRL = 4, M_SUPER = 8 };
 enum { CURSOR_ARROW, CURSOR_TEXT, CURSOR_HAND };
 
 typedef struct { int32_t kind, code, c, mods, x, y; char* text; int32_t len; } event;
+typedef struct { int32_t x, y, w, h; } area;
 static event* s_queue; static int s_first, s_last, s_room; // s_queue[s_first .. s_last)
 
 static void push(event e) {
@@ -47,6 +48,7 @@ static void sys_title(const char* t) { (void)t; }
 static void sys_copy(const char* t, int32_t n) { (void)t; (void)n; }
 static void sys_browse(const char* t) { (void)t; }
 static void sys_cursor(int32_t k) { (void)k; }
+static void sys_caret(const area* a) { (void)a; }
 static bool sys_dark(void) { return false; }
 static void sys_close(void) { }
 #elif defined(_WIN32)
@@ -68,7 +70,14 @@ void bs_win_title(bs_str t) { char* p = c_text(t); sys_title(p); free(p); }
 void bs_win_copy(bs_str t) { sys_copy(t.p ? t.p : "", t.len); }
 void bs_win_browse(bs_str t) { char* p = c_text(t); if (*p && *p != '-') sys_browse(p); free(p); }
 void bs_win_cursor(int32_t kind) { static int32_t was; if (kind != was) { was = kind; sys_cursor(kind); } }
+/// Where the person types, for the system to show the candidates of an input method beside it. Without `on`, nothing takes text.
+void bs_win_caret(bool on, int32_t x, int32_t y, int32_t w, int32_t h) {
+    static area was; static bool was_on; area a = { x, y, w, h };
+    if (on == was_on && (!on || !memcmp(&a, &was, sizeof a))) return;
+    was = a; was_on = on; sys_caret(on ? &a : 0);
+}
 void bs_win_close(void) {
+    bs_win_caret(false, 0, 0, 0, 0);
     sys_close();
     for (int i = s_first; i < s_last; i++) free(s_queue[i].text);
     free(s_queue); s_queue = 0; s_first = s_last = s_room = 0;

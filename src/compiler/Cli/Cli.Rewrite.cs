@@ -113,17 +113,19 @@ public static partial class Cli
             // The other files of the package take part in the binding, but stay as they are.
             var fixedFiles = sources.Except(chosen).Select(Projects.Display).ToHashSet();
             var others = fixedFiles.Select(f => Frontend.Parse(texts[f], f)).ToList();
+            (Dotnet.DotnetBindings Bindings, CSharpCompilation Declarations)? net = null;
             var set = new RewriteSet(texts.Where(x => !fixedFiles.Contains(x.Key)).ToDictionary(), trees =>
             {
                 List<SyntaxTree> all = [.. trees, .. others];
-                var c = Frontend.Create(unit?.Name ?? "program", all, references: unit is null ? null : [.. unit.Closure(true).Select(Projects.Compile)]);
+                net = unit is null ? null : Projects.Net(t.Project!, unit, all, true, []);
+                var c = unit is null ? Frontend.Create("program", all) : Projects.Compile(unit, all, true, net?.Declarations);
                 return Projects.IsProgram(all) ? c : c.WithOptions(c.Options.WithOutputKind(OutputKind.DynamicallyLinkedLibrary));
             });
             foreach (var r in rules) r.Run(set);
             foreach (var f in chosen)
                 if (set.Texts[Projects.Display(f)] is var after && after != texts[Projects.Display(f)]) changed[Projects.Display(f)] = (f, texts[Projects.Display(f)], after);
             notes.AddRange(set.Notes);
-            errors += Analysis.Run(set.Bound).Diagnostics.Count;
+            errors += (unit is null ? Analysis.Run(set.Bound) : Analysis.Run(set.Bound, net?.Bindings)).Diagnostics.Count;
         }
     }
 

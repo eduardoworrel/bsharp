@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs a window app on a virtual screen, as a person would: python3 eng/run-window.py
 Needs Xvfb, xdotool, xclip, setxkbmap, xrdb and ImageMagick (apt: xvfb xdotool xclip x11-xkb-utils x11-xserver-utils imagemagick)."""
-import ctypes, http.server, os, shutil, subprocess, sys, tempfile, threading, time
+import ctypes, glob, http.server, os, shutil, signal, subprocess, sys, tempfile, threading, time
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 bsharp = os.environ.get("BSHARP") or root + "/bsharp"
@@ -108,11 +108,45 @@ def requests(a):
     may_answer.set(); a.until('201:/there {"q": 1}')
     server.shutdown(); server.server_close()
     key("ctrl+l"); a.until(" 0:")
+def korean(a):
+    key("shift+space")  # from Latin letters to Korean
+    # Where the keys are g, k, s and r, a Korean keyboard has the parts of the first two characters.
+    key("g", "k", "s", "r"); a.until("[한]")          # the second one is still being built
+    key("m", "f", "space", "x"); a.until("[한글 ]")
+    key("BackSpace", "BackSpace"); a.until("[한글]")   # the first took back only the part
+    key("g"); run("xdotool", "mousemove", "--window", a.w, "200", "60", "click", "1"); a.until("[한글ㅎ] presses=1")
+    key("ctrl+k"); a.until("keys=1")                  # commands still arrive
+    run("xdotool", "mousemove", "--window", a.w, "200", "20", "click", "1"); key("End", "g"); a.until("ticks")
+def chinese(a):
+    # The whole word is built from Latin letters and chosen from candidates.
+    subprocess.run(["ibus", "engine", "libpinyin"], env={**env, **method_env}, timeout=20)
+    key("x", "n", "i", "h", "a", "o"); time.sleep(0.5); assert "[]" in a.title(), a.title()
+    key("BackSpace", *["BackSpace"] * 5); key("n", "i", "h", "a", "o", "space"); a.until("[你好]")
+    key("n", "i", "Escape"); key("1"); a.until("[你好1]")
 def dark(a): assert a.pixel(390, 250) == "16181C", a.pixel(390, 250)
 
+def start_input_method():
+    """Starts IBus writing Korean, on buses of its own. Returns the variables that lead a program to it."""
+    global input_method
+    if not all(map(shutil.which, ("dbus-run-session", "ibus-daemon", "ibus"))) or not glob.glob("/usr/share/ibus/component/hangul.xml"): return None
+    more = {"XDG_CONFIG_HOME": os.path.join(work, "config"), "XDG_CACHE_HOME": os.path.join(work, "cache"), "GSETTINGS_BACKEND": "memory"}
+    input_method = subprocess.Popen(["dbus-run-session", "--", "ibus-daemon", "--panel=disable"], env={**env, **more}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    end = time.time() + 20
+    while time.time() < end:
+        chosen = subprocess.run(["ibus", "engine", "hangul"], env={**env, **more}, capture_output=True, text=True, timeout=20)
+        if "hangul" in subprocess.run(["ibus", "engine"], env={**env, **more}, capture_output=True, text=True, timeout=20).stdout: return more
+        time.sleep(0.2)
+    raise SystemExit("IBus did not start: " + chosen.stderr)
+
+input_method = None
+only = os.environ.get("ONLY", "").split()
 tests = [(typing, {}), (accents, {}), (alphabets, {}), (clipboard, {}), (long_paste, {}), (mouse, {}), (picture, {}), (resizing, {}), (requests, {}), (dense, {"dpi": 192}), (dark, {"GTK_THEME": "Adwaita-dark"})]
+method_env = start_input_method()
+if method_env: tests += [(korean, method_env)] + [(chinese, method_env)] * os.path.exists("/usr/share/ibus/component/libpinyin.xml")
+else: print("     korean: not tried, there is no ibus-daemon with the hangul engine here")
 try:
     for test, options in tests:
+        if only and test.__name__ not in only: continue
         run("setxkbmap", "us")
         a = App(**options)
         try:
@@ -126,10 +160,12 @@ try:
             failures += 1
             print("FAIL", test.__name__, e)
             a.p.kill()
+            print("".join("     " + l + "\n" for l in a.p.communicate()[0].splitlines()[:20]), end="")
     without = subprocess.run([exe], env={k: v for k, v in env.items() if k != "DISPLAY"}, capture_output=True, text=True, timeout=10)
     ok = without.returncode == 0 and "no screen" in without.stdout
     print("ok  " if ok else "FAIL", "no screen"); failures += not ok
 finally:
+    if input_method: os.killpg(input_method.pid, signal.SIGTERM); input_method.wait()
     server.terminate()
-    shutil.rmtree(work)
+    shutil.rmtree(work, ignore_errors=True)
 sys.exit(failures > 0)

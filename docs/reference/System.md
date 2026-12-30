@@ -195,11 +195,12 @@ struct Boolean : IEquatable<bool>, IHashable, IComparable<bool>
 ## Byte
 
 ```csharp
-struct Byte : IEquatable<byte>, IHashable, IComparable<byte>, INumber<byte>
+struct Byte : IEquatable<byte>, IHashable, IComparable<byte>, INumber<byte>, IFormattable
 {
     const byte MaxValue = 255;
     const byte MinValue = 0;
     string ToString();
+    string ToString(string format);
     bool Equals(byte other);
     ulong Hash();
     int CompareTo(byte other);
@@ -207,6 +208,10 @@ struct Byte : IEquatable<byte>, IHashable, IComparable<byte>, INumber<byte>
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static byte Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static byte Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 
@@ -307,11 +312,13 @@ static class Console
 A moment in UTC, from year 1 to year 9999, with nanoseconds. For the current one, use the `Clock` service.
 
 ```csharp
-readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashable, IShaped<DateTime>
+readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashable, IFormattable, IShaped<DateTime>
 {
     /// Ends the program if the date does not exist; use `Create` for values that come from outside.
     DateTime(int year, int month, int day, int hour = 0, int minute = 0, int second = 0);
     static DateTime? Create(int year, int month, int day, int hour = 0, int minute = 0, int second = 0);
+    static DateTime MinValue { get; }
+    static DateTime MaxValue { get; }
     static DateTime UnixEpoch { get; }
     static DateTime FromUnixTimeSeconds(long seconds);
     static DateTime FromUnixTimeMilliseconds(long ms);
@@ -354,10 +361,15 @@ readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashabl
     static int DaysInMonth(int year, int month);
     /// ISO 8601: `2026-12-30T16:12:47Z`, with a fraction only when there is one.
     string ToString();
+    /// A standard format, such as `d` or `s`, or a pattern such as `yyyy-MM-dd HH:mm`. Names are in English.
+    /// `f` and `F` give up to nine digits of the second.
+    string ToString(string format);
     /// The date format of HTTP headers: `Wed, 30 Dec 2026 16:12:47 GMT`.
     string ToHttpDate();
     /// Reads ISO 8601: a date, optionally with a time, a fraction and `Z` or an offset. Without an offset the time is UTC.
     static DateTime Parse(string text) fails FormatError;
+    /// Reads text written in a format of `ToString(format)`. Parts that the format leaves out are those of 0001-01-01 00:00.
+    static DateTime Parse(string text, string format) fails FormatError;
 }
 ```
 
@@ -367,10 +379,102 @@ readonly struct DateTime : IEquatable<DateTime>, IComparable<DateTime>, IHashabl
 enum DayOfWeek { Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday }
 ```
 
+## Decimal
+
+Decimal number with up to 28 digits, for money and other values that must not change when written in decimal.
+Holds a 96-bit whole number and how many of its digits are decimals, so `1.50` keeps its zero.
+Results are exact when they fit, or rounded half to even. Overflow and division by zero end the program.
+JSON gets all the digits, as a number.
+
+```csharp
+struct Decimal : IEquatable<decimal>, IHashable, IComparable<decimal>, INumber<decimal>, IFormattable, IShaped<decimal>
+{
+    static readonly decimal Zero;
+    static readonly decimal One;
+    static readonly decimal MinusOne;
+    static readonly decimal MaxValue;
+    static readonly decimal MinValue;
+    /// Three parts of the whole number, 32 bits each, the sign, and the number of decimals from 0 to 28.
+    Decimal(int lo, int mid, int hi, bool isNegative, byte scale);
+    /// How many digits come after the point.
+    byte Scale { get; }
+    static bool IsNegative(decimal value);
+    static decimal Add(decimal a, decimal b);
+    static decimal Subtract(decimal a, decimal b);
+    static decimal Multiply(decimal a, decimal b);
+    static decimal Divide(decimal a, decimal b);
+    /// Has the sign of `a`.
+    static decimal Remainder(decimal a, decimal b);
+    static decimal Negate(decimal value);
+    static decimal Abs(decimal value);
+    static int Sign(decimal value);
+    static int Compare(decimal a, decimal b);
+    static decimal operator +(decimal a, decimal b);
+    static decimal operator -(decimal a, decimal b);
+    static decimal operator *(decimal a, decimal b);
+    static decimal operator /(decimal a, decimal b);
+    static decimal operator %(decimal a, decimal b);
+    static decimal operator +(decimal a);
+    static decimal operator -(decimal a);
+    static decimal operator ++(decimal a);
+    static decimal operator --(decimal a);
+    static bool operator ==(decimal a, decimal b);
+    static bool operator !=(decimal a, decimal b);
+    static bool operator <(decimal a, decimal b);
+    static bool operator >(decimal a, decimal b);
+    static bool operator <=(decimal a, decimal b);
+    static bool operator >=(decimal a, decimal b);
+    /// Half to even, unless another way is given.
+    static decimal Round(decimal value, int decimals = 0, MidpointRounding mode = MidpointRounding.ToEven);
+    static decimal Floor(decimal value);
+    static decimal Ceiling(decimal value);
+    static decimal Truncate(decimal value);
+    /// The same number without zeros at the end of the decimals.
+    static decimal Normalize(decimal value);
+    static implicit operator decimal(sbyte v);
+    static implicit operator decimal(short v);
+    static implicit operator decimal(int v);
+    static implicit operator decimal(long v);
+    static implicit operator decimal(byte v);
+    static implicit operator decimal(ushort v);
+    static implicit operator decimal(uint v);
+    static implicit operator decimal(ulong v);
+    static implicit operator decimal(char v);
+    /// Keeps 15 digits, the ones that a `double` is sure of: `(decimal)0.1` is `0.1`.
+    static explicit operator decimal(double v);
+    /// Keeps 7 digits.
+    static explicit operator decimal(float v);
+    static explicit operator sbyte(decimal v);
+    static explicit operator short(decimal v);
+    static explicit operator int(decimal v);
+    static explicit operator long(decimal v);
+    static explicit operator byte(decimal v);
+    static explicit operator ushort(decimal v);
+    static explicit operator uint(decimal v);
+    static explicit operator ulong(decimal v);
+    static explicit operator char(decimal v);
+    static explicit operator double(decimal v);
+    static explicit operator float(decimal v);
+    /// The nearest `double`.
+    double ToDouble();
+    /// All the decimals, also zeros at the end.
+    string ToString();
+    /// The formats of floating-point numbers. Half rounds away from zero.
+    string ToString(string format);
+    /// Parses decimal text, with an optional exponent. More digits than fit are rounded.
+    static decimal Parse(string text) fails FormatError;
+    bool Equals(decimal other);
+    int CompareTo(decimal other);
+    /// Equal numbers have the same hash: `1.0` and `1.00`.
+    ulong Hash();
+    decimal Plus(decimal other);
+}
+```
+
 ## Double
 
 ```csharp
-struct Double : IEquatable<double>, IComparable<double>, INumber<double>
+struct Double : IEquatable<double>, IComparable<double>, INumber<double>, IFormattable
 {
     const double MaxValue = 1.7976931348623157E+308;
     const double MinValue = -1.7976931348623157E+308;
@@ -378,11 +482,16 @@ struct Double : IEquatable<double>, IComparable<double>, INumber<double>
     const double PositiveInfinity = (double)1.0 / (double)0.0;
     const double NegativeInfinity = (double)-1.0 / (double)0.0;
     string ToString();
+    string ToString(string format);
     bool Equals(double other);
     int CompareTo(double other);
     double Plus(double other);
     double ToDouble();
     static bool IsNaN(double v);
+    static bool IsInfinity(double v);
+    static bool IsFinite(double v);
+    /// The smallest number above zero.
+    const double Epsilon = 5e-324;
     static double Parse(string text) fails FormatError;
 }
 ```
@@ -538,6 +647,17 @@ interface IEquatable<T>
 }
 ```
 
+## IFormattable
+
+Text in a format chosen by the caller: `$"{price:N2}"` is `price.ToString("N2")`.
+
+```csharp
+interface IFormattable
+{
+    string ToString(string format);
+}
+```
+
 ## IHashable
 
 ```csharp
@@ -559,6 +679,18 @@ interface INumber<T>
 }
 ```
 
+## IProxy<E>
+
+Answers the calls of a service made by `Shape.Proxy`. `A` has the shape of the method and `T` is its result: `Unit` when it has none,
+which `Shape.Read` gives without reading anything. An error in a method that cannot fail ends the program.
+
+```csharp
+interface IProxy<E>
+{
+        T Call<T, A>(int method, A arguments) fails E;
+}
+```
+
 ## IShapeReader<E>
 
 Supplies the parts of a value. Every method may fail with the reader's own error.
@@ -575,10 +707,14 @@ interface IShapeReader<E>
     mut long ReadInt(long min, long max) fails E;
     mut ulong ReadUInt(ulong max) fails E;
     mut double ReadFloat() fails E;
+    /// The digits of a number, as they are in the source.
+    mut string ReadNumber() fails E;
     mut char ReadChar() fails E;
     mut string ReadText() fails E;
     /// Position of the value among the names of a plain enum.
     mut int ReadChoice(Shape shape) fails E;
+    /// A whole `byte[]`. Null, the default, means that it has to be read as a sequence of numbers.
+    mut byte[]? ReadBytes() fails E;
     mut void BeginSequence() fails E;
     /// False after the last item.
     mut bool NextItem() fails E;
@@ -610,10 +746,14 @@ interface IShapeWriter
     mut void Int(long value);
     mut void UInt(ulong value);
     mut void Float(double value);
+    /// A decimal number with all its digits, such as `1.50`.
+    mut void Number(string digits);
     mut void Char(char value);
     mut void Text(string value);
     /// Value of a plain enum. `index` is -1 when no name has the value.
     mut void Choice(Shape shape, int index, long value);
+    /// Takes a `byte[]` whole. False, the default, leaves it to be written as a sequence of numbers.
+    mut bool Bytes(byte[] value);
     mut void BeginSequence(int count);
     /// Comes before each item.
     mut void Item();
@@ -640,7 +780,7 @@ Type that writes and reads itself, such as a collection or a number with a text 
 interface IShaped<T>
 {
     void WriteShape<W>(mut W writer) where W : IShapeWriter;
-    static abstract T ReadShape<R, E>(mut R reader) fails E where R : IShapeReader<E>;
+    static abstract T ReadShape<R, [Owned] E>(mut R reader) fails E where R : IShapeReader<E>;
 }
 ```
 
@@ -658,11 +798,12 @@ readonly struct Index
 ## Int16
 
 ```csharp
-struct Int16 : IEquatable<short>, IHashable, IComparable<short>, INumber<short>
+struct Int16 : IEquatable<short>, IHashable, IComparable<short>, INumber<short>, IFormattable
 {
     const short MaxValue = 32767;
     const short MinValue = -32768;
     string ToString();
+    string ToString(string format);
     bool Equals(short other);
     ulong Hash();
     int CompareTo(short other);
@@ -670,17 +811,22 @@ struct Int16 : IEquatable<short>, IHashable, IComparable<short>, INumber<short>
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static short Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static short Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 
 ## Int32
 
 ```csharp
-struct Int32 : IEquatable<int>, IHashable, IComparable<int>, INumber<int>
+struct Int32 : IEquatable<int>, IHashable, IComparable<int>, INumber<int>, IFormattable
 {
     const int MaxValue = 2147483647;
     const int MinValue = -2147483648;
     string ToString();
+    string ToString(string format);
     bool Equals(int other);
     ulong Hash();
     int CompareTo(int other);
@@ -688,17 +834,22 @@ struct Int32 : IEquatable<int>, IHashable, IComparable<int>, INumber<int>
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static int Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static int Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 
 ## Int64
 
 ```csharp
-struct Int64 : IEquatable<long>, IHashable, IComparable<long>, INumber<long>
+struct Int64 : IEquatable<long>, IHashable, IComparable<long>, INumber<long>, IFormattable
 {
     const long MaxValue = 9223372036854775807;
     const long MinValue = -9223372036854775808;
     string ToString();
+    string ToString(string format);
     bool Equals(long other);
     ulong Hash();
     int CompareTo(long other);
@@ -706,6 +857,10 @@ struct Int64 : IEquatable<long>, IHashable, IComparable<long>, INumber<long>
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static long Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static long Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 
@@ -727,25 +882,102 @@ layer ManualClock(DateTime start) : Clock
 
 ## Math
 
+Functions over numbers. The ones that round say how; the others follow the C library.
+
 ```csharp
 static class Math
 {
+    const double PI = 3.14159265358979323846;
+    const double E = 2.7182818284590452354;
+    const double Tau = 6.283185307179586476925;
+    static sbyte Min(sbyte a, sbyte b);
+    static sbyte Max(sbyte a, sbyte b);
+    static byte Min(byte a, byte b);
+    static byte Max(byte a, byte b);
+    static short Min(short a, short b);
+    static short Max(short a, short b);
+    static ushort Min(ushort a, ushort b);
+    static ushort Max(ushort a, ushort b);
     static int Min(int a, int b);
     static int Max(int a, int b);
+    static uint Min(uint a, uint b);
+    static uint Max(uint a, uint b);
     static long Min(long a, long b);
     static long Max(long a, long b);
+    static ulong Min(ulong a, ulong b);
+    static ulong Max(ulong a, ulong b);
+    static float Min(float a, float b);
+    static float Max(float a, float b);
     static double Min(double a, double b);
     static double Max(double a, double b);
+    static decimal Min(decimal a, decimal b);
+    static decimal Max(decimal a, decimal b);
+    /// The number, or the limit that it passes. Ends the program if the limits are reversed.
+    static sbyte Clamp(sbyte value, sbyte min, sbyte max);
+    static byte Clamp(byte value, byte min, byte max);
+    static short Clamp(short value, short min, short max);
+    static ushort Clamp(ushort value, ushort min, ushort max);
+    static int Clamp(int value, int min, int max);
+    static uint Clamp(uint value, uint min, uint max);
+    static long Clamp(long value, long min, long max);
+    static ulong Clamp(ulong value, ulong min, ulong max);
+    static float Clamp(float value, float min, float max);
+    static double Clamp(double value, double min, double max);
+    static decimal Clamp(decimal value, decimal min, decimal max);
+    static sbyte Abs(sbyte v);
+    static short Abs(short v);
     static int Abs(int v);
     static long Abs(long v);
+    static float Abs(float v);
     static double Abs(double v);
-    static double Sqrt(double v);
+    static decimal Abs(decimal v);
+    static int Sign(int v);
+    static int Sign(long v);
+    /// Ends the program if the number is NaN.
+    static int Sign(double v);
+    static int Sign(decimal v);
+    static double CopySign(double size, double sign);
+    static (int Quotient, int Remainder) DivRem(int a, int b);
+    static (long Quotient, long Remainder) DivRem(long a, long b);
+    static (uint Quotient, uint Remainder) DivRem(uint a, uint b);
+    static (ulong Quotient, ulong Remainder) DivRem(ulong a, ulong b);
+    static long BigMul(int a, int b);
     static double Floor(double v);
     static double Ceiling(double v);
+    static double Truncate(double v);
+    static decimal Floor(decimal v);
+    static decimal Ceiling(decimal v);
+    static decimal Truncate(decimal v);
+    /// The nearest whole number. Halves go to the even one, unless another way is given.
+    static double Round(double v, MidpointRounding mode = MidpointRounding.ToEven);
+    /// With up to 15 decimals. A `double` seldom holds a decimal fraction exactly; for money use `decimal`.
+    static double Round(double v, int decimals, MidpointRounding mode = MidpointRounding.ToEven);
+    static decimal Round(decimal v, int decimals = 0, MidpointRounding mode = MidpointRounding.ToEven);
+    static double Sqrt(double v);
+    static double Cbrt(double v);
+    static double Exp(double v);
+    static double Log(double v);
+    static double Log2(double v);
+    static double Log10(double v);
+    static double Log(double v, double newBase);
     static double Pow(double a, double b);
+    /// a * b + c, rounded once.
+    static double FusedMultiplyAdd(double a, double b, double c);
     static double Sin(double v);
     static double Cos(double v);
-    const double PI = 3.14159265358979323846;
+    static double Tan(double v);
+    static double Asin(double v);
+    static double Acos(double v);
+    static double Atan(double v);
+    static double Sinh(double v);
+    static double Cosh(double v);
+    static double Tanh(double v);
+    static double Asinh(double v);
+    static double Acosh(double v);
+    static double Atanh(double v);
+    /// Angle of the point (x, y), from -PI to PI.
+    static double Atan2(double y, double x);
+    static (double Sin, double Cos) SinCos(double v);
 }
 ```
 
@@ -778,6 +1010,14 @@ layer MemoryEnvironment : Environment
     int ProcessorCount();
     long ProcessId();
 }
+```
+
+## MidpointRounding
+
+Where a number halfway between two others goes.
+
+```csharp
+enum MidpointRounding { ToEven, AwayFromZero, ToZero, ToNegativeInfinity, ToPositiveInfinity }
 ```
 
 ## Nullable<T>
@@ -919,11 +1159,12 @@ struct Result<T, E>
 ## SByte
 
 ```csharp
-struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>, INumber<sbyte>
+struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>, INumber<sbyte>, IFormattable
 {
     const sbyte MaxValue = 127;
     const sbyte MinValue = -128;
     string ToString();
+    string ToString(string format);
     bool Equals(sbyte other);
     ulong Hash();
     int CompareTo(sbyte other);
@@ -931,6 +1172,10 @@ struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>, INumber<sbyte>
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static sbyte Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static sbyte Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 
@@ -959,15 +1204,20 @@ readonly struct Shape
     static void Write<T, W>(T value, mut W writer) where W : IShapeWriter;
     /// Builds a value from what the reader supplies.
     static T Read<T, R, E>(mut R reader) fails E where R : IShapeReader<E>;
+    /// Calls a method of a service by its position: the reader supplies the arguments as a record, and the writer receives the result, if there is one.
+    static void Invoke<S, R, W, E>(S service, int method, mut R reader, mut W writer) fails E where R : IShapeReader<E> where W : IShapeWriter;
+    /// A layer of the service `S` that turns every call into `proxy.Call`. The proxy may hold borrows when the service is marked `[HoldsBorrows]` (`System.Threading.Tasks`).
+    static S Proxy<S, P, E>(move P proxy) where P : IProxy<E>;
     ShapeKind Kind { get; }
     /// Size of a number.
     int Bits { get; }
     view string Name { get; }
     view string Doc { get; }
-    /// Members of a record, cases of a sum or values of a plain enum.
+    /// Members of a record, cases of a sum, values of a plain enum or methods of a service. The shape of a method is a record of its parameters.
     int Count { get; }
-    /// What an optional, sequence or map holds.
+    /// What an optional, sequence or map holds, or the result of a method. `HasElement` is false for a method without a result.
     Shape Element { get; }
+    bool HasElement { get; }
     Shape Key { get; }
     view string MemberName(int i);
     view string MemberDoc(int i);
@@ -996,13 +1246,13 @@ class ShapeAttribute : Attribute
 ## ShapeKind
 
 ```csharp
-enum ShapeKind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tuple, Record, Sum, Choice }
+enum ShapeKind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tuple, Record, Sum, Choice, Service }
 ```
 
 ## Single
 
 ```csharp
-struct Single : IEquatable<float>, IComparable<float>, INumber<float>
+struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IFormattable
 {
     const float MaxValue = 3.40282347E+38F;
     const float MinValue = -3.40282347E+38F;
@@ -1010,11 +1260,14 @@ struct Single : IEquatable<float>, IComparable<float>, INumber<float>
     const float PositiveInfinity = (float)1.0 / (float)0.0;
     const float NegativeInfinity = (float)-1.0 / (float)0.0;
     string ToString();
+    string ToString(string format);
     bool Equals(float other);
     int CompareTo(float other);
     float Plus(float other);
     double ToDouble();
     static bool IsNaN(float v);
+    static bool IsInfinity(float v);
+    static bool IsFinite(float v);
     static float Parse(string text) fails FormatError;
 }
 ```
@@ -1064,6 +1317,8 @@ class String : IEquatable<string>, IHashable, IComparable<string>, ICloneable<st
     bool EndsWith(string value);
     /// Characters, one by one. `Length` counts bytes; `CharCount` counts characters.
     Seq<char> Chars();
+    /// Characters as people see them: `é` is one even when written with a separate accent, and so is a family emoji.
+    Seq<view string> Graphemes();
     int CharCount { get; }
     int IndexOf(char value);
     bool Contains(char value);
@@ -1071,12 +1326,18 @@ class String : IEquatable<string>, IHashable, IComparable<string>, ICloneable<st
     bool EndsWith(char value);
     int LastIndexOf(string value);
     int LastIndexOf(char value);
+    /// The same text with each character written in one way, so that equal-looking texts are equal.
+    /// The K forms also replace variants, such as `ﬁ` by `fi` and `²` by `2`.
+    string Normalize(System.Text.NormalizationForm form = System.Text.NormalizationForm.FormC);
+    bool IsNormalized(System.Text.NormalizationForm form = System.Text.NormalizationForm.FormC);
     view string Trim();
     view string TrimStart();
     view string TrimEnd();
     /// Without repetitions of a character at both ends.
     view string Trim(char c);
     /// What follows `prefix`, or the whole text if it does not start with it.
+    view string TrimStart(char c);
+    view string TrimEnd(char c);
     view string TrimPrefix(string prefix);
     view string TrimSuffix(string suffix);
     static bool IsNullOrWhiteSpace(string? s);
@@ -1137,7 +1398,7 @@ static class Structural
 Length of time in nanoseconds. In JSON and other formats it is an ISO 8601 duration, such as `PT1M30S`.
 
 ```csharp
-readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IShaped<TimeSpan>
+readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IFormattable, IShaped<TimeSpan>
 {
     static TimeSpan Zero { get; }
     static TimeSpan MaxValue { get; }
@@ -1146,18 +1407,34 @@ readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IShap
     static TimeSpan FromSeconds(double n);
     static TimeSpan FromMinutes(double n);
     static TimeSpan FromHours(double n);
-    long Milliseconds { get; }
-    double TotalMilliseconds { get; }
+    static TimeSpan FromDays(double n);
+    int Days { get; }
+    int Hours { get; }
+    int Minutes { get; }
+    int Seconds { get; }
+    int Milliseconds { get; }
+    double TotalDays { get; }
+    double TotalHours { get; }
+    double TotalMinutes { get; }
     double TotalSeconds { get; }
+    double TotalMilliseconds { get; }
+    /// Without the sign.
+    TimeSpan Duration();
     int CompareTo(TimeSpan other);
     static TimeSpan operator +(TimeSpan a, TimeSpan b);
     static TimeSpan operator -(TimeSpan a, TimeSpan b);
     static TimeSpan operator *(TimeSpan a, long n);
+    static TimeSpan operator -(TimeSpan a);
+    static TimeSpan operator /(TimeSpan a, long n);
+    static double operator /(TimeSpan a, TimeSpan b);
     static bool operator <(TimeSpan a, TimeSpan b);
     static bool operator >(TimeSpan a, TimeSpan b);
     static bool operator <=(TimeSpan a, TimeSpan b);
     static bool operator >=(TimeSpan a, TimeSpan b);
     string ToString();
+    /// `c` is `1.02:03:04.5` with the parts that are needed, `g` the same without days when there are none, and any other
+    /// text a pattern of `d`, `h`, `m`, `s`, `f` and `F`, such as `hh:mm:ss.fff`. A pattern leaves out the sign.
+    string ToString(string format);
     /// ISO 8601: `P1DT2H3M4.5S`.
     string ToIsoString();
     /// Reads `PT1M30.5S`, or the short form `1m30s` with `d`, `h`, `m`, `s`, `ms`, `us` and `ns`.
@@ -1170,11 +1447,12 @@ readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IShap
 ## UInt16
 
 ```csharp
-struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>, INumber<ushort>
+struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>, INumber<ushort>, IFormattable
 {
     const ushort MaxValue = 65535;
     const ushort MinValue = 0;
     string ToString();
+    string ToString(string format);
     bool Equals(ushort other);
     ulong Hash();
     int CompareTo(ushort other);
@@ -1182,17 +1460,22 @@ struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>, INumber<usho
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static ushort Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static ushort Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 
 ## UInt32
 
 ```csharp
-struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>, INumber<uint>
+struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>, INumber<uint>, IFormattable
 {
     const uint MaxValue = 4294967295;
     const uint MinValue = 0;
     string ToString();
+    string ToString(string format);
     bool Equals(uint other);
     ulong Hash();
     int CompareTo(uint other);
@@ -1200,17 +1483,22 @@ struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>, INumber<uint>
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static uint Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static uint Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 
 ## UInt64
 
 ```csharp
-struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>, INumber<ulong>
+struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>, INumber<ulong>, IFormattable
 {
     const ulong MaxValue = 18446744073709551615;
     const ulong MinValue = 0;
     string ToString();
+    string ToString(string format);
     bool Equals(ulong other);
     ulong Hash();
     int CompareTo(ulong other);
@@ -1218,6 +1506,10 @@ struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>, INumber<ulong>
     double ToDouble();
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     static ulong Parse(string text) fails FormatError;
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    static ulong Parse(string text, int radix) fails FormatError;
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    string ToString(int radix);
 }
 ```
 

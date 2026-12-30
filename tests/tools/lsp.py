@@ -674,6 +674,22 @@ def dotnet_libraries(s):
 
 
 @test
+def dotnet_objects_cross_packages(s):
+    open_ = package(s, "net", {**PACKAGES,
+        "geo/src/square.bs": "using Dotnet.System.IO;\npublic static class Lines\n{\n    public static DirectoryInfo Start() needs DotnetRuntime fails DotnetException => DirectoryInfo.New(\"a\")?;\n}\n",
+        "geo/tests/square.bs": "",
+        "app/src/main.bs": "using Dotnet.System.IO;\nprovide (DotnetHost.Start()?)\n{\n    DirectoryInfo b = Lines.Start()?;\n    Console.WriteLine(b.Name()?);\n}\n",
+        "app/src/deep/double.bs": "", "app/tests/double.bs": ""})
+    uri, _ = open_("app/src/main.bs")
+    equal([], s.wait_diagnostics(uri))
+    uri, pos = open_("app/src/main.bs", "provide (DotnetHost.Start()?)\n{\n    var b = Lines.St^art()?;\n}\n")
+    here = {"textDocument": {"uri": uri}, "position": pos}
+    assert "DirectoryInfo" in s.request("textDocument/hover", here)["contents"]["value"]
+    d = s.request("textDocument/definition", here)
+    assert d[0]["uri"].endswith("/net/geo/src/square.bs"), d
+
+
+@test
 def completes_traits(s):
     names = [i["label"] for i in s.at("completion", "@derive(Eq, ^)\nclass A { public int X; }\n")["items"]]
     assert {"Ord", "Show", "Json", "Args"} <= set(names), names

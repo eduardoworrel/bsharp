@@ -1,0 +1,20 @@
+// The pages of ../properties.bs with a mistake: the last page is lost when it is not full.
+using System.Testing;
+
+type PageSize = int where value >= 1 && value <= 50;
+
+static int PageCount(int count, PageSize size) => count / size;
+
+static List<int> Page(List<int> items, int number, PageSize size)
+{
+    var page = new List<int>();
+    for (int i = number * size; i < items.Count && page.Count < size; i++) page.Add(items[i]);
+    return page;
+}
+
+test "the pages together are the whole list" (List<int> items, PageSize size)
+{
+    var all = new List<int>();
+    for (int i = 0; i < PageCount(items.Count, size); i++) foreach (var x in Page(items, i, size)) all.Add(x);
+    Assert.Equal(items, all);
+}

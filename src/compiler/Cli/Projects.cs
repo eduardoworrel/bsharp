@@ -121,19 +121,37 @@ public static class Projects
         return r;
     }
 
-    private static readonly Dictionary<Unit, CSharpCompilation> s_compiled = [];
+    private static readonly Dictionary<Unit, List<SyntaxTree>> s_trees = [];
+    private static List<SyntaxTree> Trees(Unit u) { lock (s_trees) return s_trees.TryGetValue(u, out var t) ? t : s_trees[u] = Trees(u.Sources); }
+
+    public static bool UsesDotnet(Unit u) => Trees(u).Any(BSharp.Dotnet.DotnetBinder.IsUsed);
+
+    /// <summary>
+    /// The .NET members that a program and its packages use, declared once for all of them, so that a .NET object can go from one package to another.
+    /// Null when nothing uses .NET, or when `problems` says why it cannot be used.
+    /// </summary>
+    public static (Dotnet.DotnetBindings Bindings, CSharpCompilation Declarations)? Net(Project project, Unit u, IReadOnlyList<SyntaxTree> own, bool tests, List<Diag> problems)
+    {
+        var packages = u.Closure(tests);
+        foreach (var d in packages) problems.AddRange(Permissions.CheckDotnet(d.Name, Trees(d), project.Allowed(u, d)));
+        if (problems.Count > 0) return null;
+        return BSharp.Dotnet.DotnetBinder.Bind([.. packages.SelectMany(Trees), .. own], problems) is { } net ? (net, Declarations(net)) : null;
+    }
+    public static CSharpCompilation Declarations(Dotnet.DotnetBindings net) => Frontend.Create("dotnet", [net.Tree], OutputKind.DynamicallyLinkedLibrary);
+
+    private static readonly Dictionary<(Unit, CSharpCompilation?), CSharpCompilation> s_compiled = [];
 
     /// <summary>Binds the sources of a package, as its dependents see it.</summary>
-    public static CSharpCompilation Compile(Unit u)
+    public static CSharpCompilation Compile(Unit u, CSharpCompilation? net = null)
     {
-        lock (s_compiled) if (s_compiled.TryGetValue(u, out var c)) return c;
-        var r = Compile(u, u.Sources, false);
-        lock (s_compiled) return s_compiled[u] = r;
+        lock (s_compiled) if (s_compiled.TryGetValue((u, net), out var c)) return c;
+        var r = Compile(u, Trees(u), false, net);
+        lock (s_compiled) return s_compiled[(u, net)] = r;
     }
 
     /// <summary>Binds chosen files of a package: its sources with tests or benchmarks.</summary>
-    public static CSharpCompilation Compile(Unit u, IReadOnlyList<string> files, bool tests)
-        => Frontend.Create(u.Name, Trees(files), references: [.. u.Closure(tests).Select(Compile)]);
+    public static CSharpCompilation Compile(Unit u, IReadOnlyList<SyntaxTree> trees, bool tests, CSharpCompilation? net = null)
+        => Frontend.Create(u.Name, trees, references: [.. u.Closure(tests).Select(d => Compile(d, net)), .. net is null ? Array.Empty<CSharpCompilation>() : [net]]);
 
     public static List<SyntaxTree> Trees(IReadOnlyList<string> files) => [.. files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), Display(f)))];
 

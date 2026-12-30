@@ -201,29 +201,37 @@ public static partial class Cli
     internal static Analysis? Check(Project project, Unit unit, IReadOnlyList<string> files, bool tests, List<SyntaxTree>? extra = null)
     {
         if (files.Count == 0) throw new CliError($"package `{unit.Name}` has no .bs files under src");
+        List<SyntaxTree> trees = [.. Projects.Trees(files), .. extra ?? []];
+        var problems = new List<Diag>();
+        var net = Projects.Net(project, unit, trees, tests, problems);
+        if (problems.Count > 0) return Failed(problems);
         foreach (var d in unit.Closure(tests))
         {
             var allowed = project.Allowed(unit, d);
-            var compiled = Projects.Compile(d);
-            if (compiled.SyntaxTrees.Any(BSharp.Dotnet.DotnetBinder.IsUsed)) throw new CliError($"package `{d.Name}` uses .NET libraries; for now only the program itself can", 1);
+            var compiled = Projects.Compile(d, net?.Declarations);
             var bad = Permissions.Check(d.Name, compiled, allowed, !d.Fetched);
-            if (bad.Count == 0 && !CheckedBefore(d)) bad = Analysis.Run(compiled).Diagnostics;
-            if (bad.Count == 0) { Remember(d); continue; }
+            if (bad.Count == 0 && !CheckedBefore(d)) bad = Analysis.Run(compiled, net?.Bindings).Diagnostics;
+            if (bad.Count > 0) return Failed(bad);
+            Remember(d);
+        }
+        var c = Projects.Compile(unit, trees, tests, net?.Declarations);
+        if (!Projects.IsProgram(c.SyntaxTrees)) c = c.WithOptions(c.Options.WithOutputKind(OutputKind.DynamicallyLinkedLibrary));
+        var program = Analysis.Run(c, net?.Bindings);
+        foreach (var x in program.Diagnostics) Console.Error.WriteLine(Driver.Render(x));
+        return program.HasErrors ? null : program;
+
+        static Analysis? Failed(List<Diag> bad)
+        {
             foreach (var x in bad) Console.Error.WriteLine(Driver.Render(x));
             return null;
         }
-        var c = Projects.Compile(unit, files, tests);
-        if (extra != null) c = c.AddSyntaxTrees(extra);
-        if (!Projects.IsProgram(c.SyntaxTrees)) c = c.WithOptions(c.Options.WithOutputKind(OutputKind.DynamicallyLinkedLibrary));
-        var program = Analysis.Run(c);
-        foreach (var x in program.Diagnostics) Console.Error.WriteLine(Driver.Render(x));
-        return program.HasErrors ? null : program;
     }
 
     // A fetched package cannot change, so one successful check per compiler is enough.
     private static string? Stamp(Unit u)
     {
-        if (!u.Fetched) return null;
+        // What .NET has may change without any change in the package.
+        if (!u.Fetched || u.Closure(false).Append(u).Any(Projects.UsesDotnet)) return null;
         var text = string.Join('\n', u.Closure(false).Append(u).Select(x => x.Fetched ? x.Checksum : null).Append(ToolStamp.Value));
         return u.Closure(false).Any(x => !x.Fetched) ? null : Path.Combine(PackageCache.Root, "checked", Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..32]);
     }

@@ -133,6 +133,15 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 - TLS runs over memory. `lib/System/Net/Security/Tls.bs` moves the bytes between the engine and any `Connection`, so waits, timeouts and cancellation are those of the connection.
 - A client keeps what it needs to resume its last sessions with each host (`bstls.c`, up to four per host), and a server hands its state to the client in encrypted tickets, so it keeps nothing. A session is used once, and only while the certificate it was opened with is valid.
 
+## Command line, packages and releases
+
+- `src/compiler/Cli` holds the commands. `Cli.cs` lists them; each larger one has its own `Cli.NAME.cs`. A `CliError` is a message for the person, without a stack trace.
+- `Projects` reads `bsharp.toml` and turns every package into a compilation of its own; `Resolver` chooses versions and writes `bsharp.lock`; `Permissions` refuses native code and services that were not granted.
+- `NativeToolchain` is the only place that starts Clang. Objects of the runtime are kept in the user's cache by content.
+- `Toolchains` installs versions and hands over to the one a project asks for. A compiler built from source never hands over.
+- `Rewriter` has the rules of `bsharp rewrite`; `migrations/to-X.Y.Z.toml` are the ones for each version.
+- `eng/package.py` makes the package. `.github/workflows/ci.yml` builds it on each platform, installs it with `install.sh` or `install.ps1`, and runs `eng/test.py` with it. To publish, change `<Version>` in the project file and push the tag `vX.Y.Z`: `release.yml` runs the same CI and publishes those packages.
+
 ## Commands
 
 ```
