@@ -5642,8 +5642,8 @@ namespace Microsoft.CodeAnalysis.CSharp
         private BoundExpression BindNullCoalescingOperator(BinaryExpressionSyntax node, BindingDiagnosticBag diagnostics)
         {
             var leftOperand = BindValue(node.Left, diagnostics, BindValueKind.RValue);
-            leftOperand = BindToNaturalType(leftOperand, diagnostics);
-            var rightOperand = BindValue(node.Right, diagnostics, BindValueKind.RValue);
+            leftOperand = UnwrapView(BindToNaturalType(leftOperand, diagnostics), diagnostics);
+            var rightOperand = UnwrapView(BindValue(node.Right, diagnostics, BindValueKind.RValue), diagnostics);
 
             // If either operand is bad, bail out preventing more cascading errors
             if (leftOperand.HasAnyErrors || rightOperand.HasAnyErrors)

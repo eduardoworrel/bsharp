@@ -1,0 +1,35 @@
+// using, foreach over classes and inherited enumerators, `set` beside `ref get`, stored functions that borrow.
+class D(string name) : IDisposable { public mut void Dispose() { Console.WriteLine($"disposed {name}"); } }
+class En { private int _n = 2; public mut bool MoveNext() { _n--; return _n >= 0; } public int Current => _n; }
+class Coll { public En GetEnumerator() => new En(); }
+class Sub : Coll { }
+class Grid
+{
+    private List<int> _v = new(); private int _sets;
+    public Grid() { for (int i = 0; i < 4; i++) _v.Add(0); }
+    public ref int this[int k] { get => ref _v[k]; set { _sets++; _v[k] = value; } }
+    public int Sets => _sets;
+}
+class Owner<T>(move Func<T, bool> f) { public bool Run(T x) => f(x); }
+{ using var q = new D("q"); Console.WriteLine("in"); }
+foreach (var s in new Sub()) Console.WriteLine(s);
+var g = new Grid();
+g[1] = 5; g[1]++; g[2] += 3;
+Console.WriteLine($"{g[1]} {g[2]} {g.Sets}");
+string p = "a" + 1; int k = 2;
+Console.WriteLine(new Owner<string>(x => x.StartsWith(p) && x.Length > k).Run("a1b"));
+static view string? Dir(string p) { if (p == "") return null; return p.Substring(0, 1); }
+static void First(string p) { if (Dir(p) is not string s) { Console.WriteLine("none"); return; } Console.WriteLine($"[{s}]"); }
+static string? Made(string p) => p == "" ? null : p + "!";
+static void Own(string p) { if (Made(p) is not string s) return; Console.WriteLine(s); }
+static void Tested(string p) { var d = Dir(p); if (d == null) return; Console.WriteLine(d.Length); }
+First("yx"); First(""); Own("k"); Tested("yx");
+class Bad { }
+static List<int> Load(int n) fails Bad { if (n == 0) fail new Bad(); var r = new List<int>(); r.Add(n); return r; }
+static int Total(int n) fails Bad => Load(n)?.Count + Load(n)?[0];
+Console.WriteLine($"{Total(4) ?? -1} {Total(0) ?? -1}");
+Console.WriteLine(Dir("") ?? "nothing");
+Assert.Equal("y", Dir("yx"));
+shareable service Now { int Get(); }
+layer Manual : Now { private readonly System.Threading.Atomic<int> _n = new(1); public int Get() => _n.Load(); public void Advance() { _n.Add(1); } }
+{ var m = new Manual(); provide (m) { m.Advance(); Console.WriteLine(Now.Get()); } }

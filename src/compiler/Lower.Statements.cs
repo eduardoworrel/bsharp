@@ -18,6 +18,7 @@ public sealed partial class Lowering
             case IExpressionStatementOperation e: WithTemps(e.Syntax, () => Discard(e.Operation, true)); break;
             case IVariableDeclarationGroupOperation g: foreach (var d in g.Declarations) foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
             case IVariableDeclarationOperation d: foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
+            case IReturnOperation { Kind: not OperationKind.Return } y: Report("BS9001", y, "`yield`"); break;
             case IReturnOperation r: Return(r); break;
             case IConditionalOperation c: If(c); break;
             case IWhileLoopOperation w: While(w); break;
@@ -307,7 +308,7 @@ public sealed partial class Lowering
         {
             var body = NewBlock();
             Goto(next); _cur = next;
-            var more = Hold(new RCall(MethodRef.Of(moveNext), CallKind.Direct, [Operand.Of(Use.RefMut, en)], null, [], Ty.Bool));
+            var more = Hold(new RCall(MethodRef.Of(moveNext), KindOf(moveNext, en.Ty.Bare), [ReceiverOf(en, moveNext, true)], en.Ty.Bare, [], Ty.Bool));
             Branch(Operand.Of(Use.Copy, more), body, exit);
             _cur = body;
             PushScope();
@@ -315,7 +316,7 @@ public sealed partial class Lowering
             var gm = MethodRef.Of(getter);
             var cty = Signature.ReturnTy(getter).Subst(gm.Map);
             var item = Temp(cty);
-            Emit(item, new RCall(gm, CallKind.Direct, [Operand.Of(Use.RefShare, en)], null, [], cty));
+            Emit(item, new RCall(gm, KindOf(getter, en.Ty.Bare), [ReceiverOf(en, getter)], en.Ty.Bare, [], cty));
             BindLoopVariable(f, local, Strip(item));
             Statement(f.Body);
             PopScope();
@@ -371,10 +372,11 @@ public sealed partial class Lowering
     {
         PushScope();
         var layer = PlaceOf(l.LockedValue, hoist: true);
-        var held = Temp(Ty.ViewOf(layer.Ty.Bare, true), block: true);
-        Assign(held, Operand.Of(Use.Mut, Strip(layer)), true);
         var services = (l.LockedValue.Type as INamedTypeSymbol)?.AllInterfaces.Where(i => i.IsService()).ToList() ?? [];
         if (l.LockedValue.Type.IsService()) services.Add((INamedTypeSymbol)l.LockedValue.Type!);
+        bool mut = !services.All(s => s.IsShareableService());
+        var held = Temp(Ty.ViewOf(layer.Ty.Bare, mut), block: true);
+        Assign(held, mut ? Operand.Of(Use.Mut, Strip(layer)) : Borrow(Strip(layer)), true);
         if (services.Count == 0) Report("BS2002", l.LockedValue, l.LockedValue.Type?.Name);
         Top.Provided = [];
         foreach (var s in services)
@@ -531,14 +533,21 @@ public sealed partial class Lowering
 
 internal static class Signature2
 {
+    /// <summary>Member of the type, its base classes or its interfaces.</summary>
+    private static T? Find<T>(ITypeSymbol? type, string name, Func<T, bool> ok) where T : class, ISymbol
+    {
+        for (var t = type; t != null; t = t.BaseType) if (t.GetMembers(name).OfType<T>().FirstOrDefault(ok) is { } m) return m;
+        return type?.AllInterfaces.SelectMany(i => i.GetMembers(name).OfType<T>()).FirstOrDefault(ok);
+    }
+
     /// <summary>GetEnumerator, MoveNext and Current of a pattern-based foreach.</summary>
     public static (IMethodSymbol, IMethodSymbol, IPropertySymbol)? ForEach(IForEachLoopOperation f, IOperation source)
     {
         var type = source.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : source.Type;
-        var get = type?.GetMembers("GetEnumerator").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty);
+        var get = Find<IMethodSymbol>(type, "GetEnumerator", m => m.Parameters.IsEmpty);
         if (get is null) return null;
-        var move = get.ReturnType.GetMembers("MoveNext").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty);
-        var cur = get.ReturnType.GetMembers("Current").OfType<IPropertySymbol>().FirstOrDefault();
+        var move = Find<IMethodSymbol>(get.ReturnType, "MoveNext", m => m.Parameters.IsEmpty);
+        var cur = Find<IPropertySymbol>(get.ReturnType, "Current", _ => true);
         return move is null || cur is null ? null : (get, move, cur);
     }
 }

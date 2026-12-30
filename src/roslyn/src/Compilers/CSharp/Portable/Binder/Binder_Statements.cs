@@ -906,6 +906,9 @@ namespace Microsoft.CodeAnalysis.CSharp
                 BindToInferredDelegateType(value, diagnostics) :
                 BindToNaturalType(value, diagnostics);
 
+            // B#: `var d = f()` of a `view T` is a T variable that borrows, so null tests and members work as usual.
+            if (valueKind == BindValueKind.RValue) expression = UnwrapView(expression, diagnostics);
+
             // Certain expressions (null literals, method groups and anonymous functions) have no type of
             // their own and therefore cannot be the initializer of an implicitly typed local.
             if (!expression.HasAnyErrors && !expression.HasExpressionType())

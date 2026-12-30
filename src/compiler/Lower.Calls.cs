@@ -201,11 +201,11 @@ public sealed partial class Lowering
 
     // ---- closures ----
 
-    private Operand Closure(IDelegateCreationOperation d, bool owned) => Closure(d, owned ? ClosureMode.Owned : ClosureMode.Borrowed);
+    private Operand Closure(IDelegateCreationOperation d, bool owned) => Closure(d, !owned ? ClosureMode.Borrowed : IsMoved(d) || IsMoved(d.Target) ? ClosureMode.Owned : ClosureMode.Stored);
 
     private Operand Closure(IDelegateCreationOperation d, ClosureMode mode)
     {
-        bool owned = mode is ClosureMode.Owned or ClosureMode.Task;
+        bool owned = mode is ClosureMode.Owned or ClosureMode.Stored or ClosureMode.Task;
         var ty = Ty.Of(d.Type);
         var invoke = ((INamedTypeSymbol)d.Type!).DelegateInvokeMethod!;
         bool moves = IsMoved(d) || IsMoved(d.Target);
@@ -222,7 +222,6 @@ public sealed partial class Lowering
                 {
                     var r = Receiver(m.Instance, m.Method);
                     if (mode == ClosureMode.Concurrent && Signature.IsMut(m.Method)) Report("BS6003", m, Describe(m.Instance));
-                    if (owned && !(r.Ty.IsCopy && !r.Ty.IsBorrow)) Report("BS1011", m, Describe(m.Instance));
                     recv = [r];
                 }
                 foreach (var n in Signature.Needs(m.Method.OriginalDefinition)) Report("BS2001", m, m.Method.Name, n, "delegate");
@@ -235,7 +234,7 @@ public sealed partial class Lowering
 
     private Operand MakeClosure(IMethodSymbol symbol, IOperation body, IMethodSymbol? invoke, Ty ty, ClosureMode mode, bool moves, IOperation at)
     {
-        bool owned = mode == ClosureMode.Owned, heap = owned || mode == ClosureMode.Task;
+        bool owned = mode == ClosureMode.Owned, heap = owned || mode is ClosureMode.Task or ClosureMode.Stored;
         var c = new Lowering(symbol, _body.Name + ".closure" + _body.Closures.Count, _diags, this, mode) { _at = body.Syntax };
         c._body.IsClosure = true;
         c._body.Once = mode == ClosureMode.Task;
@@ -285,7 +284,14 @@ public sealed partial class Lowering
             }
         }
         var t = Temp(heap ? ty : Ty.ViewOf(ty));
-        Emit(t, new RClosure(c._body, ops.ToImmutable(), mode, t.Ty));
+        Place? frame = null;
+        if (!heap && ops.Count > 0)
+        {
+            // The captures live in this block's storage: borrowed for as long as the function is used.
+            frame = LocalPlace(NewLocal("$frame", Ty.I32, LocalKind.Temp));
+            (_scopes.FindLast(x => !x.Temp) ?? Top).Items.Add(new DropLocal(frame.Local));
+        }
+        Emit(t, new RClosure(c._body, ops.ToImmutable(), mode, frame, t.Ty));
         return heap ? Operand.Of(Use.Move, t) : Operand.Of(Use.Copy, t);
     }
 
