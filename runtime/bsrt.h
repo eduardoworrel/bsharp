@@ -160,6 +160,7 @@ static inline bool bs_same_bytes(const char* a, const char* b, size_t n) {
 }
 static inline bool bs_string_equal(bs_str a, bs_str b) { return a.len == b.len && !a.p == !b.p && (a.p == b.p || bs_same_bytes(a.p, b.p, (size_t)a.len)); }
 uint64_t bs_string_hash(bs_str s);
+int32_t bs_plain_end(bs_str s, int32_t start);
 int32_t bs_string_compare(bs_str a, bs_str b);
 bs_str bs_string_concat(bs_str a, bs_str b);
 bs_str bs_concat(int32_t n, const bs_str* parts);

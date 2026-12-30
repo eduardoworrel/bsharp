@@ -291,3 +291,23 @@ test "list: moves to an array and back"
     { var l = new List<Tracked> { new(1), new(2) }; var a = (move l).ToArray(); Assert.Equal(2, a.Length); Assert.Equal(2, Tracked.Live); Assert.Equal(2, a[1].Id); }
     Assert.Equal(0, Tracked.Live);
 }
+
+test "dictionary: a borrowed key is cloned once"
+{
+    var counts = new Dictionary<string, int>();
+    string text = "a b a c a b";
+    foreach (var word in text.Split(" ")) counts.GetOrAddClone(word, 0)++;
+    text = "";
+    Assert.True(counts["a"] == 3 && counts["b"] == 2 && counts.Count == 3);
+}
+
+test "dictionary: many texts of every length are found again"
+{
+    var all = new Dictionary<string, int>();
+    var sb = new StringBuilder();
+    for (int i = 0; i < 40; i++) { all.Add(sb.ToString(), i); sb.Append((char)('a' + i % 26)); }
+    for (int i = 0; i < 2000; i++) all.Add($"k{i}", i);
+    for (int i = 0; i < 2000; i += 2) Assert.True(all.Remove($"k{i}"));
+    for (int i = 1; i < 2000; i += 2) Assert.True(all[$"k{i}"] == i);
+    Assert.True(!all.ContainsKey("k0") && all["abcdefgh"] == 8 && all["abcdefghi"] == 9 && all["abc"] == 3 && all[""] == 0);
+}

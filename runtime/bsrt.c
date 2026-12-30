@@ -279,6 +279,18 @@ uint64_t bs_string_hash(bs_str s) {
     else w = 0;
     return bs_mix((h ^ w) * 0x9fb21c651e98df25ull);
 }
+int32_t bs_plain_end(bs_str s, int32_t start) {
+    const uint64_t ones = 0x0101010101010101ull, high = ones << 7;
+    int32_t i = start;
+    // Eight bytes at a time: a byte under 32, a `"` or a `\` leaves its high bit set.
+    for (uint64_t w; i + 8 <= s.len; i += 8) {
+        memcpy(&w, s.p + i, 8);
+        uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
+        if (((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & high) break;
+    }
+    while (i < s.len && (uint8_t)s.p[i] >= 32 && s.p[i] != '"' && s.p[i] != '\\') i++;
+    return i;
+}
 int32_t bs_string_compare(bs_str a, bs_str b) {
     int32_t n = a.len < b.len ? a.len : b.len;
     int c = n ? memcmp(a.p, b.p, (size_t)n) : 0;

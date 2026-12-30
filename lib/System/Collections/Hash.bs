@@ -11,7 +11,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     // One hash per entry; zero marks a removed entry.
     private ulong* _hashes;
     // Open addressing with linear probing: entry number plus one, zero for empty. Always a power of two.
-    private int* _index;
+    private ulong* _index;
     private int _slots;
     private int _used;
     private int _count;
@@ -36,6 +36,9 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
 
     private static ulong HashOf(K key) { ulong h = Structural.Hash(key); return h == 0UL ? 1UL : h; }
 
+    private static ulong Slot(int entry, ulong hash) => hash >> 32 << 32 | (ulong)(entry + 1);
+    private static int EntryOf(ulong slot) => unchecked((int)(uint)slot) - 1;
+
     /// Entry of a key, or -1.
     private int Find(K key, ulong hash)
     {
@@ -43,9 +46,10 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         int mask = _slots - 1;
         for (int i = (int)(hash & (ulong)mask); ; i = (i + 1) & mask)
         {
-            int e = _index[i] - 1;
-            if (e < 0) return -1;
-            if (_hashes[e] == hash && Structural.Same(_keys[e], key)) return e;
+            ulong slot = _index[i];
+            if (slot == 0UL) return -1;
+            // Half of the hash is in the slot, so that other keys are passed over without reading their entries.
+            if (slot >> 32 == hash >> 32) { int e = EntryOf(slot); if (Structural.Same(_keys[e], key)) return e; }
         }
     }
 
@@ -163,7 +167,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     public mut void Clear()
     {
         DropEntries();
-        for (int i = 0; i < _slots; i++) _index[i] = 0;
+        for (int i = 0; i < _slots; i++) _index[i] = 0UL;
         _used = 0;
         _count = 0;
     }
@@ -194,8 +198,8 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         int mask = _slots - 1;
         int i = (int)(hash & (ulong)mask);
-        while (_index[i] != 0) i = (i + 1) & mask;
-        _index[i] = entry + 1;
+        while (_index[i] != 0UL) i = (i + 1) & mask;
+        _index[i] = Slot(entry, hash);
     }
 
     /// Empties the index slot of an entry and pulls back the ones that had been pushed past it.
@@ -203,16 +207,16 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         int mask = _slots - 1;
         int hole = (int)(hash & (ulong)mask);
-        while (_index[hole] != entry + 1) hole = (hole + 1) & mask;
-        for (int i = (hole + 1) & mask; _index[i] != 0; i = (i + 1) & mask)
+        while (EntryOf(_index[hole]) != entry) hole = (hole + 1) & mask;
+        for (int i = (hole + 1) & mask; _index[i] != 0UL; i = (i + 1) & mask)
         {
-            int home = (int)(_hashes[_index[i] - 1] & (ulong)mask);
+            int home = (int)(_hashes[EntryOf(_index[i])] & (ulong)mask);
             // The entry may move back only if its home is not between the hole and its slot.
             if (((i - home) & mask) < ((i - hole) & mask)) continue;
             _index[hole] = _index[i];
             hole = i;
         }
-        _index[hole] = 0;
+        _index[hole] = 0UL;
     }
 
     private mut void Resize(int capacity)
@@ -242,7 +246,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
             _slots = slots;
             _index = Raw.Realloc(_index, slots);
         }
-        for (int i = 0; i < _slots; i++) _index[i] = 0;
+        for (int i = 0; i < _slots; i++) _index[i] = 0UL;
         for (int e = 0; e < _used; e++) Link(e, _hashes[e]);
     }
 

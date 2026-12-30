@@ -150,3 +150,14 @@ test "characters as people see them"
     Assert.Equal("각|\u1100\u1161\u11a8", Parts("각\u1100\u1161\u11a8"));
     Assert.Equal(0, "".Graphemes().Count());
 }
+
+test "a text builder takes numbers of every length"
+{
+    foreach (long n in new long[] { 0, 7, 9, 10, 99, 100, 101, 12345, 999999999, 1000000000, long.MaxValue, long.MinValue, -1, -10, -100 })
+    {
+        var sb = new StringBuilder();
+        sb.Append(n);
+        Assert.True(sb.ToString() == n.ToString());
+        Assert.True(long.Parse(n.ToString()).Value == n);
+    }
+}
