@@ -148,6 +148,25 @@ internal sealed partial class DotnetBinder
 
     private readonly SortedSet<string> _delegates = new(StringComparer.Ordinal);
 
+    /// <summary>Whether closures passed to the member being written may use `?`. The error travels through .NET as the exception it is.</summary>
+    private bool _fallible;
+
+    /// <summary>
+    /// A closure's result is `Result&lt;R, DotnetException&gt;` when C# can still choose the overload: with a sibling that takes
+    /// another closure in the same place, or a type to infer from the result, the plain type is needed.
+    /// </summary>
+    private static bool CanFail(IMethodSymbol m) => !m.Parameters.Select((p, i) => (p, i)).Any(x => InvokeOf(x.p.Type) is { ReturnsVoid: false } mine
+        && m.ContainingType.GetMembers(m.Name).OfType<IMethodSymbol>().Any(o => !SymbolEqualityComparer.Default.Equals(o, m) && o.Parameters.Length > x.i && InvokeOf(o.Parameters[x.i].Type) is { } other && other.Parameters.Length == mine.Parameters.Length));
+    private static IMethodSymbol? InvokeOf(ITypeSymbol t) => t is INamedTypeSymbol { TypeKind: TypeKind.Delegate } d ? d.DelegateInvokeMethod : null;
+    private static bool IsInferred(ITypeSymbol t) => t switch
+    {
+        ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } => true,
+        IArrayTypeSymbol a => IsInferred(a.ElementType),
+        INamedTypeSymbol n => FlatArgs(n).Any(IsInferred),
+        _ => false,
+    };
+    private bool ReturnsResult(IMethodSymbol invoke) => _fallible && !invoke.ReturnsVoid && !IsInferred(invoke.ReturnType);
+
     /// <summary>The B# closure type that .NET receives as a delegate.</summary>
     private string? Delegate(INamedTypeSymbol n)
     {
@@ -165,6 +184,7 @@ internal sealed partial class DotnetBinder
         {
             if (m.RefKind != RefKind.None || ViaOf(m.ReturnType) is null or Via.Span or Via.Callback || SpanElement(m.ReturnType, out _) != null) return Fail($"the callback `{n.ToDisplayString()}` returns a value that B# cannot give");
             if ((ret = Bs(m.ReturnType)) is null) return null;
+            if (ReturnsResult(m)) ret = $"global::System.Result<{ret}, global::Dotnet.DotnetException>";
         }
         var name = ret is null ? "Action" : "Func";
         if (ps.Count <= 3) name = "global::System." + name;

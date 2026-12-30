@@ -240,7 +240,7 @@ internal sealed partial class DotnetBinder
             if (d.Kind == Kind.Adopted && i == 0) { call.Add("DotnetReference"); continue; }
             bool mut = a.ByRef || a.CopyBack || via == Via.Span && a.Type.Name == "Span";
             if (a.Ref == RefKind.Out && !a.Type.IsValueType && !type.EndsWith('?')) type += "?";
-            ps.Append(ps.Length > 0 ? ", " : "").Append(d.Kind == Kind.Extension && i == 0 ? "this " : d.Params && i == d.Args.Count - 1 ? "params " : "").Append(mut ? "mut " : via == Via.Callback ? "move " : "").Append(type).Append(' ').Append(name);
+            ps.Append(ps.Length > 0 ? ", " : "").Append(d.Kind == Kind.Extension && i == 0 ? "this " : d.Params && i == d.Args.Count - 1 ? "params " : "").Append(mut ? "mut " : via == Via.Callback ? "[global::Owned] move " : "").Append(type).Append(' ').Append(name);
             signature.Append(mut ? ",&" : ",").Append(type.Replace("?", ""));
             var enumType = via == Via.Enum ? $"({Bs(((INamedTypeSymbol)a.Type).EnumUnderlyingType!)})" : "";
             if (mut) { call.Add($"(void*){RawName}.AddressOf(mut {name})"); if (a.ByRef) Know(a.Type, known); }
@@ -305,13 +305,18 @@ internal sealed partial class DotnetBinder
         }
         var call = $"{name}({string.Join(", ", Enumerable.Range(0, m.Parameters.Length).Select(k => "__p" + k))})";
         if (m.ReturnsVoid) sb.Append(call + "; ");
+        else if (ReturnsResult(m))
+        {
+            var ret = Bs(m.ReturnType)!;
+            sb.Append($"global::System.Result<{ret}, {Failure}> __q = {call}; if (__q.IsError) return {Bridge}.Share(__q.Error.DotnetReference); {Bridge}.Give((long)__z, (long){RawName}.AddressOf(mut __q.Value), {RawName}.SizeOf<{Plain(ret, m.ReturnType)}>()); ");
+        }
         else
         {
             var ret = Bs(m.ReturnType)!;
 // Through numbers: the checker cannot know that a type parameter never stands for a borrow here (Types.Resolve refuses those).
             sb.Append($"{ret} __q = {call}; {Bridge}.Give((long)__z, (long){RawName}.AddressOf(mut __q), {RawName}.SizeOf<{Plain(ret, m.ReturnType)}>()); ");
         }
-        return sb.Append($"}};\n            long __c{i} = {Bridge}.Callback(move __f{i});\n").ToString();
+        return sb.Append($"return 0L; }};\n            long __c{i} = {Bridge}.Callback(move __f{i});\n").ToString();
     }
 
     // ---- choosing members ----
@@ -330,6 +335,107 @@ internal sealed partial class DotnetBinder
         if (t.TypeKind == TypeKind.Interface)
             foreach (var i in t.AllInterfaces)
                 foreach (var m in i.GetMembers()) if (IsUsable(m)) Member(b, m);
+        if (Wanted("Implement") && Wanted(t.Name) && t.IsAbstract && !IsStatic(t))
+        {
+            if (t.TypeKind == TypeKind.Interface) Implement(b, null);
+            else foreach (var c in t.InstanceConstructors.Where(c => c.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal)) Implement(b, c);
+        }
+    }
+
+    /// <summary>`IThing.Implement(closures…)`: a .NET object whose abstract members run B# closures, one parameter for each.</summary>
+    private void Implement(Bound b, IMethodSymbol? ctor)
+    {
+        const string name = "Implement";
+        _renamed.Clear();
+        _fallible = true;
+        var t = b.Def;
+        bool isInterface = t.TypeKind == TypeKind.Interface;
+        var members = new List<ISymbol>();
+        if (isInterface) foreach (var i in t.AllInterfaces.Prepend(t)) members.AddRange(i.GetMembers().Where(m => m.IsAbstract));
+        else
+        {
+            var done = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            for (var c = t; c != null; c = c.BaseType)
+                foreach (var m in c.GetMembers())
+                {
+                    if (m.IsAbstract && done.Add(m)) members.Add(m);
+                    // An override in between settles the member it overrides.
+                    for (var o = Base(m); o != null; o = Base(o)) done.Add(o);
+                }
+            static ISymbol? Base(ISymbol m) => m switch { IMethodSymbol x => x.OverriddenMethod, IPropertySymbol x => x.OverriddenProperty, IEventSymbol x => x.OverriddenEvent, _ => null };
+        }
+
+        List<Arg> args = ctor is null ? [] : ArgsOf(ctor.Parameters, ctor.Parameters.Length);
+        if (ctor != null) foreach (var p in ctor.Parameters) if (!CanPass(p, p) || p.RefKind != RefKind.None || ViaOf(p.Type) == Via.Span) { Skip(name, _why); return; }
+        int own = args.Count;
+        StringBuilder fields = new(), body = new();
+        var names = new HashSet<string>(args.Select(a => a.Name));
+        var signatures = new HashSet<string>();
+        bool ok = true;
+
+        // The field that holds the closure of one method or accessor.
+        string? Closure(string member, IMethodSymbol m)
+        {
+            if (m.IsGenericMethod || m.Parameters.Any(p => p.RefKind != RefKind.None) || m.RefKind != RefKind.None) { _why = $"its member `{m.ToDisplayString()}` cannot be written as a closure"; return null; }
+            var types = m.Parameters.Select(p => p.Type.WithNullableAnnotation(p.NullableAnnotation)).ToList();
+            if (!m.ReturnsVoid) types.Add(m.ReturnType.WithNullableAnnotation(m.ReturnNullableAnnotation));
+            var open = _net.GetTypeByMetadataName($"System.{(m.ReturnsVoid ? "Action" : "Func")}{(types.Count == 0 ? "" : "`" + types.Count)}");
+            if (open is null) { _why = $"its member `{m.ToDisplayString()}` has too many parameters"; return null; }
+            var d = types.Count == 0 ? open : open.Construct([.. types], [.. types.Select(x => x.NullableAnnotation)]);
+            if (types.Any(x => x.IsRefLikeType || x is IPointerTypeSymbol)) { _why = $"its member `{m.ToDisplayString()}` cannot be written as a closure"; return null; }
+            if (Bs(d) is null) return null;
+            var n = member;
+            for (int k = 2; !names.Add(n); k++) n = member + k;
+            args.Add(new(n, d));
+            fields.Append($"{(fields.Length > 0 ? ", " : "")}{Cs(d)} f{args.Count}");
+            return "f" + args.Count;
+        }
+        static string Camel(string s) => char.ToLowerInvariant(s[0]) + s[1..];
+        foreach (var m in members)
+        {
+            var home = isInterface ? Cs(m.ContainingType) + ".@" : "";
+            var access = isInterface ? "" : m.DeclaredAccessibility switch { Accessibility.Public => "public override ", Accessibility.Protected or Accessibility.ProtectedOrInternal => "protected override ", _ => "" };
+            if (!isInterface && access.Length == 0) { _why = $"its member `{m.ToDisplayString()}` is not accessible"; ok = false; break; }
+            switch (m)
+            {
+                case IMethodSymbol { MethodKind: MethodKind.Ordinary } f:
+                    var ps = string.Join(", ", f.Parameters.Select((p, i) => $"{Cs(p.Type)} a{i}"));
+                    var pass = string.Join(", ", f.Parameters.Select((_, i) => "a" + i));
+                    var head = $"{access}{Cs(f.ReturnType)} {(isInterface ? home : "@")}{f.Name}({ps}) => ";
+                    // IEnumerable.GetEnumerator beside IEnumerable<T>.GetEnumerator: the general one uses the other.
+                    if (!signatures.Add($"{f.Name}({string.Join(",", f.Parameters.Select(p => Cs(p.Type)))})"))
+                    {
+                        var first = (IMethodSymbol)members.First(x => x.Name == f.Name && x is IMethodSymbol y && y.Parameters.Select(p => Cs(p.Type)).SequenceEqual(f.Parameters.Select(p => Cs(p.Type))));
+                        body.Append($"{head}(({Cs(first.ContainingType)})this).@{f.Name}({pass}); ");
+                        break;
+                    }
+                    if (Closure(Camel(f.Name), f) is { } c) body.Append($"{head}{c}({pass}); "); else ok = false;
+                    break;
+                case IPropertySymbol p:
+                    var get = p.GetMethod is { } g ? Closure("get" + p.MetadataName, g) : "";
+                    var set = p.SetMethod is { } s ? Closure("set" + p.MetadataName, s) : "";
+                    if (get is null || set is null) { ok = false; break; }
+                    var index = string.Join(", ", p.Parameters.Select((_, i) => "a" + i));
+                    var place = p.IsIndexer ? $"{home.TrimEnd('@')}this[{string.Join(", ", p.Parameters.Select((x, i) => $"{Cs(x.Type)} a{i}"))}]" : (isInterface ? home : "@") + p.Name;
+                    body.Append($"{access}{Cs(p.Type)} {place} {{ {(get.Length > 0 ? $"get => {get}({index}); " : "")}{(set.Length > 0 ? $"{(p.SetMethod!.IsInitOnly ? "init" : "set")} => {set}({(index.Length > 0 ? index + ", " : "")}value); " : "")}}} ");
+                    break;
+                case IEventSymbol e: _why = $"it has the event `{e.Name}`"; ok = false; break;
+            }
+            if (!ok) break;
+        }
+        if (!ok) { Skip(name, _why); return; }
+
+        var tps = FlatParams(t);
+        var generics = tps.Count == 0 ? "" : "<" + string.Join(", ", tps.Select(Cs)) + ">";
+        var key = (ctor is null ? KeyOf(t) : KeyOf(ctor)) + "/implement";
+        bool made = _byKey.ContainsKey(key);
+        var op = OpFor(key, name, tps, null, args, t, (_, a) => $"({Cs(t)})new I{_ops.Count + 1}{generics}({string.Join(", ", a)})");
+        if (op != null && !made)
+        {
+            var ctorPs = string.Join(", ", args.Take(own).Select((a, i) => $"{Cs(a.Type)} b{i}"));
+            op.Code = $"sealed class I{op.Id}{generics}({ctorPs}{(own > 0 && fields.Length > 0 ? ", " : "")}{fields}) : {Cs(t)}{(isInterface ? "" : $"({string.Join(", ", Enumerable.Range(0, own).Select(i => "b" + i))})")}{string.Concat(tps.Select(Constraints))} {{ {body}}}\n" + op.Code;
+        }
+        Write(b.Members, b.Signatures, op, new() { Kind = Kind.Static, Name = name, TypeArgs = [.. tps], Args = args, Original = args, Ret = t, OriginalRet = t });
     }
 
     private void Member(Bound b, ISymbol m)
@@ -405,6 +511,7 @@ internal sealed partial class DotnetBinder
     private void Method(Bound b, IMethodSymbol m, string name, StringBuilder? to = null, HashSet<string>? signatures = null, Kind? kind = null, List<ITypeParameterSymbol>? generics = null)
     {
         var def = m.OriginalDefinition;
+        _fallible = CanFail(def);
         bool ctor = def.MethodKind == MethodKind.Constructor;
         generics ??= [.. m.TypeParameters];
         Rename(FlatParams(b.Def).Select(p => Id(p.Name)), generics);
@@ -438,6 +545,7 @@ internal sealed partial class DotnetBinder
     private void Access(Bound b, ISymbol m, ImmutableArray<IParameterSymbol> index, ITypeSymbol type, RefKind refKind, bool set)
     {
         _renamed.Clear();
+        _fallible = true;
         var def = m.OriginalDefinition;
         var (name, original, originalType) = def switch { IPropertySymbol p => (p.MetadataName, p.Parameters, p.Type), IFieldSymbol f => (f.Name, [], f.Type), _ => throw new InvalidOperationException() };
         var shown = set ? "Set" + name : name;
@@ -463,6 +571,7 @@ internal sealed partial class DotnetBinder
     private void Event(Bound b, IEventSymbol e)
     {
         _renamed.Clear();
+        _fallible = true;
         var def = e.OriginalDefinition;
         var name = "Add" + def.Name;
         if (Bs(e.Type) is null) { Skip(name, _why); return; }
@@ -583,6 +692,7 @@ internal sealed partial class DotnetBinder
     private void ReceiverMethod(Bound b, IMethodSymbol def, IMethodSymbol made, INamedTypeSymbol receiver, List<ITypeParameterSymbol> generics)
     {
         Rename([], generics);
+        _fallible = CanFail(def);
         if (def.ReturnType is var r && !def.ReturnsVoid && !CanReturn(r, made.ReturnType)) return;
         int usable = 1;
         while (usable < def.Parameters.Length && CanPass(def.Parameters[usable], made.Parameters[usable])) usable++;

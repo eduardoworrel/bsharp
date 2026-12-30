@@ -7,6 +7,8 @@ public enum Level : byte { Low = 1, High = 200 }
 
 public interface INamed { string Name { get; } string Greet(string who) => $"{who}, meet {Name}"; }
 
+public interface ICell<T> { T this[int i] { get; set; } bool Fits(T value); }
+
 public static class NamedExtensions
 {
     public static string Shout(this INamed named, int times = 1) => string.Concat(Enumerable.Repeat(named.Name.ToUpperInvariant(), times));
@@ -90,6 +92,8 @@ public static class Shapes
     public static Action? Kept;
     public static void Keep(Action a) => Kept = a;
     public static void RunKept() => Kept!();
+
+    public static int UseCell(ICell<int> c) { c[1] = 7; return c[2] + c[3]; }
 
     public static unsafe int* Pointer() => null;
     public static int[,] Grid() => new int[1, 1];

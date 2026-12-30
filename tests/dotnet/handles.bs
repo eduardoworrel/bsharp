@@ -1,0 +1,36 @@
+// References are released as B# drops their owners: thousands of objects leave no handle or memory behind.
+#:project library/Library.csproj
+using Dotnet.Sample;
+using Dotnet.System;
+
+static void Spin(int times) needs DotnetRuntime fails DotnetException
+{
+    string text = "text" + 1;
+    var numbers = Box<int>.New(1)?;
+    long sum = 0;
+    for (int i = 0; i < times; i++)
+    {
+        var dog = Dog.New(text)?;
+        dog.SetFriend(dog)?;
+        var friend = dog.Friend()?;
+        if (friend != null) sum += friend.Name()?.Length;
+        sum += numbers.Map(move x => x + 1)?.Value()?;
+        try { Shapes.Fail(text)?; } catch (DotnetException e) { sum += 1; }
+    }
+    Console.WriteLine(sum);
+}
+
+provide (DotnetHost.Start()?)
+{
+    Spin(1000)?;
+    GC.Collect()?;
+    var before = GC.GetTotalMemory(true)?;
+    Spin(20000)?;
+    GC.Collect()?;
+    GC.WaitForPendingFinalizers()?;
+    // Closures .NET let go are freed when the next one is created.
+    Spin(1)?;
+    GC.Collect()?;
+    var grown = GC.GetTotalMemory(true)? - before;
+    Console.WriteLine(grown < 200000 ? "stable" : $"grew {grown}");
+}

@@ -102,6 +102,8 @@ static void Callbacks() needs DotnetRuntime fails DotnetException
     Console.WriteLine(Shapes.Each(words, move s => s + suffix)?);
     Console.WriteLine(Shapes.Rename(Dog.New("old")?, move d => d.Share())?.Name()?);
     Console.WriteLine($"{Shapes.Try(move x => x + 1)? ?? -1} {Shapes.Try(move x => null)? ?? -1}");
+    // An error inside the closure crosses .NET and comes back as the same error.
+    try { Shapes.Each(words, move s => { Shapes.Fail(s)?; return s.Clone(); })?; } catch (DotnetException e) { Console.WriteLine($"{e} from the closure"); }
     var button = Button.New()?;
     var clicks = button.AddClicked(move (who, n) => Console.WriteLine($"click {who} {n}"))?;
     button.AddClosed(move (sender, e) => Console.WriteLine($"closed {sender != null}"))?;
@@ -115,6 +117,18 @@ static void Callbacks() needs DotnetRuntime fails DotnetException
     string kept = "kept" + 1;
     Shapes.Keep(move () => Console.WriteLine(kept))?;
     Shapes.RunKept()?;
+}
+
+static void Implementations() needs DotnetRuntime fails DotnetException
+{
+    string name = "robot" + 1;
+    var robot = INamed.Implement(getName: move () => name.Clone())?;
+    Console.WriteLine($"{robot.Greet("ana")?} {robot.Shout()?}");
+    var cat = Animal.Implement("tom", sound: move () => "meow")?;
+    Console.WriteLine(cat.Describe()?);
+    var cell = ICell<int>.Implement(getItem: move i => i * 10, setItem: move (i, v) => Console.WriteLine($"cell {i} = {v}"), fits: move v => { Shapes.Fail($"no {v}")?; return true; })?;
+    Console.WriteLine(Shapes.UseCell(cell)?);
+    try { cell.Fits(9)?; } catch (DotnetException e) { Console.WriteLine(e.Message()); }
 }
 
 static void Async() needs DotnetRuntime fails DotnetException
@@ -133,6 +147,7 @@ provide (DotnetHost.Start()?)
     Objects()?;
     Generics()?;
     Callbacks()?;
+    Implementations()?;
     Async()?;
 }
 // The closure .NET kept belongs to the host that has just ended.

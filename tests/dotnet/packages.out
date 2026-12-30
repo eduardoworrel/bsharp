@@ -1,0 +1,8 @@
+B# String true
+name = "B#"
+tags = ["a","b"]
+n = 3
+year = 2026
+<a><b>
+Newtonsoft.Json.JsonReaderException
+"a\"b"

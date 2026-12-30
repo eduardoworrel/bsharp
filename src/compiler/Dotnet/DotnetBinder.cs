@@ -42,6 +42,7 @@ public sealed class DotnetBindings
     public Diag Explain(Diag d)
     {
         if (d.Id == "CS0104" && d.Message.Contains("'Dotnet.")) return d with { Hint = "B# and .NET both have this type; open the .NET namespace with an alias, as in `using Net = Dotnet.System;`, and write `Net.` before its types" };
+        if (d.Id == "CS1503" && d.Message.Contains("'Dotnet.DotnetHandle'")) return d with { Hint = "create .NET objects with `New`, as in `Regex.New(pattern)?`" };
         if (d.Id is not ("CS1061" or "CS0117" or "CS1501" or "CS1503" or "CS1729" or "CS7036" or "CS1929" or "CS0426" or "CS0234") || !d.Location.IsInSource) return d;
         var text = d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan);
         var name = text.Split('.', '(', '<')[^1];
@@ -126,6 +127,7 @@ internal sealed partial class DotnetBinder
     /// <summary>Binds the types named after `Dotnet.`, or after an alias of a .NET namespace, and those of the namespaces opened with `using Dotnet.…`.</summary>
     private void Seed(SyntaxTree tree)
     {
+        foreach (var u in tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>()) if (u is { Alias: null, NamespaceOrType: NameSyntax n }) _visible.Add(n.ToString());
         var aliases = tree.GetRoot().DescendantNodes().OfType<UsingDirectiveSyntax>().Where(u => u.Alias != null && u.NamespaceOrType is NameSyntax).ToDictionarySafe(u => u.Alias!.Name.Identifier.ValueText, u => Chain(u.NamespaceOrType));
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
@@ -139,7 +141,7 @@ internal sealed partial class DotnetBinder
             {
                 if (i < chain.Count) foreach (var t in ns.GetTypeMembers(chain[i])) NeedNamed(t);
                 if (i < chain.Count && ns.GetNamespaceMembers().FirstOrDefault(x => x.Name == chain[i]) is { } inner) { ns = inner; continue; }
-                if (i == chain.Count && !ns.IsGlobalNamespace && node.Parent is UsingDirectiveSyntax { Alias: null }) Open(ns);
+                if (i == chain.Count && !ns.IsGlobalNamespace && node.Parent is UsingDirectiveSyntax u) Open(ns, u.Alias is null);
                 break;
             }
         }
@@ -155,9 +157,13 @@ internal sealed partial class DotnetBinder
         _ => [],
     };
 
-    private void Open(INamespaceSymbol ns)
+    private readonly SortedSet<string> _opened = new(StringComparer.Ordinal);
+
+    private void Open(INamespaceSymbol ns, bool types)
     {
-        foreach (var t in ns.GetTypeMembers())
+        // Exists for `using` even when the program ends up needing none of its types.
+        _opened.Add(string.Join(".", ns.ToDisplayString().Split('.').Select(Id)));
+        if (types) foreach (var t in ns.GetTypeMembers())
         {
             if (t.DeclaredAccessibility != Accessibility.Public) continue;
             // What B# has under the same name keeps the short name; the .NET one is written in full or through an alias.
@@ -166,7 +172,10 @@ internal sealed partial class DotnetBinder
         }
     }
 
-    private static bool IsInBSharp(INamedTypeSymbol t) => Frontend.Core.GetTypeByMetadataName($"{t.ContainingNamespace.ToDisplayString()}.{t.MetadataName}") is { DeclaredAccessibility: Accessibility.Public };
+    /// <summary>Namespaces of B# itself that the program sees without qualification.</summary>
+    private readonly HashSet<string> _visible = ["System", "System.Collections.Generic", "System.Text"];
+
+    private bool IsInBSharp(INamedTypeSymbol t) => _visible.Contains(t.ContainingNamespace.ToDisplayString()) && Frontend.Core.GetTypeByMetadataName($"{t.ContainingNamespace.ToDisplayString()}.{t.MetadataName}") is { DeclaredAccessibility: Accessibility.Public };
 
     private void NeedNamed(INamedTypeSymbol t)
     {
@@ -217,6 +226,7 @@ internal sealed partial class DotnetBinder
             foreach (var b in g) Declare(sb, b);
             sb.Append("}\n");
         }
+        foreach (var n in _opened) sb.Append($"namespace Dotnet.{n} {{ }}\n");
         sb.Append("namespace Dotnet\n{\n");
         foreach (var d in _delegates) sb.Append(d);
         sb.Append("    internal static unsafe class DotnetEntry\n    {\n");

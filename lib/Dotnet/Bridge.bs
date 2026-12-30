@@ -4,7 +4,7 @@ namespace Dotnet;
 using global::System.Runtime.CompilerServices;
 
 /// Capability to use .NET: static members and constructors of .NET types need it.
-public service DotnetRuntime
+public shareable service DotnetRuntime
 {
     string Version();
 }
@@ -21,7 +21,7 @@ public unsafe layer DotnetHost : DotnetRuntime
     }
     private DotnetHost() { }
     ~DotnetHost() { DotnetBridge.Stop(); }
-    public mut string Version() => DotnetBridge.Version();
+    public string Version() => DotnetBridge.Version();
 }
 
 public sealed class DotnetStartError
@@ -122,8 +122,8 @@ public unsafe struct DotnetEnumerator<T>
     }
 }
 
-/// What a closure looks like to .NET: pointers to the arguments, which it takes, and to the place of the result.
-public unsafe delegate void DotnetCallback(void** args, void* result);
+/// What a closure looks like to .NET: it takes pointers to the arguments and to the place of the result, and returns the exception it failed with or 0.
+public unsafe delegate long DotnetCallback(void** args, void* result);
 
 /// Entry points of runtime/bsdotnet.c used by the generated bindings.
 public static unsafe class DotnetBridge
@@ -142,7 +142,7 @@ public static unsafe class DotnetBridge
     [Native("bsdn_box")] public static extern long Box(void* type, void* value, mut long result);
     [Native("bsdn_next")] public static extern long Next(long reference, void* result, mut bool more);
     [Native("bsdn_dispose")] public static extern long Dispose(long reference);
-    [Native("bsdn_callback")] public static extern long Callback(move DotnetCallback callback);
+    [Native("bsdn_callback")] public static extern long Callback([Owned] move DotnetCallback callback);
     /// Moves the bits of a value to another address and leaves it empty.
     [Native("bsdn_give")] public static extern void Give(long to, long from, long size);
     /// Tells the bridge which B# type stands for a .NET type.

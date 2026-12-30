@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -244,48 +245,79 @@ public sealed class Site(Type open)
 /// <summary>A B# closure held by .NET. Calls run one at a time, because the closure owns what it captured.</summary>
 public sealed unsafe class Callback
 {
-    private static readonly ConcurrentQueue<nint> s_dead = new();
     private readonly State _state;
 
-    // Kept apart from the Callback, so that the list of live closures does not keep the Callback alive.
-    private sealed class State { public Fn* Fn; }
-    private static readonly HashSet<State> s_states = [];
+    /// <summary>Kept apart from the Callback, so that the list of closures in use does not keep the Callback alive.</summary>
+    private sealed class State { public Fn* Fn; public State? Previous, Next; public bool Listed; }
+
+    // Lists through the states themselves: they shrink as soon as closures go.
+    private static readonly object s_lists = new();
+    private static State? s_live, s_dead;
 
     private Callback(State s) => _state = s;
 
     public static Callback From(nint fn)
     {
         Collect();
-        var s = new State { Fn = (Fn*)fn };
-        lock (s_states) s_states.Add(s);
+        var s = new State { Fn = (Fn*)fn, Listed = true };
+        lock (s_lists)
+        {
+            if (s_live != null) s_live.Previous = s;
+            s.Next = s_live;
+            s_live = s;
+        }
         return new Callback(s);
     }
 
     ~Callback()
     {
         // Captured values are freed on a B# thread, never on the finalizer's.
-        lock (s_states) if (s_states.Remove(_state)) s_dead.Enqueue((nint)_state.Fn);
+        lock (s_lists)
+        {
+            var s = _state;
+            if (!s.Listed) return;
+            s.Listed = false;
+            if (s.Previous is { } p) p.Next = s.Next; else s_live = s.Next;
+            if (s.Next is { } n) n.Previous = s.Previous;
+            s.Previous = null;
+            s.Next = s_dead;
+            s_dead = s;
+        }
     }
 
     public void Invoke(void** args, void* result)
     {
+        nint error;
         lock (_state)
         {
             if (_state.Fn == null) throw new ObjectDisposedException("callback", "the B# program already dropped its .NET host");
-            ((delegate* unmanaged<Fn*, void**, void*, void>)_state.Fn->Code)(_state.Fn, args, result);
+            error = ((delegate* unmanaged<Fn*, void**, void*, nint>)_state.Fn->Code)(_state.Fn, args, result);
         }
         GC.KeepAlive(this);
+        if (error != 0) Bridge.Throw(error);
     }
 
-    private static void Collect() { while (s_dead.TryDequeue(out var f)) Bridge.Native.DropClosure((Fn*)f); }
+    private static void Collect() => Drop(ref s_dead);
 
     public static void DropAll()
     {
-        State[] all;
-        lock (s_states) { all = [.. s_states]; s_states.Clear(); }
-        foreach (var s in all)
-            lock (s) { var f = s.Fn; s.Fn = null; Bridge.Native.DropClosure(f); }
-        Collect();
+        Drop(ref s_live);
+        Drop(ref s_dead);
+    }
+
+    private static void Drop(ref State? list)
+    {
+        if (Volatile.Read(ref list) == null) return;
+        State? s;
+        lock (s_lists) { s = list; list = null; for (var x = s; x != null; x = x.Next) { x.Previous = null; x.Listed = false; } }
+        while (s != null)
+        {
+            Fn* f;
+            // Waits for a call in progress.
+            lock (s) { f = s.Fn; s.Fn = null; }
+            Bridge.Native.DropClosure(f);
+            s = s.Next;
+        }
     }
 }
 
@@ -336,7 +368,25 @@ public static unsafe class Bridge
     {
         Native = *native;
         s_empty = (byte*)NativeMemory.AllocZeroed(1);
+        // Libraries ask for the program's assembly; a hosted runtime has none of its own.
+        Assembly.SetEntryAssembly(typeof(Bridge).Assembly);
+        AssemblyLoadContext.Default.Resolving += Find;
         Types.Resolve(Native.Root);
+    }
+
+    [ThreadStatic] private static bool t_finding;
+
+    /// <summary>The program's libraries live in a load context of their own; a library that .NET itself loads by name looks for them here.</summary>
+    private static Assembly? Find(AssemblyLoadContext context, AssemblyName name)
+    {
+        var bridge = typeof(Bridge).Assembly;
+        if (name.Name == bridge.GetName().Name) return bridge;
+        // The program's context asks the default one in turn.
+        if (t_finding) return null;
+        t_finding = true;
+        try { return AssemblyLoadContext.GetLoadContext(bridge)?.LoadFromAssemblyName(name); }
+        catch (Exception e) when (e is System.IO.IOException or BadImageFormatException) { return null; }
+        finally { t_finding = false; }
     }
 
     // ---- values ----
@@ -367,6 +417,14 @@ public static unsafe class Bridge
     {
         while (e is TargetInvocationException { InnerException: { } inner } || e is AggregateException { InnerExceptions: [var only] } && (inner = only) != null) e = inner;
         return New(e);
+    }
+
+    /// <summary>Throws the exception a B# closure failed with, keeping its original stack.</summary>
+    public static void Throw(nint reference)
+    {
+        var e = (Exception)Target(reference)!;
+        GCHandle.FromIntPtr(reference).Free();
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(e);
     }
 
     // ---- fixed entry points, in the order of `api` in runtime/bsdotnet.c ----

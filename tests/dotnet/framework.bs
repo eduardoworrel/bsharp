@@ -1,0 +1,83 @@
+using Net = Dotnet.System.Collections.Generic;
+using Dotnet.System.Linq;
+using Dotnet.System.IO;
+using Dotnet.System;
+using DateTime = Dotnet.System.DateTime;
+using DayOfWeek = Dotnet.System.DayOfWeek;
+using Dotnet.System.Threading.Tasks;
+
+static void Collections() needs DotnetRuntime fails DotnetException
+{
+    var d = Net.Dictionary<string, int>.New()?;
+    d.SetItem("one", 1)?;
+    d.Add("two", 2)?;
+    Console.WriteLine(d.Count()?);
+    Console.WriteLine(d.Item("two")?);
+    int v = 0;
+    if (d.TryGetValue("one", mut v)?) Console.WriteLine($"found {v}");
+    Console.WriteLine(d.TryGetValue("three", mut v)?);
+    foreach (var p in d) Console.WriteLine($"{p.Key()?}={p.Value()?}");
+    try { d.Item("nine")?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+
+    var xs = Net.List<string>.New()?;
+    xs.Add("pear")?; xs.Add("fig")?; xs.Add("banana")?;
+    string? first = null;
+    var names = Net.Dictionary<int, string>.New()?;
+    names.Add(1, "uno")?;
+    if (names.TryGetValue(1, mut first)?) Console.WriteLine(first ?? "null");
+    xs.Sort(move (a, b) => a.Length - b.Length)?;
+    foreach (var s in xs) Console.Write($"{s} ");
+    Console.WriteLine();
+    int limit = 3;
+    foreach (var s in xs.Where(move s => s.Length > limit)?.Select(move s => s.ToUpper())?) Console.Write($"{s} ");
+    Console.WriteLine();
+    int[] numbers = [1, 2, 3];
+    Console.WriteLine(Enumerable.Sum(numbers)?);
+    var arr = xs.ToArray()?;
+    Console.WriteLine(arr);
+}
+
+static void Files() needs DotnetRuntime fails DotnetException
+{
+    var path = Path.Combine(Path.GetTempPath()?, "bsharp-interop.txt")?;
+    File.WriteAllText(path, "héllo\nworld")?;
+    foreach (var line in File.ReadLines(path)?) Console.WriteLine(line);
+    Console.WriteLine(File.ReadAllBytes(path)?.Length);
+    var text = File.ReadAllTextAsync(path)?.Await()?;
+    Console.WriteLine(text.Length);
+    {
+        var s = File.OpenRead(path)?;
+        defer { s.Dispose(); }
+        var buffer = new byte[4];
+        Console.WriteLine(s.Read(mut buffer, 0, 4)?);
+        Console.WriteLine(buffer);
+        Console.WriteLine(s.Read(mut buffer)?);
+        Console.WriteLine(buffer);
+    }
+    File.Delete(path)?;
+    try { File.ReadAllText("/nope/x")?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+}
+
+static void Values() needs DotnetRuntime fails DotnetException
+{
+    var a = DateTime.New(2026, 12, 30)?;
+    var b = a.AddDays(2.5)?;
+    var span = b - a;
+    Console.WriteLine($"{span} {span.TotalHours()?} {b > a} {a == b}");
+    Console.WriteLine(a.DayOfWeek()? == DayOfWeek.Wednesday);
+    Console.WriteLine($"{a.DayOfWeek()?} {a.ToString("yyyy-MM-dd")?}");
+    DotnetObject o = "text";
+    Console.WriteLine($"{o.Is<string>()} {o.Is<int>()} {o.To<string>()?}");
+    try { o.To<int>()?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+    Console.WriteLine(Dotnet.System.String.Format("{0}-{1}", 1, "z")?);
+    var t = Task.Run(move () => 41 + 1)?;
+    Console.WriteLine(t.Await()?);
+    Console.WriteLine(Dotnet.System.Math.Clamp(12, 0, 10)?);
+}
+
+provide (DotnetHost.Start()?)
+{
+    Collections()?;
+    Files()?;
+    Values()?;
+}
