@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+var l = new List<C?> { new C() }; foreach (var x in l.Where(z => true)) Console.WriteLine(x!.V);

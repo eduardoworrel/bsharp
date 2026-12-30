@@ -1,6 +1,6 @@
 # Handoff
 
-State of B# on 2026-12-30, 23:30 UTC, for someone who has never seen it. Main was at `9707574`. Work was still going on, so compare with `git log origin/main` before trusting a line here.
+State of B# on 2026-12-30, 23:35 UTC, for someone who has never seen it. Main was at `9707574`. Work was still going on, so compare with `git log origin/main` before trusting a line here.
 
 B# is C# with what sets the [Blood](https://github.com/anomalyco/blood) language apart. The code comes from Roslyn, and programs become C, then native code or WebAssembly, without a garbage collector. Read in this order: [README](README.md), [differences from C#](docs/differences.md), [architecture](docs/architecture.md), [guide](docs/guide/README.md).
 
@@ -13,7 +13,7 @@ Every item of the scope exists and has tests: the language, the compiler and run
 | Every item exists and has tests | Yes, on Linux x64 |
 | An API with a database, concurrency and tests compiles to native code without a GC | Yes: `examples/shop_api.bs` |
 | A web app in B# runs through WebAssembly | Yes: `examples/ui`, tested in Chromium |
-| Invalid ownership, undeclared services and broken refinements do not compile | Yes for every case known (47 cases and well over 100 variations). A new round on 9707574 was running |
+| Invalid ownership, undeclared services and broken refinements do not compile | Yes for ownership, services and refinements, over 300 audit programs on 9707574. Three smaller gaps with null are open, see below |
 | Memory tests show no leak and no use after free | Yes: suites `sanitize` and `sanitize-library` |
 | Each benefit of Blood has an example | Yes: `examples/README.md` |
 | Performance measured against C# and Blood | Yes: `bench/README.md`, measured at 566cda5. Later changes are not in the tables |
@@ -23,7 +23,7 @@ What ran where:
 | System | Evidence |
 |---|---|
 | Linux x64, WebAssembly | Everything, 25 suites, at 61e65a1 (main plus pull request 46). On 9707574, in a clean container: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm` pass |
-| Windows x64 | Only in Wine: 6 suites at 0afbdd7, being repeated on 61e65a1. Never on real Windows |
+| Windows x64 | Only in Wine: 6 suites at 0afbdd7. On 9707574 only the program `deep_recursion` fails, which pull request 46 fixes. Never on real Windows |
 | Linux arm64 | Only in qemu: 6 suites at 0afbdd7, being repeated on 61e65a1 |
 | macOS arm64 | Builds and links. **Has never run on a Mac** |
 
@@ -33,7 +33,7 @@ What ran where:
 |---|---|---|
 | `claude/project-thread-hurkkr` (`61e65a1`, pull request 46) | Endless recursion ends with its message in Wine too (`runtime/bsrt.c`) | The 25 Linux suites pass on it. Merge when the Wine and arm64 ones do |
 | `claude/drops-in-registers` (`deb75db`) | Unfinished. Small drops stay in registers, `Result` reordered, faster JSON and text | Only benchmarks ran. Run `./bsharp corlib`, then `eng/test.sh`, then merge |
-| `claude/project-thread-v5kjs5` (`386f873`) | Unfinished. About 200 audit programs in `tests/audit`, with a runner | Write `expected.txt` |
+| `claude/project-thread-v5kjs5` (`f624733`) | 300 audit programs in `tests/audit`, with a runner and the results on 9707574 | Decide whether it joins main, and open a pull request |
 
 The other `claude/project-thread-*` branches are fully in main.
 
@@ -48,6 +48,7 @@ The other `claude/project-thread-*` branches are fully in main.
 
 ## Known gaps
 
+- `null!` is accepted for a function type (`audit/48`).
 - `default!` of a generic `T` compiles and can give null. Native programs end with a message; WebAssembly does not notice.
 - `x!` on an item lent by a query, as in `xs.Where(...)`, is refused with CS8602.
 - `InterpolatedStringHandlerArgument` is not supported.
