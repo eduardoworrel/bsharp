@@ -81,6 +81,13 @@ The generator writes display, equality, hashing, cloning and comparison for any 
 `Deriving.cs` decides which members count, which constructor builds the value and why a trait does not fit (BS7001 to BS7003). A type that needs
 its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `List<T>` does.
 
+## Optimised programs
+
+- `CGen.Loops.cs` writes an innermost counted loop twice when it indexes arrays. A guard tries the first and the last value of the counter in every index and sum that moves in a straight line with it; when both ends are right, the copy without checks runs, which clang can turn into vector instructions. Otherwise the usual loop runs and stops at the exact step.
+- Blocks up to 512 bytes come from an allocator in `bsrt.c`: spans of 64 KB of one size, a free list per thread, and batches shared between threads. Debug builds, sanitizers, the profiler and WebAssembly use malloc.
+- A class that no other extends is freed, and its virtual methods called, without its type table (`IsExact`).
+- `runtime/pow10.h`, written by `eng/pow10.py`, has the powers of ten that writing and reading floating-point numbers need.
+
 ## User interfaces
 
 `lib/System/UI` and `lib/System/Tty`. How the parts fit is in [ui.md](ui.md#how-it-works).
@@ -102,7 +109,7 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 
 - Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both).
 - Windows programs are built with the headers and libraries of MinGW-w64 and need nothing installed. `--windows` builds them from another system and runs them in Wine; `eng/test.sh` does so when both are there. `runtime/bswin.h` holds what that side of the runtime shares. A thread waits for sockets with `select` and for processes and pipes with kernel events (`bs_wait_fd` with no events), and either wait ends when the task is cancelled. Tests have no `fork` there: the program starts itself again for each one.
-- `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
+- `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`, the former with a patch that adds Ed25519. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
 - The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
 - TLS runs over memory. `lib/System/Net/Security/Tls.bs` moves the bytes between the engine and any `Connection`, so waits, timeouts and cancellation are those of the connection.
 - A client keeps what it needs to resume its last sessions with each host (`bstls.c`, up to four per host), and a server hands its state to the client in encrypted tickets, so it keeps nothing. A session is used once, and only while the certificate it was opened with is valid.

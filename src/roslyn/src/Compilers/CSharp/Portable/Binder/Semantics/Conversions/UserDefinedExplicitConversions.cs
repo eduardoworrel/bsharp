@@ -207,7 +207,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             // DELIBERATE SPEC VIOLATION: See the comment regarding bug 17021 in 
             // UserDefinedImplicitConversions.cs.
 
-            if ((object)source != null && source.IsInterfaceType() || target.IsInterfaceType())
+            if (!source.IsView() && !target.IsView() && ((object)source != null && source.IsInterfaceType() || target.IsInterfaceType()))
             {
                 return;
             }

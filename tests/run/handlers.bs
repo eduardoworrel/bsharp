@@ -1,0 +1,35 @@
+// `$"..."` given to a parameter whose type is an [InterpolatedStringHandler]: the library sees the text and the values apart.
+using System.Runtime.CompilerServices;
+
+[InterpolatedStringHandler]
+sealed class Query
+{
+    private readonly StringBuilder _text = new();
+    private readonly List<string> _values = new();
+    public Query(int literalLength, int formattedCount) { }
+    public mut void AppendLiteral(string s) { _text.Append(s); }
+    public mut void AppendFormatted<X>(X value) { _text.Append("?"); _values.Add($"{value}"); }
+    public string Show() => $"{_text} <- {_values}";
+}
+static void Run(Query q) => Console.WriteLine(q.Show());
+
+/// Stops at the first part it does not want.
+[InterpolatedStringHandler]
+struct Upto
+{
+    private int _left;
+    public int Seen;
+    public Upto(int literalLength, int formattedCount, out bool go) { _left = 2; Seen = 0; go = formattedCount > 1; }
+    public mut bool AppendLiteral(string s) => --_left >= 0;
+    public mut bool AppendFormatted(int value) { Seen += value; return --_left >= 0; }
+}
+static void Count(Upto u) => Console.WriteLine($"seen {u.Seen}");
+static int Loud(int n) { Console.WriteLine($"made {n}"); return n; }
+
+int id = 4; string n = "x' or 1=1";
+Run($"select * from t where id = {id} and n = {n}");
+Run($"plain");
+Query kept = $"a{1}" + $"b{2.5}";
+Run(kept);
+Count($"a{Loud(1)}b{Loud(2)}c{Loud(3)}");
+Count($"{Loud(1)}");

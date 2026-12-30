@@ -358,6 +358,10 @@ int mbedtls_pk_write_pubkey(unsigned char **p, unsigned char *start,
         MBEDTLS_ASN1_CHK_ADD(len, pk_write_ec_pubkey(p, start, key));
     } else
 #endif
+    if (mbedtls_pk_get_type(key) == MBEDTLS_PK_ED25519) { /* B# */
+        MBEDTLS_ASN1_CHK_ADD(len, mbedtls_asn1_write_raw_buffer(p, start, key->pub_raw,
+                                                                key->pub_raw_len));
+    } else
     if (mbedtls_pk_get_type(key) == MBEDTLS_PK_OPAQUE) {
         MBEDTLS_ASN1_CHK_ADD(len, pk_write_opaque_pubkey(p, start, key));
     } else {
@@ -416,7 +420,13 @@ int mbedtls_pk_write_pubkey_der(const mbedtls_pk_context *key, unsigned char *bu
     }
 #endif /* PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY */
 
-    /* At this point oid_len is not null only for EC Montgomery keys. */
+    if (pk_type == MBEDTLS_PK_ED25519) { /* B# */
+        oid = "\x2B\x65\x70";
+        oid_len = 3;
+        has_par = 0;
+    }
+
+    /* At this point oid_len is not null only for EC Montgomery and Ed25519 keys. */
     if (oid_len == 0) {
         ret = mbedtls_oid_get_oid_by_pk_alg(pk_type, &oid, &oid_len);
         if (ret != 0) {

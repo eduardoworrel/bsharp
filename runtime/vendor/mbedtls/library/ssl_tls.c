@@ -851,6 +851,7 @@ int mbedtls_ssl_add_hs_msg_to_checksum(mbedtls_ssl_context *ssl,
 
 int mbedtls_ssl_reset_checksum(mbedtls_ssl_context *ssl)
 {
+    ssl->handshake->transcript_len = 0; /* B# */
 #if defined(PSA_WANT_ALG_SHA_256) || \
     defined(PSA_WANT_ALG_SHA_384)
     psa_status_t status;
@@ -880,9 +881,49 @@ int mbedtls_ssl_reset_checksum(mbedtls_ssl_context *ssl)
     return 0;
 }
 
+/* B#: see `transcript` in the handshake parameters. */
+static int ssl_keep_transcript(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len)
+{
+    mbedtls_ssl_handshake_params *hs = ssl->handshake;
+    int wanted = 0;
+
+    if (ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER) {
+        wanted = ssl->conf->authmode != MBEDTLS_SSL_VERIFY_NONE;
+    } else {
+        for (const mbedtls_ssl_key_cert *k = ssl->conf->key_cert; k != NULL; k = k->next) {
+            wanted |= k->key != NULL && mbedtls_pk_get_type(k->key) == MBEDTLS_PK_ED25519;
+        }
+    }
+    if (!wanted || ssl->conf->min_tls_version > MBEDTLS_SSL_VERSION_TLS1_2) {
+        return 0;
+    }
+    if (len > hs->transcript_size - hs->transcript_len) {
+        size_t size = (hs->transcript_len + len) * 2;
+        unsigned char *grown = mbedtls_calloc(1, size);
+        if (grown == NULL) {
+            return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+        }
+        if (hs->transcript_len != 0) {
+            memcpy(grown, hs->transcript, hs->transcript_len);
+        }
+        mbedtls_free(hs->transcript);
+        hs->transcript = grown;
+        hs->transcript_size = size;
+    }
+    if (len != 0) {
+        memcpy(hs->transcript + hs->transcript_len, buf, len);
+        hs->transcript_len += len;
+    }
+    return 0;
+}
+
 static int ssl_update_checksum_start(mbedtls_ssl_context *ssl,
                                      const unsigned char *buf, size_t len)
 {
+    int kept = ssl_keep_transcript(ssl, buf, len);
+    if (kept != 0) {
+        return kept;
+    }
 #if defined(PSA_WANT_ALG_SHA_256) || \
     defined(PSA_WANT_ALG_SHA_384)
     psa_status_t status;
@@ -910,6 +951,10 @@ static int ssl_update_checksum_start(mbedtls_ssl_context *ssl,
 static int ssl_update_checksum_sha256(mbedtls_ssl_context *ssl,
                                       const unsigned char *buf, size_t len)
 {
+    int kept = ssl_keep_transcript(ssl, buf, len); /* B# */
+    if (kept != 0) {
+        return kept;
+    }
     return PSA_TO_MBEDTLS_ERR(psa_hash_update(
                                   &ssl->handshake->fin_sha256_psa, buf, len));
 }
@@ -919,6 +964,10 @@ static int ssl_update_checksum_sha256(mbedtls_ssl_context *ssl,
 static int ssl_update_checksum_sha384(mbedtls_ssl_context *ssl,
                                       const unsigned char *buf, size_t len)
 {
+    int kept = ssl_keep_transcript(ssl, buf, len); /* B# */
+    if (kept != 0) {
+        return kept;
+    }
     return PSA_TO_MBEDTLS_ERR(psa_hash_update(
                                   &ssl->handshake->fin_sha384_psa, buf, len));
 }
@@ -4594,6 +4643,8 @@ void mbedtls_ssl_handshake_free(mbedtls_ssl_context *ssl)
     mbedtls_pk_free(&handshake->peer_pubkey);
 #endif /* MBEDTLS_X509_CRT_PARSE_C && !MBEDTLS_SSL_KEEP_PEER_CERTIFICATE */
 
+    mbedtls_free(handshake->transcript); /* B# */
+
 #if defined(MBEDTLS_SSL_CLI_C) && \
     (defined(MBEDTLS_SSL_PROTO_DTLS) || defined(MBEDTLS_SSL_PROTO_TLS1_3))
     mbedtls_free(handshake->cookie);
@@ -5363,6 +5414,8 @@ static const uint16_t ssl_preset_default_sig_algs[] = {
     // == MBEDTLS_SSL_TLS12_SIG_AND_HASH_ALG(MBEDTLS_SSL_SIG_ECDSA, MBEDTLS_SSL_HASH_SHA512)
 #endif
 
+    MBEDTLS_TLS1_3_SIG_ED25519, /* B# */
+
 #if defined(MBEDTLS_X509_RSASSA_PSS_SUPPORT) && defined(PSA_WANT_ALG_SHA_512)
     MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA512,
 #endif
@@ -5393,6 +5446,8 @@ static const uint16_t ssl_preset_default_sig_algs[] = {
 /* NOTICE: see above */
 #if defined(MBEDTLS_SSL_PROTO_TLS1_2)
 static const uint16_t ssl_tls12_preset_default_sig_algs[] = {
+
+    MBEDTLS_TLS1_3_SIG_ED25519, /* B# */
 
 #if defined(PSA_WANT_ALG_SHA_512)
 #if defined(MBEDTLS_KEY_EXCHANGE_ECDSA_CERT_REQ_ALLOWED_ENABLED)
@@ -5727,6 +5782,10 @@ void mbedtls_ssl_config_free(mbedtls_ssl_config *conf)
 unsigned char mbedtls_ssl_sig_from_pk(mbedtls_pk_context *pk)
 {
     psa_key_type_t key_type = mbedtls_pk_get_key_type(pk);
+
+    if (mbedtls_pk_get_type(pk) == MBEDTLS_PK_ED25519) { /* B# */
+        return MBEDTLS_SSL_SIG_ED25519;
+    }
 
 #if defined(PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC)
     if (PSA_KEY_TYPE_IS_RSA(key_type)) {
@@ -8949,6 +9008,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
 #if defined(MBEDTLS_SSL_PROTO_TLS1_2) && \
     defined(PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY)
     if (ssl->tls_version == MBEDTLS_SSL_VERSION_TLS1_2 &&
+        mbedtls_pk_get_type(&chain->pk) != MBEDTLS_PK_ED25519 && /* B#: a signature algorithm, not a group */
         PSA_KEY_TYPE_IS_ECC(mbedtls_pk_get_key_type(&chain->pk))) {
         psa_key_type_t key_type = mbedtls_pk_get_key_type(&chain->pk);
         psa_ecc_family_t ec_family = PSA_KEY_TYPE_ECC_GET_FAMILY(key_type);

@@ -1,0 +1,82 @@
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+internal interface ISortOrder<T> { bool After(T a, T b); }
+
+internal struct ByValue<T> : ISortOrder<T>
+{
+    public bool After(T a, T b) => Structural.CompareTo(a, b) > 0;
+}
+
+internal struct ByFunction<T> : ISortOrder<T>
+{
+    private view Func<T, T, int> _compare;
+    public ByFunction(view Func<T, T, int> compare) { _compare = compare; }
+    public bool After(T a, T b) => _compare(a, b) > 0;
+}
+
+/// Stable merge sort. Each order gets its own copy of the code, so that comparing numbers costs no call.
+internal static unsafe class MergeSort
+{
+    private const int Run = 12;
+
+    public static void Sort<T, O>(T* items, int count, O order) where O : ISortOrder<T>
+    {
+        // Short runs by insertion.
+        for (int lo = 0; lo < count; lo += Math.Min(Run, count - lo))
+        {
+            T* first = items + lo;
+            T* end = first + Math.Min(Run, count - lo);
+            for (T* p = first + 1; p < end; p++)
+            {
+                if (!order.After(*(p - 1), *p)) continue;
+                T item = Raw.Take(p);
+                T* hole = p;
+                do { Raw.Put(hole, Raw.Take(hole - 1)); hole--; } while (hole > first && order.After(*(hole - 1), item));
+                Raw.Put(hole, move item);
+            }
+        }
+        if (count <= Run) return;
+
+        // Then pairs of runs, from one block of memory to the other and back.
+        T* from = items;
+        T* to = Raw.Alloc<T>(count);
+        T* temp = to;
+        for (long width = Run; width < count; width *= 2)
+        {
+            for (long lo = 0; lo < count; lo += 2 * width)
+            {
+                long rest = count - lo;
+                Merge<T, O>(from + lo, Math.Min(width, rest), Math.Min(2 * width, rest), to + lo, order);
+            }
+            T* other = from;
+            from = to;
+            to = other;
+        }
+        if (from != items) Raw.Move(items, from, count);
+        Raw.Free(temp);
+    }
+
+    private static void Merge<T, O>(T* from, long middle, long count, T* to, O order) where O : ISortOrder<T>
+    {
+        T* a = from;
+        T* b = from + middle;
+        T* aEnd = b;
+        T* bEnd = from + count;
+        if (middle < count && order.After(*(b - 1), *b))
+        {
+            while (a < aEnd && b < bEnd)
+            {
+                bool second = order.After(*a, *b);
+                Raw.Put(to, Raw.Take(second ? b : a));
+                b += second ? 1 : 0;
+                a += second ? 0 : 1;
+                to++;
+            }
+        }
+        Raw.Move(to, a, aEnd - a);
+        to += aEnd - a;
+        Raw.Move(to, b, bEnd - b);
+    }
+}

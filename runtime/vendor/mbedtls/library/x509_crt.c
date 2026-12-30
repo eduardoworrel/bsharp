@@ -232,6 +232,10 @@ static int x509_profile_check_key(const mbedtls_x509_crt_profile *profile,
     }
 #endif /* PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY */
 
+    if (pk_alg == MBEDTLS_PK_ED25519) { /* B# */
+        return (profile->allowed_pks & MBEDTLS_X509_ID_FLAG(pk_alg)) != 0 ? 0 : -1;
+    }
+
     return -1;
 }
 
@@ -2054,7 +2058,9 @@ static int x509_crt_verifycrl(mbedtls_x509_crt *crt, mbedtls_x509_crt *ca,
         /*
          * Check if CRL is correctly signed by the trusted CA
          */
-        if (mbedtls_x509_profile_check_md_alg(profile, crl_list->sig_md) != 0) {
+        const int is_ed25519 = crl_list->sig_pk == MBEDTLS_PK_SIGALG_ED25519; /* B# */
+        if (!is_ed25519 &&
+            mbedtls_x509_profile_check_md_alg(profile, crl_list->sig_md) != 0) {
             flags |= MBEDTLS_X509_BADCRL_BAD_MD;
         }
 
@@ -2063,7 +2069,8 @@ static int x509_crt_verifycrl(mbedtls_x509_crt *crt, mbedtls_x509_crt *ca,
         }
 
         psa_algorithm = mbedtls_md_psa_alg_from_type(crl_list->sig_md);
-        if (psa_hash_compute(psa_algorithm,
+        if (!is_ed25519 &&
+            psa_hash_compute(psa_algorithm,
                              crl_list->tbs.p,
                              crl_list->tbs.len,
                              hash,
@@ -2079,7 +2086,9 @@ static int x509_crt_verifycrl(mbedtls_x509_crt *crt, mbedtls_x509_crt *ca,
         }
 
         if (mbedtls_pk_verify_ext(crl_list->sig_pk, &ca->pk,
-                                  crl_list->sig_md, hash, hash_length,
+                                  crl_list->sig_md,
+                                  is_ed25519 ? crl_list->tbs.p : hash,
+                                  is_ed25519 ? crl_list->tbs.len : hash_length,
                                   crl_list->sig.p, crl_list->sig.len) != 0) {
             flags |= MBEDTLS_X509_BADCRL_NOT_TRUSTED;
             break;
@@ -2132,6 +2141,12 @@ static int x509_crt_check_signature(const mbedtls_x509_crt *child,
                                mbedtls_psa_alg_from_pk_sigalg(child->sig_pk, hash_alg),
                                PSA_KEY_USAGE_VERIFY_HASH)) {
         return -1;
+    }
+
+    if (child->sig_pk == MBEDTLS_PK_SIGALG_ED25519) { /* B#: signs the certificate itself */
+        return mbedtls_pk_verify_ext(child->sig_pk, &parent->pk, MBEDTLS_MD_NONE,
+                                     child->tbs.p, child->tbs.len,
+                                     child->sig.p, child->sig.len);
     }
 
     status = psa_hash_compute(hash_alg,
@@ -2567,7 +2582,8 @@ static int x509_crt_verify_chain(
         }
 
         /* Check signature algorithm: MD & PK algs */
-        if (mbedtls_x509_profile_check_md_alg(profile, child->sig_md) != 0) {
+        if (child->sig_pk != MBEDTLS_PK_SIGALG_ED25519 && /* B#: has no choice of hash */
+            mbedtls_x509_profile_check_md_alg(profile, child->sig_md) != 0) {
             *flags |= MBEDTLS_X509_BADCERT_BAD_MD;
         }
 

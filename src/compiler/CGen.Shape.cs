@@ -11,7 +11,7 @@ namespace BSharp;
 public sealed partial class CGen
 {
     // Same order as System.ShapeKind.
-    private enum Kind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tuple, Record, Sum, Choice }
+    private enum Kind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tuple, Record, Sum, Choice, Service }
 
     private static INamedTypeSymbol SystemType(string name, int arity = 0) => Frontend.Library.GetTypeByMetadataName("System." + name + (arity > 0 ? "`" + arity : ""))!;
 
@@ -20,6 +20,7 @@ public sealed partial class CGen
     private static Kind KindOf(Ty t) => t.Kind switch
     {
         TyKind.Bool => Kind.Bool, TyKind.Char => Kind.Char, TyKind.String => Kind.Text, TyKind.Float => Kind.Float, TyKind.Int => t.Signed ? Kind.Int : Kind.UInt,
+        TyKind.Interface when t.Def.IsService() => Kind.Service,
         TyKind.Enum => Kind.Choice, TyKind.Array => Kind.Sequence,
         _ when t.Def?.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "ShapeAttribute") is { } a => (Kind)(int)a.ConstructorArguments[0].Value!,
         TyKind.Sum => t.Def!.IsSystem("Option", 1) ? Kind.Optional : Kind.Sum,
@@ -33,6 +34,7 @@ public sealed partial class CGen
     {
         t = t.Bare;
         if (t.Def.IsRefinement()) return Shape(t.OwnFields[0].Type);
+        if (t is { Method: { } m, Owned: false }) return Shape(Ty.ArgumentsOf(m, true));
         var name = "sh" + t.Id;
         if (!_made.Add(name)) return name;
         _protos.Append($"extern const bs_shape {name};\n");
@@ -49,11 +51,14 @@ public sealed partial class CGen
                 case Kind.Tuple: foreach (var f in t.OwnFields) members.Add(Entry(f.Name[2..], "&" + Shape(f.Type), true, 0, [], "")); break;
                 case Kind.Record when !IsShaped(t): foreach (var m in Shown(t)) members.Add(Entry(m.Name, "&" + Shape(m.Type), !m.Optional, 0, Deriving.Attributes(t, m), Deriving.Doc(m.Symbol))); break;
                 case Kind.Sum: foreach (var c in t.Cases) members.Add(Entry(c.Def!.Name, "&" + Shape(c), true, 0, c.Def.GetAttributes(), Deriving.Doc(c.Def))); break;
+                case Kind.Service: foreach (var x in Deriving.Methods(t)) members.Add(Entry(x.Name, "&" + Shape(Ty.ArgumentsOf(new(x, t.Args), true)), true, 0, x.GetAttributes(), Deriving.Doc(x))); break;
                 case Kind.Choice: foreach (var f in Choices(t)) members.Add(Entry(f.Name, "0", true, Convert.ToInt64(f.ConstantValue is ulong u ? unchecked((long)u) : f.ConstantValue), f.GetAttributes(), Deriving.Doc(f))); break;
             }
-            var own = t.Def is null ? "0, 0" : Attributes(t.Def.GetAttributes());
-            _data.Append($"const bs_shape {name} = {{ {(int)kind}, {(t.Kind is TyKind.Int or TyKind.Float ? t.Bits : 0)}, {Text(t.Def?.Name ?? t.ToString())}, {members.Count}, {(members.Count == 0 ? "0" : $"(const bs_shape_member[]){{ {string.Join(", ", members)} }}")}, "
-                + $"{(elem is null ? "0" : "&" + Shape(elem))}, {(key is null ? "0" : "&" + Shape(key))}, {own}, {Text(t.Def is null ? "" : Deriving.Doc(t.Def))} }};\n");
+            if (t.Method is { } called) elem = Deriving.ResultOf(called.Def)?.Subst(called.Map);
+            var about = t.Method?.Def ?? (ISymbol?)t.Def;
+            var own = about is null ? "0, 0" : Attributes(about.GetAttributes());
+            _data.Append($"const bs_shape {name} = {{ {(int)kind}, {(t.Kind is TyKind.Int or TyKind.Float ? t.Bits : 0)}, {Text(about?.Name ?? t.ToString())}, {members.Count}, {(members.Count == 0 ? "0" : $"(const bs_shape_member[]){{ {string.Join(", ", members)} }}")}, "
+                + $"{(elem is null ? "0" : "&" + Shape(elem))}, {(key is null ? "0" : "&" + Shape(key))}, {own}, {Text(about is null ? "" : Deriving.Doc(about))} }};\n");
         });
         return name;
     }
@@ -90,6 +95,9 @@ public sealed partial class CGen
         if (Implementation(visitor, iface, member) is not { } m) { Errors.Add($"`{visitor}` does not implement `{iface}`"); return "0"; }
         return $"{Function(m)}({string.Join(", ", args.Prepend(Self(m, "(*w)")))})";
     }
+
+    /// <summary>The type has its own version of a method that the interface already gives.</summary>
+    private static bool Overrides(Ty t, Ty iface, string method) => Implementation(t, iface, iface.Def!.GetMembers(method).OfType<IMethodSymbol>().Single()) is { Def.ContainingType.TypeKind: not TypeKind.Interface };
 
     private string Shaped(Ty t, string method, params Ty[] args)
     {
@@ -128,7 +136,8 @@ public sealed partial class CGen
                 Do("EndRecord");
             }
             string Arg(string shape) => $"({C(Ty.Of(SystemType("Shape")))}){{ {ShapeArg(shape)} }}";
-            if (IsShaped(t)) sb.Append($"  {Shaped(t, "WriteShape", writer)}({(t.IsObject ? "*p" : "p")}, w);\n");
+            if (t == UnitTy) { }
+            else if (IsShaped(t)) sb.Append($"{(t.IsObject ? $"  if (!*p) {{ {Visit(writer, iface, "Null")}; return; }}\n" : "")}  {Shaped(t, "WriteShape", writer)}({(t.IsObject ? "*p" : "p")}, w);\n");
             else if (t.Def.IsRefinement()) sb.Append($"  {ShapeWriter(t.OwnFields[0].Type, writer)}(&p->{t.OwnFields[0].Name}, w);\n");
             else switch (KindOf(t))
             {
@@ -148,6 +157,7 @@ public sealed partial class CGen
                     break;
                 case Kind.Sequence:
                     sb.Append("  if (!p->p) { "); Do("Null"); sb.Append("  return; }\n");
+                    if (t.Elem == Ty.U8 && Overrides(writer, iface, "Bytes")) sb.Append($"  if ({Visit(writer, iface, "Bytes", "*p")}) return;\n");
                     Do("BeginSequence", "(int32_t)p->len");
                     sb.Append("  for (int64_t i = 0; i < p->len; i++) {\n"); Do("Item"); sb.Append($"  {ShapeWriter(t.Elem!, writer)}(&p->p[i], w);\n  }}\n");
                     Do("EndSequence"); break;
@@ -250,7 +260,8 @@ public sealed partial class CGen
                 build(all, m => $"m{all.IndexOf(m)}");
             }
 
-            if (t.IsBorrow) { Errors.Add($"a value read from outside cannot be `{t}`: it has to own its parts"); }
+            if (t == UnitTy) { }
+            else if (t.IsBorrow) { Errors.Add($"a value read from outside cannot be `{t}`: it has to own its parts"); }
             else if (IsShaped(t)) Put($"  ret = {Shaped(t, "ReadShape", reader, error)}(w);\n");
             else if (t.Def.IsRefinement())
             {
@@ -290,6 +301,7 @@ public sealed partial class CGen
                 {
                     Var(t, "v");
                     sb.Insert(0, "  int64_t cap = 0;\n");
+                    if (t.Elem == Ty.U8 && Overrides(reader, iface, "ReadBytes")) { var whole = Do("ReadBytes"); Put($"  if ({whole}.p) {{ ret.f_value = {whole}; goto done; }}\n"); }
                     Do("BeginSequence");
                     Put("  for (;;) {\n");
                     Put($"  if (!{Do("NextItem")}) break;\n");
@@ -334,7 +346,7 @@ public sealed partial class CGen
                     if (Deriving.WhyNotShape(t) is { } why) { Errors.Add(why); break; }
                     Members(t, (all, at) =>
                     {
-                        if (t.Kind == TyKind.Case) { foreach (var m in all) Put($"  ret.f_value.{m.Field} = {Take(m.Type, at(m))};\n"); return; }
+                        if (t.Kind == TyKind.Case || t.Method != null) { foreach (var m in all) Put($"  ret.f_value.{m.Field} = {Take(m.Type, at(m))};\n"); return; }
                         var ctor = Deriving.Of(t).Constructor;
                         if (t.IsObject) Put($"  ret.f_value = bs_new({TypeInfo(t)});\n");
                         if (ctor != null && !(ctor.IsImplicitlyDeclared && ctor.Parameters.IsEmpty && (!t.IsObject || _bodies(ctor.OriginalDefinition) is null)))
@@ -352,6 +364,99 @@ public sealed partial class CGen
                     break;
             }
             _code.Append($"{head} {{ // {t}\n  {C(ret)} ret = {{0}};\n{sb}done:;\n{string.Concat(drops)}  return ret;\n}}\n");
+        });
+        return name;
+    }
+
+    // ---- services ----
+
+    private Ty Fallible(Ty value, Ty error) => Ty.Named(TyKind.Struct, SystemType("Result", 2), [value, error]);
+    private static Ty UnitTy => Ty.Of(SystemType("Unit"));
+
+    /// <summary>Result&lt;Unit, E&gt; f(bs_obj* service, int32_t method, R* r, W* w): reads the arguments, calls, and writes what came back.</summary>
+    private string Invoker(Ty service, Ty reader, Ty writer, Ty error)
+    {
+        var name = $"iv{service.Id}_{reader.Id}_{writer.Id}";
+        if (!_made.Add(name)) return name;
+        var ret = Fallible(UnitTy, error);
+        var head = $"static {C(ret)} {name}(bs_obj* s, int32_t method, {C(reader)}* r, {C(writer)}* w)";
+        _protos.Append(head + ";\n");
+        if (!service.Def.IsShareableService()) Errors.Add($"`{service}` cannot be called through its shape: it is not a `shareable service`");
+        _work.Enqueue(() =>
+        {
+            var sb = new StringBuilder();
+            var methods = Deriving.Methods(service);
+            for (int i = 0; i < methods.Count; i++)
+            {
+                var m = new MethodRef(methods[i], service.Args);
+                Ty args = Ty.ArgumentsOf(m, true), taken = Ty.ArgumentsOf(m, false), result = Signature.ReturnTy(m.Def).Subst(m.Map);
+                if (Deriving.ErrorOf(m.Def)?.Subst(m.Map) is { } e && e != error) Errors.Add($"`{service}.{m.Def.Name}` fails with `{e}`, and here a method can only fail with `{error}`");
+                var passed = args.OwnFields.Select((f, k) => taken.OwnFields[k].Type.IsBorrow ? "a.f_value." + f.Name : Take(f.Type, "a.f_value." + f.Name));
+                var types = taken.OwnFields.Select(f => C(f.Type)).Prepend("bs_obj*");
+                int slot = InterfaceSlots(service).FindIndex(x => SymbolEqualityComparer.Default.Equals(x, m.Def));
+                var call = $"(({C(result)}(*)({string.Join(", ", types)}))bs_itab(s, {TypeInfo(service)})[{slot}])({string.Join(", ", passed.Prepend("s"))})";
+                sb.Append($"  case {i}: {{ // {m.Def.Name}\n  {C(Fallible(args, error))} a = {ShapeReader(args, reader, error)}(r); if (a.f_failed) {{ ret.f_failed = true; ret.f_error = a.f_error; break; }}\n");
+                var value = Deriving.ResultOf(m.Def)?.Subst(m.Map);
+                if (result.Kind == TyKind.Void) sb.Append($"  {call};\n");
+                else
+                {
+                    bool fails = Deriving.ErrorOf(m.Def) != null;
+                    sb.Append($"  {C(result)} v = {call};\n");
+                    if (fails) sb.Append("  if (v.f_failed) { ret.f_failed = true; ret.f_error = v.f_error; } else {\n");
+                    if (value != null) sb.Append($"  {ShapeWriter(value, writer)}(&v{(fails ? ".f_value" : "")}, w); {(value.NeedsDrop ? Drop(value, "&v" + (fails ? ".f_value" : "")) + ";" : "")}\n");
+                    if (fails) sb.Append("  }\n");
+                }
+                sb.Append($"  {(args.NeedsDrop ? Drop(args, "&a.f_value") + ";" : "")} break; }}\n");
+            }
+            _code.Append($"{head} {{ // {service}\n  {C(ret)} ret = {{0}};\n  switch (method) {{\n{sb}  default: bs_index_fail(method, {methods.Count});\n  }}\n  return ret;\n}}\n");
+        });
+        return name;
+    }
+
+    /// <summary>bs_obj* f(P proxy): a layer whose methods all call `proxy.Call`.</summary>
+    private string Proxy(Ty service, Ty proxy)
+    {
+        var name = $"px{service.Id}_{proxy.Id}";
+        if (!_made.Add(name)) return name;
+        _protos.Append($"static bs_obj* {name}({C(proxy)} p);\nextern const bs_type {name}_type;\n");
+        if (service.Def.IsShareableService() && proxy.WhyNotShareable() is { } why) Errors.Add($"`{service}` is a shareable service, so its proxy has to be shareable too: {why}");
+        var iface = proxy.Def?.AllInterfaces.Where(i => i.Name == "IProxy").Select(i => Ty.Of(i).Subst(proxy.Map)).FirstOrDefault();
+        if (iface is null) { Errors.Add($"`{proxy}` does not implement `IProxy`"); return name; }
+        _work.Enqueue(() =>
+        {
+            Ty error = iface.Args[0];
+            C(proxy);
+            _code.Append($"struct {name}_o {{ bs_obj h; {C(proxy)} p; }};\n");
+            var target = Implementation(proxy, iface, iface.Def!.GetMembers("Call").OfType<IMethodSymbol>().Single())!;
+            var entries = new List<string>();
+            foreach (var x in InterfaceSlots(service))
+            {
+                int i = Deriving.Methods(service).FindIndex(y => SymbolEqualityComparer.Default.Equals(x, y));
+                if (i < 0) { entries.Add("0"); continue; }
+                var m = new MethodRef(x, service.Args);
+                Ty args = Ty.ArgumentsOf(m, false), result = Signature.ReturnTy(x).Subst(m.Map);
+                var value = Deriving.ResultOf(x)?.Subst(m.Map);
+                bool fails = Deriving.ErrorOf(x) != null;
+                if (Deriving.ErrorOf(x)?.Subst(m.Map) is { } e && e != error) Errors.Add($"`{service}.{x.Name}` fails with `{e}`, and `{proxy}` with `{error}`");
+                if (value is { HoldsViews: true }) { Errors.Add($"`{service}.{x.Name}` returns a borrow, which a proxy has nowhere to keep"); entries.Add("0"); continue; }
+                var fn = $"{name}_{i}";
+                entries.Add("(void*)" + fn);
+                var call = Function(new MethodRef(target.Def.OriginalDefinition, [.. target.Args.Take(target.Args.Length - 2), value ?? UnitTy, args]));
+                var failed = fails ? "{ ret.f_failed = true; ret.f_error = r.f_error; return ret; }" : $"bs_unhandled({Show(error, "r.f_error")});";
+                var sb = new StringBuilder($"static {C(result)} {fn}({string.Join(", ", args.OwnFields.Select(f => C(f.Type) + " " + f.Name).Prepend("bs_obj* o"))}) {{ // {service}.{x.Name}\n");
+                if (result.Kind != TyKind.Void) sb.Append($"  {C(result)} ret = {{0}};\n");
+                sb.Append($"  {C(args)} a = {{0}};{string.Concat(args.OwnFields.Select(f => $" a.{f.Name} = {f.Name};"))}\n");
+                sb.Append($"  {C(Fallible(value ?? UnitTy, error))} r = {call}({Self(target, $"((struct {name}_o*)o)->p")}, {i}, a);\n");
+                if (args.NeedsDrop) sb.Append($"  {Drop(args, "&a")};\n");
+                sb.Append($"  if (r.f_failed) {failed}\n");
+                if (value != null) sb.Append($"  ret{(fails ? ".f_value" : "")} = r.f_value;\n");
+                if (result.Kind != TyKind.Void) sb.Append("  return ret;\n");
+                _code.Append(sb).Append("}\n");
+            }
+            _code.Append($"static void {name}_drop(bs_obj* o) {{ {(proxy.NeedsDrop ? Drop(proxy, $"&((struct {name}_o*)o)->p") + ";" : "")} }}\n");
+            _code.Append($"static bs_str {name}_show(bs_obj* o) {{ return {StrLit($"proxy of {service}")}; }}\n");
+            _code.Append($"const bs_type {name}_type = {{ {CStr($"proxy of {service}")}, sizeof(struct {name}_o), {name}_drop, 0, 1, (const bs_itable[]){{ {{ {TypeInfo(service)}, (void*[]){{ {string.Join(", ", entries.DefaultIfEmpty("0"))} }} }} }}, {{ (void*){name}_show, 0, 0 }} }};\n");
+            _code.Append($"static bs_obj* {name}({C(proxy)} p) {{ bs_obj* o = bs_new(&{name}_type); ((struct {name}_o*)o)->p = p; return o; }}\n");
         });
         return name;
     }

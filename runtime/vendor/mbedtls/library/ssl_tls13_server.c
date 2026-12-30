@@ -1174,6 +1174,8 @@ static psa_algorithm_t ssl_tls13_iana_sig_alg_to_psa_alg(uint16_t sig_alg)
             return PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_384);
         case MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA512:
             return PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_512);
+        case MBEDTLS_TLS1_3_SIG_ED25519: /* B# */
+            return PSA_ALG_PURE_EDDSA;
         default:
             return PSA_ALG_NONE;
     }

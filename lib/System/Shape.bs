@@ -2,7 +2,7 @@ namespace System;
 
 using System.Runtime.CompilerServices;
 
-public enum ShapeKind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tuple, Record, Sum, Choice }
+public enum ShapeKind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tuple, Record, Sum, Choice, Service }
 
 /// Description of a type, built by the compiler: names, members, attributes and `///` texts.
 /// Records list their members, sums their cases (each one a record) and plain enums their values.
@@ -19,15 +19,23 @@ public readonly unsafe struct Shape
     /// Builds a value from what the reader supplies.
     public static T Read<T, R, E>(mut R reader) fails E where R : IShapeReader<E> => Raw.ReadShape<T, R, E>(mut reader)?;
 
+    /// Calls a method of a service by its position: the reader supplies the arguments as a record, and the writer receives the result, if there is one.
+    public static void Invoke<S, R, W, E>(S service, int method, mut R reader, mut W writer) fails E where R : IShapeReader<E> where W : IShapeWriter
+        => Raw.InvokeShape<S, R, W, E>(service, method, mut reader, mut writer)?;
+
+    /// A layer of the service `S` that turns every call into `proxy.Call`.
+    public static S Proxy<S, [Owned] P, E>(move P proxy) where P : IProxy<E> => Raw.ProxyShape<S, P>(move proxy);
+
     public ShapeKind Kind => (ShapeKind)Ops.Kind(_p);
     /// Size of a number.
     public int Bits => Ops.Bits(_p);
     [Static] public view string Name => Ops.Name(_p);
     [Static] public view string Doc => Ops.Doc(_p);
-    /// Members of a record, cases of a sum or values of a plain enum.
+    /// Members of a record, cases of a sum, values of a plain enum or methods of a service. The shape of a method is a record of its parameters.
     public int Count => Ops.Count(_p);
-    /// What an optional, sequence or map holds.
+    /// What an optional, sequence or map holds, or the result of a method. `HasElement` is false for a method without a result.
     public Shape Element => new Shape(Ops.Element(_p));
+    public bool HasElement => Ops.Element(_p) != null;
     public Shape Key => new Shape(Ops.Key(_p));
 
     [Static] public view string MemberName(int i) => Ops.MemberName(_p, i);
@@ -69,7 +77,14 @@ public sealed class ShapeAttribute : Attribute { public ShapeAttribute(ShapeKind
 public interface IShaped<T>
 {
     void WriteShape<W>(mut W writer) where W : IShapeWriter;
-    static abstract T ReadShape<R, E>(mut R reader) fails E where R : IShapeReader<E>;
+    static abstract T ReadShape<R, [Owned] E>(mut R reader) fails E where R : IShapeReader<E>;
+}
+
+/// Answers the calls of a service made by `Shape.Proxy`. `A` has the shape of the method and `T` is its result: `Unit` when it has none,
+/// which `Shape.Read` gives without reading anything. An error in a method that cannot fail ends the program.
+public interface IProxy<E>
+{
+    T Call<T, A>(int method, A arguments) fails E;
 }
 
 /// Receives the parts of a value in order.
@@ -84,6 +99,9 @@ public interface IShapeWriter
     mut void Text(string value);
     /// Value of a plain enum. `index` is -1 when no name has the value.
     mut void Choice(Shape shape, int index, long value);
+
+    /// Takes a `byte[]` whole. False, the default, leaves it to be written as a sequence of numbers.
+    mut bool Bytes(byte[] value) => false;
 
     mut void BeginSequence(int count);
     /// Comes before each item.
@@ -121,6 +139,9 @@ public interface IShapeReader<E>
     mut string ReadText() fails E;
     /// Position of the value among the names of a plain enum.
     mut int ReadChoice(Shape shape) fails E;
+
+    /// A whole `byte[]`. Null, the default, means that it has to be read as a sequence of numbers.
+    mut byte[]? ReadBytes() fails E => null;
 
     mut void BeginSequence() fails E;
     /// False after the last item.

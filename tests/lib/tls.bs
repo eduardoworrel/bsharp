@@ -14,9 +14,9 @@ sealed class TestAuthority
     private readonly Certificate _root;
     private TestAuthority(move PrivateKey key, move Certificate root) { _key = move key; _root = move root; }
 
-    public static TestAuthority Make(string name) fails CryptoError needs Clock, Random
+    public static TestAuthority Make(string name, KeyAlgorithm algorithm = KeyAlgorithm.P256) fails CryptoError needs Clock, Random
     {
-        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var key = PrivateKey.Generate(algorithm);
         var q = CertificateRequest.For($"CN={name}", TimeSpan.FromHours(10000.0));
         q.IsAuthority = true;
         var root = q.SignSelf(key)?;
@@ -90,7 +90,7 @@ test "TLS over each version and kind of key"
     provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
     {
         var authority = TestAuthority.Make("Root")?;
-        foreach (var algorithm in new KeyAlgorithm[] { KeyAlgorithm.P256, KeyAlgorithm.P384, KeyAlgorithm.P521, KeyAlgorithm.Rsa })
+        foreach (var algorithm in new KeyAlgorithm[] { KeyAlgorithm.P256, KeyAlgorithm.P384, KeyAlgorithm.P521, KeyAlgorithm.Rsa, KeyAlgorithm.Ed25519 })
             foreach (var version in new TlsVersion[] { TlsVersion.Tls12, TlsVersion.Tls13 })
             {
                 var server = new TlsServer(new TlsServerOptions(authority.Identity("example.com", algorithm)?));
@@ -443,5 +443,42 @@ test "sessions end with the certificate, and can be turned off"
         known.Identities.Add(authority.Identity("ana")?);
         var ana = new TlsClient(move known);
         for (int i = 0; i < 2; i++) Assert.Equal("Tls13 full 1", Again(checking, ana, "example.com")?);
+    }
+}
+test "Ed25519 on both sides, and next to other keys"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
+    {
+        // The authority, the server and the client all sign with it.
+        var authority = TestAuthority.Make("Root", KeyAlgorithm.Ed25519)?;
+        var stranger = TestAuthority.Make("Root", KeyAlgorithm.Ed25519)?;
+        foreach (var version in new TlsVersion[] { TlsVersion.Tls12, TlsVersion.Tls13 })
+        {
+            var strict = new TlsServerOptions(authority.Identity("example.com", KeyAlgorithm.Ed25519)?);
+            strict.MaximumVersion = version;
+            strict.ClientCertificates = ClientCertificates.Require;
+            strict.ClientRoots = authority.Roots();
+            var server = new TlsServer(move strict);
+            foreach (var kind in new KeyAlgorithm[] { KeyAlgorithm.Ed25519, KeyAlgorithm.P256 })
+            {
+                var options = new TlsClientOptions(authority.Roots());
+                options.Identities.Add(authority.Identity("ana", kind)?);
+                Assert.Equal($"{version}  ana", Converse(server, new TlsClient(move options), "example.com")?);
+            }
+            // The same name does not make the same authority.
+            Assert.True(Converse(server, new TlsClient(new TlsClientOptions(stranger.Roots())), "example.com")?.StartsWith("client: no trusted authority"));
+            var impostor = new TlsClientOptions(authority.Roots());
+            impostor.Identities.Add(stranger.Identity("ana", KeyAlgorithm.Ed25519)?);
+            Assert.True(Converse(server, new TlsClient(move impostor), "example.com")?.Contains("no trusted authority"));
+
+            // An Ed25519 client also works when it is the only one with such a key.
+            var plain = new TlsServerOptions(authority.Identity("example.com", KeyAlgorithm.P384)?);
+            plain.MaximumVersion = version;
+            plain.ClientCertificates = ClientCertificates.Require;
+            plain.ClientRoots = authority.Roots();
+            var known = new TlsClientOptions(authority.Roots());
+            known.Identities.Add(authority.Identity("ana", KeyAlgorithm.Ed25519)?);
+            Assert.Equal($"{version}  ana", Converse(new TlsServer(move plain), new TlsClient(move known), "example.com")?);
+        }
     }
 }

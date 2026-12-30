@@ -16,13 +16,13 @@ public sealed class TlsIdentity
     internal PrivateKey Key;
     private TlsIdentity(move CertificateChain chain, move PrivateKey key) { Chain = move chain; Key = move key; }
 
-    /// Fails if the key is not the one of the first certificate, or is Ed25519 or X25519, which TLS does not support here.
+    /// Fails if the key is not the one of the first certificate, or is X25519, which cannot sign.
     public static TlsIdentity Create(List<Certificate> certificates, PrivateKey key) fails CryptoError
     {
         const string operation = "use certificate for TLS";
         if (certificates.Count == 0) fail new CryptoError(CryptoErrorKind.InvalidData, operation);
         if (!certificates[0].PublicKey.Equals(key.PublicKey)) fail new CryptoError(CryptoErrorKind.InvalidKey, operation);
-        if (key.Algorithm == KeyAlgorithm.Ed25519 || key.Algorithm == KeyAlgorithm.X25519) fail new CryptoError(CryptoErrorKind.Unsupported, operation);
+        if (key.Algorithm == KeyAlgorithm.X25519) fail new CryptoError(CryptoErrorKind.Unsupported, operation);
         var chain = new CertificateChain();
         foreach (var c in certificates) chain.Add(c.Der)?;
         return new TlsIdentity(move chain, key.Clone());

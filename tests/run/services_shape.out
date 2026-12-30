@@ -1,0 +1,25 @@
+Service Users 4
+Find [/users/{id}] Finds a user.(id: Int ) -> Record
+Search [/users] (name: Text? limit: Int? ) -> Sequence
+Forget [-] (id: Int ) -> nothing
+Add [-] (user: Record tags: Sequence ) -> Int
+{"Id":7,"Name":"Ada"}
+error: no user -7
+error: `id` is missing in `Find`
+[{"Id":0,"Name":"anyone"},{"Id":1,"Name":"anyone"},{"Id":2,"Name":"anyone"}]
+[{"Id":0,"Name":"Bo"}]
+forgot 1
+
+42
+proxy of Users
+  Find {"id":3} -> {"Id":3,"Name":"Ada"}
+User { Id = 3, Name = Ada }
+  Search {"name":null,"limit":10} -> [{"Id":0,"Name":"anyone"},{"Id":1,"Name":"anyone"},{"Id":2,"Name":"anyone"}]
+3
+  Search {"name":"Di","limit":2} -> [{"Id":0,"Name":"Di"},{"Id":1,"Name":"Di"}]
+User { Id = 1, Name = Di }
+forgot 9
+  Forget {"id":9} -> 
+  Add {"user":{"Id":5,"Name":"Ed"},"tags":["x"]} -> 6
+6
+error: no user -1

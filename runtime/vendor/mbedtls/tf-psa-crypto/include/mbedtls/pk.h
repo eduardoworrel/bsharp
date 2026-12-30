@@ -51,6 +51,7 @@ typedef enum {
     MBEDTLS_PK_SIGALG_RSA_PKCS1V15, // PSA_ALG_RSA_PKCS1V15_SIGN
     MBEDTLS_PK_SIGALG_RSA_PSS,      // PSA_ALG_RSA_PSS_ANY_SALT
     MBEDTLS_PK_SIGALG_ECDSA,        // MBEDTLS_PK_ALG_ECDSA
+    MBEDTLS_PK_SIGALG_ED25519 = 8,  // B#: PSA_ALG_PURE_EDDSA; what is signed is the message, in place of its hash
 } mbedtls_pk_sigalg_t;
 
 /**

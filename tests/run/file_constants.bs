@@ -1,0 +1,7 @@
+// A constant written outside any type is seen by every function and test, as functions are.
+const int Limit = 3;
+const string Name = "limit", Other = Name + "s";
+static int Twice() => Limit * 2;
+class Uses { public int[] Room = new int[Limit]; }
+Console.WriteLine($"{Name} {Limit} {Twice()} {Other} {new Uses().Room.Length}");
+if (Limit == 3) { const int Limit2 = Limit + 1; Console.WriteLine(Limit2); }
