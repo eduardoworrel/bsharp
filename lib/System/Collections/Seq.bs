@@ -1,0 +1,254 @@
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+/// Something that can be walked any number of times. `foreach` and every query method accept it.
+public interface IEnumerable<T> : System.Collections.IEnumerable
+{
+    /// Starts a new walk.
+    Seq<T> Iter();
+    SeqOwner<T> GetEnumerator() => new SeqOwner<T>(Iter());
+}
+
+/// Transforms an item it owns. What it returns cannot borrow from an owned item.
+public delegate R Mapper<T, R>(move T item);
+
+/// One walk over items produced on demand. Methods that return a sequence consume this one, and
+/// nothing runs until items are requested. Collections produce sequences of views, so no item is copied.
+public abstract unsafe class Seq<T>
+{
+    // Whatever T is, a sequence may be borrowing its source: this field makes the checker keep that loan.
+    private view object? _source;
+    private T* _slot;
+    private bool _full;
+
+    internal Seq() { }
+
+    ~Seq()
+    {
+        if (_full) Raw.Drop(_slot);
+        Raw.Free(_slot);
+    }
+
+    /// Writes the next item to an empty slot, or returns false at the end.
+    /// Implementations are internal because the item must not borrow from the sequence itself.
+    internal abstract mut bool Advance(T* slot);
+
+    public mut bool MoveNext()
+    {
+        if (_slot == null) _slot = Raw.Alloc<T>(1);
+        if (_full) Raw.Drop(_slot);
+        _full = false;
+        _full = Advance(_slot);
+        return _full;
+    }
+
+    /// The item `MoveNext` found.
+    public ref T Current { get { if (!_full) Rt.Panic("the sequence has no current item"); return ref *_slot; } }
+
+    /// Takes the next item out, with ownership.
+    public mut Option<T> Next()
+    {
+        if (!MoveNext()) return Option<T>.None;
+        _full = false;
+        return Option<T>.Some(Raw.Take(_slot));
+    }
+
+    // The item in the slot, for stages that read it before taking it.
+    internal T* Found => _slot;
+    internal mut T TakeCurrent() { _full = false; return Raw.Take(_slot); }
+
+    public mut SeqEnumerator<T> GetEnumerator() => new SeqEnumerator<T>(this);
+
+    // ---- lazy ----
+
+    public move Seq<T> Where(move Func<T, bool> test) => new WhereSeq<T>(move this, move test);
+    public move Seq<R> Select<R>(move Mapper<T, R> map) => new SelectSeq<T, R>(move this, move map);
+    public move Seq<R> SelectMany<R>(move Mapper<T, Seq<R>> map) => new SelectManySeq<T, R>(move this, move map);
+    public move Seq<T> Take(int count) => new TakeSeq<T>(move this, count);
+    public move Seq<T> Skip(int count) => new SkipSeq<T>(move this, count);
+    public move Seq<T> TakeWhile(move Func<T, bool> test) => new TakeWhileSeq<T>(move this, move test);
+    public move Seq<T> SkipWhile(move Func<T, bool> test) => new SkipWhileSeq<T>(move this, move test);
+    public move Seq<T> Concat(move Seq<T> then) => new ConcatSeq<T>(move this, move then);
+    public move Seq<T> Append(move T item) => new ConcatSeq<T>(move this, Enumerable.One(move item));
+    public move Seq<T> Prepend(move T item) => new ConcatSeq<T>(Enumerable.One(move item), move this);
+    /// Pairs items until either side ends.
+    public move Seq<(T First, U Second)> Zip<U>(move Seq<U> other) => new ZipSeq<T, U>(move this, move other);
+    /// Each item with its position.
+    public move Seq<(int Index, T Item)> Index() => new IndexSeq<T>(move this);
+    /// Lists of `size` items; the last one may be shorter.
+    public move Seq<List<T>> Chunk(int size) => new ChunkSeq<T>(move this, size);
+    /// Drops repeated items, keeping the first. Owned items are cloned to be remembered.
+    public move Seq<T> Distinct() => new DistinctSeq<T>(move this);
+    public move Seq<T> DistinctBy<K>(move Mapper<T, K> key) => new DistinctBySeq<T, K>(move this, move key);
+    public move Seq<T> Union(move Seq<T> other) => (move this).Concat(move other).Distinct();
+    /// Distinct items that are also in `other`.
+    public move Seq<T> Intersect(move Seq<T> other) => new FilterSeq<T>(move this, other.ToHashSet(), true).Distinct();
+    /// Distinct items that are not in `other`.
+    public move Seq<T> Except(move Seq<T> other) => new FilterSeq<T>(move this, other.ToHashSet(), false).Distinct();
+
+    // ---- lazy, but the first item needs the whole source ----
+
+    public move Seq<T> Reverse() => new ReverseSeq<T>(move this);
+    /// Sorts by the natural order. The sort is stable.
+    public move OrderedSeq<T> Order() => (move this).OrderBy(new NaturalOrder<T>(false));
+    public move OrderedSeq<T> OrderDescending() => (move this).OrderBy(new NaturalOrder<T>(true));
+    public move OrderedSeq<T> OrderBy<K>(move Func<T, K> key) => (move this).OrderBy(new KeyOrder<T, K>(move key, false));
+    public move OrderedSeq<T> OrderByDescending<K>(move Func<T, K> key) => (move this).OrderBy(new KeyOrder<T, K>(move key, true));
+    private move OrderedSeq<T> OrderBy(move SortOrder<T> order) => new OrderedSeq<T>(move this, move order);
+    /// Groups in order of first appearance.
+    public move Seq<Grouping<K, T>> GroupBy<K>(move Mapper<T, K> key) => new GroupSeq<K, T>(move this, move key);
+    /// Every pair of items with the same key.
+    public move Seq<(T Left, U Right)> Join<U, K>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey)
+        => new JoinSeq<T, U, K>(move this, move right, move leftKey, move rightKey);
+
+    // ---- results ----
+    // These run the sequence. They borrow it, so what they leave unread can still be read.
+
+    public mut List<T> ToList()
+    {
+        var list = new List<T>();
+        while (Next() is Some(var item)) list.Add(move item);
+        return list;
+    }
+
+    public mut T[] ToArray() { var list = ToList(); return (move list).ToArray(); }
+
+    public mut HashSet<T> ToHashSet()
+    {
+        var set = new HashSet<T>();
+        while (Next() is Some(var item)) set.Add(move item);
+        return set;
+    }
+
+    /// Repeated keys end the program, as in `Dictionary.Add`.
+    public mut Dictionary<K, V> ToDictionary<K, V>(Mapper<T, K> key, Mapper<T, V> value)
+    {
+        var map = new Dictionary<K, V>();
+        while (MoveNext())
+        {
+            K k = key(Structural.Copy(_slot));
+            _full = false;
+            map.Add(move k, value(Raw.Take(_slot)));
+        }
+        return map;
+    }
+
+    public mut int Count() { int n = 0; while (MoveNext()) n++; return n; }
+    public mut int Count(Func<T, bool> test) { int n = 0; while (MoveNext()) if (test(*_slot)) n++; return n; }
+    public mut bool Any(Func<T, bool> test) { while (MoveNext()) if (test(*_slot)) return true; return false; }
+    public mut bool Any() => MoveNext();
+    public mut bool All(Func<T, bool> test) { while (MoveNext()) if (!test(*_slot)) return false; return true; }
+    public mut bool Contains(T item) { while (MoveNext()) if (Structural.Same(*_slot, item)) return true; return false; }
+    public mut void ForEach(Action<T> action) { while (MoveNext()) action(*_slot); }
+
+    public mut Option<T> First() => Next();
+    public mut Option<T> First(Func<T, bool> test) { while (MoveNext()) if (test(*_slot)) { _full = false; return Option<T>.Some(Raw.Take(_slot)); } return Option<T>.None; }
+    public mut Option<T> Last() => Reduce(static (T best, T next) => true);
+    public mut Option<T> ElementAt(int index) { while (index > 0 && MoveNext()) index--; return Next(); }
+    /// The only item; None when there are none or several.
+    public mut Option<T> Single() { var item = Next(); if (MoveNext()) return Option<T>.None; return item; }
+
+    /// Smallest item; the first one on a tie.
+    public mut Option<T> Min() => Reduce(static (T best, T next) => Structural.CompareTo(next, best) < 0);
+    public mut Option<T> Max() => Reduce(static (T best, T next) => Structural.CompareTo(next, best) > 0);
+    public mut Option<T> MinBy<K>(Func<T, K> key) => Reduce((T best, T next) => Structural.CompareTo(key(next), key(best)) < 0);
+    public mut Option<T> MaxBy<K>(Func<T, K> key) => Reduce((T best, T next) => Structural.CompareTo(key(next), key(best)) > 0);
+
+    /// Keeps one item, replaced whenever `better(kept, next)` says so.
+    private mut Option<T> Reduce(Func<T, T, bool> better)
+    {
+        Option<T> kept = Next();
+        while (MoveNext())
+        {
+            if (kept is Some(var k) && !better(k, *_slot)) continue;
+            _full = false;
+            kept = Option<T>.Some(Raw.Take(_slot));
+        }
+        return kept;
+    }
+
+    public mut A Aggregate<A>(move A seed, Folder<A, T> step)
+    {
+        A total = move seed;
+        while (Next() is Some(var item)) total = step(move total, move item);
+        return total;
+    }
+
+    public mut N Sum<N>(Func<T, N> value) where N : struct, INumber<N>
+    {
+        N total = default;
+        N* sum = Raw.AddressOf(mut total);
+        N held = default;
+        N* item = Raw.AddressOf(mut held);
+        while (MoveNext()) { *item = value(*_slot); *sum = (*sum).Plus(*item); }
+        return total;
+    }
+
+    /// None when there are no items.
+    public mut double? Average<N>(Func<T, N> value) where N : struct, INumber<N>
+    {
+        double total = 0;
+        long n = 0;
+        while (MoveNext()) { total += value(*_slot).ToDouble(); n++; }
+        if (n == 0) return null;
+        return total / (double)n;
+    }
+
+    /// Text of every item with a separator between them.
+    public mut string Join(string separator)
+    {
+        var text = new System.Text.StringBuilder();
+        for (bool first = true; MoveNext(); first = false)
+        {
+            if (!first) text.Append(separator);
+            text.Append($"{*_slot}");
+        }
+        return text.ToString();
+    }
+
+    /// Same items in the same order.
+    public mut bool SequenceEqual(move Seq<T> other)
+    {
+        while (true)
+        {
+            bool a = MoveNext();
+            if (a != other.MoveNext()) return false;
+            if (!a) return true;
+            if (!Structural.Same(*_slot, other.Current)) return false;
+        }
+    }
+}
+
+/// Folds an item into a running value; both are owned.
+public delegate A Folder<A, T>(move A total, move T item);
+
+/// `foreach` over a sequence that lives elsewhere.
+public unsafe struct SeqEnumerator<T>
+{
+    private view Seq<T> _seq;
+    internal SeqEnumerator(view Seq<T> seq) { _seq = seq; }
+    // `GetEnumerator` is `mut`, so this enumerator holds the only borrow of the sequence.
+    public mut bool MoveNext() => (*(Seq<T>*)Raw.AddressOf(mut _seq)).MoveNext();
+    public ref T Current => ref _seq.Current;
+}
+
+/// `foreach` over a sequence created for the loop.
+public struct SeqOwner<T>
+{
+    private Seq<T> _seq;
+    public SeqOwner(move Seq<T> seq) { _seq = move seq; }
+    public mut bool MoveNext() => _seq.MoveNext();
+    public ref T Current => ref _seq.Current;
+}
+
+/// Items of one group.
+public sealed class Grouping<K, T> : IEnumerable<view T>
+{
+    public readonly K Key;
+    public readonly List<T> Items;
+    public Grouping(move K key, move List<T> items) { Key = move key; Items = move items; }
+    public Seq<view T> Iter() => Items.Iter();
+    public ListEnumerator<T> GetEnumerator() => Items.GetEnumerator();
+    public override string ToString() => $"{Key}: {Items}";
+}

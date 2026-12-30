@@ -4,6 +4,7 @@ using Dotnet.System.IO;
 using Dotnet.System;
 using DateTime = Dotnet.System.DateTime;
 using DayOfWeek = Dotnet.System.DayOfWeek;
+using Enumerable = Dotnet.System.Linq.Enumerable;
 using Dotnet.System.Threading.Tasks;
 
 static void Collections() needs DotnetRuntime fails DotnetException

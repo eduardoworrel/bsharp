@@ -118,6 +118,8 @@ bs_str bs_type_name(bs_obj* o) { return (bs_str){ (char*)o->type->name, (int32_t
 
 // ---- text ----
 
+static int32_t chars(bs_str s);
+
 static bs_str owned(char* p, int64_t len) {
     if (len > INT32_MAX) bs_fail("string too long");
     return (bs_str){ p, (int32_t)len, (int32_t)(len ? len : 1) };
@@ -165,6 +167,24 @@ int32_t bs_string_index_of(bs_str s, bs_str v, int32_t start) {
     }
     return -1;
 }
+int32_t bs_string_last_index_of(bs_str s, bs_str v) {
+    for (int32_t i = s.len - v.len; i >= 0; i--) if (v.len == 0 || memcmp(s.p + i, v.p, (size_t)v.len) == 0) return i;
+    return -1;
+}
+int32_t bs_string_char_count(bs_str s) { return chars(s); }
+// Position of the first byte that is not part of valid UTF-8, or -1.
+int32_t bs_utf8_error(const uint8_t* p, int32_t len) {
+    for (int32_t i = 0; i < len;) {
+        uint32_t c;
+        if (p[i] < 0x80) { i++; continue; }
+        int32_t next = bs_string_decode((bs_str){ (char*)p, len, 0 }, i, &c);
+        bool literal = next - i == 3 && p[i] == 0xef && p[i + 1] == 0xbf && p[i + 2] == 0xbd;
+        if (c == 0xfffd && !literal) return i;
+        if ((next - i == 3 && (c < 0x800 || (c >= 0xd800 && c < 0xe000))) || (next - i == 4 && (c < 0x10000 || c > 0x10ffff))) return i;
+        i = next;
+    }
+    return -1;
+}
 int32_t bs_string_decode(bs_str s, int32_t at, uint32_t* out) {
     const uint8_t* p = (const uint8_t*)s.p + at;
     int32_t left = s.len - at;
@@ -188,12 +208,27 @@ static int encode(uint32_t c, char* b) {
     return 4;
 }
 bs_str bs_char_to_string(uint32_t c) { char b[4]; return bs_string_new(b, encode(c, b)); }
-bool bs_is_unicode_letter(uint32_t c) {
-    // Letter blocks of the most used scripts; symbols and punctuation blocks are excluded.
-    return (c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7) || c == 0xaa || c == 0xb5 || c == 0xba || (c >= 0x250 && c <= 0x2af) || (c >= 0x370 && c <= 0x3ff && c != 0x37e && c != 0x387)
-        || (c >= 0x400 && c <= 0x52f) || (c >= 0x531 && c <= 0x587) || (c >= 0x5d0 && c <= 0x5ea) || (c >= 0x620 && c <= 0x64a) || (c >= 0x904 && c <= 0x939) || (c >= 0xe01 && c <= 0xe30)
-        || (c >= 0x10a0 && c <= 0x10ff) || (c >= 0x1e00 && c <= 0x1fff) || (c >= 0x3041 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0x20000 && c <= 0x323af);
+
+#include "unicode.inc"
+int32_t bs_char_category(uint32_t c) {
+    int32_t lo = 0, hi = (int32_t)(sizeof s_category / sizeof *s_category) - 1;
+    while (lo < hi) { int32_t mid = (lo + hi + 1) / 2; if (s_category[mid] >> 8 <= c) lo = mid; else hi = mid - 1; }
+    return (int32_t)(s_category[lo] & 0xff);
 }
+static uint32_t map_case(uint32_t c, const bs_case_run* runs, int32_t n) {
+    int32_t lo = 0, hi = n - 1;
+    while (lo <= hi) {
+        int32_t mid = (lo + hi) / 2;
+        const bs_case_run* r = &runs[mid];
+        if (c < r->first) hi = mid - 1;
+        else if (c > r->last) lo = mid + 1;
+        else return (c - r->first) % (uint32_t)r->step == 0 ? (uint32_t)((int32_t)c + r->delta) : c;
+    }
+    return c;
+}
+uint32_t bs_char_upper(uint32_t c) { return c < 0x80 ? (c >= 'a' && c <= 'z' ? c - 32 : c) : map_case(c, s_upper, sizeof s_upper / sizeof *s_upper); }
+uint32_t bs_char_lower(uint32_t c) { return c < 0x80 ? (c >= 'A' && c <= 'Z' ? c + 32 : c) : map_case(c, s_lower, sizeof s_lower / sizeof *s_lower); }
+
 static int32_t chars(bs_str s) { int32_t n = 0; for (int32_t i = 0; i < s.len; i++) n += (s.p[i] & 0xc0) != 0x80; return n; }
 bs_str bs_string_pad(bs_str s, int32_t width) {
     int32_t n = chars(s), w = width < 0 ? -width : width;
@@ -328,6 +363,18 @@ void bs_sb_append(bs_obj* o, bs_str t) {
     s->length += t.len;
 }
 void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; s->length += encode(c, (char*)sb_room(s, 4)); }
+void bs_sb_splice(bs_obj* o, int32_t at, int32_t remove, bs_str t) {
+    sb_obj* s = (sb_obj*)o;
+    if (at < 0 || remove < 0 || (int64_t)at + remove > s->length) bs_index_fail((int64_t)at + remove, s->length);
+    // The text may come from this same builder, whose memory is about to move.
+    bs_str copy = t.len && t.p >= (char*)s->data && t.p < (char*)s->data + s->capacity ? bs_string_clone(t) : (bs_str){0};
+    if (copy.p) t = copy;
+    if (t.len > remove) sb_room(s, t.len - remove);
+    if (s->data) memmove(s->data + at + t.len, s->data + at + remove, (size_t)(s->length - at - remove));
+    if (t.len) memcpy(s->data + at, t.p, (size_t)t.len);
+    s->length += t.len - remove;
+    bs_str_drop(&copy);
+}
 void bs_sb_append_byte(bs_obj* o, uint8_t b) { sb_obj* s = (sb_obj*)o; *sb_room(s, 1) = b; s->length++; }
 bs_str bs_sb_to_string(uint8_t* d, int32_t len) { return bs_string_new((char*)d, len); }
 

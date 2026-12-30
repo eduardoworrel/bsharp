@@ -666,6 +666,12 @@ bsio_bytes bscrypto_key_read(bool secret, bsio_bytes data, bsio_bytes password, 
     bsio_bytes r = {0};
     int e = secret ? mbedtls_pk_parse_key(&pk, data.p, (size_t)data.len, password.len ? password.p : NULL, (size_t)password.len) : mbedtls_pk_parse_public_key(&pk, data.p, (size_t)data.len);
     *error = e ? crypto_error(e) : 0;
+    if (e && secret && !password.len) {
+        // An encrypted key starts with the cipher used, where a plain one has its version.
+        uint8_t* p = data.p;
+        size_t n;
+        if (!mbedtls_asn1_get_tag(&p, data.p + data.len, &n, 0x30) && p < data.p + data.len && *p == 0x30) *error = CRYPTO_AUTH;
+    }
     if (!e) {
         psa_key_attributes_t at = psa_key_attributes_init();
         psa_key_id_t id = 0;

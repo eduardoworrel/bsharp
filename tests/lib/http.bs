@@ -1,0 +1,388 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+static string HttpKind<T>(Result<T, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+
+test "URLs are read and written"
+{
+    foreach (var (text, same) in new[] {
+        ("http://example.com", "http://example.com/"),
+        ("HTTP://Example.COM:80/a/../b/./c?x=1#top", "http://example.com/b/c?x=1#top"),
+        ("https://h:8443/a%2Fb/ü ?q=a b", "https://h:8443/a%2Fb/%C3%BC%20?q=a%20b"),
+        ("http://[::1]:8080/", "http://[::1]:8080/"),
+        ("http://h/%2e%2E/x/..", "http://h/"),
+        ("http://h\\evil/", "http://h/%5Cevil/"), ("http://h/a/..", "http://h/"), ("http://h/a/b/.", "http://h/a/b/"), ("http://h//a", "http://h//a"),
+        ("http://h/100%", "http://h/100%25"), ("http://h?x", "http://h/?x") })
+        Assert.Equal(same, Url.Parse(text)?.ToString());
+    foreach (var bad in new[] { "", "h", "/a", "http://", "http:///a", "http://h:99999/", "http://h:x/", "http://a b/", "1http://h/", "http://[::1/", "http://[1.2.3.4]/", "http://h/\r\nX: y", "http://é/" })
+        if (Url.Parse(bad) is { IsOk: true }) Assert.Fail($"accepted {bad}");
+
+    var u = Url.Parse("https://ann:p%40ss@h.test/a/b%2Fc/?q=one+two&q=3&e=&f")?;
+    Assert.Equal("https://h.test/a/b%2Fc/?q=one+two&q=3&e=&f", u.ToString());
+    Assert.Equal("ann:p%40ss", u.UserInfo);
+    Assert.Equal(443, u.Port);
+    Assert.Equal("a|b/c|", string.Join("|", u.Segments()));
+    Assert.Equal("one two", u.GetQuery("q") ?? "none");
+    Assert.Equal("none", u.GetQuery("zz") ?? "none");
+    Assert.Equal(4, u.QueryValues().Count);
+    Assert.Equal("https://h.test/?a=%26+%C3%A9", Url.Parse("https://h.test")?.WithQuery("a", "& é").ToString());
+    Assert.Equal("a%2Fb%20%25", Url.Encode("a/b %"));
+    Assert.Equal("%zz\ufffd", Url.Decode("%zz%ff"));
+}
+
+test "links are resolved as RFC 3986 says"
+{
+    var b = Url.Parse("http://a/b/c/d;p?q")?;
+    foreach (var (link, whole) in new[] {
+        ("g", "http://a/b/c/g"), ("./g", "http://a/b/c/g"), ("g/", "http://a/b/c/g/"), ("/g", "http://a/g"), ("//g", "http://g/"), ("?y", "http://a/b/c/d;p?y"),
+        ("g?y", "http://a/b/c/g?y"), ("#s", "http://a/b/c/d;p?q#s"), ("g#s", "http://a/b/c/g#s"), (";x", "http://a/b/c/;x"), ("", "http://a/b/c/d;p?q"),
+        (".", "http://a/b/c/"), ("..", "http://a/b/"), ("../g", "http://a/b/g"), ("../..", "http://a/"), ("../../../g", "http://a/g"), ("/./g", "http://a/g"),
+        ("g.", "http://a/b/c/g."), ("..g", "http://a/b/c/..g"), ("./g/.", "http://a/b/c/g/"), ("g;x=1/../y", "http://a/b/c/y"), ("https://z/q", "https://z/q") })
+        Assert.Equal(whole, b.Resolve(link)?.ToString());
+    Assert.True(b.Resolve("mailto:x").IsError);
+}
+
+test "headers keep order, ignore case and cannot be split"
+{
+    var h = new HttpHeaders();
+    h.Add("X-A", "1"); h.Add("x-b", " two "); h.Add("x-a", "3");
+    Assert.Equal("1", h.Get("X-a") ?? "");
+    Assert.Equal(2, h.GetAll("X-A").Count);
+    h.Set("X-Evil", "a\r\nSet-Cookie: b");
+    Assert.Equal("a  Set-Cookie: b", h.Get("x-evil") ?? "");
+    Assert.True(h.Remove("X-A"));
+    Assert.False(h.Contains("X-A"));
+    Assert.Equal("x-b: two\nX-Evil: a  Set-Cookie: b\n", h.ToString());
+    h.Set("Connection", "keep-alive, Upgrade");
+    Assert.True(h.HasItem("connection", "upgrade"));
+}
+
+test "cookies"
+{
+    var r = new HttpRequest("GET", Url.Parse("http://h/")?);
+    r.Headers.Add("Cookie", "a=1; b=\"two\"; c=x=y");
+    Assert.Equal("1", r.GetCookie("a") ?? "");
+    Assert.Equal("two", r.GetCookie("b") ?? "");
+    Assert.Equal("x=y", r.GetCookie("c") ?? "");
+    Assert.True(r.GetCookie("d") == null);
+    var c = new Cookie("id", "42");
+    c.MaxAge = TimeSpan.FromHours(1.0);
+    c.Secure = true;
+    Assert.Equal("id=42; Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Lax", c.ToString());
+}
+
+sealed class Counting : BodySource
+{
+    private readonly int _pieces;
+    public Counting(int pieces) { _pieces = pieces; }
+    public override mut void WriteTo(mut HttpOutput to) fails IoError
+    {
+        for (int i = 0; i < _pieces; i++) { to.Write($"piece {i}\n")?; if (i % 100 == 0) to.Flush()?; }
+    }
+}
+
+/// What every test server here answers.
+static HttpRouter Sample()
+{
+    var app = new HttpRouter();
+    app.Get("/", r => HttpResponse.Text("home"));
+    app.Get("/hello/{name}", r => HttpResponse.Text($"hello {r.Route("name")} from {r.Method}"));
+    app.Get("/hello/ann", r => HttpResponse.Text("ann!"));
+    app.Get("/files/{*path}", r => HttpResponse.Text(r.Route("path")));
+    app.Post("/echo", r => new HttpResponse(200, "application/octet-stream", move r.Body));
+    app.Post("/length", r => HttpResponse.Text($"{(r.Body.ReadToEnd() ?? new byte[0]).Length}"));
+    app.Post("/ignore", r => HttpResponse.Text("did not look"));
+    app.Get("/count/{n}", r => new HttpResponse(200, "text/plain", HttpBody.From(new Counting(int.Parse(r.Route("n")) ?? 0))));
+    app.Get("/moved", r => HttpResponse.Redirect("/hello/bob", 301));
+    app.Post("/form", r => { foreach (var f in r.ReadForm() ?? new()) if (f.Name == "to") return HttpResponse.Redirect(f.Value); return HttpResponse.Error(400); });
+    app.Post("/again", r => HttpResponse.Redirect("/echo", 307));
+    app.Get("/loop", r => HttpResponse.Redirect("/loop"));
+    app.Get("/nothing", r => HttpResponse.NoContent());
+    app.Get("/slow", r => { Task.Sleep(5000); return HttpResponse.Text("slow"); });
+    app.Get("/headers", r => HttpResponse.Text($"{r.Headers.Get("Authorization") ?? "-"} {r.Headers.Get("Host") ?? "-"} {r.GetQuery("q") ?? "-"}"));
+    return app;
+}
+
+test "routes"
+{
+    var app = Sample();
+    provide (new LoopbackHttp(r => app.Handle(move r)))
+    {
+        Assert.Equal("ann!", Http.Get("http://api/hello/ann")?.ReadText()?);
+        Assert.Equal("hello b/c from GET", Http.Get("http://api/hello/b%2Fc")?.ReadText()?);
+        Assert.Equal("a/b", Http.Get("http://api/files/a/b")?.ReadText()?);
+        Assert.Equal("", Http.Get("http://api/files")?.ReadText()?);
+        Assert.Equal(404, Http.Get("http://api/hello")?.Status);
+        Assert.Equal(404, Http.Get("http://api/hello/")?.Status);
+        Assert.Equal(404, Http.Get("http://api/hello/a/b")?.Status);
+        var r = Http.Delete("http://api/hello/x")?;
+        Assert.Equal(405, r.Status);
+        Assert.Equal("GET, HEAD, OPTIONS", r.Headers.Get("Allow") ?? "");
+        r = Http.Send(HttpRequest.Create("OPTIONS", "http://api/echo")?)?;
+        Assert.Equal(204, r.Status);
+        Assert.Equal("POST, OPTIONS", r.Headers.Get("Allow") ?? "");
+        Assert.Equal("", Http.Send(HttpRequest.Create("HEAD", "http://api/hello/x")?)?.ReadText()?);
+        Assert.Equal("piece 0\npiece 1\n", Http.Get("http://api/count/2")?.ReadText()?);
+        Assert.Equal("InvalidInput", HttpKind(Http.Get("api/x")));
+        try { _ = Http.Get("http://api/none")?.EnsureSuccess()?; Assert.Fail("expected an error"); }
+        catch (HttpStatusError e) { Assert.Equal("http://api/none answered 404 Not Found: Not Found", e.ToString()); }
+    }
+}
+
+/// The same requests over any network.
+static void Talk(HttpClient http, string b) needs Clock fails IoError
+{
+    provide (http)
+    {
+        var r = Http.Get(b + "/")?;
+        Assert.Equal(200, r.Status);
+        Assert.Equal("text/plain; charset=utf-8", r.Headers.Get("content-type") ?? "");
+        Assert.True(r.Headers.Contains("Date"));
+        Assert.Equal(4L, r.Body.Length ?? -1L);
+        Assert.Equal("home", r.ReadText()?);
+        Assert.Equal(1, http.IdleConnections);
+
+        // One connection does it all.
+        Assert.Equal("a\nb", Http.Post(b + "/echo", "text/plain", HttpBody.Of("a\nb"))?.ReadText()?);
+        Assert.Equal(204, Http.Get(b + "/nothing")?.Status);
+        Assert.Equal("", Http.Send(HttpRequest.Create("HEAD", b + "/hello/x")?)?.ReadText()?);
+        Assert.Equal(404, Http.Get(b + "/none")?.Status);
+        Assert.Equal("0", Http.Post(b + "/length", "text/plain", new HttpBody())?.ReadText()?);
+
+        // Large and of unknown length, both ways
+        var text = Http.Get(b + "/count/20000")?.ReadText()?;
+        Assert.True(text.EndsWith("piece 19999\n") && text.StartsWith("piece 0\npiece 1\n"));
+        var big = new byte[1000000];
+        for (int i = 0; i < big.Length; i++) big[i] = (byte)(i * 7 % 251);
+        Assert.True(Bytes.Equal(big, Http.Post(b + "/echo", "x/y", HttpBody.Of(Bytes.Clone(big)))?.Body.ReadToEnd()?));
+        Assert.Equal("190586", Http.Post(b + "/length", "x/y", HttpBody.From(new Counting(16808)))?.ReadText()?.Trim());
+
+        // A body that nobody reads
+        Assert.Equal("did not look", Http.Post(b + "/ignore", "x/y", HttpBody.Of(Bytes.Clone(big)))?.ReadText()?);
+        Assert.Equal("did not look", Http.Post(b + "/ignore", "x/y", HttpBody.Of("short"))?.ReadText()?);
+
+        // Redirects
+        var moved = Http.Get(b + "/moved")?;
+        Assert.True((moved.Url?.ToString() ?? "").EndsWith("/hello/bob"));
+        Assert.Equal("hello bob from GET", moved.ReadText()?);
+        Assert.Equal("hello eve from GET", Http.Post(b + "/form", "application/x-www-form-urlencoded", HttpBody.Of("a=1&to=%2Fhello%2Feve"))?.ReadText()?);
+        Assert.Equal("kept", Http.Post(b + "/again", "x/y", HttpBody.Of("kept"))?.ReadText()?);
+        Assert.Equal("InvalidData", HttpKind(Http.Get(b + "/loop")));
+
+        var a = HttpRequest.Create("GET", b.Replace("http://", "http://u:p%20w@") + "/headers?q=a+b")?;
+        Assert.Equal($"Basic dTpwIHc= {b.Substring(7)} a b", Http.Send(move a)?.ReadText()?);
+
+        // At the same time
+        scope { for (int i = 0; i < 20; i++) fork Greet(b, i); }
+
+        // Giving up
+        var start = Task.Elapsed;
+        Assert.True(Task.WithTimeout(TimeSpan.FromMilliseconds(100), () => HttpKind(Http.Get(b + "/slow"))).IsError);
+        Assert.True(Task.Elapsed - start < TimeSpan.FromSeconds(3.0));
+        Assert.Equal("home", Http.Get(b + "/")?.ReadText()?);
+    }
+}
+static void Greet(string b, int i) needs Http
+{
+    for (int k = 0; k < 5; k++)
+        try { Assert.Equal($"hello {i} from GET", Http.Get($"{b}/hello/{i}")?.ReadText()?); }
+        catch (IoError e) { Assert.Fail(e.ToString()); }
+}
+
+test "client and server in memory"
+{
+    var net = new MemoryNetwork();
+    net.AddHost("api.test", IpAddress.Parse("10.0.0.5")?);
+    provide (net, new HostClock())
+    {
+        var app = Sample();
+        var server = HttpServer.Listen(80)?;
+        scope { fork server.Run(r => app.Handle(move r)); Talk(new HttpClient(net.Share()), "http://api.test")?; server.Stop(); }
+    }
+}
+test "client and server on the host"
+{
+    provide (new HostNetwork(), new HostClock())
+    {
+        var app = Sample();
+        var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+        scope { fork server.Run(r => app.Handle(move r)); Talk(new HttpClient(), $"http://127.0.0.1:{server.Local.Port}")?; server.Stop(); }
+    }
+}
+
+/// Sends raw text and returns everything that comes back until the server closes.
+static string Raw(EndPoint at, string text) needs Network
+{
+    try
+    {
+        var c = Network.Connect(at, null)?;
+        c.ReadTimeout = TimeSpan.FromMinutes(10.0);
+        c.Write(text)?;
+        var got = c.ReadTextToEnd()?;
+        return WithoutDate(got);
+    }
+    catch (IoError e) { return e.ToString(); }
+}
+static string WithoutDate(string text)
+{
+    var sb = new StringBuilder();
+    foreach (var line in text.Split("\r\n")) if (!line.StartsWith("Date: ")) { if (sb.Length > 0) sb.Append('|'); sb.Append(line); }
+    return sb.ToString();
+}
+static string StatusOf(string raw) => raw.Length < 12 ? raw.Clone() : raw.Slice(9, 3).Clone();
+
+test "requests that could mean two things are refused"
+{
+    provide (new MemoryNetwork(), new HostClock())
+    {
+        var app = Sample();
+        var options = new HttpServerOptions();
+        options.MaxBodyBytes = 100;
+        options.MaxHeaderBytes = 2000;
+        var server = new HttpServer(Network.Listen(new EndPoint(IpAddress.Loopback, 80))?, move options);
+        var at = new EndPoint(IpAddress.Loopback, 80);
+        scope
+        {
+            fork server.Run(r => app.Handle(move r));
+            foreach (var (text, status) in new[] {
+                ("GET / HTTP/1.1\r\n\r\n", "400"),                                                    // no Host
+                ("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "400"),
+                ("GET / HTTP/1.1\r\nHost: a b\r\n\r\n", "400"),
+                ("GET / HTTP/1.1\r\nHost : a\r\n\r\n", "400"),
+                ("GET / HTTP/1.1\r\nHost: a\r\n folded: x\r\n\r\n", "400"),
+                ("GET  / HTTP/1.1\r\nHost: a\r\n\r\n", "400"),
+                ("GET / HTTP/2.0\r\nHost: a\r\n\r\n", "505"),
+                ("GET / FTP/1.1\r\nHost: a\r\n\r\n", "400"),
+                ("GET x HTTP/1.1\r\nHost: a\r\n\r\n", "400"),
+                ("G(T / HTTP/1.1\r\nHost: a\r\n\r\n", "400"),
+                ("GET / HTTP/1.1\r\nHost: a\r\nX: a\nY: b\r\n\r\n", "400"),
+                ("POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "400"),
+                ("POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabc", "400"),
+                ("POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: +3\r\n\r\nabc", "400"),
+                ("POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999999999999\r\n\r\nabc", "400"),
+                ("POST /length HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", "501"),
+                ("POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 101\r\n\r\n", "413"),
+                ($"GET / HTTP/1.1\r\nHost: a\r\nX: {Repeat('y', 3000)}\r\n\r\n", "431"),
+                ("GET / HTTP/1.1\r\nHost: a\r\n", "408") })                                           // never finished
+            {
+                var got = StatusOf(Raw(at, text));
+                if (got != status) Assert.Fail($"{text} got {got}");
+            }
+            server.Stop();
+        }
+    }
+}
+test "the exact bytes of an exchange"
+{
+    provide (new MemoryNetwork(), new HostClock())
+    {
+        var app = Sample();
+        var server = HttpServer.Listen(80)?;
+        var at = new EndPoint(IpAddress.Loopback, 80);
+        scope
+        {
+            fork server.Run(r => app.Handle(move r));
+            Assert.Equal("HTTP/1.1 200 OK|Content-Type: text/plain; charset=utf-8|Content-Length: 4|Connection: close||home", Raw(at, "GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n"));
+            // Two requests sent together, with an extra line break between them
+            Assert.Equal("HTTP/1.1 200 OK|Content-Type: text/plain; charset=utf-8|Content-Length: 1||5HTTP/1.1 204 No Content|Connection: close||",
+                Raw(at, "POST /length HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3;note=x\r\nabc\r\n2\r\nde\r\n0\r\nTrailer: z\r\n\r\n\r\nGET /nothing HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"));
+            Assert.Equal("HTTP/1.1 200 OK|Content-Type: text/plain|Transfer-Encoding: chunked|Connection: close||8|piece 0\n|8|piece 1\n|0||", Raw(at, "GET /count/2 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"));
+            // The old version has no chunks and closes unless asked
+            Assert.Equal("HTTP/1.1 200 OK|Content-Type: text/plain|Connection: close||piece 0\npiece 1\n", Raw(at, "GET /count/2 HTTP/1.0\r\n\r\n"));
+            Assert.Equal("HTTP/1.1 100 Continue||HTTP/1.1 200 OK|Content-Type: text/plain; charset=utf-8|Content-Length: 1|Connection: close||3", Raw(at, "POST /length HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"));
+            // Not reading the body means not asking for it
+            Assert.Equal("HTTP/1.1 200 OK|Content-Type: text/plain; charset=utf-8|Content-Length: 12|Connection: close||did not look", Raw(at, "POST /ignore HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n"));
+            server.Stop();
+        }
+    }
+}
+
+/// A server that sends the given text to one client after its request, and closes.
+static void Script(Listener l, string answer) fails IoError
+{
+    var c = l.Accept()?;
+    var buffer = new byte[4096];
+    _ = c.Read(mut buffer, 0, buffer.Length)?;
+    c.Write(answer)?;
+}
+static string Answered(MemoryNetwork net, string answer) needs Network fails IoError
+{
+    var l = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+    var http = new HttpClient(net.Share());
+    var server = fork Script(l, answer);
+    provide (http)
+    {
+        var r = Http.Get($"http://127.0.0.1:{l.Local.Port}/");
+        _ = (move server).Join();
+        if (r.IsError) return $"{r.Error.Kind}";
+        var body = r.Value.ReadText();
+        if (body.IsError) return $"{r.Value.Status}, then {body.Error.Kind}";
+        return $"{r.Value.Status} {body.Value}";
+    }
+}
+test "answers of other servers"
+{
+    var net = new MemoryNetwork();
+    provide (net)
+    {
+        Assert.Equal("200 all of it", Answered(net, "HTTP/1.0 200 OK\r\n\r\nall of it")?);
+        Assert.Equal("200 ab", Answered(net, "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200\r\nTransfer-Encoding: Chunked\r\n\r\n1\r\na\r\n01\r\nb\r\n0\r\n\r\n")?);
+        Assert.Equal("200, then UnexpectedEnd", Answered(net, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort")?);
+        Assert.Equal("200, then UnexpectedEnd", Answered(net, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nshort\r\n")?);
+        Assert.Equal("200, then InvalidData", Answered(net, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")?);
+        Assert.Equal("200, then InvalidData", Answered(net, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n")?);
+        Assert.Equal("304 ", Answered(net, "HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n")?);
+        Assert.Equal("InvalidData", Answered(net, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")?);
+        Assert.Equal("InvalidData", Answered(net, "SSH-2.0-OpenSSH_9.6\r\n\r\n")?);
+        Assert.Equal("UnexpectedEnd", Answered(net, "")?);
+    }
+}
+test "secrets do not follow a redirect to another server"
+{
+    var net = new MemoryNetwork();
+    net.AddHost("one.test", IpAddress.Loopback);
+    net.AddHost("two.test", IpAddress.Loopback);
+    provide (net, new HostClock())
+    {
+        var server = HttpServer.Listen(80)?;
+        scope
+        {
+            fork server.Run(r => r.Url.Path == "/end" ? HttpResponse.Text(r.Headers.Get("Authorization") ?? "none") : HttpResponse.Redirect(r.GetQuery("to") ?? "/", 307));
+            provide (new HttpClient(net.Share()))
+            {
+                foreach (var (to, seen) in new[] { ("/end", "Bearer s"), ("http://one.test/end", "Bearer s"), ("http://two.test/end", "none") })
+                {
+                    var r = new HttpRequest("GET", Url.Parse("http://one.test/")?.WithQuery("to", to));
+                    r.SetBearer("s");
+                    Assert.Equal(seen, Http.Send(move r)?.ReadText()?);
+                }
+            }
+            server.Stop();
+        }
+    }
+}
+test "stopping waits for the request being answered"
+{
+    var net = new MemoryNetwork();
+    provide (net, new HostClock())
+    {
+        var app = Sample();
+        var server = HttpServer.Listen(80)?;
+        var http = new HttpClient(net.Share());
+        provide (http)
+        {
+            var running = fork server.Run(r => app.Handle(move r));
+            Assert.Equal("home", Http.Get("http://127.0.0.1/")?.ReadText()?);
+            var slow = fork SlowText();
+            Task.Sleep(1000);
+            server.Stop();
+            (move running).Join();
+            Assert.Equal("slow", (move slow).Join()?);
+        }
+    }
+}
+static string SlowText() needs Http fails IoError => Http.Get("http://127.0.0.1/slow")?.ReadText()?;
+static string Repeat(char c, int n) { var sb = new StringBuilder(); for (int i = 0; i < n; i++) sb.Append(c); return sb.ToString(); }

@@ -1,0 +1,268 @@
+namespace System.Security.Cryptography;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading.Tasks;
+
+public enum CertificateNameKind { Mail = 1, Dns = 2, Uri = 6, Address = 7 }
+
+/// A name that a certificate vouches for.
+public sealed class CertificateName
+{
+    public readonly CertificateNameKind Kind;
+    public readonly string Value;
+    public CertificateName(CertificateNameKind kind, string value) { Kind = kind; Value = value.Clone(); }
+}
+
+/// An X.509 certificate: a public key and the names of its owner, signed by an authority. Safe to use from several tasks.
+[Shareable]
+public sealed class Certificate
+{
+    private readonly byte[] _der;
+    /// As in `CN=example.com, O=Example`.
+    public readonly string Subject;
+    public readonly string Issuer;
+    /// Hexadecimal digits, as in `03:5A:7F`.
+    public readonly string SerialNumber;
+    public readonly DateTime NotBefore;
+    public readonly DateTime NotAfter;
+    /// True when it may sign other certificates.
+    public readonly bool IsAuthority;
+    private readonly PublicKey _key;
+
+    private Certificate(byte[] der, CertificateChain parsed, move PublicKey key)
+    {
+        _der = Bytes.Clone(der);
+        Subject = CertificateNative.Text(parsed.Handle, 0);
+        Issuer = CertificateNative.Text(parsed.Handle, 1);
+        SerialNumber = CertificateNative.Text(parsed.Handle, 2);
+        NotBefore = DateTime.FromUnixTimeSeconds(CertificateNative.Time(parsed.Handle, false));
+        NotAfter = DateTime.FromUnixTimeSeconds(CertificateNative.Time(parsed.Handle, true));
+        IsAuthority = CertificateNative.IsAuthority(parsed.Handle);
+        _key = move key;
+    }
+
+    public static Certificate FromDer(byte[] der) fails CryptoError
+    {
+        var parsed = new CertificateChain();
+        parsed.Add(der)?;
+        var key = global::System.Security.Cryptography.PublicKey.FromDer(CertificateNative.Key(parsed.Handle))?;
+        return new Certificate(der, parsed, move key);
+    }
+    /// Every certificate of a PEM text, in order. A server's file has its own first and then those of the authorities between it and the root.
+    public static List<Certificate> ReadPem(string pem) fails CryptoError
+    {
+        var blocks = Pem.Read(pem);
+        if (!blocks.IsOk) fail new CryptoError(CryptoErrorKind.InvalidData, "read certificate");
+        var all = new List<Certificate>();
+        foreach (var b in blocks.Value) if (b.Label == "CERTIFICATE") all.Add(FromDer(b.Data)?);
+        return all;
+    }
+    public static Certificate FromPem(string pem) fails CryptoError
+    {
+        var blocks = Pem.Read(pem);
+        if (blocks.IsOk)
+            foreach (var b in blocks.Value) if (b.Label == "CERTIFICATE") return FromDer(b.Data)?;
+        fail new CryptoError(CryptoErrorKind.InvalidData, "read certificate");
+    }
+
+    public view byte[] Der => _der;
+    public string ToPem() => Pem.Write("CERTIFICATE", _der);
+    public view PublicKey PublicKey => _key;
+    /// Hash of the whole certificate, by which people and pins identify it.
+    public byte[] Fingerprint(HashAlgorithm algorithm = HashAlgorithm.SHA256) => Digest.Compute(algorithm, _der);
+    public Certificate Clone() { var r = FromDer(_der); if (!r.IsOk) Rt.Panic("a certificate did not read back"); return new Certificate(_der, Chain(), _key.Clone()); }
+    private CertificateChain Chain()
+    {
+        var chain = new CertificateChain();
+        if (chain.Add(_der).IsError) Rt.Panic("a certificate did not read back");
+        return chain;
+    }
+
+    /// The names it vouches for.
+    public List<CertificateName> Names()
+    {
+        var parsed = Chain();
+        var all = new List<CertificateName>();
+        for (int i = 0; ; i++)
+        {
+            int kind = 0;
+            var data = CertificateNative.Name(parsed.Handle, i, mut kind);
+            if (kind == 0) return all;
+            if (kind == 7) { if (IpAddress.FromBytes(data, 0, data.Length) is IpAddress a) all.Add(new CertificateName(CertificateNameKind.Address, a.ToString())); }
+            else if ((kind == 1 || kind == 2 || kind == 6) && Utf8.IsValid(data)) all.Add(new CertificateName((CertificateNameKind)kind, Utf8.GetString(data)));
+        }
+    }
+
+    /// Checks at the current time that this certificate leads to one of the roots and, unless `host` is empty, that it belongs to that host.
+    /// `between` are the certificates of other authorities on the way, in any order. The error says what is wrong.
+    public void Verify(TrustStore roots, string host, List<Certificate> between) fails IoError needs Clock
+    {
+        var chain = Chain();
+        foreach (var c in between) if (chain.Add(c._der).IsError) Rt.Panic("a certificate did not read back");
+        int problems = CertificateNative.Verify(chain.Handle, roots.Chain.Handle, host, Clock.Now().ToUnixTimeSeconds());
+        if (problems != 0) fail new IoError(IoErrorKind.Security, "verify certificate", host.Length > 0 ? host : Subject, CertificateNative.Problems(problems));
+    }
+    public void Verify(TrustStore roots, string host) fails IoError needs Clock => Verify(roots, host, new List<Certificate>())?;
+}
+
+/// Certificates in the form that the C side uses.
+[Shareable]
+internal sealed class CertificateChain
+{
+    internal readonly long Handle;
+    internal CertificateChain() { Handle = CertificateNative.New(); }
+    ~CertificateChain() { CertificateNative.Free(Handle); }
+    internal mut void Add(byte[] der) fails CryptoError { CryptoError.Check(CertificateNative.Add(Handle, der), "read certificate")?; }
+}
+
+/// The authorities whose signatures are believed.
+[Shareable]
+public sealed class TrustStore
+{
+    internal readonly CertificateChain Chain = new();
+    private int _count;
+    /// Trusts nobody until certificates are added.
+    public TrustStore() { }
+    public int Count => _count;
+    public mut void Add(Certificate root) { if (Chain.Add(root.Der).IsError) Rt.Panic("a certificate did not read back"); _count++; }
+    /// Adds every certificate of a PEM text that can be read and returns how many.
+    public mut int AddPem(string pem)
+    {
+        var blocks = Pem.Read(pem);
+        if (!blocks.IsOk) return 0;
+        int n = 0;
+        foreach (var b in blocks.Value) if (b.Label == "CERTIFICATE" && Chain.Add(b.Data).IsOk) n++;
+        _count += n;
+        return n;
+    }
+
+    /// The authorities that the operating system trusts. `SSL_CERT_FILE` replaces them with those of a PEM file.
+    public static TrustStore System() fails IoError needs FileSystem, Environment
+    {
+        var store = new TrustStore();
+        if (Environment.GetVariable("SSL_CERT_FILE") is string chosen && chosen.Length > 0)
+        {
+            if (store.AddPem(File.ReadAllText(chosen)?) == 0) fail new IoError(IoErrorKind.InvalidData, "read certificates from", chosen);
+            return store;
+        }
+        foreach (var der in Environment.SystemCertificates()) if (store.Chain.Add(der).IsOk) store._count++;
+        if (store._count > 0) return store;
+        foreach (var path in new string[] { "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem" })
+        {
+            var text = File.ReadAllText(path);
+            if (text.IsOk && store.AddPem(text.Value) > 0) return store;
+        }
+        fail new IoError(IoErrorKind.NotFound, "find", "the system's certificates", "set SSL_CERT_FILE to a PEM file");
+    }
+}
+
+/// What a new certificate says.
+public sealed class CertificateRequest
+{
+    /// As in `CN=example.com,O=Example`. A comma inside a value is written `\,`.
+    public string Subject;
+    public List<CertificateName> Names = new();
+    public DateTime NotBefore;
+    public DateTime NotAfter;
+    /// May sign other certificates.
+    public bool IsAuthority;
+    /// Longest chain of authorities below this one; -1 for no limit.
+    public int PathLength = -1;
+    public bool ForServers = true;
+    public bool ForClients = true;
+
+    public CertificateRequest(string subject, DateTime notBefore, DateTime notAfter) { Subject = subject.Clone(); NotBefore = notBefore; NotAfter = notAfter; }
+    /// Valid from now on, for the given time.
+    public static CertificateRequest For(string subject, TimeSpan life) needs Clock { var now = Clock.Now(); return new CertificateRequest(subject, now, now + life); }
+
+    public mut void AddDnsName(string name) => Names.Add(new CertificateName(CertificateNameKind.Dns, name));
+    public mut void AddAddress(IpAddress address) => Names.Add(new CertificateName(CertificateNameKind.Address, address.ToString()));
+
+    /// A certificate signed with the key it is about: for a root, a development server or a test.
+    public Certificate SignSelf(PrivateKey key) fails CryptoError needs Random => Write(key.PublicKey, Subject, key)?;
+    /// A certificate for `subject`, signed by an authority.
+    public Certificate Sign(PublicKey subject, Certificate authority, PrivateKey authorityKey) fails CryptoError needs Random
+    {
+        if (!authorityKey.PublicKey.Equals(authority.PublicKey)) fail new CryptoError(CryptoErrorKind.InvalidKey, "write certificate");
+        return Write(subject, authority.Subject, authorityKey)?;
+    }
+    /// The request that a certificate authority asks for (PKCS #10, label `CERTIFICATE REQUEST`), in PEM.
+    public string ToPkcs10(PrivateKey key) fails CryptoError
+    {
+        int error = 0;
+        var der = CertificateNative.WriteRequest(Subject, (int)key.Algorithm, key.RevealRaw(), key.PublicKey.Raw, PackNames()?, mut error);
+        CryptoError.Check(error, "write certificate request")?;
+        return Pem.Write("CERTIFICATE REQUEST", der);
+    }
+
+    private byte[] PackNames() fails CryptoError
+    {
+        var packed = new ByteBuffer();
+        foreach (var n in Names)
+        {
+            var data = Utf8.GetBytes(n.Value);
+            if (n.Kind == CertificateNameKind.Address)
+            {
+                if (IpAddress.Read(n.Value) is not IpAddress a) fail new CryptoError(CryptoErrorKind.InvalidData, "write certificate");
+                data = a.ToBytes();
+            }
+            if (data.Length > 65535) fail new CryptoError(CryptoErrorKind.InvalidData, "write certificate");
+            packed.Add((byte)n.Kind);
+            packed.Add((byte)(data.Length >> 8));
+            packed.Add((byte)(data.Length & 255));
+            packed.Add(data);
+        }
+        return packed.Take();
+    }
+    private static string Compact(DateTime t) => $"{t.Year:D4}{t.Month:D2}{t.Day:D2}{t.Hour:D2}{t.Minute:D2}{t.Second:D2}";
+
+    private Certificate Write(PublicKey subject, string issuer, PrivateKey key) fails CryptoError needs Random
+    {
+        var serial = Random.NextBytes(16);
+        serial[0] = (byte)(serial[0] & 0x7f | 0x40); // positive and of constant size
+        var q = new CertificateFields
+        {
+            Subject = Subject.Clone(), Issuer = issuer.Clone(), NotBefore = Compact(NotBefore), NotAfter = Compact(NotAfter), SubjectAlgorithm = (int)subject.Algorithm,
+            IssuerAlgorithm = (int)key.Algorithm, PathLength = PathLength, IsAuthority = IsAuthority, ForServers = ForServers && !IsAuthority, ForClients = ForClients && !IsAuthority,
+        };
+        int error = 0;
+        var der = CertificateNative.Write(mut q, subject.Raw, key.RevealRaw(), key.PublicKey.Raw, serial, PackNames()?, mut error);
+        CryptoError.Check(error, "write certificate")?;
+        return Certificate.FromDer(der)?;
+    }
+}
+
+/// Same layout as `request` in runtime/bscrypto_x509.c.
+internal struct CertificateFields
+{
+    public string Subject;
+    public string Issuer;
+    public string NotBefore;
+    public string NotAfter;
+    public int SubjectAlgorithm;
+    public int IssuerAlgorithm;
+    public int PathLength;
+    public bool IsAuthority;
+    public bool ForServers;
+    public bool ForClients;
+}
+
+internal static class CertificateNative
+{
+    [Native("bscrypto_certs_new")] internal static extern long New();
+    [Native("bscrypto_certs_free")] internal static extern void Free(long chain);
+    [Native("bscrypto_certs_add")] internal static extern int Add(long chain, byte[] der);
+    [Native("bscrypto_certs_verify")] internal static extern int Verify(long chain, long roots, string host, long now);
+    [Native("bscrypto_verify_text")] internal static extern string Problems(int flags);
+    [Native("bscrypto_cert_text")] internal static extern string Text(long chain, int what);
+    [Native("bscrypto_cert_time")] internal static extern long Time(long chain, bool end);
+    [Native("bscrypto_cert_is_ca")] internal static extern bool IsAuthority(long chain);
+    [Native("bscrypto_cert_key")] internal static extern byte[] Key(long chain);
+    [Native("bscrypto_cert_name")] internal static extern byte[] Name(long chain, int index, mut int kind);
+    [Native("bscrypto_cert_write")] internal static extern byte[] Write(mut CertificateFields fields, byte[] subject, byte[] secret, byte[] open, byte[] serial, byte[] names, mut int error);
+    [Native("bscrypto_csr_write")] internal static extern byte[] WriteRequest(string subject, int algorithm, byte[] secret, byte[] open, byte[] names, mut int error);
+}

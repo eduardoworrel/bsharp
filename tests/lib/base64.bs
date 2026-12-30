@@ -1,0 +1,14 @@
+test "Base64 in both alphabets"
+{
+    foreach (var (text, code) in new[] { ("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy") })
+    {
+        Assert.Equal(code, Base64.Encode(Utf8.View(text)));
+        Assert.Equal(text, Utf8.GetString(Base64.Decode(code)?));
+        Assert.Equal(text, Utf8.GetString(Base64.Decode(code.Replace("=", ""))?));
+    }
+    var bytes = new byte[] { 0xfb, 0xff, 0xfe, 0x00 };
+    Assert.Equal("+//+AA==", Base64.Encode(bytes));
+    Assert.Equal("-__-AA", Base64.EncodeUrl(bytes));
+    Assert.True(Bytes.Equal(bytes, Base64.Decode("-__-AA")?));
+    foreach (var bad in new[] { "A", "Zg=", "Zg===", "Zh==", "Zm9v=", "Zm 9", "Zm9$", "=" }) Assert.True(Base64.Decode(bad).IsError);
+}
