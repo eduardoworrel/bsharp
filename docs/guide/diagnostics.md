@@ -35,6 +35,7 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 | `BS7001` | A trait cannot be derived because of this member. | Derive the trait for the member's type, or mark the member `[Skip]`. |
 | `BS7002` | A call needs a trait that the type does not derive. | Add `@derive(…)` to the type. |
 | `BS7003` | The name in `@derive` is not a trait. | Use a trait from [derived code](derive.md). |
+| `BS7004` | `{x:format}` with a value whose type has no formats, such as `bool`. | Write it without a format, or implement `IFormattable`. |
 | `BS8001` | A function with `yield` returns something other than `Seq<T>`. | Return `Seq<T>`. |
 | `BS8501` | A package uses a service that the project has not allowed. | If you trust it, add the service to the dependency in `bsharp.toml`. |
 | `BS8502` | A package uses native code or raw memory. | Only the base library may; use a package that does not. |

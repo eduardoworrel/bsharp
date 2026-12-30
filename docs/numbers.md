@@ -2,7 +2,7 @@
 
 ## decimal
 
-`decimal` holds up to 28 digits in base ten, so money and measures do not change when written: `0.1 + 0.2` is `0.3`.
+`decimal` holds up to 28 digits in base ten, so money and measures do not change when written: `0.1m + 0.2m == 0.3m` is true.
 
 - It remembers how many decimals it was written with: `1.50` prints as `1.50`. Equality and hashing go by value, so `1.5` and `1.50` are the same key.
 - Results are exact when they fit in 28 digits, and otherwise rounded half to even. Overflow and division by zero end the program, as with integers.
@@ -11,7 +11,7 @@
 
 ## Formats
 
-`x.ToString("N2")` and `string.Format("{0:N2}", x)` take the formats of C#:
+`$"{x:N2}"`, `x.ToString("N2")` and `string.Format("{0:N2}", x)` take the formats of C#:
 
 | Format | Numbers | Writes |
 | --- | --- | --- |
@@ -22,7 +22,7 @@
 
 `X` and `B` show the bits of the type: `((sbyte)-1).ToString("X")` is `FF`. For the value in another base use `n.ToString(16)`, and `int.Parse(text, 16)` to read it, in bases from 2 to 36.
 
-A type of yours takes formats by implementing `IFormattable`, which is one method: `string ToString(string format)`.
+A type of yours takes formats by implementing `IFormattable`, which is one method: `string ToString(string format)`. A format on a type without it does not compile (BS7004).
 
 Formats do not depend on the machine: the point, the comma and the names of months are always the English ones.
 

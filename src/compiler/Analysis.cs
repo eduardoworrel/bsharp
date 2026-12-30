@@ -60,9 +60,16 @@ public sealed class Analysis
     {
         var a = this;
         Models.Register(Frontend.Core);
+        Driver.Step("library");
         a.Compilation = compilation;
         Register(compilation);
-        foreach (var d in compilation.GetDiagnostics())
+        var methods = Methods(compilation).ToList();
+        var types = Types(((Compilation)compilation).Assembly.GlobalNamespace).ToList();
+        // Programs that use .NET get declarations made for each version of them.
+        var past = Keep && a.Dotnet is null ? new Incremental(compilation, methods, types) : null;
+        // The rest was right the last time and has not changed since.
+        bool some = past?.Dirty is { } d0 && d0.Count * 3 < methods.Count + 3;
+        foreach (var d in some ? OfBodies(past!.Dirty!) : compilation.GetDiagnostics())
         {
             if (d.Severity != DiagnosticSeverity.Error || d.Id == "CS5001") continue;
             if (d.Id is "CS8509" or "CS8524" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
@@ -70,10 +77,17 @@ public sealed class Analysis
             a.Diagnostics.Add(a.Dotnet?.Explain(diag) ?? diag);
         }
 
-        var methods = Methods(compilation).ToList();
+        Driver.Step("types and names");
         // A function C# already rejected has an incomplete tree; the others still get every B# check.
         var broken = a.Diagnostics.Where(d => d.Id.StartsWith("CS")).Select(d => d.Location).ToList();
         methods.RemoveAll(m => SymbolFacts.Syntax(m) is { } s && broken.Any(l => l.SourceTree == s.SyntaxTree && l.SourceSpan.IntersectsWith(s.Span)));
+        var summaries = new Checker.Summaries(a.Body);
+        if (past != null)
+        {
+            if (a.Diagnostics.Count == 0) summaries = past.Settle(a.Body);
+            if (past.Dirty is { } dirty) methods.RemoveAll(m => !dirty.Contains(m));
+        }
+        if (Keep && methods.Count > 0) summaries.Library = new(types);
         var results = new (MirBody? Body, List<Diag> Diags)[methods.Count];
         for (int i = 0; i < methods.Count; i++)
         {
@@ -81,21 +95,40 @@ public sealed class Analysis
             results[i] = (Lowering.Lower(methods[i], diags), diags);
             a._bodies[methods[i]] = results[i].Body;
         }
+        Driver.Step("lower");
         foreach (var r in results) a.Diagnostics.AddRange(r.Diags);
         a.SharedState(compilation, methods);
-        foreach (var t in Types(((Compilation)compilation).Assembly.GlobalNamespace)) Deriving.Check(t, a.Diagnostics);
-        var summaries = new Checker.Summaries(a.Body);
+        if (past?.Dirty is null) foreach (var t in types) Deriving.Check(t, a.Diagnostics);
         for (int i = 0; i < results.Length; i++)
             if (results[i].Body is { } b && results[i].Diags.Count == 0) { Checker.Check(b, summaries, a.Diagnostics); Refinements.Check(b, a.Diagnostics); }
 
+        if (a.Diagnostics.Count == 0) { past?.Save(summaries); summaries.Library?.Save(); }
+        // The binder works on many functions at once and reports in any order.
+        var order = compilation.SyntaxTrees.Select((t, i) => (t, i)).ToDictionary(x => x.t, x => x.i);
+        var sorted = a.Diagnostics.OrderBy(d => d.Location.SourceTree is { } t && order.TryGetValue(t, out var i) ? i : -1).ThenBy(d => d.Location.SourceSpan.Start).ToList();
+        a.Diagnostics.Clear();
+        a.Diagnostics.AddRange(sorted);
+        Driver.Step("borrows and refinements");
         a.Main = ((Compilation)compilation).GetEntryPoint(default);
-        foreach (var m in methods)
+        foreach (var m in Methods(compilation))
             if (m.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Name == "testAttribute") is { } t) a.Tests.Add(((string)t.ConstructorArguments[0].Value!, m));
         return a;
     }
 
+    /// <summary>Whether checks leave what they learn in the cache for the next process.</summary>
+    public static bool Keep { get; set; }
+
+    private static IEnumerable<Diagnostic> OfBodies(IEnumerable<IMethodSymbol> methods)
+    {
+        foreach (var g in methods.Select(m => SymbolFacts.Syntax(m)).OfType<SyntaxNode>().GroupBy(n => n.SyntaxTree))
+        {
+            foreach (var d in g.Key.GetDiagnostics()) yield return d;
+            foreach (var n in g) foreach (var d in Models.For(g.Key).GetMethodBodyDiagnostics(n.Span)) yield return d;
+        }
+    }
+
     /// <summary>Makes another function the entry point: a class without namespace and one of its methods.</summary>
-    public void StartAt(string type, string method) => Main = _bodies.Keys.First(m => m.Name == method && m.ContainingType.Name == type);
+    public void StartAt(string type, string method) => Main = Methods(Compilation).First(m => m.Name == method && m.ContainingType.Name == type);
 
     private static void Register(CSharpCompilation c)
     {

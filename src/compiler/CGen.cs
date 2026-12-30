@@ -15,7 +15,6 @@ public sealed partial class CGen
     private readonly List<(INamedTypeSymbol Type, string? Init)> _statics = [];
     private readonly HashSet<ISymbol> _staticTypes = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, Ty> _staticFields = new(SymbolEqualityComparer.Default);
-    private int _next;
 
     /// <summary>C name and B# name of every generated function.</summary>
     public IEnumerable<(string C, string Name)> FunctionNames => _functions.Select(f => (f.Value, f.Key.Def.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)));
@@ -45,9 +44,9 @@ public sealed partial class CGen
     {
         var order = _statics.OrderBy(s => s.Type.ContainingAssembly.Name == "bsharp.core" ? 0 : 1)
             .ThenBy(s => s.Type.DeclaringSyntaxReferences[0].SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(s => s.Type.DeclaringSyntaxReferences[0].Span.Start).ToList();
-        var drops = _staticFields.Where(f => f.Value.NeedsDrop).Select(f => $"  {Drop(f.Value, "&s" + Ty.SymbolId(f.Key))};\n").ToList();
+        var drops = _staticFields.Where(f => f.Value.NeedsDrop).Select(f => $"  {Drop(f.Value, "&s" + Stamps.Of(Stamps.Key(f.Key)))};\n").ToList();
         Drain();
-        var fields = string.Concat(_staticFields.Select(f => $"static {C(f.Value)} s{Ty.SymbolId(f.Key)}; // {f.Key.ToDisplayString()}\n"));
+        var fields = string.Concat(_staticFields.Select(f => $"static {C(f.Value)} s{Stamps.Of(Stamps.Key(f.Key))}; // {f.Key.ToDisplayString()}\n"));
         var layouts = Layouts();
         return "#include \"bsrt.h\"\n" + layouts + _protos + fields + _data + _code
             + $"static void bs_statics_init(void) {{\n{string.Concat(order.Where(s => s.Init != null).Select(s => $"  {s.Init}();\n"))}}}\nstatic void bs_statics_drop(void) {{\n{string.Concat(drops)}}}\n" + main;
@@ -68,7 +67,7 @@ public sealed partial class CGen
     public string Function(MethodRef m)
     {
         if (_functions.TryGetValue(m, out var name)) return name;
-        name = Names.Safe((m.Def.ContainingType?.Name ?? "") + "_" + m.Def.Name) + "_" + ++_next;
+        name = Names.Safe((m.Def.ContainingType?.Name ?? "") + "_" + m.Def.Name) + "_" + Stamps.Of($"{Stamps.Key(m.Def)}<{string.Join(",", m.Args.Select(a => a.Stamp))}>", !Stamps.InLibrary(m.Def) || m.Args.Any(a => a.IsOwn));
         _functions[m] = name;
         var (ret, ps) = Shape(m);
         int needs = Signature.Needs(m.Def).Length;
@@ -92,7 +91,7 @@ public sealed partial class CGen
             UseStatics(f.ContainingType);
             if (f.ContainingAssembly.Name != "bsharp.core" && Ty.Of(f.Type).WhyNotShareable() is { } why) _diags.Add(Diag.Create("BS6002", f.Locations[0], f.Name, why));
         }
-        return "s" + Ty.SymbolId(f);
+        return "s" + Stamps.Of(Stamps.Key(f), !Stamps.InLibrary(f));
     }
 
     private void UseStatics(INamedTypeSymbol type)
@@ -101,7 +100,7 @@ public sealed partial class CGen
         if (!_staticTypes.Add(type)) return;
         var body = Lowering.LowerStatics(type, _diags);
         if (body is null) return;
-        var name = "statics_" + Ty.SymbolId(type);
+        var name = "statics_" + Stamps.Of(Stamps.Key(type), !Stamps.InLibrary(type));
         _statics.Add((type, name));
         _protos.Append($"static void {name}(void);\n");
         _work.Enqueue(() => new Body(this, body, TyMap.Empty, name).Write($"void {name}(void)"));
@@ -266,7 +265,8 @@ public sealed partial class CGen
             _last = at;
             var p = at.SyntaxTree.GetLineSpan(at.Span);
             int line = (end ? p.EndLinePosition.Line : p.StartLinePosition.Line) + 1;
-            _sb.Append(p.Path == _file ? $"#line {line}\n" : $"#line {line} {CStr(p.Path)}\n");
+            // A full path, because objects are kept and used from other folders.
+            _sb.Append(p.Path == _file ? $"#line {line}\n" : $"#line {line} {CStr(Path.GetFullPath(p.Path))}\n");
             _file = p.Path;
         }
 
@@ -630,7 +630,7 @@ public sealed partial class CGen
             if (c.Mode is ClosureMode.Task or ClosureMode.Concurrent) Shared(c);
             if (!_closures.TryGetValue(c.Body, out var fn))
             {
-                _closures[c.Body] = fn = "closure_" + ++g._next;
+                _closures[c.Body] = fn = $"closure_{name}_{_closures.Count}";
                 var ps = c.Body.Locals.Skip(1).Take(c.Body.ParamCount).Select((l, i) => $"{C(l.Ty)} l{i + 1}");
                 var head = $"{C(c.Body.Sequence ?? c.Body.ReturnTy)} {fn}({string.Join(", ", ps)})";
                 foreach (var cap in c.Body.Captures) C(cap.Ty);
@@ -709,6 +709,12 @@ public sealed partial class CGen
             case double d: return Real(d);
             case float f: return "(float)" + Real(f);
         }
+        if (t.IsDecimal)
+        {
+            // The fields of Decimal in lib/System/Decimal.bs.
+            var p = decimal.GetBits(Convert.ToDecimal(v, CultureInfo.InvariantCulture));
+            return $"(({C(t)}){{ {unchecked((uint)p[3])}u, {unchecked((uint)p[2])}u, {(ulong)unchecked((uint)p[1]) << 32 | unchecked((uint)p[0])}ull }})";
+        }
         var u = Underlying(t);
         if (u.Kind == TyKind.Float) return Real(Convert.ToDouble(v, CultureInfo.InvariantCulture));
         if (v is ulong or uint) return $"(({C(t)}){Convert.ToUInt64(v)}ull)";
@@ -722,13 +728,13 @@ public sealed partial class CGen
     /// <summary>Descriptor of a box whose content belongs to someone else.</summary>
     private string BorrowedBox(Ty t)
     {
-        var name = "tv" + t.Id;
+        var name = "tv" + t.Stamp;
         if (_made.Add(name))
         {
             TypeInfo(t);
             Box(t);
             _protos.Append($"extern const bs_type {name};\n");
-            _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, sizeof(struct b{t.Id}), 0, &tb{t.Id}, 0, 0, {{ (void*){BoxShow(t)}, 0, 0 }} }};\n");
+            _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, sizeof(struct b{t.Stamp}), 0, &tb{t.Stamp}, 0, 0, {{ (void*){BoxShow(t)}, 0, 0 }} }};\n");
         }
         return "&" + name;
     }

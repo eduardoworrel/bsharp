@@ -25,7 +25,7 @@ public static class Frontend
     public static SyntaxTree Parse(string text, string path) => CSharpSyntaxTree.ParseText(SourceText.From(text, System.Text.Encoding.UTF8), ParseOptions, path);
 
     private static readonly Lazy<CSharpCompilation> s_core = new(() =>
-        CSharpCompilation.Create("bsharp.core", LibraryFiles().Select(f => Parse(File.ReadAllText(f), f)), options: Options.WithOutputKind(OutputKind.DynamicallyLinkedLibrary)));
+        CSharpCompilation.Create("bsharp.core", LibraryFiles().AsParallel().AsOrdered().Select(f => Parse(File.ReadAllText(f), f)), options: Options.WithOutputKind(OutputKind.DynamicallyLinkedLibrary)));
 
     public static CSharpCompilation Core => s_core.Value;
     public static Compilation Library => Core;

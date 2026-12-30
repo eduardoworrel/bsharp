@@ -1,0 +1,8 @@
+// A choice between borrowed values is a borrow, also when some are literals.
+static view string Cut(string s, bool all) => all ? s : s.Slice(0, 3);
+[Static] static view string Name(int i) => i switch { 0 => "Sunday", 1 => "Monday", _ => i > 5 ? "late" : "soon" };
+static view string Or(string? s) => s ?? "none";
+Console.WriteLine($"{Cut("Sunday", false)} {Cut("Sunday", true)} {Name(1)} {Name(9)} {Or(null)} {Or("x")}");
+string owned = args.Length > 5 ? "many" : "few";
+owned += "!";
+Console.WriteLine(owned);

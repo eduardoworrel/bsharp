@@ -60,6 +60,7 @@ internal static class JsonExtensions
 {
     public static string? Str(this JsonNode? n, string key) => n is JsonObject o && o[key] is JsonValue v && v.TryGetValue(out string? s) ? s : null;
     public static int? Int(this JsonNode? n, string key) => n is JsonObject o && o[key] is JsonValue v ? v.TryGetValue(out int i) ? i : v.TryGetValue(out double d) ? (int)d : null : null;
+    public static long? Long(this JsonNode? n, string key) => n is JsonObject o && o[key] is JsonValue v && v.TryGetValue(out long i) ? i : null;
     public static bool Flag(this JsonNode? n, string key) => n is JsonObject o && o[key] is JsonValue v && v.TryGetValue(out bool b) && b;
     public static JsonNode? At(this JsonNode? n, params string[] path)
     {

@@ -246,6 +246,7 @@ public static partial class Cli
         if (o.Windows && o.Wasm) throw new CliError("--windows does not go with --wasm or --web");
         o = o with { DebugMap = command == "build" && !o.Release && !o.Wasm };
         if (o.Web && command == "test") throw new CliError("`test` has no --web; use --wasm");
+        Analysis.Keep = true;
         var t = Select(a);
         var rest = a.Rest;
         if (command == "test")
@@ -273,12 +274,24 @@ public static partial class Cli
                 failed |= tests.Run(u.Name, output, wanted => Driver.Emit(p, o with { Output = output }, Console.Error, wanted));
                 continue;
             }
-            if (Check(project, u, command == "check" ? u.Files : u.Sources, command == "check") is not { } program) { failed = 1; continue; }
-            if (command == "check" || program.Main is null) continue;
+            var key = Key(project, u, command == "check" ? "check" : "", o, command == "check" ? u.Files : u.Sources);
+            if (command == "check" && Reuse.Checked(key)) continue;
+            var ready = command == "check" ? null : OutputPath(project, u, o, "");
+            Analysis? program = null;
+            if (ready is null || !Reuse.Find(key, ready))
+            {
+                ready = null;
+                program = Check(project, u, command == "check" ? u.Files : u.Sources, command == "check");
+                if (program is null) { failed = 1; continue; }
+                if (command == "check") { Reuse.Keep(key, null); continue; }
+                if (program.Main is null) continue;
+            }
             programs++;
             if (command == "run" && programs > 1) throw new CliError($"the workspace has more than one program; choose one with -p");
             var to = a.Get("--output") is { } path ? programs == 1 ? Path.GetFullPath(path) : throw new CliError("-o names one file but there is more than one program; choose one with -p") : OutputPath(project, u, o, "");
-            if (!Driver.Emit(program, o with { Output = to }, Console.Error)) { failed = 1; continue; }
+            if (ready != null) { if (ready != to) Reuse.Find(key, to); }
+            else if (!Driver.Emit(program!, o with { Output = to }, Console.Error)) { failed = 1; continue; }
+            else Reuse.Keep(key, to);
             if (command == "build") Console.WriteLine($"built {Projects.Display(to)}");
             else launch = to;
         }
@@ -303,6 +316,10 @@ public static partial class Cli
         return Check(t.Project!, u, tests ? [.. u.Sources, .. u.Tests] : u.Sources, tests) is { } program && Driver.Emit(program, o, Console.Error);
     }
 
+    /// <summary>What the result for a package depends on: its files, those of the packages it uses, and what the project says about them.</summary>
+    private static string? Key(Project p, Unit u, string command, BuildOptions o, IEnumerable<string> files)
+        => Reuse.Key($"{command}\0{u.Name}", o, [.. files, u.Manifest.Path, .. u.Closure(true).SelectMany(d => d.Sources.Append(d.Manifest.Path)), .. new[] { p.Root.Path, Path.Combine(p.Root.Dir, "bsharp.lock") }.Where(File.Exists)]);
+
     private static string OutputPath(Project p, Unit u, BuildOptions o, string suffix)
     {
         var dir = Path.Combine(p.Root.Dir, ".bsharp", o.Release ? "release" : "debug");
@@ -319,7 +336,13 @@ public static partial class Cli
         try
         {
             if (command == "test") return tests.Run("", o.Output, wanted => Driver.Build(files, o, false, Console.Error, wanted));
-            if (!Driver.Build(files, o, command == "check", Console.Error)) return 1;
+            bool check = command == "check";
+            var key = Reuse.Key(check ? "check" : "", o, files);
+            if (!(check ? Reuse.Checked(key) : Reuse.Find(key, o.Output)))
+            {
+                if (!Driver.Build(files, o, check, Console.Error)) return 1;
+                Reuse.Keep(key, check ? null : o.Output);
+            }
             return command == "run" ? Launch(o.Output, o, rest) : 0;
         }
         finally { if (temp != null) Directory.Delete(temp, true); }

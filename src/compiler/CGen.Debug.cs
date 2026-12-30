@@ -73,9 +73,9 @@ public sealed partial class CGen
     public string LayoutChecks()
     {
         var sb = new StringBuilder("#line 1 \"<generated>\"\n");
-        foreach (var t in _laidOut.OrderBy(t => t.Id))
+        foreach (var t in _laidOut.OrderBy(t => t.Stamp))
         {
-            var name = t.IsObject ? "struct o" + t.Id : "t" + t.Id;
+            var name = t.IsObject ? "struct o" + t.Stamp : "t" + t.Stamp;
             if (!t.IsObject) sb.Append($"_Static_assert(sizeof({name}) == {Layout(t).Size}, \"size of {name}\");\n");
             if (t.Kind is TyKind.Struct or TyKind.Case or TyKind.Class)
                 foreach (var (f, _, offset) in Offsets(t)) sb.Append($"_Static_assert(offsetof({name}, {f}) == {offset}, \"offset of {name}.{f}\");\n");
@@ -91,7 +91,7 @@ public sealed partial class CGen
         using var buffer = new MemoryStream();
         var types = new Dictionary<Ty, bool>();
         var pending = new Queue<Ty>();
-        int Ref(Ty t) { if (types.TryAdd(t, true)) pending.Enqueue(t); return t.Id; }
+        long Ref(Ty t) { if (types.TryAdd(t, true)) pending.Enqueue(t); return t.Stamp; }
         using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
         {
             w.WriteStartObject();
@@ -102,7 +102,7 @@ public sealed partial class CGen
             w.WriteStartObject("statics");
             foreach (var (f, t) in _staticFields)
             {
-                w.WriteStartObject("s" + Ty.SymbolId(f));
+                w.WriteStartObject("s" + Stamps.Of(Stamps.Key(f)));
                 w.WriteString("name", f.ContainingType.Name + "." + ((f as IFieldSymbol)?.AssociatedSymbol?.Name ?? f.Name));
                 w.WriteNumber("type", Ref(t));
                 w.WriteEndObject();
@@ -118,7 +118,7 @@ public sealed partial class CGen
         return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
-    private static void Function(Utf8JsonWriter w, string name, MirBody body, TyMap map, Func<Ty, int> type)
+    private static void Function(Utf8JsonWriter w, string name, MirBody body, TyMap map, Func<Ty, long> type)
     {
         var syntax = body.Method is { } m ? SymbolFacts.Syntax(m) : null;
         w.WriteStartObject(name);
@@ -206,9 +206,9 @@ public sealed partial class CGen
         return "?";
     }
 
-    private void Type(Utf8JsonWriter w, Ty t, Func<Ty, int> type)
+    private void Type(Utf8JsonWriter w, Ty t, Func<Ty, long> type)
     {
-        w.WriteStartObject(t.Id.ToString(CultureInfo.InvariantCulture));
+        w.WriteStartObject(t.Stamp.ToString(CultureInfo.InvariantCulture));
         w.WriteString("name", t.ToString());
         w.WriteString("kind", t.Kind.ToString().ToLowerInvariant());
         w.WriteNumber("size", Layout(t).Size);

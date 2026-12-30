@@ -96,6 +96,16 @@ its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `
 - A class that no other extends is freed, and its virtual methods called, without its type table (`IsExact`).
 - `runtime/pow10.h`, written by `eng/pow10.py`, has the powers of ten that writing and reading floating-point numbers need.
 
+## Reusing earlier work
+
+Everything is in the cache folder (`BSHARP_CACHE`), and every key includes the compiler, the library and the options, so nothing has to be cleaned by hand.
+
+- **Finished programs** (`Reuse.cs`): the same command over the same files copies the program. Programs that use .NET are always built.
+- **Checks** (`Incremental.cs`): while the text outside function bodies is the same, only functions whose body changed are bound and checked, and then those that call one whose borrow summary changed. Only a check without errors is saved. Summaries of library functions have their own file, shared by programs.
+- **Objects** (`Shards.cs`): a debug build splits the C into parts that stand alone: one for each source file, one for the program and twelve for the library. A part with the same text is not compiled again. For this, names in C carry a number made from the symbol (`Stamps.cs`), never from the order in which things were found, and `#line` has full paths.
+
+`BSHARP_TIMES=1` shows how long each step took.
+
 ## User interfaces
 
 `lib/System/UI` and `lib/System/Tty`. How the parts fit is in [ui.md](ui.md#how-it-works).
