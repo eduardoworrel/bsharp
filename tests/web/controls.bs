@@ -1,7 +1,8 @@
 // Driven by eng/run-web.mjs in a real browser; also runs in a terminal and in a window.
+using System.Threading.Tasks;
 using System.UI;
 
-enum Ev { Name(string Text), Note(string Text), Volume(double Value), Flip, Send, Tick, Shuffle, Pick(int Index), Load(string Address), Loaded(Response Response), Work, Worked(int Sum), Crash, Later, Key, Bye, Toggle, Focus }
+enum Ev { Name(string Text), Note(string Text), Volume(double Value), Flip, Send, Tick, Shuffle, Pick(int Index), Load(string Address), Loaded(Response Response), Work, Worked(int Sum), Long, Step(int Number), Crash, Later, Key, Bye, Toggle, Focus }
 
 class Controls : App<Ev>
 {
@@ -38,6 +39,7 @@ class Controls : App<Ev>
             ui.Button("Load", Ev.Load("data.txt"));
             ui.Button("Missing", Ev.Load("missing.txt"));
             ui.Button("Work", Ev.Work);
+            ui.Button("Long", Ev.Long);
             ui.Button("Later", Ev.Later);
             ui.Button("Focus", Ev.Focus);
             ui.Button("Extra", Ev.Toggle);
@@ -73,6 +75,19 @@ class Controls : App<Ev>
             case Loaded(var r): _status = r.IsOk ? $"got {r.Body}" : $"failed {r.Status}"; break;
             case Work: commands.Run(() => { int sum = 0; for (int i = 0; i < 1000; i++) sum += i; return Ev.Worked(sum); }); break;
             case Worked(var sum): _status = $"sum {sum}"; break;
+            case Long:
+                _status = "started";
+                commands.Run(to =>
+                {
+                    Task.Sleep(TimeSpan.FromMilliseconds(300));
+                    to.Send(Ev.Step(1));
+                    // Busy, but it lets others in.
+                    var start = Task.Elapsed;
+                    while (Task.Elapsed - start < TimeSpan.FromMilliseconds(400)) Task.Yield();
+                    to.Send(Ev.Step(2));
+                });
+                break;
+            case Step(var n): _status = $"step {n}"; break;
             case Later: commands.After(100, Ev.Send); break;
             case Crash: Console.WriteLine(_order[1000]); break;
             case Bye: commands.Quit(); break;
