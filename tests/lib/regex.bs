@@ -170,7 +170,7 @@ test "wrong patterns are errors with a position"
     Assert.Equal("the escape needs 4 hexadecimal digits @0", Rx.Error("\\u12"));
     Assert.Equal("the group options are not valid @0", Rx.Error("(?z)a"));
     Assert.Equal("the name of a group cannot be a number @3", Rx.Error("(?<1>a)"));
-    Assert.Equal("the pattern has too many nested groups @200", Rx.Error("(".Repeat(300)));
+    Assert.Equal("the pattern has too many nested groups @100", Rx.Error("(".Repeat(300)));
     try { Regex.Parse("(")?; } catch (RegexError e) { Assert.Equal("the group is not closed at position 0 of the pattern `(`", $"{e}"); }
 }
 
@@ -191,4 +191,16 @@ test "many tasks can share one pattern"
     Parallel.Update(mut counts, (mut int n) => n += re.Count("a1 b2"));
     Assert.Equal("[2, 2, 2, 2]", $"{counts}");
     Assert.Equal(6, texts.Sum(t => re.Count(t)));
+}
+
+// Also runs on WebAssembly, where the stack is small.
+test "deep nesting fits in the stack"
+{
+    string open = "(?:".Repeat(98);
+    string close = ")*".Repeat(98);
+    Assert.True(new Regex($"{open}a{close}").IsMatch("aa"));
+    Assert.True(new Regex($"{open}a{close}(?=b)").IsMatch("aab"));
+    open = "[a-z-".Repeat(98);
+    close = "]".Repeat(98);
+    Assert.False(new Regex($"{open}[a]{close}").IsMatch("b"));
 }

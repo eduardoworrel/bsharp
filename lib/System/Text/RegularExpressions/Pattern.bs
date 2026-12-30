@@ -125,11 +125,40 @@ internal enum Node
     Again(int Group, bool Fold),
 }
 
+/// A group of the pattern that is still open.
+internal struct OpenGroup(int start, RegexOptions outside)
+{
+    internal int Start = start;
+    /// Options set inside a group end with it.
+    internal RegexOptions Outside = outside;
+    /// -1 for a group that captures nothing.
+    internal int Number = -1;
+    internal Option<LookKind> Look = Option<LookKind>.None;
+    internal List<Node> Items = new();
+    private List<Node> _choices = new();
+
+    private static Node Join(move List<Node> items)
+    {
+        if (items.Count == 0) return Node.Empty;
+        if (items.Count == 1) return items.RemoveAt(0);
+        return Node.Cat(move items);
+    }
+    internal mut void NextChoice() => _choices.Add(Join(Memory.Replace(mut Items, new List<Node>())));
+    internal move Node Close()
+    {
+        var body = Join(move Items);
+        if (_choices.Count > 0) { _choices.Add(move body); body = Node.Alt(move _choices); }
+        if (Look is Some(var look)) return Node.Look(move body, look);
+        if (Number >= 0) return Node.Group(Number, move body);
+        return body;
+    }
+}
+
 /// Turns a pattern into a tree. Follows the syntax of .NET.
 internal sealed class PatternParser
 {
     private const int MaxRepeat = 1000;
-    private const int MaxDepth = 200;
+    private const int MaxDepth = 100;
 
     private view string _pattern;
     private int _at;
@@ -161,7 +190,7 @@ internal sealed class PatternParser
 
     internal mut Node Parse() fails RegexError
     {
-        var node = Alternatives()?;
+        var node = Whole()?;
         if (!AtEnd) fail Error("`)` closes no group", _at);
         for (int i = 0; i < _references.Count; i++)
             if (GroupOf(_references[i].Name) < 0) fail Error($"there is no group `{_references[i].Name}`", _references[i].Position);
@@ -184,18 +213,36 @@ internal sealed class PatternParser
         return true;
     }
 
-    private mut Node Alternatives() fails RegexError
+    /// Reads the whole pattern. Open groups wait in a list and not in the call stack, which is small in WebAssembly.
+    private mut Node Whole() fails RegexError
     {
-        if (++_depth > MaxDepth) fail Error("the pattern has too many nested groups", _at);
-        // Options set inside a group end with it.
-        var options = _options;
-        var items = new List<Node>();
-        items.Add(Sequence()?);
-        while (Eat('|')) items.Add(Sequence()?);
-        _options = options;
-        _depth--;
-        if (items.Count == 1) return items.RemoveAt(0);
-        return Node.Alt(move items);
+        var outer = new List<OpenGroup>();
+        var group = new OpenGroup(0, _options);
+        while (true)
+        {
+            SkipSpace()?;
+            int start = _at;
+            if (AtEnd || Sees(')') && outer.Count == 0) break;
+            if (Eat('|')) { group.NextChoice(); continue; }
+            if (Eat(')'))
+            {
+                _options = group.Outside;
+                var node = Memory.Replace(mut group, outer.RemoveAt(outer.Count - 1)).Close();
+                AddRepeated(mut group.Items, move node)?;
+            }
+            else if (Eat('('))
+            {
+                if (Open(start)? is Some(var inner))
+                {
+                    if (outer.Count + 2 > MaxDepth) fail Error("the pattern has too many nested groups", _at);
+                    outer.Add(Memory.Replace(mut group, move inner));
+                }
+                else AddRepeated(mut group.Items, Node.Empty)?;
+            }
+            else AddRepeated(mut group.Items, Item()?)?;
+        }
+        if (outer.Count > 0) fail Error("the group is not closed", group.Start);
+        return (move group).Close();
     }
 
     private mut void SkipSpace() fails RegexError
@@ -214,32 +261,22 @@ internal sealed class PatternParser
         }
     }
 
-    private mut Node Sequence() fails RegexError
+    /// Adds an item with the quantifier that follows it, if there is one.
+    private mut void AddRepeated(mut List<Node> items, move Node item) fails RegexError
     {
-        var items = new List<Node>();
-        while (true)
+        SkipSpace()?;
+        if (Quantifier()? is Some(var (min, max)))
         {
+            bool lazy = Eat('?');
+            bool keep = !lazy && Eat('+');
+            if (item is Node.At or Node.Empty) { if (min > 0) items.Add(move item); }
+            else if (keep) items.Add(Node.Look(Node.Repeat(move item, min, max, false), LookKind.Atomic));
+            else items.Add(Node.Repeat(move item, min, max, lazy));
             SkipSpace()?;
-            if (AtEnd || Sees('|') || Sees(')')) break;
-            int start = _at;
-            var item = Item()?;
-            SkipSpace()?;
-            if (Quantifier()? is Some(var (min, max)))
-            {
-                bool lazy = Eat('?');
-                bool keep = !lazy && Eat('+');
-                if (item is Node.At or Node.Empty) { if (min > 0) items.Add(move item); }
-                else if (keep) items.Add(Node.Look(Node.Repeat(move item, min, max, false), LookKind.Atomic));
-                else items.Add(Node.Repeat(move item, min, max, lazy));
-                SkipSpace()?;
-                int again = _at;
-                if (Quantifier()?.IsSome) fail Error("a quantifier follows another one", again);
-            }
-            else items.Add(move item);
+            int again = _at;
+            if (Quantifier()?.IsSome) fail Error("a quantifier follows another one", again);
         }
-        if (items.Count == 0) return Node.Empty;
-        if (items.Count == 1) return items.RemoveAt(0);
-        return Node.Cat(move items);
+        else items.Add(move item);
     }
 
     /// `*`, `+`, `?`, `{n}`, `{n,}` or `{n,m}`. Any other `{` is an ordinary character.
@@ -290,7 +327,6 @@ internal sealed class PatternParser
         char c = Take();
         switch (c)
         {
-            case '(': return Group(start)?;
             case '[': return AddSet(Brackets(start)?);
             case '\\': return Escape(start)?;
             case '^': return Node.At(Has(RegexOptions.Multiline) ? Edge.LineStart : Edge.TextStart);
@@ -310,42 +346,27 @@ internal sealed class PatternParser
         return Letter((int)c);
     }
 
-    private mut Node Group(int start) fails RegexError
+    /// What follows a `(`. None for `(?i)`, which holds until the end of the group around it.
+    private mut Option<OpenGroup> Open(int start) fails RegexError
     {
-        int number = -1;
-        var look = LookKind.Ahead;
-        bool looks = false;
-        if (Eat('?'))
+        var group = new OpenGroup(start, _options);
+        if (!Eat('?')) { if (!Has(RegexOptions.ExplicitCapture)) group.Number = Groups++; }
+        else if (Eat(':')) { }
+        else if (Eat('=')) group.Look = Option<LookKind>.Some(LookKind.Ahead);
+        else if (Eat('!')) group.Look = Option<LookKind>.Some(LookKind.NotAhead);
+        else if (Eat("<=")) group.Look = Option<LookKind>.Some(LookKind.Behind);
+        else if (Eat("<!")) group.Look = Option<LookKind>.Some(LookKind.NotBehind);
+        else if (Eat('>')) group.Look = Option<LookKind>.Some(LookKind.Atomic);
+        else if (Eat("P<") || Eat('<')) group.Number = NameGroup('>')?;
+        else if (Eat('\'')) group.Number = NameGroup('\'')?;
+        else if (Eat('(')) fail Error("conditional groups are not supported", start);
+        else
         {
-            if (Eat(':')) { }
-            else if (Eat('=')) looks = true;
-            else if (Eat('!')) { looks = true; look = LookKind.NotAhead; }
-            else if (Eat("<=")) { looks = true; look = LookKind.Behind; }
-            else if (Eat("<!")) { looks = true; look = LookKind.NotBehind; }
-            else if (Eat('>')) { looks = true; look = LookKind.Atomic; }
-            else if (Eat("P<") || Eat('<')) number = NameGroup('>')?;
-            else if (Eat('\'')) number = NameGroup('\'')?;
-            else if (Eat('(')) fail Error("conditional groups are not supported", start);
-            else
-            {
-                var outside = _options;
-                Flags(start)?;
-                // `(?i)` holds until the end of the group around it.
-                if (Eat(')')) return Node.Empty;
-                if (!Eat(':')) fail Error("the group options are not valid", start);
-                var inner = Alternatives()?;
-                _options = outside;
-                if (!Eat(')')) fail Error("the group is not closed", start);
-                return inner;
-            }
+            Flags(start)?;
+            if (Eat(')')) return Option<OpenGroup>.None;
+            if (!Eat(':')) fail Error("the group options are not valid", start);
         }
-        else if (!Has(RegexOptions.ExplicitCapture)) number = Groups++;
-
-        var body = Alternatives()?;
-        if (!Eat(')')) fail Error("the group is not closed", start);
-        if (looks) return Node.Look(move body, look);
-        if (number >= 0) return Node.Group(number, move body);
-        return body;
+        return Option<OpenGroup>.Some(move group);
     }
 
     private mut void Flags(int start) fails RegexError
