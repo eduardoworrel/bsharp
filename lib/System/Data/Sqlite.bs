@@ -1,0 +1,243 @@
+namespace System.Data;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class SqliteOptions
+{
+    public bool ReadOnly;
+    /// Makes the file when it does not exist.
+    public bool Create = true;
+    /// Lets readers and one writer work at the same time. It adds two files beside the database.
+    public bool WriteAhead = true;
+    /// Longest wait for another connection that holds the file.
+    public TimeSpan BusyTimeout = TimeSpan.FromSeconds(10.0);
+    public int MaxConnections = 8;
+    public SqliteOptions() { }
+}
+
+/// SQLite, inside the program. Foreign keys are checked and `"text"` in double quotes is always a name.
+public static class Sqlite
+{
+    /// Opens a database file.
+    public static SqlDatabase Open(string path) fails SqlError => Open(path, new SqliteOptions())?;
+    public static SqlDatabase Open(string path, SqliteOptions options) fails SqlError
+    {
+        if (path.Contains("\0")) fail new SqlError(SqlErrorKind.Connection, "", "the path has a zero character");
+        int flags = options.ReadOnly ? 1 : options.Create ? 6 : 2;
+        var driver = new SqliteDriver(path.Clone(), flags, options.BusyTimeout, options.WriteAhead && !options.ReadOnly);
+        return Start(move driver, options.MaxConnections)?;
+    }
+    /// An empty database that lives in memory as long as its layer, for tests and temporary work.
+    public static SqlDatabase Memory() fails SqlError
+    {
+        long id = Names.Next.Add(1L);
+        var driver = new SqliteDriver($"file:/bsharp-{id}?vfs=memdb", 6 | 0x40, TimeSpan.FromSeconds(10.0), false);
+        driver.KeepOpen()?;
+        return Start(move driver, 8)?;
+    }
+    private static SqlDatabase Start(move SqliteDriver driver, int connections) fails SqlError
+    {
+        // An early error is better than one in the first statement.
+        _ = driver.Connect()?;
+        return new SqlDatabase(move driver, connections);
+    }
+    private static class Names { public static readonly Atomic<long> Next = new(1L); }
+}
+
+[Host]
+[Shareable]
+internal sealed class SqliteDriver : SqlDriver
+{
+    private readonly string _path;
+    private readonly int _flags;
+    private readonly TimeSpan _busy;
+    private readonly bool _wal;
+    // A database in memory ends with its last connection.
+    private SqlSession? _anchor;
+    public SqliteDriver(move string path, int flags, TimeSpan busy, bool wal) { _path = move path; _flags = flags; _busy = busy; _wal = wal; }
+    public mut void KeepOpen() fails SqlError { _anchor = Connect()?; }
+
+    public override SqlSession Connect() fails SqlError
+    {
+        long db = 0;
+        int rc = SqliteNative.Open(_path, _flags, _busy.Milliseconds, mut db);
+        var handle = new SqliteHandle(db);
+        if (rc != 0) fail new SqlError(SqlErrorKind.Connection, rc.ToString(), $"cannot open \"{_path}\": {(db == 0 ? "out of memory" : SqliteNative.Message(db))}");
+        var session = new SqliteSession(new Shared<Mutex<SqliteHandle>>(new Mutex<SqliteHandle>(move handle)));
+        // The first access to the file is here, so this also finds out whether it is a database.
+        session.Script(_wal ? "pragma journal_mode = wal; pragma synchronous = normal" : "select count(*) from sqlite_schema")?;
+        return session;
+    }
+}
+
+internal sealed class SqliteHandle
+{
+    public readonly long Db;
+    public SqliteHandle(long db) { Db = db; }
+    ~SqliteHandle() { if (Db != 0) SqliteNative.Close(Db); }
+
+    public SqlError Error(int rc, string statement)
+    {
+        // The low byte is the family; the rest tells the constraints apart.
+        var kind = rc switch
+        {
+            2067 or 1555 or 2579 => SqlErrorKind.Unique,
+            787 => SqlErrorKind.ForeignKey,
+            1299 => SqlErrorKind.NotNull,
+            275 => SqlErrorKind.Check,
+            _ => (rc & 255) switch { 1 => SqlErrorKind.Syntax, 5 or 6 => SqlErrorKind.Busy, 8 => SqlErrorKind.ReadOnly, 10 or 11 or 14 or 26 => SqlErrorKind.Connection, _ => SqlErrorKind.Other },
+        };
+        if (kind == SqlErrorKind.Busy && Task.IsCancelled) kind = SqlErrorKind.Cancelled;
+        return new SqlError(kind, rc.ToString(), SqliteNative.Message(Db), statement);
+    }
+
+    /// Prepares the only statement of a text and gives it its values.
+    public long Prepare(string text, SqlValue[] args) fails SqlError
+    {
+        long s = 0;
+        int next = 0;
+        int rc = SqliteNative.Prepare(Db, text, 0, mut s, mut next);
+        if (rc != 0) fail Error(rc, text);
+        if (s == 0) fail new SqlError(SqlErrorKind.Syntax, "", "there is no statement", text);
+        var bound = Bind(s, text, next, args);
+        if (bound.IsError) SqliteNative.Finalize(s);
+        (move bound)?;
+        return s;
+    }
+    private void Bind(long s, string text, int next, SqlValue[] args) fails SqlError
+    {
+        if (text.Substring(next).Trim().Length > 0)
+        {
+            long more = 0;
+            int after = 0;
+            int rc = SqliteNative.Prepare(Db, text, next, mut more, mut after);
+            if (more != 0) SqliteNative.Finalize(more);
+            if (rc != 0 || more != 0) fail new SqlError(SqlErrorKind.Syntax, "", "more than one statement: use `Script`", text);
+        }
+        int count = SqliteNative.Parameters(s);
+        if (count != args.Length) fail new SqlError(SqlErrorKind.Syntax, "", $"the statement takes {count} values and got {args.Length}", text);
+        for (int i = 0; i < args.Length; i++)
+        {
+            int rc = args[i] switch
+            {
+                Null => SqliteNative.BindNull(s, i + 1),
+                Bool(var b) => SqliteNative.BindInt(s, i + 1, b ? 1 : 0),
+                Int(var n) => SqliteNative.BindInt(s, i + 1, n),
+                Float(var f) => SqliteNative.BindFloat(s, i + 1, f),
+                Text(var t) => SqliteNative.BindText(s, i + 1, t),
+                Blob(var b) => SqliteNative.BindBlob(s, i + 1, b),
+            };
+            if (rc != 0) fail Error(rc, text);
+        }
+    }
+}
+
+[Shareable]
+internal sealed class SqliteSession : SqlSession
+{
+    private readonly Shared<Mutex<SqliteHandle>> _db;
+    public SqliteSession(move Shared<Mutex<SqliteHandle>> db) { _db = move db; }
+    public override SqlSession Share() => new SqliteSession(_db.Share());
+    public override bool IsHealthy => true;
+
+    public override SqlCursor Open(string text, SqlValue[] args, bool all) fails SqlError
+    {
+        var g = _db.Value.Lock();
+        long s = g.Value.Prepare(text, args)?;
+        var cursor = new SqliteCursor(_db.Share(), s, text.Clone());
+        int n = SqliteNative.Columns(s);
+        for (int i = 0; i < n; i++) cursor.Columns.Add(SqliteNative.Name(s, i));
+        return cursor;
+    }
+    public override SqlDone Execute(string text, SqlValue[] args) fails SqlError
+    {
+        var g = _db.Value.Lock();
+        long s = g.Value.Prepare(text, args)?;
+        int rc = 100;
+        while (rc == 100) rc = SqliteNative.Step(s);
+        if (rc != 101) { var e = g.Value.Error(rc, text); SqliteNative.Finalize(s); fail move e; }
+        SqliteNative.Finalize(s);
+        return new SqlDone(SqliteNative.Changes(g.Value.Db), SqliteNative.LastId(g.Value.Db));
+    }
+    public override void Script(string text) fails SqlError
+    {
+        var g = _db.Value.Lock();
+        int at = 0;
+        while (at < text.Length)
+        {
+            long s = 0;
+            int rc = SqliteNative.Prepare(g.Value.Db, text, at, mut s, mut at);
+            if (rc != 0) fail g.Value.Error(rc, text);
+            if (s == 0) continue;
+            rc = 100;
+            while (rc == 100) rc = SqliteNative.Step(s);
+            if (rc != 101) { var e = g.Value.Error(rc, text); SqliteNative.Finalize(s); fail move e; }
+            SqliteNative.Finalize(s);
+        }
+    }
+}
+
+internal sealed class SqliteCursor : SqlCursor
+{
+    private readonly Shared<Mutex<SqliteHandle>> _db;
+    private readonly long _statement;
+    private readonly string _text;
+    private bool _done;
+    public SqliteCursor(move Shared<Mutex<SqliteHandle>> db, long statement, move string text) { _db = move db; _statement = statement; _text = move text; }
+    ~SqliteCursor() { var g = _db.Value.Lock(); SqliteNative.Finalize(_statement); }
+
+    public override mut bool Next() fails SqlError
+    {
+        if (_done) return false;
+        var g = _db.Value.Lock();
+        int rc = SqliteNative.Step(_statement);
+        if (rc != 100) { _done = true; if (rc != 101) fail g.Value.Error(rc, _text); return false; }
+        Row.Clear();
+        for (int i = 0; i < Columns.Count; i++) Row.Add(Read(i));
+        return true;
+    }
+    private SqlValue Read(int i)
+    {
+        switch (SqliteNative.Type(_statement, i))
+        {
+            case 1: return SqlValue.Int(SqliteNative.Int(_statement, i));
+            case 2: return SqlValue.Float(SqliteNative.Float(_statement, i));
+            case 3: return SqlValue.Text(SqliteNative.Text(_statement, i));
+            case 4:
+                var data = new byte[SqliteNative.Size(_statement, i)];
+                SqliteNative.Blob(_statement, i, mut data);
+                return SqlValue.Blob(move data);
+            default: return SqlValue.Null;
+        }
+    }
+}
+
+internal static class SqliteNative
+{
+    [Native("bsql_open")] internal static extern int Open(string path, int flags, long busyMs, mut long db);
+    [Native("bsql_close")] internal static extern void Close(long db);
+    [Native("bsql_message")] internal static extern string Message(long db);
+    [Native("bsql_changes")] internal static extern long Changes(long db);
+    [Native("bsql_last_id")] internal static extern long LastId(long db);
+    [Native("bsql_prepare")] internal static extern int Prepare(long db, string text, int start, mut long statement, mut int next);
+    [Native("bsql_finalize")] internal static extern void Finalize(long s);
+    [Native("bsql_parameters")] internal static extern int Parameters(long s);
+    [Native("bsql_bind_null")] internal static extern int BindNull(long s, int i);
+    [Native("bsql_bind_int")] internal static extern int BindInt(long s, int i, long v);
+    [Native("bsql_bind_float")] internal static extern int BindFloat(long s, int i, double v);
+    [Native("bsql_bind_text")] internal static extern int BindText(long s, int i, string v);
+    [Native("bsql_bind_blob")] internal static extern int BindBlob(long s, int i, byte[] v);
+    [Native("bsql_step")] internal static extern int Step(long s);
+    [Native("bsql_columns")] internal static extern int Columns(long s);
+    [Native("bsql_name")] internal static extern string Name(long s, int i);
+    [Native("bsql_type")] internal static extern int Type(long s, int i);
+    [Native("bsql_int")] internal static extern long Int(long s, int i);
+    [Native("bsql_float")] internal static extern double Float(long s, int i);
+    [Native("bsql_text")] internal static extern string Text(long s, int i);
+    [Native("bsql_bytes")] internal static extern int Size(long s, int i);
+    [Native("bsql_blob")] internal static extern void Blob(long s, int i, mut byte[] to);
+}

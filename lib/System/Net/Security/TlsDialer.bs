@@ -1,0 +1,41 @@
+namespace System.Net.Security;
+
+using System.IO;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// The `TlsClient` of something that opens many connections. Without options it trusts the operating system's
+/// authorities, which are read only when the first connection needs them.
+[Shareable]
+internal sealed class TlsDialer
+{
+    private readonly Mutex<Shared<TlsClient>?> _client;
+    private readonly string _protocol;
+    public TlsDialer(string protocol, move TlsClientOptions? options)
+    {
+        _protocol = protocol.Clone();
+        if (options == null) { _client = new Mutex<Shared<TlsClient>?>(null); return; }
+        var o = (move options)!;
+        if (o.Protocols.Count == 0) o.Protocols.Add(protocol.Clone());
+        _client = new Mutex<Shared<TlsClient>?>(new Shared<TlsClient>(new TlsClient(move o)));
+    }
+    private Shared<TlsClient> Client() fails IoError
+    {
+        var g = _client.Lock();
+        if (g.Value is Shared<TlsClient> ready) return ready.Share();
+        provide (new HostFileSystem(), new HostEnvironment())
+        {
+            var o = new TlsClientOptions(TrustStore.System()?);
+            o.Protocols.Add(_protocol.Clone());
+            var made = new Shared<TlsClient>(new TlsClient(move o));
+            g.Value = made.Share();
+            return made;
+        }
+    }
+    public Connection Connect(move Connection inner, string host) fails IoError needs Clock, Random
+    {
+        var client = Client()?;
+        return client.Value.Connect(move inner, host)?;
+    }
+}

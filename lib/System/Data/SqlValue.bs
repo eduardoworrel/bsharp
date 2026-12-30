@@ -1,0 +1,68 @@
+namespace System.Data;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// A value that goes into a statement or comes out of a column. Numbers, text, `bool`, bytes, dates and their `T?` convert to it.
+public enum SqlValue
+{
+    Null,
+    Bool(bool Value),
+    Int(long Value),
+    Float(double Value),
+    Text(string Value),
+    Blob(byte[] Value);
+
+    public static implicit operator SqlValue(bool v) => SqlValue.Bool(v);
+    public static implicit operator SqlValue(long v) => SqlValue.Int(v);
+    public static implicit operator SqlValue(double v) => SqlValue.Float(v);
+    public static implicit operator SqlValue(string? v) => v == null ? SqlValue.Null : SqlValue.Text(v.Clone());
+    public static implicit operator SqlValue(byte[] v) => SqlValue.Blob(Bytes.Clone(v));
+    public static implicit operator SqlValue(DateTime v) => SqlValue.Text(v.ToString());
+    public static implicit operator SqlValue(bool? v) => v is bool x ? SqlValue.Bool(x) : SqlValue.Null;
+    public static implicit operator SqlValue(long? v) => v is long x ? SqlValue.Int(x) : SqlValue.Null;
+    public static implicit operator SqlValue(double? v) => v is double x ? SqlValue.Float(x) : SqlValue.Null;
+    public static implicit operator SqlValue(DateTime? v) => v is DateTime x ? SqlValue.Text(x.ToString()) : SqlValue.Null;
+
+    public bool IsNull => this is Null;
+    public SqlValue Clone() => this switch
+    {
+        Null => SqlValue.Null,
+        Bool(var b) => SqlValue.Bool(b),
+        Int(var n) => SqlValue.Int(n),
+        Float(var f) => SqlValue.Float(f),
+        Text(var s) => SqlValue.Text(s.Clone()),
+        Blob(var b) => SqlValue.Blob(Bytes.Clone(b)),
+    };
+    public override string ToString() => this switch
+    {
+        Null => "null",
+        Bool(var b) => b.ToString(),
+        Int(var n) => n.ToString(),
+        Float(var f) => f.ToString(),
+        Text(var s) => s.Clone(),
+        Blob(var b) => $"{b.Length} bytes",
+    };
+}
+
+public enum SqlErrorKind { Other, Connection, Syntax, Unique, ForeignKey, NotNull, Check, Busy, Conversion, ReadOnly, Cancelled }
+
+/// Why a statement failed.
+public sealed class SqlError
+{
+    public readonly SqlErrorKind Kind;
+    /// The database's own code: SQLSTATE in PostgreSQL, the extended result code in SQLite. Empty when the error is not the database's.
+    public readonly string Code;
+    public readonly string Message;
+    /// The statement involved; may be empty.
+    public readonly string Statement;
+    public SqlError(SqlErrorKind kind, string code, string message, string statement = "")
+    {
+        Kind = kind;
+        Code = code.Clone();
+        Message = message.Clone();
+        Statement = statement.Length > 1000 ? $"{statement.Slice(0, 1000)}…" : statement.Clone();
+    }
+    public override string ToString() => $"{Message}{(Code.Length == 0 ? "" : $" ({Code})")}{(Statement.Length == 0 ? "" : $" in: {Statement}")}";
+}
