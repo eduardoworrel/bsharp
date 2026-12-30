@@ -9,7 +9,7 @@ using System.Text;
 public abstract class BodySource
 {
     /// Writes everything. `Flush` sends what was written so far. Sending fails when the other side goes away.
-    public abstract mut void WriteTo(mut Stream to) fails IoError;
+    public abstract mut void WriteTo(mut HttpOutput to) fails IoError;
 }
 
 /// Content of a request or response. It is read once, as a stream; content in memory can also be sent again.
@@ -46,10 +46,10 @@ public sealed class HttpBody : Stream
     {
         if (_source != null)
         {
-            Stream all = new MemoryStream();
+            var all = new HttpOutput();
             var source = Memory.Replace(mut _source, null)!;
             source.WriteTo(mut all)?;
-            _from = move all;
+            _from = new MemoryStream(all.Take());
         }
         if (_from != null) return _from.Read(mut buffer, offset, count)?;
         int n = Math.Min(count, _data.Length - _at);
@@ -60,7 +60,7 @@ public sealed class HttpBody : Stream
     public override mut void Write(byte[] data, int offset, int count) fails IoError => fail new IoError(IoErrorKind.Unsupported, "write to", "", "the body of a message can only be read");
 
     /// Sends everything that is left.
-    internal mut void SendTo(mut Stream to) fails IoError
+    internal mut void SendTo(mut HttpOutput to) fails IoError
     {
         if (_source != null) { var source = Memory.Replace(mut _source, null)!; source.WriteTo(mut to)?; }
         else if (_from != null) _ = _from.CopyTo(mut to)?;

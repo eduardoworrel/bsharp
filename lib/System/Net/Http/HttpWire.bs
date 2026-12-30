@@ -1,0 +1,326 @@
+namespace System.Net.Http;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// How the end of a body is known.
+internal enum Framing { None, Fixed, Chunked, Close }
+
+/// The reading side of a connection: bytes that arrived and were not used yet.
+internal sealed class HttpWire
+{
+    public Connection Link;
+    private ByteBuffer _in = new();
+    /// The body of the current message was read to its end, so another message can follow.
+    public bool BodyDone = true;
+    /// The client waits for `100 Continue` before it sends the body.
+    public bool Expects;
+    private Framing _framing;
+    private long _left;
+    private long _limit;
+    private long _total;
+    private bool _between;
+
+    public HttpWire(move Connection link) { Link = move link; }
+
+    /// Waits for at least one byte; false when the other side closed.
+    public mut bool WaitForData(TimeSpan? limit) fails IoError
+    {
+        if (_in.Length > 0) return true;
+        Link.ReadTimeout = limit;
+        return _in.Fill(mut Link)? > 0;
+    }
+    /// Whether an idle connection still works: nothing should have arrived on it, not even its end.
+    public mut bool IsQuiet()
+    {
+        if (_in.Length > 0) return false;
+        Link.ReadTimeout = TimeSpan.Zero;
+        var r = _in.Fill(mut Link);
+        return r.IsError && r.Error.Kind == IoErrorKind.TimedOut;
+    }
+
+    /// Next lines up to an empty one, each ended by CR LF. null when the connection ends before the first byte.
+    public mut string? ReadHead(int limit, TimeSpan? time) fails IoError
+    {
+        var start = Task.Elapsed;
+        int seen = 0;
+        while (true)
+        {
+            // Some clients send an extra line break after a body.
+            while (_in.Length >= 2 && _in[0] == '\r' && _in[1] == '\n') { _in.Consume(2); seen = 0; }
+            for (; seen + 3 < _in.Length; seen++)
+                if (_in[seen] == '\r' && _in[seen + 1] == '\n' && _in[seen + 2] == '\r' && _in[seen + 3] == '\n')
+                {
+                    if (seen > limit) fail TooLong();
+                    var head = HttpText.ToText(Bytes.Slice(_in.Data, 0, seen));
+                    _in.Consume(seen + 4);
+                    return head;
+                }
+            if (_in.Length > limit) fail TooLong();
+            Link.ReadTimeout = Left(start, time);
+            if (_in.Fill(mut Link)? == 0)
+            {
+                if (_in.Length == 0) return null;
+                fail new IoError(IoErrorKind.UnexpectedEnd, "read headers from", Link.Remote.ToString());
+            }
+        }
+    }
+    private static TimeSpan? Left(TimeSpan start, TimeSpan? time)
+    {
+        if (time is TimeSpan t) { var left = start + t - Task.Elapsed; return left > TimeSpan.Zero ? left : TimeSpan.Zero; }
+        return null;
+    }
+    private IoError TooLong() => new IoError(IoErrorKind.InvalidData, "read headers from", Link.Remote.ToString(), "too long");
+    public IoError Broken(string what) => new IoError(IoErrorKind.InvalidData, "read from", Link.Remote.ToString(), what);
+
+    public mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        if (_in.Length == 0)
+        {
+            // Large reads skip the buffer.
+            if (count >= 4096) return Link.Read(mut buffer, offset, count)?;
+            if (_in.Fill(mut Link)? == 0) return 0;
+        }
+        int n = Math.Min(count, _in.Length);
+        Bytes.Copy(_in.Data, 0, mut buffer, offset, n);
+        _in.Consume(n);
+        return n;
+    }
+    /// A line of the chunked format, without its end.
+    public mut string ReadLine() fails IoError
+    {
+        int seen = 0;
+        while (true)
+        {
+            for (; seen + 1 < _in.Length; seen++)
+                if (_in[seen] == '\r' && _in[seen + 1] == '\n')
+                {
+                    var line = HttpText.ToText(Bytes.Slice(_in.Data, 0, seen));
+                    _in.Consume(seen + 2);
+                    return line;
+                }
+            if (_in.Length > 8192) fail Broken("a chunk header is too long");
+            if (_in.Fill(mut Link)? == 0) fail new IoError(IoErrorKind.UnexpectedEnd, "read from", Link.Remote.ToString());
+        }
+    }
+
+    /// `limit` below zero means no limit.
+    public mut void BeginBody(Framing framing, long length, long limit)
+    {
+        _framing = framing;
+        _left = framing == Framing.Fixed ? length : 0;
+        _limit = limit;
+        _total = 0;
+        _between = false;
+        BodyDone = framing == Framing.None || framing == Framing.Fixed && length == 0;
+    }
+    public mut int ReadBody(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        if (BodyDone || count == 0) return 0;
+        if (Expects) { Expects = false; Link.Write("HTTP/1.1 100 Continue\r\n\r\n")?; }
+        if (_framing == Framing.Close)
+        {
+            int got = Read(mut buffer, offset, count)?;
+            if (got == 0) BodyDone = true;
+            return got;
+        }
+        if (_framing == Framing.Chunked && _left == 0)
+        {
+            if (_between && ReadLine()?.Length > 0) fail Broken("a chunk has the wrong size");
+            _between = true;
+            _left = ChunkSize(ReadLine()?);
+            if (_left < 0) fail Broken("invalid chunk size");
+            if (_left == 0)
+            {
+                int trailers = 0;
+                while (ReadLine()?.Length > 0) { trailers++; if (trailers > 100) fail Broken("too many trailers"); }
+            }
+        }
+        if (_left == 0) { BodyDone = true; return 0; }
+        int n = Read(mut buffer, offset, (int)Math.Min((long)count, _left))?;
+        if (n == 0) fail new IoError(IoErrorKind.UnexpectedEnd, "read from", Link.Remote.ToString(), "the body was cut short");
+        _left -= n;
+        _total += n;
+        if (_limit >= 0 && _total > _limit) fail new IoError(IoErrorKind.InvalidData, "read", "", $"the body is longer than {_limit} bytes");
+        return n;
+    }
+    private static long ChunkSize(string line)
+    {
+        int end = line.IndexOf(";");
+        var digits = line.Slice(0, end < 0 ? line.Length : end).Trim();
+        if (digits.Length == 0 || digits.Length > 15) return -1;
+        long n = 0;
+        for (int i = 0; i < digits.Length; i++) { int v = HttpText.Hex(digits[i]); if (v < 0) return -1; n = n * 16 + v; }
+        return n;
+    }
+
+    /// Splits a head in its first line and headers.
+    public static bool ParseHead(string head, out string first, mut HttpHeaders headers)
+    {
+        first = "";
+        var lines = head.Split("\r\n");
+        for (int i = 0; i < lines.Count; i++)
+        {
+            for (int j = 0; j < lines[i].Length; j++) if (lines[i][j] < 32 && lines[i][j] != 9 || lines[i][j] == 127) return false;
+            if (i == 0) { first = lines[0].Clone(); continue; }
+            // A space before the colon or at the start of a line could hide a header from another server on the way.
+            int colon = lines[i].IndexOf(":");
+            if (colon <= 0 || !HttpText.IsToken(lines[i].Slice(0, colon))) return false;
+            headers.Add(lines[i].Slice(0, colon), lines[i].Substring(colon + 1));
+        }
+        return true;
+    }
+
+    /// Reads `Content-Length` and `Transfer-Encoding`. Anything two servers could read differently is refused.
+    public static Framing FrameOf(HttpHeaders headers, out long length, out string problem)
+    {
+        length = 0;
+        problem = "";
+        var encodings = headers.GetAll("Transfer-Encoding");
+        var lengths = headers.GetAll("Content-Length");
+        if (encodings.Count > 0)
+        {
+            if (lengths.Count > 0) problem = "both Content-Length and Transfer-Encoding";
+            else if (encodings.Count > 1 || !HttpText.Same(encodings[0], "chunked")) problem = "an unknown Transfer-Encoding";
+            return Framing.Chunked;
+        }
+        if (lengths.Count == 0) return Framing.None;
+        length = HttpText.LongNumber(lengths[0]);
+        for (int i = 1; i < lengths.Count; i++) if (lengths[i] != lengths[0]) length = -1;
+        if (length < 0) problem = "an invalid Content-Length";
+        return Framing.Fixed;
+    }
+}
+
+/// Body of a message while it arrives.
+internal sealed class WireBody : Stream
+{
+    private readonly Shared<Mutex<HttpWire>> _wire;
+    private readonly HttpPool? _pool;
+    private readonly string _key;
+    private bool _done;
+
+    /// With a pool, the connection goes there when the body ends.
+    public WireBody(move Shared<Mutex<HttpWire>> wire, move HttpPool? pool, string key) { _wire = move wire; _pool = move pool; _key = key.Clone(); }
+
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        if (_done || count == 0) return 0;
+        int n = _wire.Value.Lock().Value.ReadBody(mut buffer, offset, count)?;
+        if (n == 0) { _done = true; if (_pool != null) _pool.Give(_key, _wire.Share()); }
+        return n;
+    }
+    public override mut void Write(byte[] data, int offset, int count) fails IoError => fail new IoError(IoErrorKind.Unsupported, "write to", "", "this body can only be read");
+}
+
+/// Where a body is written. Gathers small pieces; `Flush` sends them.
+public sealed class HttpOutput : Stream
+{
+    private Connection? _link;
+    private ByteBuffer _out = new();
+    private bool _chunked;
+    /// Bytes still allowed by `Content-Length`; below zero when there is none.
+    private long _left = -1;
+    private const int Block = 16384;
+
+    /// Keeps everything in memory.
+    internal HttpOutput() { }
+    internal HttpOutput(move Connection link) { _link = move link; }
+    internal mut byte[] Take() => _out.Take();
+
+    /// Puts the head of a message before its body.
+    internal mut void Begin(string head, Framing framing, long length) { _out.Add(head); _chunked = framing == Framing.Chunked; _left = framing == Framing.Fixed ? length : -1; }
+
+    public override mut void Write(byte[] data, int offset, int count) fails IoError
+    {
+        if (count == 0) return;
+        if (_left >= 0)
+        {
+            if (count > _left) fail new IoError(IoErrorKind.InvalidInput, "send", "", "the body is longer than its declared length");
+            _left -= count;
+        }
+        if (_chunked) { _out.Add(ToHex(count)); _out.Add("\r\n"); }
+        if (count >= Block && _link != null) { Send()?; _link.Write(data, offset, count)?; }
+        else _out.Add(data, offset, count);
+        if (_chunked) _out.Add("\r\n");
+        if (_out.Length >= Block) Send()?;
+    }
+    public override mut void Flush() fails IoError { Send()?; if (_link != null) _link.Flush()?; }
+    /// Closes the body and sends everything.
+    internal mut void End() fails IoError
+    {
+        if (_left > 0) fail new IoError(IoErrorKind.InvalidInput, "send", "", "the body is shorter than its declared length");
+        if (_chunked) _out.Add("0\r\n\r\n");
+        _chunked = false;
+        _left = -1;
+        Flush()?;
+    }
+    internal mut void CloseWrite() fails IoError { if (_link != null) _link.CloseWrite()?; }
+    private mut void Send() fails IoError { if (_out.Length > 0 && _link != null) { _link.Write(_out.Data, 0, _out.Length)?; _out.Clear(); } }
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError => fail new IoError(IoErrorKind.Unsupported, "read from", "", "this side only writes");
+
+    private static string ToHex(int n)
+    {
+        var sb = new StringBuilder();
+        bool started = false;
+        for (int shift = 28; shift >= 0; shift -= 4)
+        {
+            int d = n >> shift & 15;
+            if (d != 0 || started || shift == 0) { started = true; sb.AppendByte(HttpText.HexDigit(d)); }
+        }
+        return sb.ToString();
+    }
+}
+
+/// Connections kept open for the next request to the same server.
+internal sealed class HttpPool
+{
+    private readonly Shared<Mutex<IdleWires>> _idle;
+    public HttpPool(int perServer, TimeSpan limit) { _idle = new(new Mutex<IdleWires>(new IdleWires(perServer, limit))); }
+    private HttpPool(move Shared<Mutex<IdleWires>> idle) { _idle = move idle; }
+    public HttpPool Share() => new HttpPool(_idle.Share());
+
+    public void Give(string key, move Shared<Mutex<HttpWire>> wire)
+    {
+        var g = _idle.Value.Lock();
+        int same = 0;
+        int oldest = -1;
+        for (int i = 0; i < g.Value.All.Count; i++) if (g.Value.All[i].Key == key) { same++; if (oldest < 0) oldest = i; }
+        if (g.Value.PerServer == 0) return;
+        if (same >= g.Value.PerServer) _ = g.Value.All.RemoveAt(oldest);
+        g.Value.All.Add(new IdleWire(key.Clone(), move wire));
+    }
+    /// The most recent one that still works, or null.
+    public Shared<Mutex<HttpWire>>? Take(string key)
+    {
+        while (true)
+        {
+            var g = _idle.Value.Lock();
+            var now = Task.Elapsed;
+            for (int i = g.Value.All.Count - 1; i >= 0; i--) if (now - g.Value.All[i].Since > g.Value.Limit) _ = g.Value.All.RemoveAt(i);
+            int at = g.Value.All.Count - 1;
+            while (at >= 0 && g.Value.All[at].Key != key) at--;
+            if (at < 0) return null;
+            var found = g.Value.All.RemoveAt(at);
+            if (found.Wire.Value.Lock().Value.IsQuiet()) return move found.Wire;
+        }
+    }
+    public int Count => _idle.Value.Lock().Value.All.Count;
+}
+internal sealed class IdleWires
+{
+    public readonly int PerServer;
+    public readonly TimeSpan Limit;
+    public List<IdleWire> All = new();
+    public IdleWires(int perServer, TimeSpan limit) { PerServer = perServer; Limit = limit; }
+}
+internal sealed class IdleWire
+{
+    public readonly string Key;
+    public Shared<Mutex<HttpWire>> Wire;
+    public readonly TimeSpan Since;
+    public IdleWire(move string key, move Shared<Mutex<HttpWire>> wire) { Key = move key; Wire = move wire; Since = Task.Elapsed; }
+}
