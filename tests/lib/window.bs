@@ -1,0 +1,273 @@
+using System.UI;
+using System.Tty;
+using System.Threading.Tasks;
+
+// ---- drawing ----
+
+test "shapes cover the pixels they should"
+{
+    var p = new Picture(40, 40);
+    p.Fill(0, 0, 40, 40, Color.Hex(0xffffff));
+    p.Fill(10, 10, 5, 5, Color.Hex(0x112233));
+    Assert.Equal(0x112233u, p.At(10, 10).ToRgb());
+    Assert.Equal(0x112233u, p.At(14, 14).ToRgb());
+    Assert.Equal(0xffffffu, p.At(15, 14).ToRgb());
+    Assert.Equal(0xffffffu, p.At(9, 10).ToRgb());
+    p.Box(20.0, 0.0, 20.0, 20.0, 10.0, Color.Hex(0xff0000));
+    Assert.Equal(0xffffffu, p.At(20, 0).ToRgb());
+    Assert.Equal(0xff0000u, p.At(30, 10).ToRgb());
+    Assert.Equal(0xff0000u, p.At(30, 1).ToRgb());
+    p.Outline(0.0, 20.0, 20.0, 20.0, 0.0, 1.0, Color.Hex(0x0000ff));
+    Assert.Equal(0x0000ffu, p.At(0, 30).ToRgb());
+    Assert.Equal(0x0000ffu, p.At(10, 39).ToRgb());
+    Assert.Equal(0xffffffu, p.At(1, 30).ToRgb());
+    p.Fill(0, 0, 4, 4, Color.Hex(0x000000), 0.5);
+    Assert.True(Math.Abs(p.At(1, 1).R - 128) <= 2);
+}
+
+test "half covered pixels get half of the colour"
+{
+    var p = new Picture(10, 10);
+    p.Fill(0, 0, 10, 10, Color.Hex(0xffffff));
+    p.Box(2.5, 2.0, 4.0, 4.0, 0.0, Color.Hex(0x000000));
+    Assert.True(Math.Abs(p.At(2, 4).R - 127) <= 2);
+    Assert.Equal(0, p.At(3, 4).R);
+    Assert.True(Math.Abs(p.At(6, 4).R - 127) <= 2);
+}
+
+test "nothing is drawn outside the clip or the picture"
+{
+    var p = new Picture(20, 20);
+    p.Clip(5, 5, 10, 10);
+    p.Fill(-100, -100, 1000, 1000, Color.Hex(0xffffff));
+    p.Box(-50.0, -50.0, 200.0, 200.0, 30.0, Color.Hex(0x00ff00));
+    p.Line(-1000.0, -1000.0, 1000.0, 1000.0, 3.0, Color.Hex(0x0000ff));
+    p.Text(-20.0, 12.0, "outside inside outside", 14.0, Color.Hex(0xff0000));
+    Assert.Equal(0u, p.At(4, 5).ToRgb());
+    Assert.Equal(0u, p.At(10, 9).ToRgb());
+    Assert.NotEqual(0u, p.At(5, 5).ToRgb());
+    p.NoClip();
+    p.Circle(1e9, 1e9, 1e9, Color.Hex(0xffffff));
+    p.Box(0.0, 0.0, 0.0, -5.0, 2.0, Color.Hex(0xffffff));
+    Assert.Equal(0u, p.At(0, 0).ToRgb());
+    Assert.Equal(0u, p.At(-1, 500).ToRgb());
+}
+
+static int Ink(Picture p, int left, int right)
+{
+    int n = 0;
+    for (int y = 0; y < p.Height; y++) for (int x = left; x < right; x++) if (p.At(x, y).R < 128) n++;
+    return n;
+}
+
+test "text has the width it says, in every look"
+{
+    double w = Picture.TextWidth("Hello", 20.0);
+    Assert.True(w > 40.0 && w < 60.0);
+    Assert.True(Picture.TextWidth("Hello", 20.0, TextLook.Bold) > w);
+    Assert.True(Picture.TextWidth("AV", 20.0) < Picture.TextWidth("A", 20.0) + Picture.TextWidth("V", 20.0));
+    double mono = Picture.TextWidth("i", 20.0, TextLook.Mono);
+    Assert.Equal(mono, Picture.TextWidth("W", 20.0, TextLook.Mono));
+    Assert.Equal(0.0, Picture.TextWidth("", 20.0));
+    var p = new Picture(200, 40);
+    p.Fill(0, 0, 200, 40, Color.Hex(0xffffff));
+    p.Text(10.0, 28.0, "Hello", 20.0, Color.Hex(0x000000));
+    Assert.True(Ink(p, 10, 10 + (int)w + 1) > 50);
+    Assert.Equal(0, Ink(p, 0, 10));
+    Assert.Equal(0, Ink(p, 12 + (int)w, 200));
+}
+
+test "every letter of the bundled alphabets draws something of its own"
+{
+    foreach (var c in "ãçéõüßŁżΩλЖяґ€→✓ẽ")
+    {
+        var p = new Picture(40, 40);
+        p.Fill(0, 0, 40, 40, Color.Hex(0xffffff));
+        p.Text(8.0, 28.0, c.ToString(), 20.0, Color.Hex(0x000000));
+        Assert.True(Ink(p, 0, 40) > 5);
+    }
+}
+
+test "damaged text and unknown characters do no harm"
+{
+    var p = new Picture(200, 40);
+    p.Text(0.0, 20.0, "a\u0000\u0301\u200d\ufe0f\U0010ffff\tz", 16.0, Color.Hex(0xffffff));
+    Assert.True(Picture.TextWidth("\U0010ffff", 16.0) > 0.0);
+}
+
+test "copies of a picture are independent"
+{
+    var a = new Picture(4, 4);
+    a.Fill(0, 0, 4, 4, Color.Hex(0x123456));
+    var b = a.Clone();
+    a.Fill(0, 0, 4, 4, Color.Hex(0xffffff));
+    Assert.Equal(0x123456u, b.At(2, 2).ToRgb());
+}
+
+// ---- an app in a window ----
+
+enum Msg { Name(string Text), Note(string Text), Hello, Toggle, Volume(double Value), Pick(int Index), Ask, Close, Copy, Bye }
+
+class Form : App<Msg>
+{
+    public string Name = "";
+    public string Note = "";
+    public int Hellos;
+    public bool On1;
+    public double Volume = 0.0;
+    public int Picked = -1;
+    public bool Asking;
+
+    public mut void Start(mut Commands<Msg> commands) => commands.SetTitle("Form");
+    public void View(mut Ui<Msg> ui)
+    {
+        ui.Column((mut ui) =>
+        {
+            ui.Text($"hellos={Hellos} on={On1} volume={Volume:F2} picked={Picked} name={Name}");
+            ui.Input("name", Name, t => Msg.Name(move t), "your name", focus: true);
+            ui.TextArea("note", Note, t => Msg.Note(move t), "", default, 3);
+            ui.Row((mut ui) => { ui.Button("Hello", Msg.Hello); ui.Button("Ask", Msg.Ask); ui.Button("Copy", Msg.Copy); }, new Style { Gap = 1 });
+            ui.Checkbox("on", On1, Msg.Toggle);
+            ui.Slider("volume", Volume, 0.0, 1.0, v => Msg.Volume(v), 0.25);
+            ui.Link("site", "https://example.com");
+            ui.VirtualList("list", 1000, (mut ui, i) => ui.Item($"row {i}", i == Picked, Msg.Pick(i)), 0, new Style { Grow = 1 });
+        }, new Style { Padding = 1, Gap = 1, Grow = 1 });
+        if (Asking) ui.Dialog("Sure?", (mut ui) => ui.Button("Close", Msg.Close));
+        ui.Shortcut(Key.Ctrl('q'), Msg.Bye);
+    }
+    public mut void On(move Msg m, mut Commands<Msg> commands)
+    {
+        switch (move m)
+        {
+            case Name(var t): Name = move t; break;
+            case Note(var t): Note = move t; break;
+            case Hello: Hellos++; break;
+            case Toggle: On1 = !On1; break;
+            case Volume(var v): Volume = v; break;
+            case Pick(var i): Picked = i; break;
+            case Ask: Asking = true; break;
+            case Close: Asking = false; break;
+            case Copy: commands.Copy(Name); break;
+            case Bye: commands.Quit(); break;
+        }
+    }
+}
+
+test "a form works in a window at any density"
+{
+    foreach (var scale in new double[] { 1.0, 1.25, 2.0 })
+    {
+        var app = new AppTester<Msg>(new Form(), (int)(500.0 * scale), (int)(700.0 * scale), scale);
+        Assert.Equal("Form", app.Title);
+        Assert.Equal("name", app.Focused());
+        app.Type("Zoë");
+        app.Click("Hello");
+        app.Click("on");
+        Assert.True(app.Shows("hellos=1 on=true volume=0.00 picked=-1 name=Zoë"));
+        app.Click("volume");
+        Assert.True(app.Shows("volume=0.50"));
+        app.Click("row 3");
+        Assert.True(app.Shows("picked=3"));
+        app.Click("Copy");
+        Assert.Equal("Zoë", app.Clipboard);
+        var hello = app.Bounds("Hello");
+        // Text of 21 and 12 around it.
+        Assert.True(Math.Abs((double)hello.Height - 33.0 * scale) <= 2.0);
+        app.Click("Ask");
+        Assert.False(app.Has("Hello"));
+        app.Click("Close");
+        Assert.True(app.Has("Hello"));
+    }
+}
+
+test "the wheel scrolls a long list by pixels"
+{
+    var app = new AppTester<Msg>(new Form(), 500, 700, 1.0);
+    var row = app.Bounds("row 0");
+    Assert.Equal(32, row.Height);
+    app.Point(new Pointer(PointerKind.Wheel, PointerButton.None, row.X + 5, row.Y + 5, 0, 20, KeyMods.None));
+    Assert.False(app.Has("row 0"));
+    app.Click("row 17");
+    Assert.True(app.Shows("picked=17"));
+}
+
+test "long text wraps inside the window and the cursor follows clicks"
+{
+    var app = new AppTester<Msg>(new Form(), 400, 700, 1.0);
+    app.Click("note");
+    app.Type("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen");
+    var note = app.Bounds("note");
+    // Before the first letter, then after the last of the first line.
+    app.Point(new Pointer(PointerKind.Down, PointerButton.Left, note.X + 2, note.Y + 12, 0, 0, KeyMods.None));
+    app.Point(new Pointer(PointerKind.Up, PointerButton.Left, note.X + 2, note.Y + 12, 0, 0, KeyMods.None));
+    app.Type("X");
+    Assert.True(app.Shows("Xone two"));
+    app.Press(Key.Of(KeyCode.End));
+    app.Type("Y");
+    Assert.False(app.Shows("fifteenY"));
+    Assert.True(app.Shows("Y"));
+}
+
+test "controls look the way they are"
+{
+    var app = new AppTester<Msg>(new Form(), 500, 700, 1.0);
+    var box = app.Bounds("on");
+    int x = box.X + 4;
+    int y = box.Y + box.Height / 2 + 6;
+    uint off = app.Draw().At(x, y).ToRgb();
+    app.Click("on");
+    var light = app.Draw();
+    Assert.NotEqual(off, light.At(x, y).ToRgb());
+    Assert.Equal(0xffffffu, light.At(1, 1).ToRgb());
+    Assert.Equal(0x16181cu, app.Draw(true).At(1, 1).ToRgb());
+    app.Click("Ask");
+    // What is behind a dialog gets darker.
+    Assert.True(app.Draw().At(1, 1).R < 160);
+}
+
+test "a window runs an app from its first picture to the end"
+{
+    var screen = new FakeWindow(500, 700);
+    screen.Type("Ana");
+    screen.Send(Key.Tab);
+    screen.Pause(100);
+    provide (screen) { Assert.True(WindowApp.RunOn(new Form(), "First")); }
+    Assert.Equal("Form", screen.Title);
+    Assert.False(screen.IsOpen);
+    Assert.True(screen.Shown >= 1);
+    Assert.Equal(500, screen.Last.Width);
+}
+
+test "a window passes on what the app asks for"
+{
+    var screen = new FakeWindow(500, 700);
+    var probe = new AppTester<Msg>(new Form(), 500, 700, 1.0);
+    var copy = probe.Bounds("Copy");
+    var site = probe.Bounds("site");
+    screen.Send(WindowEvent.Paste("two\nlines"));
+    screen.Click(copy.X + 3, copy.Y + 3);
+    screen.Click(site.X + 3, site.Y + 3);
+    screen.Pause(100);
+    screen.Send(Key.Ctrl('q'));
+    // Never reached: the app has quit.
+    screen.Send(Key.Of('x'));
+    provide (screen) { WindowApp.RunOn(new Form(), "First"); }
+    Assert.Equal("two lines", screen.Clipboard);
+    Assert.Equal("https://example.com", screen.Opened);
+    Assert.Equal(PointerShape.Hand, screen.Shape);
+}
+
+test "text is drawn right however late its key arrives"
+{
+    var screen = new FakeWindow(500, 700);
+    screen.Type("abc");
+    screen.Pause(100);
+    screen.Send(Key.Backspace);
+    screen.Pause(100);
+    screen.Send(Key.Ctrl('a'));
+    screen.Pause(100);
+    screen.Type("x");
+    screen.Pause(100);
+    provide (screen) { WindowApp.RunOn(new Form(), "First"); }
+    Assert.True(screen.Shown >= 4);
+}

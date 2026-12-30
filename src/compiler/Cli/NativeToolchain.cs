@@ -73,8 +73,16 @@ public static class NativeToolchain
         // TLS builds on cryptography, and cryptography on bsio.
         bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio");
 
-        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. more != null && OperatingSystem.IsLinux() ? ["-ldl"] : Array.Empty<string>()]);
+        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. Libraries()]);
         return code == 0 ? null : err;
+
+        IEnumerable<string> Libraries()
+        {
+            if (more != null && OperatingSystem.IsLinux()) yield return "-ldl";
+            if (o.Wasm || !c.Contains("bs_win_")) yield break;
+            if (OperatingSystem.IsWindows()) foreach (var l in new[] { "-lgdi32", "-luser32", "-lshell32", "-ladvapi32" }) yield return l;
+            if (OperatingSystem.IsMacOS()) { yield return "-framework"; yield return "Cocoa"; }
+        }
     }
 
     private static (List<string> Objects, string? Error) Runtime(List<string> flags, List<string> sources)
@@ -82,7 +90,7 @@ public static class NativeToolchain
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var cc = new FileInfo(Compiler);
         h.AppendData(Encoding.UTF8.GetBytes(string.Join('\0', flags) + $"\0{cc.FullName}\0{(cc.ResolveLinkTarget(true) ?? cc).LastWriteTimeUtc.Ticks}"));
-        foreach (var f in Directory.EnumerateFiles(RuntimeDir, "*.h").Order(StringComparer.Ordinal)) h.AppendData(File.ReadAllBytes(f));
+        foreach (var f in Directory.EnumerateFiles(RuntimeDir, "*", SearchOption.AllDirectories).Where(f => Path.GetRelativePath(RuntimeDir, f).Replace('\\', '/') is var r && !r.StartsWith("vendor/") && !r.StartsWith("dotnet/") && (r.Contains('/') || !r.EndsWith(".c"))).Order(StringComparer.Ordinal)) h.AppendData(File.ReadAllBytes(f));
         var common = h.GetHashAndReset();
         var dir = Path.Combine(PackageCache.Root, "runtime");
         Directory.CreateDirectory(dir);
@@ -94,7 +102,8 @@ public static class NativeToolchain
             objects[i] = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(sources[i])}-{key}.o");
             if (File.Exists(objects[i])) return;
             var temp = objects[i] + "." + Guid.NewGuid().ToString("N")[..8];
-            var (code, _, err) = Processes.Capture(Compiler, [.. flags, "-ffunction-sections", "-c", sources[i], "-o", temp]);
+            var cocoa = OperatingSystem.IsMacOS() && Path.GetFileName(sources[i]) == "win.c";
+            var (code, _, err) = Processes.Capture(Compiler, [.. flags, "-ffunction-sections", .. cocoa ? ["-x", "objective-c"] : Array.Empty<string>(), "-c", sources[i], "-o", temp]);
             if (code != 0) { errors[i] = err; return; }
             File.Move(temp, objects[i], true);
         });
