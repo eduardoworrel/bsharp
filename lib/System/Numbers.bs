@@ -25,6 +25,16 @@ public struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>, INumber<
         if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "sbyte");
         return (sbyte)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static sbyte Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? unchecked(0UL - (ulong)(long)MinValue) : (ulong)MaxValue)) fail new FormatError(text.Clone(), "sbyte");
+        return negative ? unchecked((sbyte)(0UL - size)) : (sbyte)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((long)m_value < 0L ? unchecked(0UL - (ulong)(long)m_value) : (ulong)m_value, (long)m_value < 0L, radix);
 }
 
 public struct Byte : IEquatable<byte>, IHashable, IComparable<byte>, INumber<byte>, IFormattable
@@ -46,6 +56,16 @@ public struct Byte : IEquatable<byte>, IHashable, IComparable<byte>, INumber<byt
         if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "byte");
         return (byte)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static byte Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? 0UL : (ulong)MaxValue)) fail new FormatError(text.Clone(), "byte");
+        return (byte)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((ulong)m_value, false, radix);
 }
 
 public struct Int16 : IEquatable<short>, IHashable, IComparable<short>, INumber<short>, IFormattable
@@ -67,6 +87,16 @@ public struct Int16 : IEquatable<short>, IHashable, IComparable<short>, INumber<
         if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "short");
         return (short)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static short Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? unchecked(0UL - (ulong)(long)MinValue) : (ulong)MaxValue)) fail new FormatError(text.Clone(), "short");
+        return negative ? unchecked((short)(0UL - size)) : (short)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((long)m_value < 0L ? unchecked(0UL - (ulong)(long)m_value) : (ulong)m_value, (long)m_value < 0L, radix);
 }
 
 public struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>, INumber<ushort>, IFormattable
@@ -88,6 +118,16 @@ public struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>, INumb
         if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "ushort");
         return (ushort)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static ushort Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? 0UL : (ulong)MaxValue)) fail new FormatError(text.Clone(), "ushort");
+        return (ushort)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((ulong)m_value, false, radix);
 }
 
 public struct Int32 : IEquatable<int>, IHashable, IComparable<int>, INumber<int>, IFormattable
@@ -109,6 +149,16 @@ public struct Int32 : IEquatable<int>, IHashable, IComparable<int>, INumber<int>
         if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "int");
         return (int)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static int Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? unchecked(0UL - (ulong)(long)MinValue) : (ulong)MaxValue)) fail new FormatError(text.Clone(), "int");
+        return negative ? unchecked((int)(0UL - size)) : (int)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((long)m_value < 0L ? unchecked(0UL - (ulong)(long)m_value) : (ulong)m_value, (long)m_value < 0L, radix);
 }
 
 public struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>, INumber<uint>, IFormattable
@@ -130,6 +180,16 @@ public struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>, INumber<u
         if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "uint");
         return (uint)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static uint Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? 0UL : (ulong)MaxValue)) fail new FormatError(text.Clone(), "uint");
+        return (uint)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((ulong)m_value, false, radix);
 }
 
 public struct Int64 : IEquatable<long>, IHashable, IComparable<long>, INumber<long>, IFormattable
@@ -151,6 +211,16 @@ public struct Int64 : IEquatable<long>, IHashable, IComparable<long>, INumber<lo
         if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "long");
         return (long)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static long Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? unchecked(0UL - (ulong)(long)MinValue) : (ulong)MaxValue)) fail new FormatError(text.Clone(), "long");
+        return negative ? unchecked((long)(0UL - size)) : (long)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((long)m_value < 0L ? unchecked(0UL - (ulong)(long)m_value) : (ulong)m_value, (long)m_value < 0L, radix);
 }
 
 public struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>, INumber<ulong>, IFormattable
@@ -172,6 +242,16 @@ public struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>, INumber
         if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "ulong");
         return (ulong)v;
     }
+    /// In a base from 2 to 36, with the digits `0` to `9` and then letters in either case. No prefix such as `0x`.
+    public static ulong Parse(string text, int radix) fails FormatError
+    {
+        ulong size = 0;
+        bool negative = false;
+        if (!NumberFormat.Read(text, radix, mut size, mut negative) || size > (negative ? 0UL : (ulong)MaxValue)) fail new FormatError(text.Clone(), "ulong");
+        return (ulong)size;
+    }
+    /// In a base from 2 to 36, with `-` for negative numbers. For the bits of a number use the formats `X` and `B`.
+    public string ToString(int radix) => NumberFormat.InBase((ulong)m_value, false, radix);
 }
 
 public struct IntPtr : IEquatable<nint>, IHashable, IComparable<nint>, INumber<nint>, IFormattable
@@ -213,6 +293,8 @@ public struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IF
     public float Plus(float other) => m_value + other;
     public double ToDouble() => (double)m_value;
     public static bool IsNaN(float v) => v != v;
+    public static bool IsInfinity(float v) => v == PositiveInfinity || v == NegativeInfinity;
+    public static bool IsFinite(float v) => v - v == 0.0f;
     public static float Parse(string text) fails FormatError
     {
         double v = 0;
@@ -236,6 +318,10 @@ public struct Double : IEquatable<double>, IComparable<double>, INumber<double>,
     public double Plus(double other) => m_value + other;
     public double ToDouble() => m_value;
     public static bool IsNaN(double v) => v != v;
+    public static bool IsInfinity(double v) => v == PositiveInfinity || v == NegativeInfinity;
+    public static bool IsFinite(double v) => v - v == 0.0;
+    /// The smallest number above zero.
+    public const double Epsilon = 5e-324;
     public static double Parse(string text) fails FormatError
     {
         double v = 0;

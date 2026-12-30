@@ -1,0 +1,133 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+/// Functions over numbers. The ones that round say how; the others follow the C library.
+public static class Math
+{
+    public const double PI = 3.14159265358979323846;
+    public const double E = 2.7182818284590452354;
+    public const double Tau = 6.283185307179586476925;
+
+    public static sbyte Min(sbyte a, sbyte b) => a < b ? a : b;
+    public static sbyte Max(sbyte a, sbyte b) => a > b ? a : b;
+    public static byte Min(byte a, byte b) => a < b ? a : b;
+    public static byte Max(byte a, byte b) => a > b ? a : b;
+    public static short Min(short a, short b) => a < b ? a : b;
+    public static short Max(short a, short b) => a > b ? a : b;
+    public static ushort Min(ushort a, ushort b) => a < b ? a : b;
+    public static ushort Max(ushort a, ushort b) => a > b ? a : b;
+    public static int Min(int a, int b) => a < b ? a : b;
+    public static int Max(int a, int b) => a > b ? a : b;
+    public static uint Min(uint a, uint b) => a < b ? a : b;
+    public static uint Max(uint a, uint b) => a > b ? a : b;
+    public static long Min(long a, long b) => a < b ? a : b;
+    public static long Max(long a, long b) => a > b ? a : b;
+    public static ulong Min(ulong a, ulong b) => a < b ? a : b;
+    public static ulong Max(ulong a, ulong b) => a > b ? a : b;
+    // A NaN on either side gives NaN.
+    public static float Min(float a, float b) => a < b || a != a ? a : b;
+    public static float Max(float a, float b) => a > b || a != a ? a : b;
+    public static double Min(double a, double b) => a < b || a != a ? a : b;
+    public static double Max(double a, double b) => a > b || a != a ? a : b;
+    public static decimal Min(decimal a, decimal b) => decimal.Compare(a, b) <= 0 ? a : b;
+    public static decimal Max(decimal a, decimal b) => decimal.Compare(a, b) >= 0 ? a : b;
+
+    /// The number, or the limit that it passes. Ends the program if the limits are reversed.
+    public static sbyte Clamp(sbyte value, sbyte min, sbyte max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static byte Clamp(byte value, byte min, byte max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static short Clamp(short value, short min, short max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static ushort Clamp(ushort value, ushort min, ushort max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static int Clamp(int value, int min, int max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static uint Clamp(uint value, uint min, uint max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static long Clamp(long value, long min, long max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static ulong Clamp(ulong value, ulong min, ulong max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static float Clamp(float value, float min, float max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static double Clamp(double value, double min, double max) { if (min > max) Reversed(); return value < min ? min : value > max ? max : value; }
+    public static decimal Clamp(decimal value, decimal min, decimal max) { if (decimal.Compare(min, max) > 0) Reversed(); return Min(Max(value, min), max); }
+    private static void Reversed() => Rt.Panic("the lower limit is above the upper one");
+
+    // The lowest number of an integer type has no positive counterpart: overflow.
+    public static sbyte Abs(sbyte v) => v < 0 ? (sbyte)(-v) : v;
+    public static short Abs(short v) => v < 0 ? (short)(-v) : v;
+    public static int Abs(int v) => v < 0 ? -v : v;
+    public static long Abs(long v) => v < 0 ? -v : v;
+    [Native("fabsf")] public static extern float Abs(float v);
+    [Native("fabs")] public static extern double Abs(double v);
+    public static decimal Abs(decimal v) => decimal.Abs(v);
+    public static int Sign(int v) => v < 0 ? -1 : v > 0 ? 1 : 0;
+    public static int Sign(long v) => v < 0L ? -1 : v > 0L ? 1 : 0;
+    /// Ends the program if the number is NaN.
+    public static int Sign(double v) { if (v != v) Rt.Panic("NaN has no sign"); return v < 0.0 ? -1 : v > 0.0 ? 1 : 0; }
+    public static int Sign(decimal v) => decimal.Sign(v);
+    [Native("copysign")] public static extern double CopySign(double size, double sign);
+
+    public static (int Quotient, int Remainder) DivRem(int a, int b) => (a / b, a % b);
+    public static (long Quotient, long Remainder) DivRem(long a, long b) => (a / b, a % b);
+    public static (uint Quotient, uint Remainder) DivRem(uint a, uint b) => (a / b, a % b);
+    public static (ulong Quotient, ulong Remainder) DivRem(ulong a, ulong b) => (a / b, a % b);
+    public static long BigMul(int a, int b) => (long)a * (long)b;
+
+    // ---- rounding ----
+
+    [Native("floor")] public static extern double Floor(double v);
+    [Native("ceil")] public static extern double Ceiling(double v);
+    [Native("trunc")] public static extern double Truncate(double v);
+    [Native("rint")] private static extern double Even(double v);
+    [Native("round")] private static extern double Away(double v);
+    public static decimal Floor(decimal v) => decimal.Floor(v);
+    public static decimal Ceiling(decimal v) => decimal.Ceiling(v);
+    public static decimal Truncate(decimal v) => decimal.Truncate(v);
+
+    /// The nearest whole number. Halves go to the even one, unless another way is given.
+    public static double Round(double v, MidpointRounding mode = MidpointRounding.ToEven) => mode switch
+    {
+        MidpointRounding.AwayFromZero => Away(v),
+        MidpointRounding.ToZero => Truncate(v),
+        MidpointRounding.ToNegativeInfinity => Floor(v),
+        MidpointRounding.ToPositiveInfinity => Ceiling(v),
+        _ => Even(v),
+    };
+    /// With up to 15 decimals. A `double` seldom holds a decimal fraction exactly; for money use `decimal`.
+    public static double Round(double v, int decimals, MidpointRounding mode = MidpointRounding.ToEven)
+    {
+        if (decimals < 0 || decimals > 15) Rt.Panic("a double rounds to 0 to 15 decimals");
+        // From here on there are no decimals to round.
+        if (!(Abs(v) < 1e16)) return v;
+        double power = 1.0;
+        for (int i = 0; i < decimals; i++) power *= 10.0;
+        return Round(v * power, mode) / power;
+    }
+    public static decimal Round(decimal v, int decimals = 0, MidpointRounding mode = MidpointRounding.ToEven) => decimal.Round(v, decimals, mode);
+
+    // ---- powers and logarithms ----
+
+    [Native("sqrt")] public static extern double Sqrt(double v);
+    [Native("cbrt")] public static extern double Cbrt(double v);
+    [Native("exp")] public static extern double Exp(double v);
+    [Native("log")] public static extern double Log(double v);
+    [Native("log2")] public static extern double Log2(double v);
+    [Native("log10")] public static extern double Log10(double v);
+    public static double Log(double v, double newBase) => Log(v) / Log(newBase);
+    [Native("pow")] public static extern double Pow(double a, double b);
+    /// a * b + c, rounded once.
+    [Native("fma")] public static extern double FusedMultiplyAdd(double a, double b, double c);
+
+    // ---- angles in radians ----
+
+    [Native("sin")] public static extern double Sin(double v);
+    [Native("cos")] public static extern double Cos(double v);
+    [Native("tan")] public static extern double Tan(double v);
+    [Native("asin")] public static extern double Asin(double v);
+    [Native("acos")] public static extern double Acos(double v);
+    [Native("atan")] public static extern double Atan(double v);
+    [Native("sinh")] public static extern double Sinh(double v);
+    [Native("cosh")] public static extern double Cosh(double v);
+    [Native("tanh")] public static extern double Tanh(double v);
+    [Native("asinh")] public static extern double Asinh(double v);
+    [Native("acosh")] public static extern double Acosh(double v);
+    [Native("atanh")] public static extern double Atanh(double v);
+    /// Angle of the point (x, y), from -PI to PI.
+    [Native("atan2")] public static extern double Atan2(double y, double x);
+    public static (double Sin, double Cos) SinCos(double v) => (Sin(v), Cos(v));
+}

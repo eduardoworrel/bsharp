@@ -186,6 +186,33 @@ internal static class NumberFormat
         return text.ToString();
     }
 
+    internal static string InBase(ulong size, bool negative, int radix)
+    {
+        CheckRadix(radix);
+        string digits = InBase(size, radix, 'a');
+        if (negative) return $"-{digits}";
+        return digits;
+    }
+    private static void CheckRadix(int radix) { if (radix < 2 || radix > 36) Rt.Panic($"numbers have bases from 2 to 36, not {radix}"); }
+    /// Reads a sign and digits; false if there is anything else or if the number passes 64 bits.
+    internal static bool Read(string text, int radix, mut ulong size, mut bool negative)
+    {
+        CheckRadix(radix);
+        negative = text.Length > 0 && text[0] == '-';
+        int start = negative || text.Length > 0 && text[0] == '+' ? 1 : 0;
+        if (start == text.Length) return false;
+        ulong n = 0;
+        for (int i = start; i < text.Length; i++)
+        {
+            int c = (int)text[i];
+            int digit = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'z' ? (c | 32) - 'a' + 10 : 36;
+            if (digit >= radix || n > (ulong.MaxValue - (ulong)digit) / (ulong)radix) return false;
+            n = n * (ulong)radix + (ulong)digit;
+        }
+        size = n;
+        return true;
+    }
+
     /// Standard formats round what the number holds exactly, half to even. Custom ones round its shortest text.
     internal static string Real(double value, bool single, string format)
     {

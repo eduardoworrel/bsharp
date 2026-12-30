@@ -80,6 +80,8 @@ public interface IShapeWriter
     mut void Int(long value);
     mut void UInt(ulong value);
     mut void Float(double value);
+    /// A decimal number with all its digits, such as `1.50`.
+    mut void Number(string digits) => Text(digits);
     mut void Char(char value);
     mut void Text(string value);
     /// Value of a plain enum. `index` is -1 when no name has the value.
@@ -117,6 +119,8 @@ public interface IShapeReader<E>
     mut long ReadInt(long min, long max) fails E;
     mut ulong ReadUInt(ulong max) fails E;
     mut double ReadFloat() fails E;
+    /// The digits of a number, as they are in the source.
+    mut string ReadNumber() fails E => ReadText()?;
     mut char ReadChar() fails E;
     mut string ReadText() fails E;
     /// Position of the value among the names of a plain enum.

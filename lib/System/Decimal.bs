@@ -5,7 +5,9 @@ using System.Runtime.CompilerServices;
 /// Decimal number with up to 28 digits, for money and other values that must not change when written in decimal.
 /// Holds a 96-bit whole number and how many of its digits are decimals, so `1.50` keeps its zero.
 /// Results are exact when they fit, or rounded half to even. Overflow and division by zero end the program.
-public struct Decimal : IEquatable<decimal>, IHashable, IComparable<decimal>, INumber<decimal>, IFormattable
+/// JSON gets all the digits, as a number.
+[Shape(ShapeKind.Float)]
+public struct Decimal : IEquatable<decimal>, IHashable, IComparable<decimal>, INumber<decimal>, IFormattable, IShaped<decimal>
 {
     // The layout is the one of `bs_dec` in runtime/bsdecimal.c.
     private uint _flags;   // sign in bit 31, decimals in bits 16 to 23
@@ -195,6 +197,15 @@ public struct Decimal : IEquatable<decimal>, IHashable, IComparable<decimal>, IN
     {
         var r = new Decimal(0UL, false);
         if (!DecimalNative.Parse(text, mut r)) fail new FormatError(text.Clone(), "decimal");
+        return r;
+    }
+
+    void IShaped<decimal>.WriteShape<W>(mut W writer) => writer.Number(ToString());
+    static decimal IShaped<decimal>.ReadShape<R, E>(mut R reader) fails E
+    {
+        string text = reader.ReadNumber()?;
+        var r = new Decimal(0UL, false);
+        if (!DecimalNative.Parse(text, mut r)) fail reader.Invalid(Shape.Of<decimal>(), "expected a decimal number with up to 28 digits");
         return r;
     }
 

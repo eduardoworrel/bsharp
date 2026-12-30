@@ -5,7 +5,7 @@ using System.Text;
 
 /// Length of time in nanoseconds. In JSON and other formats it is an ISO 8601 duration, such as `PT1M30S`.
 [Shape(ShapeKind.Text)]
-public readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IShaped<TimeSpan>
+public readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IFormattable, IShaped<TimeSpan>
 {
     void IShaped<TimeSpan>.WriteShape<W>(mut W writer) => writer.Text(ToIsoString());
     static TimeSpan IShaped<TimeSpan>.ReadShape<R, E>(mut R reader) fails E
@@ -21,18 +21,38 @@ public readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>
     public static TimeSpan FromSeconds(double n) => new TimeSpan((long)(n * 1000000000.0));
     public static TimeSpan FromMinutes(double n) => FromSeconds(n * 60.0);
     public static TimeSpan FromHours(double n) => FromSeconds(n * 3600.0);
-    public long Milliseconds => Nanoseconds / 1000000;
-    public double TotalMilliseconds => (double)Nanoseconds / 1000000.0;
+    public static TimeSpan FromDays(double n) => FromSeconds(n * 86400.0);
+
+    // Parts, all with the sign of the whole: 1 day, 2 hours, 3 minutes…
+    public int Days => (int)(Nanoseconds / 86400000000000);
+    public int Hours => (int)(Nanoseconds / 3600000000000 % 24);
+    public int Minutes => (int)(Nanoseconds / 60000000000 % 60);
+    public int Seconds => (int)(Nanoseconds / 1000000000 % 60);
+    public int Milliseconds => (int)(Nanoseconds / 1000000 % 1000);
+    // The whole length in one unit.
+    public double TotalDays => (double)Nanoseconds / 86400000000000.0;
+    public double TotalHours => (double)Nanoseconds / 3600000000000.0;
+    public double TotalMinutes => (double)Nanoseconds / 60000000000.0;
     public double TotalSeconds => (double)Nanoseconds / 1000000000.0;
+    public double TotalMilliseconds => (double)Nanoseconds / 1000000.0;
+    /// Without the sign.
+    public TimeSpan Duration() => Nanoseconds < 0 ? new TimeSpan(-Nanoseconds) : this;
     public int CompareTo(TimeSpan other) => Nanoseconds.CompareTo(other.Nanoseconds);
     public static TimeSpan operator +(TimeSpan a, TimeSpan b) => new TimeSpan(a.Nanoseconds + b.Nanoseconds);
     public static TimeSpan operator -(TimeSpan a, TimeSpan b) => new TimeSpan(a.Nanoseconds - b.Nanoseconds);
     public static TimeSpan operator *(TimeSpan a, long n) => new TimeSpan(a.Nanoseconds * n);
+    public static TimeSpan operator -(TimeSpan a) => new TimeSpan(-a.Nanoseconds);
+    public static TimeSpan operator /(TimeSpan a, long n) => new TimeSpan(a.Nanoseconds / n);
+    public static double operator /(TimeSpan a, TimeSpan b) => (double)a.Nanoseconds / (double)b.Nanoseconds;
     public static bool operator <(TimeSpan a, TimeSpan b) => a.Nanoseconds < b.Nanoseconds;
     public static bool operator >(TimeSpan a, TimeSpan b) => a.Nanoseconds > b.Nanoseconds;
     public static bool operator <=(TimeSpan a, TimeSpan b) => a.Nanoseconds <= b.Nanoseconds;
     public static bool operator >=(TimeSpan a, TimeSpan b) => a.Nanoseconds >= b.Nanoseconds;
     public override string ToString() => Nanoseconds % 1000000000 == 0 ? $"{Nanoseconds / 1000000000}s" : $"{TotalMilliseconds}ms";
+
+    /// `c` is `1.02:03:04.5` with the parts that are needed, `g` the same without days when there are none, and any other
+    /// text a pattern of `d`, `h`, `m`, `s`, `f` and `F`, such as `hh:mm:ss.fff`. A pattern leaves out the sign.
+    public string ToString(string format) => DateFormat.Write(this, format);
 
     /// ISO 8601: `P1DT2H3M4.5S`.
     public string ToIsoString()

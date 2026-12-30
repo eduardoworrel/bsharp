@@ -19,23 +19,3 @@ public static class Console
     public static Stream OpenStandardOutput() => new StandardStream(1);
     public static Stream OpenStandardError() => new StandardStream(2);
 }
-
-public static class Math
-{
-    public static int Min(int a, int b) => a < b ? a : b;
-    public static int Max(int a, int b) => a > b ? a : b;
-    public static long Min(long a, long b) => a < b ? a : b;
-    public static long Max(long a, long b) => a > b ? a : b;
-    public static double Min(double a, double b) => a < b ? a : b;
-    public static double Max(double a, double b) => a > b ? a : b;
-    public static int Abs(int v) => v < 0 ? -v : v;
-    public static long Abs(long v) => v < 0 ? -v : v;
-    public static double Abs(double v) => v < 0 ? -v : v;
-    [Native("sqrt")] public static extern double Sqrt(double v);
-    [Native("floor")] public static extern double Floor(double v);
-    [Native("ceil")] public static extern double Ceiling(double v);
-    [Native("pow")] public static extern double Pow(double a, double b);
-    [Native("sin")] public static extern double Sin(double v);
-    [Native("cos")] public static extern double Cos(double v);
-    public const double PI = 3.14159265358979323846;
-}
