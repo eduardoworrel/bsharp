@@ -58,6 +58,10 @@ A plain parameter is a read-only borrow. `mut` is an exclusive borrow, repeated 
 
 Each borrow is a loan on a place. Each local carries the loans its value may hold, split in *outer* (the borrow itself) and *inner* (borrows stored inside the value). A loan matters only while a live local holds it. Calls apply a summary computed by the same analysis on the callee: which parameters flow to the result and which are stored in other parameters. Virtual calls, closures and native code use a conservative summary based on types.
 
+## Refinements
+
+`Refinements.cs` walks each body that converts to a refined type (`SRefine` marks the place). The state has a range for each number, the length of each text, calls known to be true or false, and which variables are equal; both sides of a branch narrow it. In loops, ends that keep growing jump to the next constant of the function.
+
 ## Tasks
 
 `runtime/bstask.c` runs each task on a reused OS thread. In tests the same threads pass a baton: one runs at a time, every wait or lock is a scheduling point, and the next task comes from a seed or from the prefix being explored. C code that blocks must use `bs_wait_fd`, `bs_sleep` or `bs_block_enter`/`bs_block_exit`.

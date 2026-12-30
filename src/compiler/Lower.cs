@@ -287,7 +287,7 @@ public sealed partial class Lowering
 
     private Place Hold(Rvalue v, bool block = false) { var t = Temp(v.Ty, block); Emit(t, v); return t; }
 
-    private Location Loc(IOperation op) => op.Syntax.GetLocation();
+    private Location Loc(IOperation op) => op.Syntax.Where();
     private void Report(string id, IOperation op, params object?[] args) => _diags.Add(Diag.Create(id, Loc(op), args));
 
     /// <summary>Removes references: the place it points to.</summary>
