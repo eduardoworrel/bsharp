@@ -1978,6 +1978,7 @@ start_processing:
     if (mbedtls_ssl_ciphersuite_uses_server_signature(ciphersuite_info)) {
         size_t sig_len, hashlen;
         unsigned char hash[MBEDTLS_MD_MAX_SIZE];
+        unsigned char *message = NULL; /* B#: Ed25519 signs what the others hash */
 
         mbedtls_md_type_t md_alg = MBEDTLS_MD_NONE;
         psa_algorithm_t psa_hash_alg;
@@ -2057,7 +2058,15 @@ start_processing:
         /*
          * Compute the hash that has been signed
          */
-        if (md_alg != MBEDTLS_MD_NONE) {
+        if (pk_alg == MBEDTLS_PK_SIGALG_ED25519) {
+            hashlen = 64 + params_len;
+            message = mbedtls_calloc(1, hashlen);
+            if (message == NULL) {
+                return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+            }
+            memcpy(message, ssl->handshake->randbytes, 64);
+            memcpy(message + 64, params, params_len);
+        } else if (md_alg != MBEDTLS_MD_NONE) {
             ret = mbedtls_ssl_get_key_exchange_md_tls1_2(ssl, hash, &hashlen,
                                                          params, params_len,
                                                          md_alg);
@@ -2089,7 +2098,9 @@ start_processing:
         } else
 #endif /* MBEDTLS_X509_RSASSA_PSS_SUPPORT */
         ret = mbedtls_pk_verify_restartable(peer_pk,
-                                            md_alg, hash, hashlen, p, sig_len, rs_ctx);
+                                            md_alg, message != NULL ? message : hash, hashlen,
+                                            p, sig_len, rs_ctx);
+        mbedtls_free(message);
 
         if (ret != 0) {
             int send_alert_msg = 1;
@@ -2780,6 +2791,13 @@ sign:
     /* Info from md_alg will be used instead */
     hashlen = 0;
     offset = 2;
+
+    if (mbedtls_pk_get_type(mbedtls_ssl_own_key(ssl)) == MBEDTLS_PK_ED25519) { /* B#: signs all the messages */
+        md_alg = MBEDTLS_MD_NONE;
+        MBEDTLS_PUT_UINT16_BE(MBEDTLS_TLS1_3_SIG_ED25519, ssl->out_msg, 4);
+        hash_start = ssl->handshake->transcript;
+        hashlen = ssl->handshake->transcript_len;
+    }
 
 #if defined(MBEDTLS_SSL_ECP_RESTARTABLE_ENABLED)
     if (ssl->handshake->ecrs_enabled) {

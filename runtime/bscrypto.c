@@ -689,7 +689,7 @@ bsio_bytes bscrypto_key_read(bool secret, bsio_bytes data, bsio_bytes password, 
     return r.p ? r : nothing();
 }
 int32_t crypto_load_key(mbedtls_pk_context* pk, int32_t alg, bsio_bytes secret, bsio_bytes open) {
-    if (curve25519(alg)) return CRYPTO_UNSUPPORTED;
+    if (alg == KEY_X25519) return CRYPTO_UNSUPPORTED;
     crypto_start();
     bsio_bytes d = bscrypto_key_write(alg, secret, open);
     int e = secret.len ? mbedtls_pk_parse_key(pk, d.p, (size_t)d.len, NULL, 0) : mbedtls_pk_parse_public_key(pk, d.p, (size_t)d.len);

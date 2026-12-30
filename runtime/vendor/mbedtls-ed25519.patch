@@ -1,0 +1,896 @@
+diff --git a/include/mbedtls/ssl.h b/include/mbedtls/ssl.h
+index fc381bf..13287fe 100644
+--- a/include/mbedtls/ssl.h
++++ b/include/mbedtls/ssl.h
+@@ -475,6 +475,7 @@
+ #define MBEDTLS_SSL_SIG_ANON                 0
+ #define MBEDTLS_SSL_SIG_RSA                  1
+ #define MBEDTLS_SSL_SIG_ECDSA                3
++#define MBEDTLS_SSL_SIG_ED25519              7 /* B#: RFC 8422, together with 8 in place of the hash */
+ 
+ /*
+  * TLS 1.3 signature algorithms
+diff --git a/library/mbedtls_utils.h b/library/mbedtls_utils.h
+index 67f7478..c6adad2 100644
+--- a/library/mbedtls_utils.h
++++ b/library/mbedtls_utils.h
+@@ -15,6 +15,8 @@ static inline psa_algorithm_t mbedtls_psa_alg_from_pk_sigalg(mbedtls_pk_sigalg_t
+             return PSA_ALG_RSA_PSS(hash_alg);
+         case MBEDTLS_PK_SIGALG_ECDSA:
+             return MBEDTLS_PK_ALG_ECDSA(hash_alg);
++        case MBEDTLS_PK_SIGALG_ED25519: /* B# */
++            return PSA_ALG_PURE_EDDSA;
+         default:
+             return PSA_ALG_NONE;
+     }
+diff --git a/library/ssl_misc.h b/library/ssl_misc.h
+index 5fff327..0780981 100644
+--- a/library/ssl_misc.h
++++ b/library/ssl_misc.h
+@@ -734,6 +734,11 @@ struct mbedtls_ssl_handshake_params {
+ 
+     mbedtls_ssl_ciphersuite_t const *ciphersuite_info;
+ 
++    /* B#: every handshake message so far. In TLS 1.2 a client signs them all with Ed25519, not their hash.
++     * Kept only when a certificate of a client may need it. */
++    unsigned char *transcript;
++    size_t transcript_len, transcript_size;
++
+     MBEDTLS_CHECK_RETURN_CRITICAL
+     int (*update_checksum)(mbedtls_ssl_context *, const unsigned char *, size_t);
+     MBEDTLS_CHECK_RETURN_CRITICAL
+@@ -2375,6 +2380,8 @@ static inline int mbedtls_ssl_tls13_sig_alg_for_cert_verify_is_supported(
+     const uint16_t sig_alg)
+ {
+     switch (sig_alg) {
++        case MBEDTLS_TLS1_3_SIG_ED25519: /* B# */
++            break;
+ #if defined(PSA_HAVE_ALG_SOME_ECDSA)
+ #if defined(PSA_WANT_ALG_SHA_256) && defined(PSA_WANT_ECC_SECP_R1_256)
+         case MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256:
+@@ -2469,6 +2476,10 @@ static inline int mbedtls_ssl_get_pk_sigalg_and_md_alg_from_sig_alg(
+     }
+ 
+     switch (sig_alg) {
++        case MBEDTLS_TLS1_3_SIG_ED25519: /* B#: signs the message itself */
++            *md_alg = MBEDTLS_MD_NONE;
++            *pk_type = MBEDTLS_PK_SIGALG_ED25519;
++            break;
+ #if defined(PSA_WANT_ALG_RSA_PSS)
+ #if defined(PSA_WANT_ALG_SHA_256)
+         case MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA256:
+@@ -2503,6 +2514,10 @@ static inline int mbedtls_ssl_tls12_sig_alg_is_supported(
+     unsigned char hash = MBEDTLS_BYTE_1(sig_alg);
+     unsigned char sig = MBEDTLS_BYTE_0(sig_alg);
+ 
++    if (sig_alg == MBEDTLS_TLS1_3_SIG_ED25519) { /* B# */
++        return 1;
++    }
++
+     switch (hash) {
+ #if defined(PSA_WANT_ALG_MD5)
+         case MBEDTLS_SSL_HASH_MD5:
+diff --git a/library/ssl_tls.c b/library/ssl_tls.c
+index 1a687e4..3549220 100644
+--- a/library/ssl_tls.c
++++ b/library/ssl_tls.c
+@@ -851,6 +851,7 @@ int mbedtls_ssl_add_hs_msg_to_checksum(mbedtls_ssl_context *ssl,
+ 
+ int mbedtls_ssl_reset_checksum(mbedtls_ssl_context *ssl)
+ {
++    ssl->handshake->transcript_len = 0; /* B# */
+ #if defined(PSA_WANT_ALG_SHA_256) || \
+     defined(PSA_WANT_ALG_SHA_384)
+     psa_status_t status;
+@@ -880,9 +881,49 @@ int mbedtls_ssl_reset_checksum(mbedtls_ssl_context *ssl)
+     return 0;
+ }
+ 
++/* B#: see `transcript` in the handshake parameters. */
++static int ssl_keep_transcript(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len)
++{
++    mbedtls_ssl_handshake_params *hs = ssl->handshake;
++    int wanted = 0;
++
++    if (ssl->conf->endpoint == MBEDTLS_SSL_IS_SERVER) {
++        wanted = ssl->conf->authmode != MBEDTLS_SSL_VERIFY_NONE;
++    } else {
++        for (const mbedtls_ssl_key_cert *k = ssl->conf->key_cert; k != NULL; k = k->next) {
++            wanted |= k->key != NULL && mbedtls_pk_get_type(k->key) == MBEDTLS_PK_ED25519;
++        }
++    }
++    if (!wanted || ssl->conf->min_tls_version > MBEDTLS_SSL_VERSION_TLS1_2) {
++        return 0;
++    }
++    if (len > hs->transcript_size - hs->transcript_len) {
++        size_t size = (hs->transcript_len + len) * 2;
++        unsigned char *grown = mbedtls_calloc(1, size);
++        if (grown == NULL) {
++            return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++        }
++        if (hs->transcript_len != 0) {
++            memcpy(grown, hs->transcript, hs->transcript_len);
++        }
++        mbedtls_free(hs->transcript);
++        hs->transcript = grown;
++        hs->transcript_size = size;
++    }
++    if (len != 0) {
++        memcpy(hs->transcript + hs->transcript_len, buf, len);
++        hs->transcript_len += len;
++    }
++    return 0;
++}
++
+ static int ssl_update_checksum_start(mbedtls_ssl_context *ssl,
+                                      const unsigned char *buf, size_t len)
+ {
++    int kept = ssl_keep_transcript(ssl, buf, len);
++    if (kept != 0) {
++        return kept;
++    }
+ #if defined(PSA_WANT_ALG_SHA_256) || \
+     defined(PSA_WANT_ALG_SHA_384)
+     psa_status_t status;
+@@ -910,6 +951,10 @@ static int ssl_update_checksum_start(mbedtls_ssl_context *ssl,
+ static int ssl_update_checksum_sha256(mbedtls_ssl_context *ssl,
+                                       const unsigned char *buf, size_t len)
+ {
++    int kept = ssl_keep_transcript(ssl, buf, len); /* B# */
++    if (kept != 0) {
++        return kept;
++    }
+     return PSA_TO_MBEDTLS_ERR(psa_hash_update(
+                                   &ssl->handshake->fin_sha256_psa, buf, len));
+ }
+@@ -919,6 +964,10 @@ static int ssl_update_checksum_sha256(mbedtls_ssl_context *ssl,
+ static int ssl_update_checksum_sha384(mbedtls_ssl_context *ssl,
+                                       const unsigned char *buf, size_t len)
+ {
++    int kept = ssl_keep_transcript(ssl, buf, len); /* B# */
++    if (kept != 0) {
++        return kept;
++    }
+     return PSA_TO_MBEDTLS_ERR(psa_hash_update(
+                                   &ssl->handshake->fin_sha384_psa, buf, len));
+ }
+@@ -4594,6 +4643,8 @@ void mbedtls_ssl_handshake_free(mbedtls_ssl_context *ssl)
+     mbedtls_pk_free(&handshake->peer_pubkey);
+ #endif /* MBEDTLS_X509_CRT_PARSE_C && !MBEDTLS_SSL_KEEP_PEER_CERTIFICATE */
+ 
++    mbedtls_free(handshake->transcript); /* B# */
++
+ #if defined(MBEDTLS_SSL_CLI_C) && \
+     (defined(MBEDTLS_SSL_PROTO_DTLS) || defined(MBEDTLS_SSL_PROTO_TLS1_3))
+     mbedtls_free(handshake->cookie);
+@@ -5363,6 +5414,8 @@ static const uint16_t ssl_preset_default_sig_algs[] = {
+     // == MBEDTLS_SSL_TLS12_SIG_AND_HASH_ALG(MBEDTLS_SSL_SIG_ECDSA, MBEDTLS_SSL_HASH_SHA512)
+ #endif
+ 
++    MBEDTLS_TLS1_3_SIG_ED25519, /* B# */
++
+ #if defined(MBEDTLS_X509_RSASSA_PSS_SUPPORT) && defined(PSA_WANT_ALG_SHA_512)
+     MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA512,
+ #endif
+@@ -5394,6 +5447,8 @@ static const uint16_t ssl_preset_default_sig_algs[] = {
+ #if defined(MBEDTLS_SSL_PROTO_TLS1_2)
+ static const uint16_t ssl_tls12_preset_default_sig_algs[] = {
+ 
++    MBEDTLS_TLS1_3_SIG_ED25519, /* B# */
++
+ #if defined(PSA_WANT_ALG_SHA_512)
+ #if defined(MBEDTLS_KEY_EXCHANGE_ECDSA_CERT_REQ_ALLOWED_ENABLED)
+     MBEDTLS_SSL_TLS12_SIG_AND_HASH_ALG(MBEDTLS_SSL_SIG_ECDSA, MBEDTLS_SSL_HASH_SHA512),
+@@ -5728,6 +5783,10 @@ unsigned char mbedtls_ssl_sig_from_pk(mbedtls_pk_context *pk)
+ {
+     psa_key_type_t key_type = mbedtls_pk_get_key_type(pk);
+ 
++    if (mbedtls_pk_get_type(pk) == MBEDTLS_PK_ED25519) { /* B# */
++        return MBEDTLS_SSL_SIG_ED25519;
++    }
++
+ #if defined(PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC)
+     if (PSA_KEY_TYPE_IS_RSA(key_type)) {
+         return MBEDTLS_SSL_SIG_RSA;
+@@ -8949,6 +9008,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
+ #if defined(MBEDTLS_SSL_PROTO_TLS1_2) && \
+     defined(PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY)
+     if (ssl->tls_version == MBEDTLS_SSL_VERSION_TLS1_2 &&
++        mbedtls_pk_get_type(&chain->pk) != MBEDTLS_PK_ED25519 && /* B#: a signature algorithm, not a group */
+         PSA_KEY_TYPE_IS_ECC(mbedtls_pk_get_key_type(&chain->pk))) {
+         psa_key_type_t key_type = mbedtls_pk_get_key_type(&chain->pk);
+         psa_ecc_family_t ec_family = PSA_KEY_TYPE_ECC_GET_FAMILY(key_type);
+diff --git a/library/ssl_tls12_client.c b/library/ssl_tls12_client.c
+index fc7eb36..ccfeae9 100644
+--- a/library/ssl_tls12_client.c
++++ b/library/ssl_tls12_client.c
+@@ -1978,6 +1978,7 @@ start_processing:
+     if (mbedtls_ssl_ciphersuite_uses_server_signature(ciphersuite_info)) {
+         size_t sig_len, hashlen;
+         unsigned char hash[MBEDTLS_MD_MAX_SIZE];
++        unsigned char *message = NULL; /* B#: Ed25519 signs what the others hash */
+ 
+         mbedtls_md_type_t md_alg = MBEDTLS_MD_NONE;
+         psa_algorithm_t psa_hash_alg;
+@@ -2057,7 +2058,15 @@ start_processing:
+         /*
+          * Compute the hash that has been signed
+          */
+-        if (md_alg != MBEDTLS_MD_NONE) {
++        if (pk_alg == MBEDTLS_PK_SIGALG_ED25519) {
++            hashlen = 64 + params_len;
++            message = mbedtls_calloc(1, hashlen);
++            if (message == NULL) {
++                return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++            }
++            memcpy(message, ssl->handshake->randbytes, 64);
++            memcpy(message + 64, params, params_len);
++        } else if (md_alg != MBEDTLS_MD_NONE) {
+             ret = mbedtls_ssl_get_key_exchange_md_tls1_2(ssl, hash, &hashlen,
+                                                          params, params_len,
+                                                          md_alg);
+@@ -2089,7 +2098,9 @@ start_processing:
+         } else
+ #endif /* MBEDTLS_X509_RSASSA_PSS_SUPPORT */
+         ret = mbedtls_pk_verify_restartable(peer_pk,
+-                                            md_alg, hash, hashlen, p, sig_len, rs_ctx);
++                                            md_alg, message != NULL ? message : hash, hashlen,
++                                            p, sig_len, rs_ctx);
++        mbedtls_free(message);
+ 
+         if (ret != 0) {
+             int send_alert_msg = 1;
+@@ -2781,6 +2792,13 @@ sign:
+     hashlen = 0;
+     offset = 2;
+ 
++    if (mbedtls_pk_get_type(mbedtls_ssl_own_key(ssl)) == MBEDTLS_PK_ED25519) { /* B#: signs all the messages */
++        md_alg = MBEDTLS_MD_NONE;
++        MBEDTLS_PUT_UINT16_BE(MBEDTLS_TLS1_3_SIG_ED25519, ssl->out_msg, 4);
++        hash_start = ssl->handshake->transcript;
++        hashlen = ssl->handshake->transcript_len;
++    }
++
+ #if defined(MBEDTLS_SSL_ECP_RESTARTABLE_ENABLED)
+     if (ssl->handshake->ecrs_enabled) {
+         rs_ctx = &ssl->handshake->ecrs_ctx.pk;
+diff --git a/library/ssl_tls12_server.c b/library/ssl_tls12_server.c
+index 40117a3..307d555 100644
+--- a/library/ssl_tls12_server.c
++++ b/library/ssl_tls12_server.c
+@@ -709,6 +709,8 @@ static int ssl_pick_cert(mbedtls_ssl_context *ssl,
+                               cur->cert);
+ 
+         int key_type_matches = 0;
++        /* B#: the suites for ECDSA also serve Ed25519, if the client knows it (RFC 8422) */
++        const int is_ed25519 = mbedtls_pk_get_type(cur->key) == MBEDTLS_PK_ED25519;
+ #if defined(MBEDTLS_SSL_ASYNC_PRIVATE)
+         key_type_matches = ((ssl->conf->f_async_sign_start != NULL ||
+                              mbedtls_pk_can_do_psa(cur->key, pk_alg, pk_usage)) &&
+@@ -718,6 +720,10 @@ static int ssl_pick_cert(mbedtls_ssl_context *ssl,
+         key_type_matches = (
+             mbedtls_pk_can_do_psa(cur->key, pk_alg, pk_usage));
+ #endif /* MBEDTLS_SSL_ASYNC_PRIVATE */
++        if (is_ed25519) {
++            key_type_matches = ciphersuite_info->key_exchange == MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA &&
++                               mbedtls_ssl_sig_alg_is_received(ssl, MBEDTLS_TLS1_3_SIG_ED25519);
++        }
+         if (!key_type_matches) {
+             MBEDTLS_SSL_DEBUG_MSG(3, ("certificate mismatch: key type"));
+             continue;
+@@ -848,6 +854,7 @@ static int ssl_ciphersuite_match(mbedtls_ssl_context *ssl, int suite_id,
+      * a suitable hash algorithm is present. */
+     sig_type = mbedtls_ssl_get_ciphersuite_sig_alg(suite_info);
+     if (sig_type != MBEDTLS_PK_SIGALG_NONE &&
++        mbedtls_pk_get_type(ssl->handshake->key_cert->key) != MBEDTLS_PK_ED25519 && /* B# */
+         mbedtls_ssl_tls12_get_preferred_hash_for_sig_alg(
+             ssl, mbedtls_ssl_sig_from_pk_alg(sig_type)) == MBEDTLS_SSL_HASH_NONE) {
+         MBEDTLS_SSL_DEBUG_MSG(3, ("ciphersuite mismatch: no suitable hash algorithm "
+@@ -2392,7 +2399,8 @@ static int ssl_write_certificate_request(mbedtls_ssl_context *ssl)
+     for (; *sig_alg != MBEDTLS_TLS_SIG_NONE; sig_alg++) {
+         unsigned char hash = MBEDTLS_BYTE_1(*sig_alg);
+ 
+-        if (mbedtls_ssl_set_calc_verify_md(ssl, hash)) {
++        if (*sig_alg != MBEDTLS_TLS1_3_SIG_ED25519 && /* B# */
++            mbedtls_ssl_set_calc_verify_md(ssl, hash)) {
+             continue;
+         }
+         if (!mbedtls_ssl_sig_alg_is_supported(ssl, *sig_alg)) {
+@@ -2746,6 +2754,26 @@ curve_matching_done:
+ 
+         int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+ 
++        /* B#: Ed25519 signs the parameters after the random bytes of both sides, not their hash. */
++        if (mbedtls_ssl_own_key(ssl) != NULL &&
++            mbedtls_pk_get_type(mbedtls_ssl_own_key(ssl)) == MBEDTLS_PK_ED25519) {
++            unsigned char *message = mbedtls_calloc(1, 64 + dig_signed_len);
++            if (message == NULL) {
++                return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++            }
++            memcpy(message, ssl->handshake->randbytes, 64);
++            memcpy(message + 64, dig_signed, dig_signed_len);
++            MBEDTLS_PUT_UINT16_BE(MBEDTLS_TLS1_3_SIG_ED25519, ssl->out_msg, ssl->out_msglen);
++            ssl->out_msglen += 2;
++            ret = mbedtls_pk_sign_ext(MBEDTLS_PK_SIGALG_ED25519, mbedtls_ssl_own_key(ssl),
++                                      MBEDTLS_MD_NONE, message, 64 + dig_signed_len,
++                                      ssl->out_msg + ssl->out_msglen + 2,
++                                      out_buf_len - ssl->out_msglen - 2,
++                                      signature_len);
++            mbedtls_free(message);
++            return ret;
++        }
++
+         /*
+          * 2.1: Choose hash algorithm:
+          *      For TLS 1.2, obey signature-hash-algorithm extension
+@@ -3391,6 +3419,21 @@ static int ssl_parse_certificate_verify(mbedtls_ssl_context *ssl)
+         return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
+     }
+ 
++    /* B#: Ed25519 signs all the messages, not their hash. */
++    if (sig_alg == MBEDTLS_TLS1_3_SIG_ED25519) {
++        if (!mbedtls_pk_can_do_psa(peer_pk, PSA_ALG_PURE_EDDSA, PSA_KEY_USAGE_VERIFY_HASH)) {
++            return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
++        }
++        if (i + 2 > ssl->in_hslen ||
++            i + 2 + (sig_len = MBEDTLS_GET_UINT16_BE(ssl->in_msg, i)) != ssl->in_hslen) {
++            return MBEDTLS_ERR_SSL_DECODE_ERROR;
++        }
++        ret = mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ED25519, peer_pk, MBEDTLS_MD_NONE,
++                                    ssl->handshake->transcript, ssl->handshake->transcript_len,
++                                    ssl->in_msg + i + 2, sig_len);
++        return ret != 0 ? ret : mbedtls_ssl_update_handshake_status(ssl);
++    }
++
+     /*
+      * Hash
+      */
+diff --git a/library/ssl_tls13_generic.c b/library/ssl_tls13_generic.c
+index f56d544..577d3e4 100644
+--- a/library/ssl_tls13_generic.c
++++ b/library/ssl_tls13_generic.c
+@@ -305,8 +305,9 @@ static int ssl_tls13_parse_certificate_verify(mbedtls_ssl_context *ssl,
+         goto error;
+     }
+ 
++    const int is_ed25519 = sig_alg == MBEDTLS_PK_SIGALG_ED25519; /* B# */
+     hash_alg = mbedtls_md_psa_alg_from_type(md_alg);
+-    if (hash_alg == 0) {
++    if (hash_alg == 0 && !is_ed25519) {
+         goto error;
+     }
+ 
+@@ -328,7 +329,8 @@ static int ssl_tls13_parse_certificate_verify(mbedtls_ssl_context *ssl,
+     p += 2;
+     MBEDTLS_SSL_CHK_BUF_READ_PTR(p, end, signature_len);
+ 
+-    status = psa_hash_compute(hash_alg,
++    status = is_ed25519 ? PSA_SUCCESS :
++             psa_hash_compute(hash_alg,
+                               verify_buffer,
+                               verify_buffer_len,
+                               verify_hash,
+@@ -343,7 +345,9 @@ static int ssl_tls13_parse_certificate_verify(mbedtls_ssl_context *ssl,
+ 
+     ret = mbedtls_pk_verify_ext((mbedtls_pk_sigalg_t) sig_alg,
+                                 &ssl->session_negotiate->peer_cert->pk,
+-                                md_alg, verify_hash, verify_hash_len,
++                                md_alg,
++                                is_ed25519 ? verify_buffer : verify_hash,
++                                is_ed25519 ? verify_buffer_len : verify_hash_len,
+                                 p, signature_len);
+     if (ret == 0) {
+         return ret;
+@@ -877,6 +881,11 @@ int mbedtls_ssl_tls13_check_sig_alg_cert_key_match(uint16_t sig_alg,
+     mbedtls_pk_type_t pk_type = (mbedtls_pk_type_t) mbedtls_ssl_sig_from_pk(key);
+     size_t key_size = mbedtls_pk_get_bitlen(key);
+ 
++    /* B#: `pk_type` is a number of MBEDTLS_SSL_SIG_ */
++    if (mbedtls_ssl_sig_from_pk(key) == MBEDTLS_SSL_SIG_ED25519) {
++        return sig_alg == MBEDTLS_TLS1_3_SIG_ED25519;
++    }
++
+     switch (pk_type) {
+         case MBEDTLS_SSL_SIG_ECDSA:
+             switch (key_size) {
+@@ -994,7 +1003,9 @@ static int ssl_tls13_write_certificate_verify_body(mbedtls_ssl_context *ssl,
+ 
+         /* Hash verify buffer with indicated hash function */
+         psa_algorithm = mbedtls_md_psa_alg_from_type(md_alg);
+-        status = psa_hash_compute(psa_algorithm,
++        const int is_ed25519 = pk_type == MBEDTLS_PK_SIGALG_ED25519; /* B# */
++        status = is_ed25519 ? PSA_SUCCESS :
++                 psa_hash_compute(psa_algorithm,
+                                   verify_buffer,
+                                   verify_buffer_len,
+                                   verify_hash, sizeof(verify_hash),
+@@ -1006,7 +1017,9 @@ static int ssl_tls13_write_certificate_verify_body(mbedtls_ssl_context *ssl,
+         MBEDTLS_SSL_DEBUG_BUF(3, "verify hash", verify_hash, verify_hash_len);
+ 
+         if ((ret = mbedtls_pk_sign_ext((mbedtls_pk_sigalg_t) pk_type, own_key,
+-                                       md_alg, verify_hash, verify_hash_len,
++                                       md_alg,
++                                       is_ed25519 ? verify_buffer : verify_hash,
++                                       is_ed25519 ? verify_buffer_len : verify_hash_len,
+                                        p + 4, (size_t) (end - (p + 4)), &signature_len)) != 0) {
+             MBEDTLS_SSL_DEBUG_MSG(2, ("CertificateVerify signature failed with %s",
+                                       mbedtls_ssl_sig_alg_to_str(*sig_alg)));
+diff --git a/library/ssl_tls13_server.c b/library/ssl_tls13_server.c
+index 4551a1d..3f645bf 100644
+--- a/library/ssl_tls13_server.c
++++ b/library/ssl_tls13_server.c
+@@ -1174,6 +1174,8 @@ static psa_algorithm_t ssl_tls13_iana_sig_alg_to_psa_alg(uint16_t sig_alg)
+             return PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_384);
+         case MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA512:
+             return PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_512);
++        case MBEDTLS_TLS1_3_SIG_ED25519: /* B# */
++            return PSA_ALG_PURE_EDDSA;
+         default:
+             return PSA_ALG_NONE;
+     }
+diff --git a/library/x509.c b/library/x509.c
+index e5bd1d1..c90afbf 100644
+--- a/library/x509.c
++++ b/library/x509.c
+@@ -760,6 +760,11 @@ int mbedtls_x509_get_sig_alg(const mbedtls_x509_buf *sig_oid, const mbedtls_x509
+         }
+     } else
+ #endif /* MBEDTLS_X509_RSASSA_PSS_SUPPORT */
++    if (*pk_alg == MBEDTLS_PK_SIGALG_ED25519) { /* B#: RFC 8410 wants them absent */
++        if (sig_params->tag != 0 || sig_params->len != 0) {
++            return MBEDTLS_ERR_X509_INVALID_ALG;
++        }
++    } else
+     {
+         /* Make sure parameters are absent or NULL */
+         if ((sig_params->tag != MBEDTLS_ASN1_NULL && sig_params->tag != 0) ||
+diff --git a/library/x509_create.c b/library/x509_create.c
+index 92d14c8..c030318 100644
+--- a/library/x509_create.c
++++ b/library/x509_create.c
+@@ -675,7 +675,7 @@ int mbedtls_x509_write_sig(unsigned char **p, unsigned char *start,
+ 
+     // Write OID
+     //
+-    if (pk_alg == MBEDTLS_PK_SIGALG_ECDSA) {
++    if (pk_alg == MBEDTLS_PK_SIGALG_ECDSA || pk_alg == MBEDTLS_PK_SIGALG_ED25519 /* B# */) {
+         /*
+          * The AlgorithmIdentifier's parameters field must be absent for DSA/ECDSA signature
+          * algorithms, see https://www.rfc-editor.org/rfc/rfc5480#page-17 and
+diff --git a/library/x509_crt.c b/library/x509_crt.c
+index e660365..6a624b0 100644
+--- a/library/x509_crt.c
++++ b/library/x509_crt.c
+@@ -232,6 +232,10 @@ static int x509_profile_check_key(const mbedtls_x509_crt_profile *profile,
+     }
+ #endif /* PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY */
+ 
++    if (pk_alg == MBEDTLS_PK_ED25519) { /* B# */
++        return (profile->allowed_pks & MBEDTLS_X509_ID_FLAG(pk_alg)) != 0 ? 0 : -1;
++    }
++
+     return -1;
+ }
+ 
+@@ -2054,7 +2058,9 @@ static int x509_crt_verifycrl(mbedtls_x509_crt *crt, mbedtls_x509_crt *ca,
+         /*
+          * Check if CRL is correctly signed by the trusted CA
+          */
+-        if (mbedtls_x509_profile_check_md_alg(profile, crl_list->sig_md) != 0) {
++        const int is_ed25519 = crl_list->sig_pk == MBEDTLS_PK_SIGALG_ED25519; /* B# */
++        if (!is_ed25519 &&
++            mbedtls_x509_profile_check_md_alg(profile, crl_list->sig_md) != 0) {
+             flags |= MBEDTLS_X509_BADCRL_BAD_MD;
+         }
+ 
+@@ -2063,7 +2069,8 @@ static int x509_crt_verifycrl(mbedtls_x509_crt *crt, mbedtls_x509_crt *ca,
+         }
+ 
+         psa_algorithm = mbedtls_md_psa_alg_from_type(crl_list->sig_md);
+-        if (psa_hash_compute(psa_algorithm,
++        if (!is_ed25519 &&
++            psa_hash_compute(psa_algorithm,
+                              crl_list->tbs.p,
+                              crl_list->tbs.len,
+                              hash,
+@@ -2079,7 +2086,9 @@ static int x509_crt_verifycrl(mbedtls_x509_crt *crt, mbedtls_x509_crt *ca,
+         }
+ 
+         if (mbedtls_pk_verify_ext(crl_list->sig_pk, &ca->pk,
+-                                  crl_list->sig_md, hash, hash_length,
++                                  crl_list->sig_md,
++                                  is_ed25519 ? crl_list->tbs.p : hash,
++                                  is_ed25519 ? crl_list->tbs.len : hash_length,
+                                   crl_list->sig.p, crl_list->sig.len) != 0) {
+             flags |= MBEDTLS_X509_BADCRL_NOT_TRUSTED;
+             break;
+@@ -2134,6 +2143,12 @@ static int x509_crt_check_signature(const mbedtls_x509_crt *child,
+         return -1;
+     }
+ 
++    if (child->sig_pk == MBEDTLS_PK_SIGALG_ED25519) { /* B#: signs the certificate itself */
++        return mbedtls_pk_verify_ext(child->sig_pk, &parent->pk, MBEDTLS_MD_NONE,
++                                     child->tbs.p, child->tbs.len,
++                                     child->sig.p, child->sig.len);
++    }
++
+     status = psa_hash_compute(hash_alg,
+                               child->tbs.p,
+                               child->tbs.len,
+@@ -2567,7 +2582,8 @@ static int x509_crt_verify_chain(
+         }
+ 
+         /* Check signature algorithm: MD & PK algs */
+-        if (mbedtls_x509_profile_check_md_alg(profile, child->sig_md) != 0) {
++        if (child->sig_pk != MBEDTLS_PK_SIGALG_ED25519 && /* B#: has no choice of hash */
++            mbedtls_x509_profile_check_md_alg(profile, child->sig_md) != 0) {
+             *flags |= MBEDTLS_X509_BADCERT_BAD_MD;
+         }
+ 
+diff --git a/library/x509_oid.c b/library/x509_oid.c
+index 5c50e3c..819d087 100644
+--- a/library/x509_oid.c
++++ b/library/x509_oid.c
+@@ -472,6 +472,10 @@ static const oid_sig_alg_t oid_sig_alg[] =
+         MBEDTLS_MD_NONE,     MBEDTLS_PK_SIGALG_RSA_PSS,
+     },
+ #endif /* PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC */
++    {
++        OID_DESCRIPTOR("\x2B\x65\x70", "id-Ed25519", "Ed25519"), /* B# */
++        MBEDTLS_MD_NONE,     MBEDTLS_PK_SIGALG_ED25519,
++    },
+     {
+         NULL_OID_DESCRIPTOR,
+         MBEDTLS_MD_NONE, MBEDTLS_PK_SIGALG_NONE,
+diff --git a/library/x509write_crt.c b/library/x509write_crt.c
+index 8c77f10..96c64f6 100644
+--- a/library/x509write_crt.c
++++ b/library/x509write_crt.c
+@@ -408,7 +408,11 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
+ 
+     /* There's no direct way of extracting a signature algorithm
+      * (represented as an element of mbedtls_pk_type_t) from a PK instance. */
+-    if (PSA_KEY_TYPE_IS_RSA(key_type)) {
++    const int is_ed25519 = mbedtls_pk_get_type(ctx->issuer_key) == MBEDTLS_PK_ED25519; /* B# */
++    const mbedtls_md_type_t md_alg = is_ed25519 ? MBEDTLS_MD_NONE : ctx->md_alg;
++    if (is_ed25519) {
++        pk_alg = MBEDTLS_PK_SIGALG_ED25519;
++    } else if (PSA_KEY_TYPE_IS_RSA(key_type)) {
+         pk_alg = MBEDTLS_PK_SIGALG_RSA_PKCS1V15;
+     } else if (PSA_KEY_TYPE_IS_ECC(key_type)) {
+         pk_alg = MBEDTLS_PK_SIGALG_ECDSA;
+@@ -416,7 +420,7 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
+         return MBEDTLS_ERR_X509_INVALID_ALG;
+     }
+ 
+-    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg((mbedtls_pk_sigalg_t) pk_alg, ctx->md_alg,
++    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg((mbedtls_pk_sigalg_t) pk_alg, md_alg,
+                                                    &sig_oid, &sig_oid_len)) != 0) {
+         return ret;
+     }
+@@ -489,7 +493,7 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
+     /*
+      *  Signature   ::=  AlgorithmIdentifier
+      */
+-    if (pk_alg == MBEDTLS_PK_SIGALG_ECDSA) {
++    if (pk_alg == MBEDTLS_PK_SIGALG_ECDSA || is_ed25519) {
+         /*
+          * The AlgorithmIdentifier's parameters field must be absent for DSA/ECDSA signature
+          * algorithms, see https://www.rfc-editor.org/rfc/rfc5480#page-17 and
+@@ -560,7 +564,8 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
+     /* Compute hash of CRT. */
+     psa_algorithm = mbedtls_md_psa_alg_from_type(ctx->md_alg);
+ 
+-    status = psa_hash_compute(psa_algorithm,
++    status = is_ed25519 ? PSA_SUCCESS :
++             psa_hash_compute(psa_algorithm,
+                               c,
+                               len,
+                               hash,
+@@ -571,8 +576,8 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
+     }
+ 
+ 
+-    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->issuer_key, ctx->md_alg,
+-                                   hash, hash_length, sig, sizeof(sig), &sig_len)) != 0) {
++    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->issuer_key, md_alg,
++                                   is_ed25519 ? c : hash, is_ed25519 ? len : hash_length, sig, sizeof(sig), &sig_len)) != 0) {
+         return ret;
+     }
+ 
+diff --git a/library/x509write_csr.c b/library/x509write_csr.c
+index 2265103..c8bddc7 100644
+--- a/library/x509write_csr.c
++++ b/library/x509write_csr.c
+@@ -209,7 +209,10 @@ static int x509write_csr_der_internal(mbedtls_x509write_csr *ctx,
+      * Sign the written CSR data into the sig buffer
+      * Note: hash errors can happen only after an internal error
+      */
+-    if (psa_hash_compute(hash_alg,
++    const int is_ed25519 = mbedtls_pk_get_type(ctx->key) == MBEDTLS_PK_ED25519; /* B# */
++    const mbedtls_md_type_t md_alg = is_ed25519 ? MBEDTLS_MD_NONE : ctx->md_alg;
++    if (!is_ed25519 &&
++        psa_hash_compute(hash_alg,
+                          c,
+                          len,
+                          hash,
+@@ -218,7 +221,9 @@ static int x509write_csr_der_internal(mbedtls_x509write_csr *ctx,
+         return MBEDTLS_ERR_PLATFORM_HW_ACCEL_FAILED;
+     }
+ 
+-    if (PSA_KEY_TYPE_IS_RSA(key_type)) {
++    if (is_ed25519) {
++        pk_alg = MBEDTLS_PK_SIGALG_ED25519;
++    } else if (PSA_KEY_TYPE_IS_RSA(key_type)) {
+         pk_alg = MBEDTLS_PK_SIGALG_RSA_PKCS1V15;
+     } else if (PSA_KEY_TYPE_IS_ECC(key_type)) {
+         pk_alg = MBEDTLS_PK_SIGALG_ECDSA;
+@@ -226,12 +231,12 @@ static int x509write_csr_der_internal(mbedtls_x509write_csr *ctx,
+         return MBEDTLS_ERR_X509_INVALID_ALG;
+     }
+ 
+-    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->key, ctx->md_alg, hash, 0,
++    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->key, md_alg, is_ed25519 ? c : hash, is_ed25519 ? len : 0,
+                                    sig, sig_size, &sig_len)) != 0) {
+         return ret;
+     }
+ 
+-    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg(pk_alg, ctx->md_alg,
++    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg(pk_alg, md_alg,
+                                                    &sig_oid, &sig_oid_len)) != 0) {
+         return ret;
+     }
+diff --git a/tf-psa-crypto/extras/pk.c b/tf-psa-crypto/extras/pk.c
+index 99d1fa4..cbaf478 100644
+--- a/tf-psa-crypto/extras/pk.c
++++ b/tf-psa-crypto/extras/pk.c
+@@ -116,6 +116,8 @@ const mbedtls_pk_info_t *mbedtls_pk_info_from_type(mbedtls_pk_type_t pk_type)
+         case MBEDTLS_PK_ECDSA:
+             return &mbedtls_ecdsa_info;
+ #endif /* PSA_HAVE_ALG_SOME_ECDSA */
++        case MBEDTLS_PK_ED25519: /* B# */
++            return &mbedtls_ed25519_info;
+         default:
+             return NULL;
+     }
+@@ -458,6 +460,13 @@ int mbedtls_pk_can_do_psa(const mbedtls_pk_context *pk, psa_algorithm_t alg,
+         return 0;
+     }
+ 
++    /* B#: PSA calls it a signature of a message, but callers here only tell signing from verifying. */
++    if (mbedtls_pk_get_type(pk) == MBEDTLS_PK_ED25519) {
++        return alg == PSA_ALG_PURE_EDDSA &&
++               (usage == PSA_KEY_USAGE_VERIFY_HASH ||
++                (usage == PSA_KEY_USAGE_SIGN_HASH && !mbedtls_svc_key_id_is_null(pk->priv_id)));
++    }
++
+     /* Check algorithm <-> usage compatibility. */
+     switch (usage) {
+         case PSA_KEY_USAGE_SIGN_HASH:
+diff --git a/tf-psa-crypto/extras/pk_internal.h b/tf-psa-crypto/extras/pk_internal.h
+index aef798d..6d49b0e 100644
+--- a/tf-psa-crypto/extras/pk_internal.h
++++ b/tf-psa-crypto/extras/pk_internal.h
+@@ -185,4 +185,8 @@ MBEDTLS_STATIC_TESTABLE int mbedtls_pk_parse_key_pkcs8_unencrypted_der(
+ int mbedtls_pk_load_file(const char *path, unsigned char **buf, size_t *n);
+ #endif
+ 
++/* B#: in pk_wrap.c */
++int mbedtls_pk_ed25519_set_pubkey(mbedtls_pk_context *pk, const unsigned char *key, size_t len);
++int mbedtls_pk_ed25519_set_key(mbedtls_pk_context *pk, const unsigned char *seed, size_t len);
++
+ #endif /* TF_PSA_CRYPTO_PK_INTERNAL_H */
+diff --git a/tf-psa-crypto/extras/pk_wrap.c b/tf-psa-crypto/extras/pk_wrap.c
+index 233c78b..d65c528 100644
+--- a/tf-psa-crypto/extras/pk_wrap.c
++++ b/tf-psa-crypto/extras/pk_wrap.c
+@@ -672,4 +672,95 @@ const mbedtls_pk_info_t mbedtls_rsa_opaque_info = {
+ #endif /* MBEDTLS_ECP_RESTARTABLE */
+ };
+ 
++/* B#: Ed25519, computed by Monocypher. */
++#include <monocypher-ed25519.h>
++
++static int ed25519_can_do(mbedtls_pk_type_t type)
++{
++    return type == MBEDTLS_PK_ED25519;
++}
++
++static int ed25519_verify_wrap(mbedtls_pk_context *pk, mbedtls_md_type_t md_alg,
++                               const unsigned char *message, size_t message_len,
++                               const unsigned char *sig, size_t sig_len)
++{
++    if (md_alg != MBEDTLS_MD_NONE || pk->pub_raw_len != 32) {
++        return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
++    }
++    if (sig_len != 64 || crypto_ed25519_check(sig, pk->pub_raw, message, message_len) != 0) {
++        return PSA_ERROR_INVALID_SIGNATURE;
++    }
++    return 0;
++}
++
++static int ed25519_sign_wrap(mbedtls_pk_context *pk, mbedtls_md_type_t md_alg,
++                             const unsigned char *message, size_t message_len,
++                             unsigned char *sig, size_t sig_size, size_t *sig_len)
++{
++    unsigned char seed[32], pair[64], pub[32];
++    size_t len = 0;
++
++    if (md_alg != MBEDTLS_MD_NONE) {
++        return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
++    }
++    if (sig_size < 64) {
++        return MBEDTLS_ERR_PK_BUFFER_TOO_SMALL;
++    }
++    psa_status_t status = psa_export_key(pk->priv_id, seed, sizeof(seed), &len);
++    if (status != PSA_SUCCESS || len != sizeof(seed)) {
++        return PSA_PK_TO_MBEDTLS_ERR(status);
++    }
++    crypto_ed25519_key_pair(pair, pub, seed);
++    crypto_ed25519_sign(sig, pair, message, message_len);
++    *sig_len = 64;
++    mbedtls_platform_zeroize(seed, sizeof(seed));
++    mbedtls_platform_zeroize(pair, sizeof(pair));
++    return 0;
++}
++
++const mbedtls_pk_info_t mbedtls_ed25519_info = {
++    .type = MBEDTLS_PK_ED25519,
++    .name = "Ed25519",
++    .can_do = ed25519_can_do,
++    .verify_func = ed25519_verify_wrap,
++    .sign_func = ed25519_sign_wrap,
++};
++
++int mbedtls_pk_ed25519_set_pubkey(mbedtls_pk_context *pk, const unsigned char *key, size_t len)
++{
++    if (len != 32) {
++        return MBEDTLS_ERR_PK_INVALID_PUBKEY;
++    }
++    memcpy(pk->pub_raw, key, 32);
++    pk->pub_raw_len = 32;
++    pk->bits = 255;
++    pk->ec_family = PSA_ECC_FAMILY_TWISTED_EDWARDS;
++    pk->psa_type = PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_TWISTED_EDWARDS);
++    return 0;
++}
++
++/* The key store does not know the curve, so it keeps the seed as plain data. */
++int mbedtls_pk_ed25519_set_key(mbedtls_pk_context *pk, const unsigned char *seed, size_t len)
++{
++    unsigned char copy[32], pair[64], pub[32];
++    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
++
++    if (len != 32) {
++        return MBEDTLS_ERR_PK_KEY_INVALID_FORMAT;
++    }
++    psa_set_key_type(&attributes, PSA_KEY_TYPE_RAW_DATA);
++    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT);
++    psa_status_t status = psa_import_key(&attributes, seed, len, &pk->priv_id);
++    if (status != PSA_SUCCESS) {
++        return PSA_PK_TO_MBEDTLS_ERR(status);
++    }
++    memcpy(copy, seed, 32);
++    crypto_ed25519_key_pair(pair, pub, copy);
++    mbedtls_platform_zeroize(copy, sizeof(copy));
++    mbedtls_platform_zeroize(pair, sizeof(pair));
++    mbedtls_pk_ed25519_set_pubkey(pk, pub, 32);
++    pk->psa_type = PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS);
++    return 0;
++}
++
+ #endif /* MBEDTLS_PK_C */
+diff --git a/tf-psa-crypto/extras/pk_wrap.h b/tf-psa-crypto/extras/pk_wrap.h
+index ce92ada..4d8ac5b 100644
+--- a/tf-psa-crypto/extras/pk_wrap.h
++++ b/tf-psa-crypto/extras/pk_wrap.h
+@@ -87,6 +87,9 @@ extern const mbedtls_pk_info_t mbedtls_eckeydh_info;
+ extern const mbedtls_pk_info_t mbedtls_ecdsa_info;
+ #endif
+ 
++/* B#: Ed25519, computed by Monocypher. `hash` holds the message itself, and `md_alg` is MBEDTLS_MD_NONE. */
++extern const mbedtls_pk_info_t mbedtls_ed25519_info;
++
+ extern const mbedtls_pk_info_t mbedtls_ecdsa_opaque_info;
+ extern const mbedtls_pk_info_t mbedtls_rsa_opaque_info;
+ 
+diff --git a/tf-psa-crypto/extras/pkparse.c b/tf-psa-crypto/extras/pkparse.c
+index 1ccf7ff..7513695 100644
+--- a/tf-psa-crypto/extras/pkparse.c
++++ b/tf-psa-crypto/extras/pkparse.c
+@@ -473,6 +473,12 @@ static int pk_get_pk_alg(unsigned char **p,
+         return MBEDTLS_ERROR_ADD(MBEDTLS_ERR_PK_INVALID_ALG, ret);
+     }
+ 
++    /* B#: id-Ed25519 (RFC 8410), which never has parameters */
++    if (alg_oid.len == 3 && memcmp(alg_oid.p, "\x2B\x65\x70", 3) == 0) {
++        *pk_alg = MBEDTLS_PK_ED25519;
++        return params->tag == 0 && params->len == 0 ? 0 : MBEDTLS_ERR_PK_INVALID_ALG;
++    }
++
+     ret = mbedtls_oid_get_pk_alg(&alg_oid, pk_alg);
+ #if defined(PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY)
+     if (ret == MBEDTLS_ERR_OID_NOT_FOUND) {
+@@ -543,6 +549,10 @@ int mbedtls_pk_parse_subpubkey(unsigned char **p, const unsigned char *end,
+         return ret;
+     }
+ 
++    if (pk_alg == MBEDTLS_PK_ED25519) { /* B# */
++        ret = mbedtls_pk_ed25519_set_pubkey(pk, *p, (size_t) (end - *p));
++        *p += end - *p;
++    } else
+ #if defined(PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY)
+     if (pk_alg == MBEDTLS_PK_RSA) {
+         ret = mbedtls_pk_rsa_set_pubkey(pk, *p, (size_t) (end - *p));
+@@ -794,6 +804,17 @@ MBEDTLS_STATIC_TESTABLE int mbedtls_pk_parse_key_pkcs8_unencrypted_der(
+         return ret;
+     }
+ 
++    if (pk_alg == MBEDTLS_PK_ED25519) { /* B#: the seed, inside an octet string of its own */
++        if (len != 34 || p[0] != MBEDTLS_ASN1_OCTET_STRING || p[1] != 32) {
++            ret = MBEDTLS_ERR_PK_KEY_INVALID_FORMAT;
++        } else {
++            ret = mbedtls_pk_ed25519_set_key(pk, p + 2, 32);
++        }
++        if (ret != 0) {
++            mbedtls_pk_free(pk);
++            return ret;
++        }
++    } else
+ #if defined(PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY)
+     if (pk_alg == MBEDTLS_PK_RSA) {
+         if (((ret = mbedtls_pk_rsa_set_key(pk, p, len)) != 0) ||
+diff --git a/tf-psa-crypto/extras/pkwrite.c b/tf-psa-crypto/extras/pkwrite.c
+index 70cad74..a583e9d 100644
+--- a/tf-psa-crypto/extras/pkwrite.c
++++ b/tf-psa-crypto/extras/pkwrite.c
+@@ -358,6 +358,10 @@ int mbedtls_pk_write_pubkey(unsigned char **p, unsigned char *start,
+         MBEDTLS_ASN1_CHK_ADD(len, pk_write_ec_pubkey(p, start, key));
+     } else
+ #endif
++    if (mbedtls_pk_get_type(key) == MBEDTLS_PK_ED25519) { /* B# */
++        MBEDTLS_ASN1_CHK_ADD(len, mbedtls_asn1_write_raw_buffer(p, start, key->pub_raw,
++                                                                key->pub_raw_len));
++    } else
+     if (mbedtls_pk_get_type(key) == MBEDTLS_PK_OPAQUE) {
+         MBEDTLS_ASN1_CHK_ADD(len, pk_write_opaque_pubkey(p, start, key));
+     } else {
+@@ -416,7 +420,13 @@ int mbedtls_pk_write_pubkey_der(const mbedtls_pk_context *key, unsigned char *bu
+     }
+ #endif /* PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY */
+ 
+-    /* At this point oid_len is not null only for EC Montgomery keys. */
++    if (pk_type == MBEDTLS_PK_ED25519) { /* B# */
++        oid = "\x2B\x65\x70";
++        oid_len = 3;
++        has_par = 0;
++    }
++
++    /* At this point oid_len is not null only for EC Montgomery and Ed25519 keys. */
+     if (oid_len == 0) {
+         ret = mbedtls_oid_get_oid_by_pk_alg(pk_type, &oid, &oid_len);
+         if (ret != 0) {
+diff --git a/tf-psa-crypto/include/mbedtls/pk.h b/tf-psa-crypto/include/mbedtls/pk.h
+index 3eb4dc2..244f826 100644
+--- a/tf-psa-crypto/include/mbedtls/pk.h
++++ b/tf-psa-crypto/include/mbedtls/pk.h
+@@ -51,6 +51,7 @@ typedef enum {
+     MBEDTLS_PK_SIGALG_RSA_PKCS1V15, // PSA_ALG_RSA_PKCS1V15_SIGN
+     MBEDTLS_PK_SIGALG_RSA_PSS,      // PSA_ALG_RSA_PSS_ANY_SALT
+     MBEDTLS_PK_SIGALG_ECDSA,        // MBEDTLS_PK_ALG_ECDSA
++    MBEDTLS_PK_SIGALG_ED25519 = 8,  // B#: PSA_ALG_PURE_EDDSA; what is signed is the message, in place of its hash
+ } mbedtls_pk_sigalg_t;
+ 
+ /**
+diff --git a/tf-psa-crypto/include/mbedtls/private/pk_private.h b/tf-psa-crypto/include/mbedtls/private/pk_private.h
+index f704857..90da806 100644
+--- a/tf-psa-crypto/include/mbedtls/private/pk_private.h
++++ b/tf-psa-crypto/include/mbedtls/private/pk_private.h
+@@ -26,6 +26,7 @@ typedef enum {
+     MBEDTLS_PK_ECKEY,
+     MBEDTLS_PK_ECKEY_DH,
+     MBEDTLS_PK_OPAQUE,
++    MBEDTLS_PK_ED25519 = MBEDTLS_PK_SIGALG_ED25519, /* B# */
+ } mbedtls_pk_type_t;
+ 
+ /**
