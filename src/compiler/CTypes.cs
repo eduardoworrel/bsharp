@@ -1,0 +1,473 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+using Microsoft.CodeAnalysis;
+
+namespace BSharp;
+
+/// <summary>Monomorphises MIR and writes one C translation unit. This half covers types: layouts, drop, display, equality, hashing, cloning and dispatch tables.</summary>
+public sealed partial class CGen
+{
+    private readonly StringBuilder _protos = new(), _data = new(), _code = new();
+    private readonly HashSet<string> _made = [];
+    private readonly Queue<Action> _work = new();
+    private readonly List<Ty> _layouts = [];
+    private readonly HashSet<Ty> _laidOut = [];
+
+    /// <summary>Runs <paramref name="make"/> once per key.</summary>
+    private void Once(string key, Action make) { if (_made.Add(key)) _work.Enqueue(make); }
+
+    private static string Line(string s) => s + "\n";
+
+    // ---- layouts ----
+
+    public string C(Ty t)
+    {
+        switch (t.Kind)
+        {
+            case TyKind.Void: return "void";
+            case TyKind.Bool: return "bool";
+            case TyKind.Char: return "uint32_t";
+            case TyKind.Int: return (t.Signed ? "int" : "uint") + t.Bits + "_t";
+            case TyKind.Float: return t.Bits == 32 ? "float" : "double";
+            case TyKind.String: return "bs_str";
+            case TyKind.Enum: return C(Underlying(t));
+            case TyKind.Class or TyKind.Interface: return "bs_obj*";
+            case TyKind.Delegate: return "bs_fn*";
+            case TyKind.View: return C(t.Elem!);
+            case TyKind.Pointer or TyKind.Ref: return t.Elem!.Kind == TyKind.Void ? "void*" : C(t.Elem!) + "*";
+            case TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum:
+                if (_laidOut.Add(t)) _layouts.Add(t);
+                return "t" + t.Id;
+        }
+        throw new InvalidOperationException("type without a C form: " + t);
+    }
+
+    private static Ty Underlying(Ty t) => t.Kind == TyKind.Enum ? Ty.Of(t.Def!.EnumUnderlyingType) : t;
+
+    /// <summary>All instance fields, base class first.</summary>
+    private static IEnumerable<(string Name, Ty Type)> Fields(Ty t)
+    {
+        if (t.BaseClass is { } b) foreach (var f in Fields(b)) yield return f;
+        foreach (var f in t.OwnFields) yield return (f.Name, f.Type);
+    }
+
+    private string ObjectStruct(Ty t)
+    {
+        if (_laidOut.Add(t)) _layouts.Add(t);
+        return "struct o" + t.Id;
+    }
+
+    private string Box(Ty t)
+    {
+        C(t);
+        Once("box" + t.Id, () => { });
+        _boxes.Add(t);
+        return "struct b" + t.Id;
+    }
+    private readonly HashSet<Ty> _boxes = [];
+
+    private string Layouts()
+    {
+        var forward = new StringBuilder();
+        var sb = new StringBuilder();
+        var done = new HashSet<Ty>();
+        void Need(Ty t)
+        {
+            t = t.Kind == TyKind.View ? t.Bare : t;
+            if (t.Kind is TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum) Define(t);
+        }
+        void Define(Ty t)
+        {
+            if (!done.Add(t)) return;
+            if (t.IsObject)
+            {
+                var fs = Fields(t).ToList();
+                foreach (var f in fs) { C(f.Type); Need(f.Type); }
+                sb.Append($"struct o{t.Id} {{ bs_obj h; {string.Concat(fs.Select(f => C(f.Type) + " " + f.Name + "; "))}}}; // {t}\n");
+                return;
+            }
+            forward.Append($"typedef struct t{t.Id} t{t.Id};\n");
+            switch (t.Kind)
+            {
+                case TyKind.Array:
+                    var e = C(t.Elem!);
+                    sb.Append($"struct t{t.Id} {{ {e}* p; int64_t len; }}; // {t}\n");
+                    break;
+                case TyKind.Struct or TyKind.Case:
+                    foreach (var f in t.OwnFields) { C(f.Type); Need(f.Type); }
+                    sb.Append($"struct t{t.Id} {{ {(t.OwnFields.IsEmpty ? "char _;" : string.Concat(t.OwnFields.Select(f => C(f.Type) + " " + f.Name + "; ")))}}}; // {t}\n");
+                    break;
+                case TyKind.Sum:
+                    if (t.IsRecursiveSum) sb.Append($"struct t{t.Id} {{ int32_t tag; void* box; }}; // {t}\n");
+                    else
+                    {
+                        foreach (var c in t.Cases) { C(c); Need(c); }
+                        sb.Append($"struct t{t.Id} {{ int32_t tag; union {{ {string.Concat(t.Cases.Select((c, i) => $"{C(c)} c{i}; "))}}} u; }}; // {t}\n");
+                    }
+                    break;
+            }
+        }
+        for (int i = 0; i < _layouts.Count; i++) Define(_layouts[i]);
+        foreach (var b in _boxes) sb.Append($"struct b{b.Id} {{ bs_obj h; {C(b)} v; }};\n");
+        return forward.ToString() + sb;
+    }
+
+    // ---- per type functions ----
+
+    private string Fn(string prefix, Ty t, string signature, Func<string> body)
+    {
+        var name = prefix + t.Id;
+        if (_made.Add(name))
+        {
+            _protos.Append("static " + signature.Replace("$", name) + ";\n");
+            _work.Enqueue(() => _code.Append($"static {signature.Replace("$", name)} {{ // {t}\n{body()}}}\n"));
+        }
+        return name;
+    }
+
+    /// <summary>Frees the value at an address and leaves it empty.</summary>
+    public string Drop(Ty t, string address)
+    {
+        if (!t.NeedsDrop) return "(void)0";
+        if (t.Kind == TyKind.String) return $"bs_str_drop({address})";
+        if (t.IsObject) return $"bs_obj_drop({address})";
+        if (t.Kind == TyKind.Delegate) return $"bs_fn_drop({address})";
+        return Fn("drop", t, $"void $({C(t)}* p)", () =>
+        {
+            switch (t.Kind)
+            {
+                case TyKind.Array:
+                    var each = t.Elem!.NeedsDrop ? $"  for (int64_t i = 0; i < p->len; i++) {Drop(t.Elem, "&p->p[i]")};\n" : "";
+                    return $"  if (!p->p) return;\n{each}  bs_free(p->p); p->p = 0; p->len = 0;\n";
+                case TyKind.Sum:
+                    var sb = new StringBuilder("  switch (p->tag) {\n");
+                    for (int i = 0; i < t.Cases.Length; i++)
+                    {
+                        var c = t.Cases[i];
+                        if (t.IsRecursiveSum) sb.Append($"    case {i}: if (p->box) {{ {Drop(c, $"({C(c)}*)p->box")}; bs_free(p->box); }} break;\n");
+                        else if (c.NeedsDrop) sb.Append($"    case {i}: {Drop(c, "&p->u.c" + i)}; break;\n");
+                    }
+                    return sb + "    default: break;\n  }\n  memset(p, 0, sizeof *p);\n";
+                default:
+                    return string.Concat(t.OwnFields.Reverse().Where(f => f.Type.NeedsDrop).Select(f => $"  {Drop(f.Type, "&p->" + f.Name)};\n"));
+            }
+        }) + $"({address})";
+    }
+
+    private string Take(Ty t, string place) => t.IsCopy && !t.NeedsDrop ? place : t.Kind switch
+    {
+        TyKind.String => $"bs_str_take(&{place})",
+        TyKind.Class or TyKind.Interface => $"bs_obj_take(&{place})",
+        TyKind.Delegate => $"bs_fn_take(&{place})",
+        _ => Fn("take", t, $"inline {C(t)} $({C(t)}* p)", () => $"  {C(t)} v = *p; memset(p, 0, sizeof *p); return v;\n") + $"(&{place})",
+    };
+
+    private static string CStr(string s)
+    {
+        var bytes = Encoding.UTF8.GetBytes(s);
+        var sb = new StringBuilder("\"");
+        foreach (var b in bytes)
+        {
+            if (b is (byte)'"' or (byte)'\\' or (byte)'?') sb.Append('\\').Append((char)b);
+            else if (b is >= 32 and < 127) sb.Append((char)b);
+            else sb.Append('\\').Append(System.Convert.ToString(b, 8).PadLeft(3, '0'));
+        }
+        return sb.Append('"').ToString();
+    }
+
+    public static string StrLit(string s) => $"((bs_str){{ (char*){CStr(s)}, {Encoding.UTF8.GetByteCount(s)}, 0 }})";
+
+    // ---- finding members on monomorphic types ----
+
+    public static INamedTypeSymbol? DefOf(Ty t)
+    {
+        SpecialType s = t.Kind switch
+        {
+            TyKind.Bool => SpecialType.System_Boolean, TyKind.Char => SpecialType.System_Char, TyKind.String => SpecialType.System_String, TyKind.Array => SpecialType.System_Array,
+            TyKind.Float => t.Bits == 32 ? SpecialType.System_Single : SpecialType.System_Double,
+            TyKind.Int => (t.Bits, t.Signed) switch
+            {
+                (8, true) => SpecialType.System_SByte, (8, false) => SpecialType.System_Byte, (16, true) => SpecialType.System_Int16, (16, false) => SpecialType.System_UInt16,
+                (32, true) => SpecialType.System_Int32, (32, false) => SpecialType.System_UInt32, (64, true) => SpecialType.System_Int64, _ => SpecialType.System_UInt64,
+            },
+            _ => SpecialType.None,
+        };
+        return s == SpecialType.None ? t.Def : Frontend.Library.GetSpecialType(s);
+    }
+
+    /// <summary>The method that implements an interface member on a concrete type.</summary>
+    private static MethodRef? Implementation(Ty t, Ty iface, IMethodSymbol member)
+    {
+        for (var c = t; c != null; c = c.BaseClass)
+        {
+            if (DefOf(c) is not { } def) return null;
+            foreach (var i in def.AllInterfaces)
+            {
+                if (Ty.Of(i).Subst(c.Map) != iface) continue;
+                var m = i.GetMembers(member.Name).OfType<IMethodSymbol>().First(x => SymbolEqualityComparer.Default.Equals(x.OriginalDefinition, member.OriginalDefinition));
+                return def.FindImplementationForInterfaceMember(m) is IMethodSymbol impl ? MethodRef.Of(impl).Subst(c.Map) : null;
+            }
+        }
+        return null;
+    }
+
+    private static IEnumerable<Ty> InterfacesOf(Ty t)
+    {
+        var seen = new HashSet<Ty>();
+        for (var c = t; c != null; c = c.BaseClass)
+            if (DefOf(c) is { } def)
+                foreach (var i in def.AllInterfaces)
+                    if (Ty.Of(i).Subst(c.Map) is var ty && seen.Add(ty)) yield return ty;
+    }
+
+    private static List<IMethodSymbol> InterfaceSlots(Ty iface) => iface.Def!.GetMembers().OfType<IMethodSymbol>().Where(m => !m.IsStatic).ToList();
+
+    private static MethodRef? OverrideOf(Ty t, string name, int parameters)
+    {
+        for (var c = t; c != null; c = c.BaseClass)
+        {
+            if (DefOf(c) is not { SpecialType: not (SpecialType.System_Object or SpecialType.System_Array) } def) return null;
+            if (def.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsOverride && !m.IsImplicitlyDeclared && m.Parameters.Length == parameters) is { } m) return new MethodRef(m, c.Args);
+        }
+        return null;
+    }
+
+    private static bool Derives(Ty t, string trait) => t.Def?.GetAttributes().Any(a => a.AttributeClass?.Name == "deriveAttribute"
+        && a.ConstructorArguments is [{ Kind: TypedConstantKind.Array } args] && args.Values.Any(v => (v.Value as ITypeSymbol)?.Name == trait)) == true;
+
+    // ---- virtual tables ----
+
+    private sealed record Slot(IMethodSymbol Root, MethodRef? Impl);
+    private readonly Dictionary<Ty, List<Slot>> _slots = [];
+
+    private List<Slot> Slots(Ty t)
+    {
+        if (_slots.TryGetValue(t, out var l)) return l;
+        l = t.BaseClass is { } b ? [.. Slots(b)] : [];
+        foreach (var m in t.Def!.GetMembers().OfType<IMethodSymbol>())
+        {
+            if (m.IsStatic || !(m.IsVirtual || m.IsAbstract || m.IsOverride)) continue;
+            var root = m;
+            while (root.OverriddenMethod is { } o) root = o;
+            root = root.OriginalDefinition;
+            var impl = m.IsAbstract || m.IsImplicitlyDeclared ? null : new MethodRef(m, t.Args);
+            int i = l.FindIndex(s => SymbolEqualityComparer.Default.Equals(s.Root, root));
+            if (i >= 0) l[i] = l[i] with { Impl = impl }; else l.Add(new(root, impl));
+        }
+        return _slots[t] = l;
+    }
+
+    /// <summary>Type descriptor: identity, size, destructor, interfaces and virtual table.</summary>
+    private string TypeInfo(Ty t)
+    {
+        var name = (t.IsObject ? "ti" : "tb") + t.Id;
+        if (!_made.Add(name)) return "&" + name;
+        _protos.Append($"extern const bs_type {name};\n");
+        _work.Enqueue(() =>
+        {
+            if (t.Kind == TyKind.Interface) { _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())} }};\n"); return; }
+            var size = t.IsObject ? $"sizeof({ObjectStruct(t)})" : $"sizeof({Box(t)})";
+            var ifaces = new List<string>();
+            if (t.Def is not { IsAbstract: true } || !t.IsObject)
+            {
+                foreach (var i in InterfacesOf(t))
+                {
+                    var slots = InterfaceSlots(i);
+                    var entries = new List<string>();
+                    foreach (var m in slots)
+                    {
+                        var impl = m.TypeParameters.Length > 0 ? null : Implementation(t, i, m);
+                        entries.Add(impl is null ? "0" : "(void*)" + (t.IsObject ? Function(impl) : BoxThunk(t, impl)));
+                    }
+                    ifaces.Add($"{{ {TypeInfo(i)}, (void*[]){{ {string.Join(", ", entries.DefaultIfEmpty("0"))} }} }}");
+                }
+            }
+            IEnumerable<string> vt = t.IsObject
+                ? Slots(t).Select(s => s.Impl is { } m ? "(void*)" + Function(m) : s.Root.Name == "ToString" && s.Root.ContainingType.SpecialType == SpecialType.System_Object ? "(void*)" + ObjectShow(t) : "0")
+                : ["(void*)" + BoxShow(t), "0", "0"];
+            var b = t.BaseClass is { } bc ? TypeInfo(bc) : "0";
+            _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, {size}, {(t.IsObject ? ObjectDrop(t) : BoxDrop(t))}, {b}, {ifaces.Count}, {(ifaces.Count == 0 ? "0" : $"(const bs_itable[]){{ {string.Join(", ", ifaces)} }}")}, {{ {string.Join(", ", vt.DefaultIfEmpty("0"))} }} }};\n");
+        });
+        return "&" + name;
+    }
+
+    private string ObjectDrop(Ty t) => Fn("odrop", t, "void $(bs_obj* o)", () =>
+    {
+        var sb = new StringBuilder();
+        // Derived destructor first, then its fields, then the base class.
+        for (var c = t; c != null; c = c.BaseClass)
+        {
+            if (c.Def!.GetMembers().OfType<IMethodSymbol>().FirstOrDefault(m => m.MethodKind == MethodKind.Destructor) is { } d) sb.Append($"  {Function(new MethodRef(d, c.Args))}(o);\n");
+            foreach (var f in c.OwnFields.Reverse()) if (f.Type.NeedsDrop) sb.Append($"  {Drop(f.Type, $"&(({ObjectStruct(c)}*)o)->{f.Name}")};\n");
+        }
+        return sb.ToString();
+    });
+
+    private string BoxDrop(Ty t) => Fn("bdrop", t, "void $(bs_obj* o)", () => t.NeedsDrop ? $"  {Drop(t, $"&(({Box(t)}*)o)->v")};\n" : "");
+
+    private string BoxShow(Ty t) => Fn("bshow", t, "bs_str $(bs_obj* o)", () => $"  return {Show(t, $"(({Box(t)}*)o)->v")};\n");
+
+    private string ObjectShow(Ty t) => Fn("oshow", t, "bs_str $(bs_obj* o)", () => t.Def!.IsRecord || Derives(t, "Show") ? ShowFields(t, $"(({ObjectStruct(t)}*)o)->", Fields(t)) : $"  return {StrLit(t.ToString())};\n");
+
+    /// <summary>Adapts a method of a value type to the object calling convention.</summary>
+    private string BoxThunk(Ty t, MethodRef impl)
+    {
+        var target = Function(impl);
+        var (ret, ps) = Shape(impl);
+        var name = "bx_" + target;
+        if (_made.Add(name))
+        {
+            var args = ps.Skip(1).Select((p, i) => $"{C(p)} a{i}").ToList();
+            var self = ps[0].Kind == TyKind.Ref ? $"&(({Box(t)}*)o)->v" : $"(({Box(t)}*)o)->v";
+            _protos.Append($"static {C(ret)} {name}({string.Join(", ", args.Prepend("bs_obj* o"))});\n");
+            _code.Append($"static {C(ret)} {name}({string.Join(", ", args.Prepend("bs_obj* o"))}) {{ {(ret.Kind == TyKind.Void ? "" : "return ")}{target}({string.Join(", ", args.Select((_, i) => "a" + i).Prepend(self))}); }}\n");
+        }
+        return name;
+    }
+
+    // ---- display, equality, hashing, cloning ----
+
+    private string Self(MethodRef m, string place) => Signature.ThisTy(m.Def)!.Kind == TyKind.Ref ? "&" + place : place;
+
+    /// <summary>Owned text for a value (place is an lvalue).</summary>
+    private string Show(Ty t, string place)
+    {
+        t = t.Bare;
+        if (t.Kind == TyKind.String) return $"bs_str_clone_or_empty({place})";
+        if (t.IsObject) return $"bs_obj_show({place})";
+        if (t.Kind == TyKind.Pointer) return $"bs_uint_to_string((uint64_t)(uintptr_t){place})";
+        if (t.Kind == TyKind.Delegate) return StrLit(t.ToString());
+        if (OverrideOf(t, "ToString", 0) is { } m) return $"{Function(m)}({Self(m, place)})";
+        return Fn("show", t, $"bs_str $({C(t)}* p)", () =>
+        {
+            switch (t.Kind)
+            {
+                case TyKind.Enum:
+                    var names = t.Def!.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).DistinctBy(f => f.ConstantValue);
+                    return $"  switch (*p) {{\n{string.Concat(names.Select(f => $"    case {Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)}: return {StrLit(f.Name)};\n"))}    default: return bs_int_to_string((int64_t)*p);\n  }}\n";
+                case TyKind.Array:
+                    return $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, \"[\");\n  for (int64_t i = 0; i < p->len; i++) {{ if (i) bs_buf_lit(&b, \", \"); bs_buf_take(&b, {Show(t.Elem!, "p->p[i]")}); }}\n  bs_buf_lit(&b, \"]\"); return bs_buf_done(&b);\n";
+                case TyKind.Sum:
+                    return $"  switch (p->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: return {Show(c, CaseAt(t, "(*p)", i))};\n"))}  }}\n  return {StrLit("")};\n";
+                case TyKind.Case:
+                    if (t.OwnFields.IsEmpty) return $"  return {StrLit(t.Def!.Name)};\n";
+                    return $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, {CStr(t.Def!.Name + "(")});\n{string.Join("  bs_buf_lit(&b, \", \");\n", t.OwnFields.Select(f => $"  bs_buf_take(&b, {Show(f.Type, "p->" + f.Name)});\n"))}  bs_buf_lit(&b, \")\"); return bs_buf_done(&b);\n";
+            }
+            if (t.Def!.IsSystem("Nullable", 1)) return $"  return p->f_hasValue ? {Show(t.Args[0], "p->f_value")} : {StrLit("")};\n";
+            if (t.Def!.Name == "ValueTuple") return $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, \"(\");\n{string.Join("  bs_buf_lit(&b, \", \");\n", t.OwnFields.Select(f => $"  bs_buf_take(&b, {Show(f.Type, "p->" + f.Name)});\n"))}  bs_buf_lit(&b, \")\"); return bs_buf_done(&b);\n";
+            if (t.Def!.IsSystem("Result", 2)) return $"  return p->f_failed ? {Show(t.Args[1], "p->f_error")} : {Show(t.Args[0], "p->f_value")};\n";
+            if (t.Def.IsRefinement()) return $"  return {Show(t.OwnFields[0].Type, "p->" + t.OwnFields[0].Name)};\n";
+            if (t.Def.IsRecord || Derives(t, "Show")) return ShowFields(t, "p->", t.OwnFields.Select(f => (f.Name, f.Type)));
+            return $"  return {StrLit(t.ToString())};\n";
+        }) + $"(&{place})";
+    }
+
+    private string ShowFields(Ty t, string prefix, IEnumerable<(string Name, Ty Type)> fields)
+        => $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, {CStr(t.Def!.Name + " { ")});\n" + string.Join("  bs_buf_lit(&b, \", \");\n", fields.Select(f => $"  bs_buf_lit(&b, {CStr(f.Name[2..] + " = ")}); bs_buf_take(&b, {Show(f.Type, prefix + f.Name)});\n")) + "  bs_buf_lit(&b, \" }\"); return bs_buf_done(&b);\n";
+
+    private string CaseAt(Ty sum, string place, int i) => sum.IsRecursiveSum ? $"(*({C(sum.Cases[i])}*){place}.box)" : $"{place}.u.c{i}";
+
+    private static Ty SystemInterface(string name, params Ty[] args) => Ty.Named(TyKind.Interface, Frontend.Library.GetTypeByMetadataName("System." + name + (args.Length > 0 ? "`" + args.Length : ""))!, [.. args]);
+
+    private MethodRef? Via(Ty t, Ty iface, string method)
+    {
+        var m = Implementation(t, iface, iface.Def!.GetMembers(method).OfType<IMethodSymbol>().First());
+        return m is null || m.Def.IsExtern ? null : m;
+    }
+
+    private string Equal(Ty t, string a, string b)
+    {
+        t = t.Bare;
+        if (t.IsNumeric || t.Kind is TyKind.Bool or TyKind.Pointer or TyKind.Delegate) return $"({a} == {b})";
+        if (t.Kind == TyKind.String) return $"bs_string_equal({a}, {b})";
+        if (t.Kind == TyKind.Interface) return $"({a} == {b})";
+        if (Via(t, SystemInterface("IEquatable", t), "Equals") is { } m) return $"{Function(m)}({Self(m, a)}, {b})";
+        return Fn("eq", t, $"bool $({C(t)}* a, {C(t)}* b)", () =>
+        {
+            string All(IEnumerable<(string Name, Ty Type)> fs, string x, string y) => "  return " + string.Join(" && ", fs.Select(f => Equal(f.Type, x + f.Name, y + f.Name)).DefaultIfEmpty("true")) + ";\n";
+            switch (t.Kind)
+            {
+                case TyKind.Array: return $"  if (a->len != b->len) return false;\n  for (int64_t i = 0; i < a->len; i++) if (!{Equal(t.Elem!, "a->p[i]", "b->p[i]")}) return false;\n  return true;\n";
+                case TyKind.Sum: return $"  if (a->tag != b->tag) return false;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: return {Equal(c, CaseAt(t, "(*a)", i), CaseAt(t, "(*b)", i))};\n"))}  }}\n  return true;\n";
+                case TyKind.Class:
+                    if (!t.Def!.IsRecord && !Derives(t, "Eq")) return "  return *a == *b;\n";
+                    var o = ObjectStruct(t);
+                    return $"  if (*a == *b) return true; if (!*a || !*b || (*a)->type != (*b)->type) return false;\n" + All(Fields(t), $"(({o}*)*a)->", $"(({o}*)*b)->");
+            }
+            if (t.Def!.IsSystem("Nullable", 1)) return $"  return a->f_hasValue == b->f_hasValue && (!a->f_hasValue || {Equal(t.Args[0], "a->f_value", "b->f_value")});\n";
+            return All(t.OwnFields.Select(f => (f.Name, f.Type)), "a->", "b->");
+        }) + $"(&{a}, &{b})";
+    }
+
+    private string Hash(Ty t, string a)
+    {
+        t = t.Bare;
+        if (t.Kind == TyKind.String) return $"bs_string_hash({a})";
+        if (t.Kind is TyKind.Pointer or TyKind.Delegate or TyKind.Interface) return $"bs_mix((uint64_t)(uintptr_t){a})";
+        if (t.Kind == TyKind.Enum) return $"bs_mix((uint64_t){a})";
+        if (Via(t, SystemInterface("IHashable"), "Hash") is { } m) return $"{Function(m)}({Self(m, a)})";
+        return Fn("hash", t, $"uint64_t $({C(t)}* a)", () =>
+        {
+            string All(IEnumerable<(string Name, Ty Type)> fs, string x) => string.Concat(fs.Select(f => $"  h = bs_mix(h ^ {Hash(f.Type, x + f.Name)});\n"));
+            string body = t.Kind switch
+            {
+                TyKind.Array => $"  for (int64_t i = 0; i < a->len; i++) h = bs_mix(h ^ {Hash(t.Elem!, "a->p[i]")});\n",
+                TyKind.Sum => $"  h = bs_mix((uint64_t)a->tag + 1);\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: h ^= {Hash(c, CaseAt(t, "(*a)", i))}; break;\n"))}  }}\n",
+                TyKind.Class => t.Def!.IsRecord || Derives(t, "Eq") ? All(Fields(t), $"(({ObjectStruct(t)}*)*a)->") : "  h = bs_mix((uint64_t)(uintptr_t)*a);\n",
+                _ => All(t.OwnFields.Select(f => (f.Name, f.Type)), "a->"),
+            };
+            return $"  uint64_t h = 7;\n{body}  return h;\n";
+        }) + $"(&{a})";
+    }
+
+    private string Clone(Ty t, string a)
+    {
+        t = t.Bare;
+        if (t.IsCopy) return a;
+        if (t.Kind == TyKind.String) return $"bs_string_clone({a})";
+        if (t.IsObject || t.Kind is TyKind.Struct or TyKind.Sum or TyKind.Case)
+            if (Via(t, SystemInterface("ICloneable", t), "Clone") is { } m) return $"{Function(m)}({Self(m, a)})";
+        if (t.Kind is TyKind.Delegate or TyKind.Interface || t.Kind == TyKind.Class && !t.Def!.IsRecord && !Derives(t, "Clone"))
+        {
+            Errors.Add($"`{t}` cannot be cloned: implement `ICloneable<{t}>` or add `@derive(Clone)`");
+            return a;
+        }
+        return Fn("clone", t, $"{C(t)} $({C(t)}* a)", () =>
+        {
+            switch (t.Kind)
+            {
+                case TyKind.Array: return $"  {C(t)} r = {{ bs_alloc(a->len * (int64_t)sizeof *a->p), a->len }};\n  for (int64_t i = 0; i < a->len; i++) r.p[i] = {Clone(t.Elem!, "a->p[i]")};\n  return r;\n";
+                case TyKind.Sum:
+                    return $"  {C(t)} r = {{0}}; r.tag = a->tag;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => t.IsRecursiveSum
+                        ? $"    case {i}: if (a->box) {{ r.box = bs_alloc(sizeof({C(c)})); *({C(c)}*)r.box = {Clone(c, CaseAt(t, "(*a)", i))}; }} break;\n"
+                        : $"    case {i}: r.u.c{i} = {Clone(c, "a->u.c" + i)}; break;\n"))}  }}\n  return r;\n";
+                case TyKind.Class:
+                    var o = ObjectStruct(t);
+                    return $"  bs_obj* r = bs_new({TypeInfo(t)});\n{string.Concat(Fields(t).Select(f => $"  (({o}*)r)->{f.Name} = {Clone(f.Type, $"(({o}*)*a)->{f.Name}")};\n"))}  return r;\n";
+            }
+            return $"  {C(t)} r = {{0}};\n{string.Concat(t.OwnFields.Select(f => $"  r.{f.Name} = {(f.Type.Kind == TyKind.View ? "a->" + f.Name : Clone(f.Type, "a->" + f.Name))};\n"))}  return r;\n";
+        }) + $"(&{a})";
+    }
+
+    private string Compare(Ty t, string a, string b)
+    {
+        t = t.Bare;
+        if (t.IsNumeric || t.Kind == TyKind.Bool) return $"(({a} > {b}) - ({a} < {b}))";
+        if (t.Kind == TyKind.String) return $"bs_string_compare({a}, {b})";
+        if (Via(t, SystemInterface("IComparable", t), "CompareTo") is { } m) return $"{Function(m)}({Self(m, a)}, {b})";
+        return Fn("cmp", t, $"int32_t $({C(t)}* a, {C(t)}* b)", () =>
+        {
+            string All(IEnumerable<(string Name, Ty Type)> fs, string x, string y) => string.Concat(fs.Select(f => $"  if ((r = {Compare(f.Type, x + f.Name, y + f.Name)})) return r;\n"));
+            string body = t.Kind switch
+            {
+                TyKind.Array => $"  for (int64_t i = 0; i < a->len && i < b->len; i++) if ((r = {Compare(t.Elem!, "a->p[i]", "b->p[i]")})) return r;\n  r = (a->len > b->len) - (a->len < b->len);\n",
+                TyKind.Sum => $"  if (a->tag != b->tag) return a->tag < b->tag ? -1 : 1;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: return {Compare(c, CaseAt(t, "(*a)", i), CaseAt(t, "(*b)", i))};\n"))}  }}\n",
+                TyKind.Class => All(Fields(t), $"(({ObjectStruct(t)}*)*a)->", $"(({ObjectStruct(t)}*)*b)->"),
+                TyKind.Struct or TyKind.Case => All(t.OwnFields.Select(f => (f.Name, f.Type)), "a->", "b->"),
+                _ => "",
+            };
+            return $"  int32_t r = 0;\n{body}  return r;\n";
+        }) + $"(&{a}, &{b})";
+    }
+}

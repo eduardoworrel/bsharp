@@ -1,0 +1,413 @@
+// B# runtime implementation: memory, text, objects and process start/stop.
+#include "bsrt.h"
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdio.h>
+#ifndef __wasm__
+#include <sys/wait.h>
+#include <signal.h>
+#endif
+#include <unistd.h>
+
+static int s_argc;
+static char** s_argv;
+
+// ---- failure ----
+
+static void flush_out(void);
+
+_Noreturn static void die(const char* kind, const char* p, int len) {
+    flush_out();
+    fprintf(stderr, "%s: %.*s\n", kind, len, p);
+    fflush(stderr);
+    if (getenv("BSHARP_ABORT")) abort();
+    _Exit(101);
+}
+_Noreturn void bs_panic(bs_str m) { die("panic", m.p ? m.p : "", m.len); }
+_Noreturn void bs_fail(const char* m) { die("panic", m, (int)strlen(m)); }
+_Noreturn void bs_overflow(void) { bs_fail("arithmetic overflow"); }
+_Noreturn void bs_div_zero(void) { bs_fail("division by zero"); }
+_Noreturn void bs_no_match(void) { bs_fail("no pattern matched the value"); }
+_Noreturn void bs_unhandled(bs_str e) { die("unhandled error", e.p ? e.p : "", e.len); }
+_Noreturn void bs_index_fail(int64_t i, int64_t n) {
+    char b[96];
+    snprintf(b, sizeof b, "index %" PRId64 " is out of range for length %" PRId64, i, n);
+    bs_fail(b);
+}
+
+// ---- memory ----
+
+#ifdef BS_COUNT
+static _Atomic int64_t s_live;
+#define COUNT(n) (s_live += (n))
+#else
+#define COUNT(n) ((void)0)
+#endif
+
+void* bs_alloc_raw(int64_t size) {
+    if (size < 0) bs_fail("negative allocation size");
+    void* p = malloc(size ? (size_t)size : 1);
+    if (!p) bs_fail("out of memory");
+    COUNT(1);
+    return p;
+}
+void* bs_alloc(int64_t size) {
+    if (size < 0) bs_fail("negative allocation size");
+    void* p = calloc(1, size ? (size_t)size : 1);
+    if (!p) bs_fail("out of memory");
+    COUNT(1);
+    return p;
+}
+void* bs_realloc(void* p, int64_t size) {
+    if (!p) return bs_alloc_raw(size);
+    void* q = realloc(p, size > 0 ? (size_t)size : 1);
+    if (!q) bs_fail("out of memory");
+    return q;
+}
+void bs_free(void* p) { if (p) { COUNT(-1); free(p); } }
+void* bs_array(int64_t count, size_t size) {
+    int64_t total;
+    if (count < 0) bs_fail("negative array length");
+    if (__builtin_mul_overflow(count, (int64_t)size, &total)) bs_fail("out of memory");
+    return bs_alloc(total);
+}
+
+// ---- objects ----
+
+static const bs_itable* find_itable(const bs_type* t, const bs_type* iface) {
+    for (; t; t = t->base)
+        for (int32_t i = 0; i < t->iface_count; i++)
+            if (t->ifaces[i].iface == iface) return &t->ifaces[i];
+    return 0;
+}
+bool bs_is(bs_obj* o, const bs_type* t) {
+    if (!o) return false;
+    for (const bs_type* b = o->type; b; b = b->base) if (b == t) return true;
+    return find_itable(o->type, t) != 0;
+}
+void** bs_itab(bs_obj* o, const bs_type* iface) {
+    const bs_itable* t = find_itable(o->type, iface);
+    if (!t) bs_fail("interface not implemented");
+    return t->methods;
+}
+bs_obj* bs_cast(bs_obj* o, const bs_type* t) {
+    if (o && !bs_is(o, t)) {
+        char b[256];
+        snprintf(b, sizeof b, "cannot cast `%s` to `%s`", o->type->name, t->name);
+        bs_fail(b);
+    }
+    return o;
+}
+bs_str bs_obj_show(bs_obj* o) {
+    if (!o) return (bs_str){ (char*)"", 0, 0 };
+    for (const bs_type* t = o->type; t; t = t->base) if (t->vt[0]) return ((bs_str(*)(bs_obj*))t->vt[0])(o);
+    return bs_type_name(o);
+}
+bs_str bs_type_name(bs_obj* o) { return (bs_str){ (char*)o->type->name, (int32_t)strlen(o->type->name), 0 }; }
+
+// ---- text ----
+
+static bs_str owned(char* p, int64_t len) {
+    if (len > INT32_MAX) bs_fail("string too long");
+    return (bs_str){ p, (int32_t)len, (int32_t)(len ? len : 1) };
+}
+bs_str bs_string_new(const char* p, int64_t len) {
+    if (len == 0) return (bs_str){ (char*)"", 0, 0 };
+    char* q = bs_alloc_raw(len);
+    memcpy(q, p, (size_t)len);
+    return owned(q, len);
+}
+bs_str bs_string_clone(bs_str s) { return s.p ? bs_string_new(s.p, s.len) : s; }
+uint64_t bs_string_hash(bs_str s) {
+    uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)s.len, w;
+    int32_t i = 0;
+    for (; i + 8 <= s.len; i += 8) { memcpy(&w, s.p + i, 8); h = (h ^ w) * 0x9fb21c651e98df25ull; h ^= h >> 32; }
+    for (; i < s.len; i++) h = (h ^ (uint8_t)s.p[i]) * 0x100000001b3ull;
+    return bs_mix(h);
+}
+int32_t bs_string_compare(bs_str a, bs_str b) {
+    int32_t n = a.len < b.len ? a.len : b.len;
+    int c = n ? memcmp(a.p, b.p, (size_t)n) : 0;
+    return c < 0 ? -1 : c > 0 ? 1 : (a.len > b.len) - (a.len < b.len);
+}
+bs_str bs_concat(int32_t n, const bs_str* s) {
+    int64_t len = 0;
+    for (int32_t i = 0; i < n; i++) len += s[i].len;
+    if (len == 0) return (bs_str){ (char*)"", 0, 0 };
+    if (len > INT32_MAX) bs_fail("string too long");
+    char* p = bs_alloc_raw(len), *q = p;
+    for (int32_t i = 0; i < n; i++) if (s[i].len) { memcpy(q, s[i].p, (size_t)s[i].len); q += s[i].len; }
+    return owned(p, len);
+}
+bs_str bs_string_concat(bs_str a, bs_str b) { return bs_concat(2, (bs_str[]){ a, b }); }
+bs_str bs_string_slice(bs_str s, int32_t start, int32_t len) {
+    if (start < 0 || len < 0 || (int64_t)start + len > s.len) bs_index_fail((int64_t)start + len, s.len);
+    return (bs_str){ s.p + start, len, 0 };
+}
+int32_t bs_string_index_of(bs_str s, bs_str v, int32_t start) {
+    if (start < 0 || start > s.len) bs_index_fail(start, s.len);
+    if (v.len == 0) return start;
+    const char* p = s.p + start, *end = s.p + s.len - v.len + 1;
+    while (p < end && (p = memchr(p, v.p[0], (size_t)(end - p)))) {
+        if (memcmp(p, v.p, (size_t)v.len) == 0) return (int32_t)(p - s.p);
+        p++;
+    }
+    return -1;
+}
+int32_t bs_string_decode(bs_str s, int32_t at, uint32_t* out) {
+    const uint8_t* p = (const uint8_t*)s.p + at;
+    int32_t left = s.len - at;
+    uint32_t c = p[0];
+    int n = c < 0x80 ? 1 : c >= 0xf0 && c < 0xf5 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
+    if (n == 1) { *out = c; return at + 1; }
+    if (n == 0 || c >= 0xf5 || n > left) { *out = 0xfffd; return at + 1; }
+    c &= 0x7fu >> n;
+    for (int i = 1; i < n; i++) {
+        if ((p[i] & 0xc0) != 0x80) { *out = 0xfffd; return at + 1; }
+        c = c << 6 | (p[i] & 0x3f);
+    }
+    *out = c;
+    return at + n;
+}
+static int encode(uint32_t c, char* b) {
+    if (c < 0x80) { b[0] = (char)c; return 1; }
+    if (c < 0x800) { b[0] = (char)(0xc0 | c >> 6); b[1] = (char)(0x80 | (c & 0x3f)); return 2; }
+    if (c < 0x10000) { b[0] = (char)(0xe0 | c >> 12); b[1] = (char)(0x80 | (c >> 6 & 0x3f)); b[2] = (char)(0x80 | (c & 0x3f)); return 3; }
+    b[0] = (char)(0xf0 | c >> 18); b[1] = (char)(0x80 | (c >> 12 & 0x3f)); b[2] = (char)(0x80 | (c >> 6 & 0x3f)); b[3] = (char)(0x80 | (c & 0x3f));
+    return 4;
+}
+bs_str bs_char_to_string(uint32_t c) { char b[4]; return bs_string_new(b, encode(c, b)); }
+bool bs_is_unicode_letter(uint32_t c) {
+    // Letter blocks of the most used scripts; symbols and punctuation blocks are excluded.
+    return (c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7) || c == 0xaa || c == 0xb5 || c == 0xba || (c >= 0x250 && c <= 0x2af) || (c >= 0x370 && c <= 0x3ff && c != 0x37e && c != 0x387)
+        || (c >= 0x400 && c <= 0x52f) || (c >= 0x531 && c <= 0x587) || (c >= 0x5d0 && c <= 0x5ea) || (c >= 0x620 && c <= 0x64a) || (c >= 0x904 && c <= 0x939) || (c >= 0xe01 && c <= 0xe30)
+        || (c >= 0x10a0 && c <= 0x10ff) || (c >= 0x1e00 && c <= 0x1fff) || (c >= 0x3041 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0x20000 && c <= 0x323af);
+}
+static int32_t chars(bs_str s) { int32_t n = 0; for (int32_t i = 0; i < s.len; i++) n += (s.p[i] & 0xc0) != 0x80; return n; }
+bs_str bs_string_pad(bs_str s, int32_t width) {
+    int32_t n = chars(s), w = width < 0 ? -width : width;
+    if (n >= w) return bs_string_new(s.p, s.len);
+    int32_t pad = w - n;
+    char* p = bs_alloc_raw((int64_t)s.len + pad);
+    memset(p + (width < 0 ? s.len : 0), ' ', (size_t)pad);
+    if (s.len) memcpy(p + (width < 0 ? 0 : pad), s.p, (size_t)s.len);
+    return owned(p, (int64_t)s.len + pad);
+}
+static bs_str digits(uint64_t v, bool neg) {
+    char b[24]; int i = 24;
+    do b[--i] = (char)('0' + v % 10); while (v /= 10);
+    if (neg) b[--i] = '-';
+    return bs_string_new(b + i, 24 - i);
+}
+bs_str bs_int_to_string(int64_t v) { return digits(v < 0 ? 0 - (uint64_t)v : (uint64_t)v, v < 0); }
+bs_str bs_uint_to_string(uint64_t v) { return digits(v, false); }
+
+// Shortest text that reads back as the same number.
+static bs_str real(double v, int lo, int hi, bool single) {
+    if (v != v) return bs_string_new("NaN", 3);
+    if (isinf(v)) return v < 0 ? bs_string_new("-Infinity", 9) : bs_string_new("Infinity", 8);
+    char b[40];
+    int prec = lo;
+    for (; prec < hi; prec++) { snprintf(b, sizeof b, "%.*e", prec - 1, v); if (single ? strtof(b, 0) == (float)v : strtod(b, 0) == v) break; }
+    snprintf(b, sizeof b, "%.*e", prec - 1, v);
+    int exp = atoi(strchr(b, 'e') + 1);
+    char out[64];
+    if (exp >= -5 && exp < 15) snprintf(out, sizeof out, "%.*f", prec - 1 - exp > 0 ? prec - 1 - exp : 0, v);
+    else snprintf(out, sizeof out, "%.*E", prec - 1, v);
+    return bs_string_new(out, (int64_t)strlen(out));
+}
+bs_str bs_double_to_string(double v) { return real(v, 1, 17, false); }
+bs_str bs_float_to_string(float v) { return real(v, 1, 9, true); }
+
+static int format_spec(bs_str f, int def) { int n = 0; if (f.len < 2) return def; for (int32_t i = 1; i < f.len; i++) { if (f.p[i] < '0' || f.p[i] > '9') bs_fail("invalid format"); n = n * 10 + f.p[i] - '0'; } return n > 60 ? 60 : n; }
+static bs_str grouped(const char* s) {
+    char out[512]; int n = 0;
+    const char* p = s;
+    if (*p == '-') out[n++] = *p++;
+    int whole = (int)strcspn(p, ".");
+    for (int i = 0; p[i] && n < 500; i++) { if (i && i < whole && (whole - i) % 3 == 0) out[n++] = ','; out[n++] = p[i]; }
+    return bs_string_new(out, n);
+}
+bs_str bs_format_double(double v, bs_str f) {
+    char b[400], k = f.len ? f.p[0] : 'G';
+    switch (k) {
+        case 'F': case 'f': snprintf(b, sizeof b, "%.*f", format_spec(f, 2), v); break;
+        case 'N': case 'n': snprintf(b, sizeof b, "%.*f", format_spec(f, 2), v); return grouped(b);
+        case 'E': case 'e': snprintf(b, sizeof b, k == 'E' ? "%.*E" : "%.*e", format_spec(f, 6), v); break;
+        case 'P': case 'p': snprintf(b, sizeof b, "%.*f%%", format_spec(f, 2), v * 100); break;
+        case 'G': case 'g': if (f.len < 2) return bs_double_to_string(v); snprintf(b, sizeof b, "%.*G", format_spec(f, 15), v); break;
+        default: bs_fail("invalid format for a floating-point number");
+    }
+    return bs_string_new(b, (int64_t)strlen(b));
+}
+bs_str bs_format_int(int64_t v, bs_str f) {
+    char b[400], k = f.len ? f.p[0] : 'D';
+    switch (k) {
+        case 'D': case 'd': { bool neg = v < 0; snprintf(b, sizeof b, "%s%0*" PRIu64, neg ? "-" : "", format_spec(f, 1), neg ? 0 - (uint64_t)v : (uint64_t)v); break; }
+        case 'X': snprintf(b, sizeof b, "%0*" PRIX64, format_spec(f, 1), (uint64_t)v); break;
+        case 'x': snprintf(b, sizeof b, "%0*" PRIx64, format_spec(f, 1), (uint64_t)v); break;
+        case 'B': case 'b': { int w = format_spec(f, 1), n = 64; while (n > w && n > 1 && !((uint64_t)v >> (n - 1) & 1)) n--; for (int i = 0; i < n; i++) b[i] = (char)('0' + ((uint64_t)v >> (n - 1 - i) & 1)); b[n] = 0; break; }
+        case 'N': case 'n': { int d = format_spec(f, 0); char t[32]; snprintf(t, sizeof t, "%" PRId64, v); if (d == 0) return grouped(t); snprintf(b, sizeof b, "%s.%0*d", t, d, 0); return grouped(b); }
+        default: return bs_format_double((double)v, f);
+    }
+    return bs_string_new(b, (int64_t)strlen(b));
+}
+bool bs_parse_uint(bs_str s, uint64_t* v) {
+    int32_t i = s.len && s.p[0] == '+';
+    if (i >= s.len) return false;
+    uint64_t r = 0;
+    for (; i < s.len; i++) {
+        unsigned d = (unsigned)(uint8_t)s.p[i] - '0';
+        if (d > 9 || __builtin_mul_overflow(r, 10, &r) || __builtin_add_overflow(r, d, &r)) return false;
+    }
+    *v = r;
+    return true;
+}
+bool bs_parse_int(bs_str s, int64_t* v) {
+    bool neg = s.len && s.p[0] == '-';
+    uint64_t u;
+    if (neg) { s.p++; s.len--; if (s.len && s.p[0] == '+') return false; }
+    if (!bs_parse_uint(s, &u) || u > (uint64_t)INT64_MAX + neg) return false;
+    *v = (int64_t)(neg ? 0 - u : u);
+    return true;
+}
+bool bs_parse_double(bs_str s, double* v) {
+    char b[512];
+    if (s.len == 0 || s.len >= (int32_t)sizeof b || !strchr("+-.0123456789NI", s.p[0])) return false;
+    memcpy(b, s.p, (size_t)s.len);
+    b[s.len] = 0;
+    if (strpbrk(b, "xXpP")) return false;
+    char* end;
+    *v = strtod(b, &end);
+    return end == b + s.len;
+}
+
+// ---- buffers ----
+
+void bs_buf_add(bs_sbuf* b, const char* p, int64_t len) {
+    if (len == 0) return;
+    if (b->len + len > b->cap) {
+        int64_t cap = b->cap * 2 > b->len + len ? b->cap * 2 : b->len + len + 16;
+        b->p = bs_realloc(b->p, cap);
+        b->cap = cap;
+    }
+    memcpy(b->p + b->len, p, (size_t)len);
+    b->len += len;
+}
+void bs_buf_take(bs_sbuf* b, bs_str s) { bs_buf_add(b, s.p, s.len); bs_str_drop(&s); }
+bs_str bs_buf_done(bs_sbuf* b) { if (b->len == 0) { bs_free(b->p); return (bs_str){ (char*)"", 0, 0 }; } return owned(b->p, b->len); }
+
+// Mirrors the fields of System.Text.StringBuilder.
+typedef struct { bs_obj h; uint8_t* data; int32_t length, capacity; } sb_obj;
+static uint8_t* sb_room(sb_obj* s, int64_t extra) {
+    int64_t need = (int64_t)s->length + extra;
+    if (need > INT32_MAX) bs_fail("string too long");
+    if (need > s->capacity) {
+        int64_t cap = (int64_t)s->capacity * 2 > need ? (int64_t)s->capacity * 2 : need + 16;
+        if (cap > INT32_MAX) cap = INT32_MAX;
+        s->data = bs_realloc(s->data, cap);
+        s->capacity = (int32_t)cap;
+    }
+    return s->data + s->length;
+}
+void bs_sb_append(bs_obj* o, bs_str t) {
+    sb_obj* s = (sb_obj*)o;
+    if (!t.len) return;
+    memcpy(sb_room(s, t.len), t.p, (size_t)t.len);
+    s->length += t.len;
+}
+void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; s->length += encode(c, (char*)sb_room(s, 4)); }
+bs_str bs_sb_to_string(uint8_t* d, int32_t len) { return bs_string_new((char*)d, len); }
+
+// ---- process ----
+
+static char s_out[1 << 14];
+static size_t s_out_len;
+static _Atomic int s_out_lock;
+static void lock_out(void) { while (__atomic_exchange_n((int*)&s_out_lock, 1, __ATOMIC_ACQUIRE)) { } }
+static void unlock_out(void) { __atomic_store_n((int*)&s_out_lock, 0, __ATOMIC_RELEASE); }
+static void write_all(int fd, const char* p, size_t n) {
+    while (n) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0) { if (errno == EINTR) continue; return; }
+        p += w; n -= (size_t)w;
+    }
+}
+static void flush_out(void) { size_t n = s_out_len; s_out_len = 0; write_all(1, s_out, n); }
+void bs_write(int32_t fd, bs_str s) {
+    if (fd != 1) { flush_out(); write_all(fd, s.p, (size_t)s.len); return; }
+    static int tty = -1;
+    lock_out();
+    if (tty < 0) tty = isatty(1);
+    if (s_out_len + (size_t)s.len > sizeof s_out) flush_out();
+    if ((size_t)s.len > sizeof s_out) write_all(1, s.p, (size_t)s.len);
+    else if (s.len) { memcpy(s_out + s_out_len, s.p, (size_t)s.len); s_out_len += (size_t)s.len; }
+    if (tty && s.len && s.p[s.len - 1] == '\n') flush_out();
+    unlock_out();
+}
+bool bs_read_line(bs_str* line) {
+    flush_out();
+    bs_sbuf b = {0};
+    int c;
+    while ((c = getchar()) != EOF && c != '\n') { char x = (char)c; bs_buf_add(&b, &x, 1); }
+    if (c == EOF && b.len == 0) return false;
+    if (b.len && b.p[b.len - 1] == '\r') b.len--;
+    bs_str_drop(line);
+    *line = bs_buf_done(&b);
+    return true;
+}
+void bs_start(int argc, char** argv) { s_argc = argc; s_argv = argv; }
+int64_t bs_arg_count(void) { return s_argc > 1 ? s_argc - 1 : 0; }
+bs_str* bs_args(void) {
+    int64_t n = bs_arg_count();
+    bs_str* a = bs_array(n, sizeof(bs_str));
+    for (int64_t i = 0; i < n; i++) a[i] = bs_string_new(s_argv[i + 1], (int64_t)strlen(s_argv[i + 1]));
+    return a;
+}
+int bs_finish(int code) {
+    flush_out();
+#ifdef BS_COUNT
+    if (s_live != 0) { fprintf(stderr, "memory leak: %" PRId64 " blocks were not freed\n", (int64_t)s_live); if (code == 0) code = 102; }
+#endif
+    return code;
+}
+
+int bs_run_tests(const bs_test* tests, int count) {
+    int failed = 0, ran = 0;
+    const char* only = s_argc > 1 ? s_argv[1] : 0;
+    for (int i = 0; i < count; i++) {
+        if (only && !strstr(tests[i].name, only)) continue;
+        ran++;
+        flush_out();
+#ifndef __wasm__
+        // One process per test: a panic or a leak fails only that test.
+        fflush(stdout); fflush(stderr);
+        pid_t pid = fork();
+        if (pid == 0) {
+#ifdef BS_COUNT
+            int64_t before = s_live;
+#endif
+            tests[i].run();
+            flush_out();
+#ifdef BS_COUNT
+            if (s_live != before) { fprintf(stderr, "memory leak: %" PRId64 " blocks were not freed\n", (int64_t)(s_live - before)); _exit(102); }
+#endif
+            _exit(0);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (!ok && WIFSIGNALED(status)) printf("  killed by signal %d\n", WTERMSIG(status));
+#else
+        tests[i].run();
+        bool ok = true;
+        flush_out();
+#endif
+        printf("%s %s\n", ok ? "ok  " : "FAIL", tests[i].name);
+        failed += !ok;
+    }
+    printf("%d passed, %d failed\n", ran - failed, failed);
+    fflush(stdout);
+    return failed ? 1 : 0;
+}

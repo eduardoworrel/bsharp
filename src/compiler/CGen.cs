@@ -1,0 +1,599 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+using Microsoft.CodeAnalysis;
+
+namespace BSharp;
+
+public sealed partial class CGen
+{
+    public readonly List<string> Errors = [];
+    private readonly Func<IMethodSymbol, MirBody?> _bodies;
+    private readonly List<Diag> _diags;
+    private readonly bool _lines;
+    private readonly Dictionary<MethodRef, string> _functions = [];
+    private readonly List<(INamedTypeSymbol Type, string? Init)> _statics = [];
+    private readonly HashSet<ISymbol> _staticTypes = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, Ty> _staticFields = new(SymbolEqualityComparer.Default);
+    private int _next;
+
+    public CGen(Func<IMethodSymbol, MirBody?> bodies, List<Diag> diags, bool lines) { _bodies = bodies; _diags = diags; _lines = lines; }
+
+    // ---- program ----
+
+    public string Program(IMethodSymbol main)
+    {
+        var f = Function(new MethodRef(main, []));
+        Drain();
+        bool args = main.Parameters.Length == 1;
+        var sb = new StringBuilder("int main(int argc, char** argv) {\n  bs_start(argc, argv);\n  bs_statics_init();\n");
+        if (args) sb.Append($"  {C(Ty.ArrayOf(Ty.String))} a = {{ (bs_str*)bs_args(), bs_arg_count() }};\n");
+        var ret = Signature.ReturnTy(main);
+        var call = $"{f}({(args ? "a" : "")})";
+        sb.Append(ret == Ty.I32 ? $"  int r = {call};\n" : $"  {call};\n  int r = 0;\n");
+        if (args) sb.Append($"  {Drop(Ty.ArrayOf(Ty.String), "&a")};\n");
+        sb.Append("  bs_statics_drop();\n  return bs_finish(r);\n}\n");
+        return Finish(sb.ToString());
+    }
+
+    /// <summary>A program that runs tests chosen by index or all of them.</summary>
+    public string Tests(IReadOnlyList<(string Name, IMethodSymbol Method)> tests)
+    {
+        var fs = tests.Select(t => Function(new MethodRef(t.Method, []))).ToList();
+        Drain();
+        return Finish($"static const bs_test tests[] = {{ {string.Concat(tests.Select((t, i) => $"{{ {CStr(t.Name)}, (void(*)(void)){fs[i]} }}, "))}{{0, 0}} }};\nint main(int argc, char** argv) {{ bs_start(argc, argv); bs_statics_init(); int r = bs_run_tests(tests, {tests.Count}); bs_statics_drop(); return bs_finish(r); }}\n");
+    }
+
+    private void Drain() { while (_work.TryDequeue(out var a)) a(); }
+
+    private string Finish(string main)
+    {
+        var order = _statics.OrderBy(s => s.Type.ContainingAssembly.Name == "bsharp.core" ? 0 : 1)
+            .ThenBy(s => s.Type.DeclaringSyntaxReferences[0].SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(s => s.Type.DeclaringSyntaxReferences[0].Span.Start).ToList();
+        var drops = _staticFields.Where(f => f.Value.NeedsDrop).Select(f => $"  {Drop(f.Value, "&s" + Ty.SymbolId(f.Key))};\n").ToList();
+        Drain();
+        var fields = string.Concat(_staticFields.Select(f => $"static {C(f.Value)} s{Ty.SymbolId(f.Key)}; // {f.Key.ToDisplayString()}\n"));
+        var layouts = Layouts();
+        return "#include \"bsrt.h\"\n" + layouts + _protos + fields + _data + _code
+            + $"static void bs_statics_init(void) {{\n{string.Concat(order.Where(s => s.Init != null).Select(s => $"  {s.Init}();\n"))}}}\nstatic void bs_statics_drop(void) {{\n{string.Concat(drops)}}}\n" + main;
+    }
+
+    // ---- functions ----
+
+    private static (Ty Ret, List<Ty> Params) Shape(MethodRef m)
+    {
+        var map = m.Map;
+        var ps = new List<Ty>();
+        if (Signature.ThisTy(m.Def) is { } t) ps.Add(t.Subst(map));
+        ps.AddRange(m.Def.Parameters.Select(p => Signature.ParamTy(p).Subst(map)));
+        ps.AddRange(Signature.Needs(m.Def).Select(n => n.Subst(map)));
+        return (Signature.ReturnTy(m.Def).Subst(map), ps);
+    }
+
+    public string Function(MethodRef m)
+    {
+        if (_functions.TryGetValue(m, out var name)) return name;
+        name = Names.Safe((m.Def.ContainingType?.Name ?? "") + "_" + m.Def.Name) + "_" + ++_next;
+        _functions[m] = name;
+        var (ret, ps) = Shape(m);
+        int needs = Signature.Needs(m.Def).Length;
+        var head = $"{C(ret)} {name}({(ps.Count == 0 ? "void" : string.Join(", ", ps.Select((p, i) => i < ps.Count - needs ? $"{C(p)} l{i + 1}" : $"{C(p)} svc{i - (ps.Count - needs)}")))})";
+        _protos.Append($"static {head};\n");
+        _work.Enqueue(() =>
+        {
+            var body = _bodies(m.Def);
+            if (body is null) { Errors.Add($"`{m.Def.ToDisplayString()}` has no body"); _code.Append($"static {head} {{ __builtin_trap(); }}\n"); return; }
+            new Body(this, body, m.Map, name).Write(head);
+        });
+        return name;
+    }
+
+    private string Static(IFieldSymbol f)
+    {
+        if (_staticFields.TryAdd(f, Ty.Of(f.Type)))
+        {
+            C(Ty.Of(f.Type));
+            UseStatics(f.ContainingType);
+        }
+        return "s" + Ty.SymbolId(f);
+    }
+
+    private void UseStatics(INamedTypeSymbol type)
+    {
+        type = type.OriginalDefinition;
+        if (!_staticTypes.Add(type)) return;
+        var body = Lowering.LowerStatics(type, _diags);
+        if (body is null) return;
+        var name = "statics_" + Ty.SymbolId(type);
+        _statics.Add((type, name));
+        _protos.Append($"static void {name}(void);\n");
+        _work.Enqueue(() => new Body(this, body, TyMap.Empty, name).Write($"void {name}(void)"));
+    }
+
+    // ---- bodies ----
+
+    private sealed class Body(CGen g, MirBody body, TyMap map, string name)
+    {
+        private readonly StringBuilder _sb = new();
+        // Frames of borrowed closures: one per creation site, reused by every iteration of a loop.
+        private readonly StringBuilder _decls = new();
+        private int _tmp;
+        private readonly Dictionary<MirBody, string> _closures = [];
+
+        private Ty T(Ty t) => t.Subst(map);
+        private string C(Ty t) => g.C(T(t));
+
+        public void Write(string head)
+        {
+            _sb.Append("static ").Append(head).Append(" {\n");
+            int declarations = _sb.Length;
+            foreach (var l in body.Locals)
+            {
+                if (l.Kind == LocalKind.Param)
+                {
+                    if (l.Index > body.ParamCount)
+                    {
+                        int i = body.Needs.IndexOf(body.Needs.First(n => SymbolEqualityComparer.Default.Equals(n.Def, l.Symbol)));
+                        _sb.Append($"  {C(l.Ty)} l{l.Index} = svc{i};\n");
+                    }
+                    continue;
+                }
+                if (l.Ty.Kind == TyKind.Void) continue;
+                _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? " // " + l.Name : "")}\n");
+            }
+            foreach (var b in Reachable())
+            {
+                _sb.Append($"B{b.Id}:;\n");
+                foreach (var s in b.Stmts) { Position(s.At); Statement(s); }
+                Position(b.Term?.At);
+                _sb.Append("  ").Append(b.Term switch
+                {
+                    TGoto t => $"goto B{t.To.Id};",
+                    TBranch t => $"if ({Op(t.Cond)}) goto B{t.Then.Id}; else goto B{t.Else.Id};",
+                    TReturn => body.ReturnTy.Kind == TyKind.Void ? "return;" : "return l0;",
+                    _ => "__builtin_unreachable();",
+                }).Append('\n');
+            }
+            _sb.Append("}\n").Insert(declarations, _decls);
+            g._code.Append(_sb);
+        }
+
+        private IEnumerable<Block> Reachable()
+        {
+            var seen = new HashSet<Block>();
+            var order = new List<Block>();
+            var stack = new Stack<Block>([body.Blocks[0]]);
+            while (stack.TryPop(out var b))
+            {
+                if (!seen.Add(b)) continue;
+                order.Add(b);
+                foreach (var s in b.Successors.Reverse()) stack.Push(s);
+            }
+            return order;
+        }
+
+        private int _line = -1;
+        private void Position(SyntaxNode? at)
+        {
+            if (!g._lines || at is null) return;
+            var p = at.SyntaxTree.GetLineSpan(at.Span);
+            int line = p.StartLinePosition.Line + 1;
+            if (line == _line) return;
+            _line = line;
+            _sb.Append($"#line {line} {CStr(p.Path)}\n");
+        }
+
+        public static string Zero(Ty t) => t.Kind switch
+        {
+            TyKind.View => Zero(t.Elem!),
+            TyKind.String or TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum => "{0}",
+            _ => "0",
+        };
+
+        private string ZeroValue(Ty t) => Zero(t) == "0" ? "0" : $"(({g.C(t)}){{0}})";
+
+        // ---- places and operands ----
+
+        private string At(Place p)
+        {
+            string e;
+            Ty cur;
+            if (p.Static is { } s) { e = g.Static(s); cur = Ty.Of(s.Type); }
+            else { e = "l" + p.Local; cur = T(body.Locals[p.Local].Ty); }
+            foreach (var x in p.Projs)
+            {
+                switch (x.Kind)
+                {
+                    case ProjKind.Field: e = cur.Bare.IsObject ? $"(({g.ObjectStruct(cur.Bare)}*){e})->{x.Name}" : $"{e}.{x.Name}"; break;
+                    case ProjKind.Deref: e = $"(*{e})"; break;
+                    case ProjKind.Index: e = $"{e}.p[bs_index(l{x.Index}, {e}.len)]"; break;
+                    case ProjKind.Case: g.C(cur.Bare); e = g.CaseAt(cur.Bare, e, x.Index); break;
+                    case ProjKind.Capture: e = $"(({EnvOf(body)}*)l1)->c{x.Index}"; break;
+                }
+                cur = T(x.Ty);
+            }
+            return e;
+        }
+
+        private string EnvOf(MirBody b) => "struct env_" + (ReferenceEquals(b, body) ? name : _closures[b]);
+
+        private string Op(Operand o)
+        {
+            switch (o.Use)
+            {
+                case Use.Const: return Literal(o.Value, T(o.Ty));
+                case Use.Move: return g.Take(T(o.Place!.Ty), At(o.Place!));
+                case Use.RefShare or Use.RefMut: return "&" + At(o.Place!);
+                default: return At(o.Place!);
+            }
+        }
+
+        private string Literal(object? v, Ty t)
+        {
+            t = t.Bare;
+            switch (v)
+            {
+                case null: return ZeroValue(t);
+                case string s: return StrLit(s);
+                case bool b: return b ? "true" : "false";
+                case char c: return "((uint32_t)" + (int)c + "u)";
+                case double d: return Real(d);
+                case float f: return "(float)" + Real(f);
+            }
+            var u = Underlying(t);
+            if (u.Kind == TyKind.Float) return Real(Convert.ToDouble(v, CultureInfo.InvariantCulture));
+            if (v is ulong or uint) return $"(({g.C(t)}){Convert.ToUInt64(v)}ull)";
+            long n = Convert.ToInt64(v, CultureInfo.InvariantCulture);
+            return n == long.MinValue ? "INT64_MIN" : $"(({g.C(t)}){n}ll)";
+        }
+
+        private static string Real(double d) => double.IsNaN(d) ? "NAN" : double.IsPositiveInfinity(d) ? "INFINITY" : double.IsNegativeInfinity(d) ? "(-INFINITY)"
+            : d.ToString("R", CultureInfo.InvariantCulture) is var s && s.AsSpan().IndexOfAny('.', 'E', 'e') < 0 ? s + ".0" : d.ToString("R", CultureInfo.InvariantCulture);
+
+        // An operand as an lvalue, for functions that take addresses.
+        private string Lvalue(Operand o)
+        {
+            if (o.Place != null && o.Use is not (Use.Move or Use.RefShare or Use.RefMut)) return At(o.Place);
+            if (o.Use is Use.RefShare or Use.RefMut) return At(o.Place!);
+            var t = "k" + _tmp++;
+            _sb.Append($"  {C(o.Ty)} {t} = {Op(o)};\n");
+            return t;
+        }
+
+        // ---- statements ----
+
+        private void Statement(Stmt s)
+        {
+            switch (s)
+            {
+                case SDrop d:
+                    if (T(d.Place.Ty).NeedsDrop) _sb.Append($"  {g.Drop(T(d.Place.Ty), "&" + At(d.Place))};\n");
+                    break;
+                case SAssign { To: null } a:
+                    if (Value(a.Value) is { Length: > 0 } v) _sb.Append($"  {v};\n");
+                    break;
+                case SAssign a:
+                {
+                    var ty = T(a.To!.Ty);
+                    var e = Value(a.Value);
+                    if (ty.Kind == TyKind.Void || T(a.Value.Ty).Kind == TyKind.Void) { if (e.Length > 0) _sb.Append($"  {e};\n"); break; }
+                    if (!a.Init && ty.NeedsDrop)
+                    {
+                        var t = "k" + _tmp++;
+                        _sb.Append($"  {{ {g.C(ty)} {t} = {e}; {g.Drop(ty, "&" + At(a.To))}; {At(a.To)} = {t}; }}\n");
+                    }
+                    else _sb.Append($"  {At(a.To)} = {e};\n");
+                    break;
+                }
+            }
+        }
+
+        // ---- rvalues ----
+
+        private string Value(Rvalue v)
+        {
+            var ty = T(v.Ty);
+            switch (v)
+            {
+                case RUse u: return Op(u.Value);
+                case RDefault: return ty.Kind == TyKind.Void ? "" : ZeroValue(ty);
+                case RBin b: return Binary(b);
+                case RUn u:
+                {
+                    var a = Op(u.A);
+                    if (u.Op == "-" && u.Checked && Underlying(ty).Kind == TyKind.Int) return $"BS_CHECKED(sub, {g.C(ty)}, 0, {a})";
+                    if (u.Op == "-" && ty.Kind == TyKind.Int) return $"(({g.C(ty)})(0 - (uint{ty.Bits}_t){a}))";
+                    return u.Op == "!" ? $"(!{a})" : $"(({g.C(ty)})({u.Op}{a}))";
+                }
+                case RCast c: return Cast(c);
+                case RCall c: return Call(T, c);
+                case RInvoke i:
+                {
+                    var ps = i.Args.Select(a => C(a.Ty)).Prepend("bs_fn*");
+                    var fn = Lvalue(i.Fn);
+                    return $"(({g.C(ty)}(*)({string.Join(", ", ps)})){fn}->code)({string.Join(", ", i.Args.Select(Op).Prepend(fn))})";
+                }
+                case RNative n: return Native(n);
+                case RRaw r: return Raw(r);
+                case RNew: return $"bs_new({g.TypeInfo(ty)})";
+                case RSum s:
+                    if (!ty.IsRecursiveSum) return $"(({g.C(ty)}){{ .tag = {s.Case}, .u.c{s.Case} = {Op(s.Payload)} }})";
+                    var cty = ty.Cases[s.Case];
+                    var box = "k" + _tmp++;
+                    _sb.Append($"  {g.C(cty)}* {box} = bs_alloc(sizeof({g.C(cty)})); *{box} = {Op(s.Payload)};\n");
+                    return $"(({g.C(ty)}){{ {s.Case}, {box} }})";
+                case RTag t: g.C(T(t.Place.Ty)); return $"({At(t.Place)}.tag == {t.Case})";
+                case RArray a: return $"(({g.C(ty)}){{ bs_array({Op(a.Length)}, sizeof({g.C(ty.Elem!)})), {Op(a.Length)} }})";
+                case RArrayLength a: return $"((int32_t){At(a.Array)}.len)";
+                case RClosure c: return Closure(c);
+                case RMethodGroup m: return MethodGroup(m);
+                case RBox b:
+                {
+                    var from = T(b.A.Ty).Bare;
+                    var t = "k" + _tmp++;
+                    _sb.Append($"  bs_obj* {t} = bs_new({(b.A.Use == Use.Share && from.NeedsDrop ? g.BorrowedBox(from) : g.TypeInfo(from))}); (({g.Box(from)}*){t})->v = {Op(b.A)};\n");
+                    return t;
+                }
+                case RIsType i: return $"bs_is({Op(i.A)}, {g.TypeInfo(T(i.Target))})";
+            }
+            throw new InvalidOperationException(v.GetType().Name);
+        }
+
+        private string Binary(RBin b)
+        {
+            var t = Underlying(T(b.OperandTy).Bare);
+            string x = Op(b.A), y = Op(b.B);
+            if (b.Op is "==" or "!=" or "<" or "<=" or ">" or ">=")
+                return t.IsObject ? $"((void*){x} {b.Op} (void*){y})" : $"({x} {b.Op} {y})";
+            var c = g.C(T(b.Ty));
+            if (t.Kind == TyKind.Bool) return $"(({x}) {b.Op} ({y}))";
+            if (t.Kind == TyKind.Pointer) return $"({x} {b.Op} {y})";
+            if (t.Kind == TyKind.Float) return b.Op == "%" ? (t.Bits == 32 ? "fmodf" : "fmod") + $"({x}, {y})" : $"({x} {b.Op} {y})";
+            string u = $"uint{t.Bits}_t", s = g.C(t);
+            switch (b.Op)
+            {
+                case "+" or "-" or "*":
+                    if (b.Checked) return $"BS_CHECKED({b.Op switch { "+" => "add", "-" => "sub", _ => "mul" }}, {s}, {x}, {y})";
+                    return t.Bits < 32 ? $"(({c})({x} {b.Op} {y}))" : $"(({c})(({u}){x} {b.Op} ({u}){y}))";
+                case "/": return t.Signed ? $"BS_DIV({s}, {x}, {y})" : $"BS_UDIV({s}, {x}, {y})";
+                case "%": return t.Signed ? $"BS_REM({s}, {x}, {y})" : $"BS_UREM({s}, {x}, {y})";
+                case "<<": return $"(({c})(({u}){x} << (({y}) & {t.Bits - 1})))";
+                case ">>": return $"(({c})({x} >> (({y}) & {t.Bits - 1})))";
+                case ">>>": return $"(({c})(({u}){x} >> (({y}) & {t.Bits - 1})))";
+                default: return $"(({c})({x} {b.Op} {y}))";
+            }
+        }
+
+        private string Cast(RCast c)
+        {
+            Ty from = T(c.A.Ty).Bare, to = T(c.Ty).Bare;
+            var a = Op(c.A);
+            if (from == to) return a;
+            if (from.IsObject)
+            {
+                if (to.IsObject)
+                {
+                    bool up = to.Kind == TyKind.Class && Bases(from).Contains(to) || to.Kind == TyKind.Interface && (from.Kind == TyKind.Interface ? from.Def!.AllInterfaces.Any(i => Ty.Of(i).Subst(from.Map) == to) : InterfacesOf(from).Contains(to));
+                    return up ? a : $"{(c.Checked ? "bs_cast" : "bs_as")}({a}, {g.TypeInfo(to)})";
+                }
+                var o = "k" + _tmp++;
+                _sb.Append($"  bs_obj* {o} = {(c.Checked ? "bs_cast" : "bs_as")}({a}, {g.TypeInfo(to)}); {g.C(to)} {o}v = (({g.Box(to)}*){o})->v;\n");
+                if (c.A.Use == Use.Move) _sb.Append($"  bs_free({o});\n");
+                return o + "v";
+            }
+            if (from.Kind == TyKind.Sum && to.Kind == TyKind.Sum)
+            {
+                var f = Lvalue(c.A);
+                var r = "k" + _tmp++;
+                _sb.Append($"  {g.C(to)} {r} = {{0}}; switch ({f}.tag) {{\n");
+                for (int i = 0; i < from.Cases.Length; i++)
+                {
+                    int j = to.Cases.IndexOf(from.Cases[i]);
+                    if (j < 0) continue;
+                    var ct = from.Cases[i];
+                    _sb.Append(to.IsRecursiveSum ? $"    case {i}: {r}.tag = {j}; {r}.box = bs_alloc(sizeof({g.C(ct)})); *({g.C(ct)}*){r}.box = {g.CaseAt(from, f, i)}; break;\n" : $"    case {i}: {r}.tag = {j}; {r}.u.c{j} = {g.CaseAt(from, f, i)}; break;\n");
+                }
+                _sb.Append("  }\n");
+                return r;
+            }
+            Ty uf = Underlying(from), ut = Underlying(to);
+            var tc = g.C(to);
+            if (from.Kind == TyKind.Pointer || to.Kind == TyKind.Pointer) return $"(({tc})(uintptr_t){a})";
+            if (ut.Kind == TyKind.Float || ut.Kind == TyKind.Bool) return $"(({tc}){a})";
+            if (uf.Kind == TyKind.Float) return $"BS_FROM_REAL({tc}, {a}, {(ut.Signed ? -Math.Pow(2, ut.Bits - 1) : 0).ToString("R", CultureInfo.InvariantCulture)}, {Math.Pow(2, ut.Signed ? ut.Bits - 1 : ut.Bits).ToString("R", CultureInfo.InvariantCulture)}, {(c.Checked ? 1 : 0)})";
+            if (!c.Checked) return $"(({tc}){a})";
+            if (ut.Kind == TyKind.Char) return $"bs_to_char({a})";
+            return $"BS_NARROW({tc}, {g.C(uf)}, {a})";
+        }
+
+        private static IEnumerable<Ty> Bases(Ty t) { for (Ty? b = t; b != null; b = b.BaseClass) yield return b; }
+
+        private string Call(Func<Ty, Ty> sub, RCall c)
+        {
+            var m = c.Method.Subst(map);
+            var args = c.Args.Concat(c.Services).ToList();
+            var ret = T(c.Ty);
+            string Join(IEnumerable<string> a) => string.Join(", ", a);
+            var recv = c.Recv is null ? null : T(c.Recv).Bare;
+            var kind = c.Kind;
+            if (kind == CallKind.Constrained)
+            {
+                var self = Lvalue(c.Args[0]);
+                if (T(c.Args[0].Place!.Ty) is { Kind: TyKind.Ref }) self = $"(*{self})";
+                if (!recv!.IsObject)
+                {
+                    var iface = m.Def.ContainingType.TypeKind == TypeKind.Interface ? Ty.Of(m.Def.ContainingType).Subst(m.Map) : null;
+                    var impl = iface is null ? OverrideOf(recv, m.Def.Name, m.Def.Parameters.Length) : Implementation(recv, iface, m.Def);
+                    if (impl is null || impl.Def.IsExtern) return Intrinsic(m.Def.Name, recv, [self, .. c.Args.Skip(1).Select(Lvalue)], ret);
+                    if (m.Def.TypeParameters.Length > 0) impl = new MethodRef(impl.Def.OriginalDefinition, [.. impl.Args.Take(impl.Args.Length - impl.Def.TypeParameters.Length), .. m.Args.Skip(m.Args.Length - m.Def.TypeParameters.Length)]);
+                    return $"{g.Function(impl)}({Join(args.Skip(1).Select(Op).Prepend(g.Self(impl, self)))})";
+                }
+                kind = m.Def.ContainingType.TypeKind == TypeKind.Interface ? CallKind.Interface : CallKind.Virtual;
+                if (kind == CallKind.Virtual && m.Def.Name == "ToString") return $"bs_obj_show({self})";
+                return Dispatch(m, kind, recv, ret, self, args.Skip(1).Select(a => (C(a.Ty), Op(a))).ToList());
+            }
+            if (kind == CallKind.Direct) return $"{g.Function(m)}({Join(args.Select(Op))})";
+            return Dispatch(m, kind, recv!, ret, Lvalue(c.Args[0]), args.Skip(1).Select(a => (C(a.Ty), Op(a))).ToList());
+        }
+
+        private string Dispatch(MethodRef m, CallKind kind, Ty recv, Ty ret, string self, List<(string Type, string Value)> args)
+        {
+            string slot;
+            if (kind == CallKind.Interface)
+            {
+                var iface = Ty.Of(m.Def.ContainingType).Subst(m.Map);
+                slot = $"bs_itab({self}, {g.TypeInfo(iface)})[{InterfaceSlots(iface).FindIndex(x => SymbolEqualityComparer.Default.Equals(x, m.Def))}]";
+            }
+            else
+            {
+                var root = m.Def;
+                while (root.OverriddenMethod is { } o) root = o;
+                root = root.OriginalDefinition;
+                slot = $"{self}->type->vt[{g.Slots(Ty.Of(m.Def.ContainingType).Subst(m.Map)).FindIndex(s => SymbolEqualityComparer.Default.Equals(s.Root, root))}]";
+            }
+            return $"(({g.C(ret)}(*)({string.Join(", ", args.Select(a => a.Type).Prepend("bs_obj*"))})){slot})({string.Join(", ", args.Select(a => a.Value).Prepend(self))})";
+        }
+
+        private string Intrinsic(string method, Ty t, List<string> a, Ty ret)
+        {
+            switch (method)
+            {
+                case "ToString": return g.Show(t, a[0]);
+                case "Equals": return g.Equal(t, a[0], a[1]);
+                case "Hash": return g.Hash(t, a[0]);
+                case "GetHashCode": return $"((int32_t){g.Hash(t, a[0])})";
+                case "Clone": return g.Clone(t, a[0]);
+                case "CompareTo": return g.Compare(t, a[0], a[1]);
+            }
+            g.Errors.Add($"`{t}` does not implement `{method}`");
+            return ZeroValue(ret);
+        }
+
+        private string Native(RNative n)
+        {
+            var ty = T(n.Ty);
+            Ty A(int i) => T(n.Args[i].Ty).Bare;
+            switch (n.Name)
+            {
+                case "$isnull" or "$notnull":
+                {
+                    var t = A(0);
+                    var a = Lvalue(n.Args[0]);
+                    var isNull = t.Kind switch
+                    {
+                        TyKind.String or TyKind.Array => $"({a}.p == 0)",
+                        TyKind.Class or TyKind.Interface or TyKind.Delegate or TyKind.Pointer => $"({a} == 0)",
+                        TyKind.Struct when t.Def!.IsSystem("Nullable", 1) => $"(!{a}.f_hasValue)",
+                        _ => "false",
+                    };
+                    return n.Name == "$isnull" ? isNull : $"(!{isNull})";
+                }
+                case "$concat": return $"bs_concat({n.Args.Length}, (bs_str[]){{ {string.Join(", ", n.Args.Select(Op))} }})";
+                case "$strlen": return $"({Op(n.Args[0])}.len)";
+                case "$strat": var s = Lvalue(n.Args[0]); return $"((uint8_t){s}.p[bs_index({Op(n.Args[1])}, {s}.len)])";
+                case "$eq": return g.Equal(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
+                case "$hash": return ty == Ty.I32 ? $"((int32_t){g.Hash(A(0), Lvalue(n.Args[0]))})" : g.Hash(A(0), Lvalue(n.Args[0]));
+                case "$getHashCode": return $"((int32_t){g.Hash(A(0), Lvalue(n.Args[0]))})";
+                case "$show": return g.Show(A(0), Lvalue(n.Args[0]));
+                case "$clone": return g.Clone(A(0), Lvalue(n.Args[0]));
+                case "$compareTo": return g.Compare(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
+            }
+            if (n.Name[0] == '$') { g.Errors.Add($"extern method without an implementation: {n.Name[1..]}"); return ZeroValue(ty); }
+            if (!n.Name.StartsWith("bs_") && g._made.Add("native " + n.Name))
+                g._protos.Append($"extern {g.C(ty)} {n.Name}({string.Join(", ", n.Args.Select(a => C(a.Ty)).DefaultIfEmpty("void"))});\n");
+            return $"{n.Name}({string.Join(", ", n.Args.Select(a => T(a.Ty) is { Kind: TyKind.Ref } ? Op(a) : Op(a)))})";
+        }
+
+        private string Raw(RRaw r)
+        {
+            var e = T(r.Elem);
+            var c = g.C(e);
+            string A(int i) => Op(r.Args[i]);
+            switch (r.Name)
+            {
+                case "Alloc": return $"(({c}*)bs_alloc_raw((int64_t){A(0)} * (int64_t)sizeof({c})))";
+                case "Realloc": return $"(({c}*)bs_realloc({A(0)}, (int64_t){A(1)} * (int64_t)sizeof({c})))";
+                case "Free": return $"bs_free({A(0)})";
+                case "Take": return $"(*{A(0)})";
+                case "Put": return $"(*{A(0)} = {A(1)})";
+                case "Drop": return e.NeedsDrop ? g.Drop(e, A(0)) : $"((void){A(0)})";
+                case "Move": return $"memmove({A(0)}, {A(1)}, (size_t)({A(2)}) * sizeof({c}))";
+                case "NeedsDrop": return e.NeedsDrop ? "true" : "false";
+                case "AddressOf": return A(0);
+                case "SizeOf": return $"((int64_t)sizeof({c}))";
+            }
+            g.Errors.Add("unknown Raw operation: " + r.Name);
+            return "0";
+        }
+
+        // ---- closures ----
+
+        private string Closure(RClosure c)
+        {
+            if (!_closures.TryGetValue(c.Body, out var fn))
+            {
+                _closures[c.Body] = fn = "closure_" + ++g._next;
+                var ps = c.Body.Locals.Skip(1).Take(c.Body.ParamCount).Select((l, i) => $"{C(l.Ty)} l{i + 1}");
+                var head = $"{C(c.Body.ReturnTy)} {fn}({string.Join(", ", ps)})";
+                foreach (var cap in c.Body.Captures) C(cap.Ty);
+                g._protos.Append($"static {head};\n");
+                // Emitted before the function that creates the closure, so the layout is known to both.
+                g._data.Append($"struct env_{fn} {{ bs_fn h; {string.Concat(c.Body.Captures.Select((x, i) => $"{C(x.Ty)} c{i}; "))}}};\n");
+                new Body(g, c.Body, map, fn).Write(head);
+                if (c.Owned && c.Body.Captures.Count > 0)
+                    g._code.Append($"static void drop_{fn}(bs_fn* f) {{ struct env_{fn}* e = (void*)f; (void)e; {string.Concat(c.Body.Captures.Select((x, i) => T(x.Ty).NeedsDrop ? g.Drop(T(x.Ty), "&e->c" + i) + "; " : ""))}}}\n");
+            }
+            if (c.Captures.IsEmpty)
+            {
+                if (g._made.Add("static " + fn)) g._data.Append($"static struct env_{fn} {fn}_v = {{ {{ (void*){fn}, 0 }} }};\n");
+                return $"(&{fn}_v.h)";
+            }
+            var t = "k" + _tmp++;
+            var init = string.Concat(c.Captures.Select((o, i) => $" {t}->c{i} = {Op(o)};"));
+            if (c.Owned) _sb.Append($"  struct env_{fn}* {t} = bs_alloc(sizeof *{t}); {t}->h = (bs_fn){{ (void*){fn}, drop_{fn} }};{init}\n");
+            else
+            {
+                _decls.Append($"  struct env_{fn} {t}f;\n");
+                _sb.Append($"  struct env_{fn}* {t} = &{t}f; {t}->h = (bs_fn){{ (void*){fn}, 0 }};{init}\n");
+            }
+            return $"(&{t}->h)";
+        }
+
+        private string MethodGroup(RMethodGroup m)
+        {
+            var target = m.Method.Subst(map);
+            var fn = g.Function(target);
+            var (ret, ps) = Shape(target);
+            bool self = m.Receiver.Length > 0;
+            var thunk = (self ? "bound_" : "plain_") + fn;
+            if (g._made.Add(thunk))
+            {
+                var rest = ps.Skip(self ? 1 : 0).ToList();
+                g._data.Append($"struct env_{thunk} {{ bs_fn h; {(self ? g.C(ps[0]) + " self; " : "")}}};\n");
+                g._code.Append($"static {g.C(ret)} {thunk}({string.Join(", ", rest.Select((p, i) => $"{g.C(p)} a{i}").Prepend("bs_fn* f"))}) {{ {(ret.Kind == TyKind.Void ? "" : "return ")}{fn}({string.Join(", ", (self ? [$"((struct env_{thunk}*)f)->self"] : Array.Empty<string>()).Concat(rest.Select((_, i) => "a" + i)))}); }}\n");
+                g._protos.Append($"static {g.C(ret)} {thunk}({string.Join(", ", rest.Select(p => g.C(p)).Prepend("bs_fn*"))});\n");
+                if (!self) g._data.Append($"static struct env_{thunk} {thunk}_v = {{ {{ (void*){thunk}, 0 }} }};\n");
+            }
+            if (!self) return $"(&{thunk}_v.h)";
+            var t = "k" + _tmp++;
+            bool owned = T(m.Ty).Kind != TyKind.View;
+            if (!owned) _decls.Append($"  struct env_{thunk} {t}f;\n");
+            _sb.Append($"  struct env_{thunk}* {t} = {(owned ? $"bs_alloc(sizeof *{t})" : $"&{t}f")}; {t}->h = (bs_fn){{ (void*){thunk}, {(owned ? "bs_fn_plain" : "0")} }}; {t}->self = {Op(m.Receiver[0])};\n");
+            return $"(&{t}->h)";
+        }
+    }
+
+    /// <summary>Descriptor of a box whose content belongs to someone else.</summary>
+    private string BorrowedBox(Ty t)
+    {
+        var name = "tv" + t.Id;
+        if (_made.Add(name))
+        {
+            TypeInfo(t);
+            Box(t);
+            _protos.Append($"extern const bs_type {name};\n");
+            _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())}, sizeof(struct b{t.Id}), 0, &tb{t.Id}, 0, 0, {{ (void*){BoxShow(t)}, 0, 0 }} }};\n");
+        }
+        return "&" + name;
+    }
+}

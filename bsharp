@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec dotnet "$(dirname "$(readlink -f "$0")")/src/compiler/bin/Release/net10.0/BSharp.Compiler.dll" "$@"

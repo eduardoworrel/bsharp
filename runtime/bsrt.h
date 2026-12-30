@@ -1,0 +1,154 @@
+// B# runtime: values without a garbage collector. Included by every generated program.
+#pragma once
+#include <float.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+// ---- representations ----
+
+// UTF-8 text. p == 0 is null; cap == 0 means the bytes belong to someone else (literal or borrow).
+typedef struct { char* p; int32_t len, cap; } bs_str;
+
+typedef struct bs_type bs_type;
+typedef struct bs_obj { const bs_type* type; } bs_obj;
+typedef struct { const bs_type* iface; void** methods; } bs_itable;
+struct bs_type {
+    const char* name;
+    size_t size;
+    void (*drop)(bs_obj*);
+    const bs_type* base;
+    int32_t iface_count;
+    const bs_itable* ifaces;
+    void* vt[];
+};
+
+// Closure header; the captures follow. drop == 0 means static or on the stack.
+typedef struct bs_fn { void* code; void (*drop)(struct bs_fn*); } bs_fn;
+
+typedef struct { const char* name; void (*run)(void); } bs_test;
+
+// ---- failure ----
+
+_Noreturn void bs_panic(bs_str message);
+_Noreturn void bs_fail(const char* message);
+_Noreturn void bs_overflow(void);
+_Noreturn void bs_div_zero(void);
+_Noreturn void bs_index_fail(int64_t index, int64_t len);
+_Noreturn void bs_no_match(void);
+_Noreturn void bs_unhandled(bs_str error);
+
+// ---- memory ----
+
+void* bs_alloc_raw(int64_t size);
+void* bs_alloc(int64_t size); // zeroed
+void* bs_realloc(void* p, int64_t size);
+void bs_free(void* p);
+void* bs_array(int64_t count, size_t size);
+
+static inline bs_obj* bs_new(const bs_type* t) { bs_obj* o = bs_alloc((int64_t)t->size); o->type = t; return o; }
+
+static inline void bs_str_drop(bs_str* s) { if (s->cap) bs_free(s->p); *s = (bs_str){0}; }
+static inline bs_str bs_str_take(bs_str* s) { bs_str v = *s; *s = (bs_str){0}; return v; }
+static inline bs_obj* bs_obj_take(bs_obj** o) { bs_obj* v = *o; *o = 0; return v; }
+static inline bs_fn* bs_fn_take(bs_fn** f) { bs_fn* v = *f; *f = 0; return v; }
+static inline void bs_obj_drop(bs_obj** p) {
+    bs_obj* o = *p;
+    if (!o) return;
+    *p = 0;
+    if (o->type->drop) o->type->drop(o);
+    bs_free(o);
+}
+static inline void bs_fn_drop(bs_fn** p) {
+    bs_fn* f = *p;
+    *p = 0;
+    if (f && f->drop) { f->drop(f); bs_free(f); }
+}
+static inline void bs_fn_plain(bs_fn* f) { (void)f; }
+
+// ---- arithmetic ----
+
+static inline int64_t bs_index(int64_t i, int64_t len) {
+    if (__builtin_expect((uint64_t)i >= (uint64_t)len, 0)) bs_index_fail(i, len);
+    return i;
+}
+#define BS_CHECKED(op, T, a, b) ({ T r_; if (__builtin_expect(__builtin_##op##_overflow((T)(a), (T)(b), &r_), 0)) bs_overflow(); r_; })
+#define BS_DIV(T, a, b) ({ T a_ = (a), b_ = (b); if (b_ == 0) bs_div_zero(); if (b_ == -1 && a_ != 0 && a_ == (T)(0 - (uint64_t)a_)) bs_overflow(); (T)(a_ / b_); })
+#define BS_REM(T, a, b) ({ T a_ = (a), b_ = (b); if (b_ == 0) bs_div_zero(); b_ == -1 ? (T)0 : (T)(a_ % b_); })
+#define BS_UDIV(T, a, b) ({ T a_ = (a), b_ = (b); if (b_ == 0) bs_div_zero(); (T)(a_ / b_); })
+#define BS_UREM(T, a, b) ({ T a_ = (a), b_ = (b); if (b_ == 0) bs_div_zero(); (T)(a_ % b_); })
+#define BS_NARROW(T, S, v) ({ S s_ = (v); T t_ = (T)s_; if (__builtin_expect((S)t_ != s_ || (t_ < 0) != (s_ < 0), 0)) bs_overflow(); t_; })
+// lo is inclusive, hi exclusive. Unchecked conversions saturate; NaN gives zero.
+#define BS_FROM_REAL(T, v, lo, hi, checked) ({ double d_ = trunc((double)(v)); T t_; \
+    if (d_ >= (double)(lo) && d_ < (double)(hi)) t_ = (T)d_; \
+    else if (checked) bs_overflow(); \
+    else if (d_ != d_) t_ = 0; \
+    else t_ = d_ < 0 ? ((T)-1 < 0 ? (T)(1ull << (sizeof(T) * 8 - 1)) : (T)0) : ((T)-1 < 0 ? (T)~(1ull << (sizeof(T) * 8 - 1)) : (T)-1); t_; })
+static inline uint32_t bs_to_char(int64_t v) { if (v < 0 || v > 0x10ffff || (v >= 0xd800 && v < 0xe000)) bs_overflow(); return (uint32_t)v; }
+
+static inline uint64_t bs_mix(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+}
+
+// ---- objects ----
+
+bool bs_is(bs_obj* o, const bs_type* t);
+void** bs_itab(bs_obj* o, const bs_type* iface);
+bs_obj* bs_cast(bs_obj* o, const bs_type* t);
+static inline bs_obj* bs_as(bs_obj* o, const bs_type* t) { return bs_is(o, t) ? o : 0; }
+bs_str bs_obj_show(bs_obj* o);
+bs_str bs_type_name(bs_obj* o);
+static inline bool bs_same_object(bs_obj* a, bs_obj* b) { return a == b; }
+static inline int32_t bs_object_hash(bs_obj* o) { return (int32_t)bs_mix((uint64_t)(uintptr_t)o); }
+
+// ---- text ----
+
+bs_str bs_string_new(const char* p, int64_t len);
+bs_str bs_string_clone(bs_str s);
+static inline bs_str bs_str_clone_or_empty(bs_str s) { return s.p ? bs_string_clone(s) : (bs_str){ (char*)"", 0, 0 }; }
+static inline bool bs_string_equal(bs_str a, bs_str b) { return a.len == b.len && !a.p == !b.p && (a.p == b.p || memcmp(a.p, b.p, (size_t)a.len) == 0); }
+uint64_t bs_string_hash(bs_str s);
+int32_t bs_string_compare(bs_str a, bs_str b);
+bs_str bs_string_concat(bs_str a, bs_str b);
+bs_str bs_concat(int32_t n, const bs_str* parts);
+bs_str bs_string_slice(bs_str s, int32_t start, int32_t len);
+int32_t bs_string_index_of(bs_str s, bs_str value, int32_t start);
+int32_t bs_string_decode(bs_str s, int32_t at, uint32_t* value);
+bs_str bs_string_pad(bs_str s, int32_t width);
+bs_str bs_char_to_string(uint32_t c);
+bool bs_is_unicode_letter(uint32_t c);
+bs_str bs_int_to_string(int64_t v);
+bs_str bs_uint_to_string(uint64_t v);
+bs_str bs_float_to_string(float v);
+bs_str bs_double_to_string(double v);
+bs_str bs_format_int(int64_t v, bs_str format);
+bs_str bs_format_double(double v, bs_str format);
+bool bs_parse_int(bs_str s, int64_t* v);
+bool bs_parse_uint(bs_str s, uint64_t* v);
+bool bs_parse_double(bs_str s, double* v);
+
+typedef struct { char* p; int64_t len, cap; } bs_sbuf;
+void bs_buf_add(bs_sbuf* b, const char* p, int64_t len);
+static inline void bs_buf_lit(bs_sbuf* b, const char* s) { bs_buf_add(b, s, (int64_t)strlen(s)); }
+void bs_buf_take(bs_sbuf* b, bs_str s); // appends and frees s
+bs_str bs_buf_done(bs_sbuf* b);
+
+void bs_sb_append(bs_obj* sb, bs_str s);
+void bs_sb_append_char(bs_obj* sb, uint32_t c);
+bs_str bs_sb_to_string(uint8_t* data, int32_t len);
+
+// ---- process ----
+
+void bs_write(int32_t fd, bs_str s);
+bool bs_read_line(bs_str* line);
+void bs_start(int argc, char** argv);
+bs_str* bs_args(void);
+int64_t bs_arg_count(void);
+int bs_finish(int code);
+int bs_run_tests(const bs_test* tests, int count);
