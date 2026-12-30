@@ -1,0 +1,1 @@
+record R(string N, List<int> L); var r = new R("a".Clone(), [1]); var q = r with { N = "b".Clone() }; q.L.Add(2); Console.WriteLine(r.L.Count);

@@ -1,0 +1,2 @@
+dynamic d = 4; Console.WriteLine(d);
+class Q { public event Action? E; } class R { ~R() { } } static unsafe void P() { int x = 1; int* p = &x; }

@@ -1,0 +1,10 @@
+// The error is right, but its text says "a later use" instead of naming the first task, and it points at column 1.
+static void Two()
+{
+    int total = 0;
+    scope
+    {
+        fork { total += 1; };
+        fork { total += 2; };
+    }
+}

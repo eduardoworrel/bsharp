@@ -1,0 +1,3 @@
+service Log { void W(string s); }
+service S { int G(); } layer L : S { public int G() needs Log { Log.W("hi"); return 1; } }
+static int U() needs S => S.G(); provide (new L()) { Console.WriteLine(U()); }

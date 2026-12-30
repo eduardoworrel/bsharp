@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+class K { public Pos P; public K() { Show(); P = 3; } void Show() => Console.WriteLine((int)P); } new K();

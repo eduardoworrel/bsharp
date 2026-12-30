@@ -1,0 +1,13 @@
+// 18. System.Decimal exists in the library (lib/System/Decimal.bs); the compiler still treats `decimal` as a C number.
+//     Needs: built-in operators and conversions of `decimal` -> its op_* methods (they are all declared there),
+//     literals and constants -> new Decimal(lo, mid, hi, isNegative, scale), and `case 1.5m`.
+decimal a = 1.5m;
+decimal b = a * 3 + 0.05m;
+Console.WriteLine($"{a} {b} {b > a} {(int)b} {(double)b} {-b} {a == 1.50m}");   // 1.5 4.55 True 4 4.55 -4.55 True
+b += 1; b++;
+const decimal Vat = 0.230m;
+Console.WriteLine($"{b} {Vat}");                                                   // 6.55 0.230
+switch (a) { case 1.5m: Console.WriteLine("hit"); break; }                           // hit
+var text = a switch { > 2m => "large", >= 1.50m => "medium", _ => "small" };
+Console.WriteLine(text);                                                           // medium
+decimal? none = null; Console.WriteLine($"{(none ?? 0m) + 1} {(decimal)0.1}");       // 1 0.1

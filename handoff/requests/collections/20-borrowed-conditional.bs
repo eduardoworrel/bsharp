@@ -1,0 +1,4 @@
+// 20. A conditional or `switch` expression with borrowed sides should give the borrow. Today both ask for owned values.
+static view string Cut(string s, bool all) => all ? s : s.Slice(0, 3);                    // BS1007 on `s.Slice(0, 3)`
+[Static] static view string Name(int i) => i switch { 0 => "Sunday", _ => "Monday" };    // BS1006
+Console.WriteLine($"{Cut("Sunday", false)} {Name(1)}");                                 // Sun Monday

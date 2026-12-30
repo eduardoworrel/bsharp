@@ -1,0 +1,2 @@
+class N { public string V = "a".Clone(); } class H { public N X = new N(); }
+var h = new H(); var x = h.X; h.X = new N(); Console.WriteLine(x.V);

@@ -1,0 +1,9 @@
+// Expected: compiles. `Next` is declared `Option<T>`: what it returns can hold what a Seq<T> holds, not a borrow of the Seq itself.
+abstract class Seq<T>
+{
+    public abstract mut Option<T> Next();
+    public move List<T> ToList() { var r = new List<T>(); while (Next() is Some(var x)) r.Add(move x); return r; } // BS1004 + BS1006 today
+}
+// Expected: error at this override, because it returns a borrow of `this` through T.
+sealed class Bad : Seq<view string> { private string _s = "a" + 1; public override mut Option<view string> Next() => Option<view string>.Some(_s); }
+Console.WriteLine(1);

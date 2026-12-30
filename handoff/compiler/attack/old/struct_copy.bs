@@ -1,0 +1,1 @@
+struct S { public string N; } var a = new S { N = "x".Clone() }; var b = a; a = new S { N = "y".Clone() }; Console.WriteLine(b.N);

@@ -1,0 +1,10 @@
+// Patterns over a nullable enum with payloads. a) `is Ball(var size)` does not find the case (CS0246), though it does when the value is not
+// nullable. b) `is { } s` gives `s` the type `object`. In a test with a record that has the same shape in scope, a) crashed the compiler instead
+// ("Sequence contains no elements", Lower.Expressions.cs, deconstruction in a pattern).
+enum Shot { Ball(double Size), Rope }
+static Shot? Throw() => Shot.Ball(2.5);
+static void Main()
+{
+    Console.WriteLine(Throw() is Ball(var size) ? size : 0.0);
+    if (Throw() is { } s) { Shot t = s; }
+}

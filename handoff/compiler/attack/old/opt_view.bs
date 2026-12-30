@@ -1,0 +1,1 @@
+List<string> l = ["a".Clone()]; var o = l.FirstOrDefault(); l.Clear(); Console.WriteLine(o ?? "none");

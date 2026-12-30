@@ -1,0 +1,1 @@
+interface IK { void Keep(string s); } class K : IK { view string v = ""; public mut void Keep(string s) { v = s; } public string V => v; }

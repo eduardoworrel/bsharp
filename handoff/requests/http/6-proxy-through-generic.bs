@@ -1,0 +1,12 @@
+// Unsound: BS1013 looks only at the direct call of Shape.Proxy. Through a generic function `S` is still a parameter there, so the check
+// passes, and `Escapes` below compiles although `Plain` is not [HoldsBorrows]. Expected BS1013 at the call of Make<Plain>, or BS1006.
+using System.Threading.Tasks;
+class NoError { }
+service Plain { int Length(string name); }
+class Counting(view List<int> seen) : IProxy<NoError>
+{
+    public T Call<T, A>(int method, A arguments) fails NoError { Console.WriteLine(seen.Count); fail new NoError(); }
+}
+static S Make<S>(move Counting c) => Shape.Proxy<S, Counting, NoError>(move c);
+static Plain Escapes() { var seen = new List<int>(); return Make<Plain>(new Counting(seen)); }
+static void Main() { Console.WriteLine(Escapes().Length("a")); }

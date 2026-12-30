@@ -1,0 +1,1 @@
+static Func<int> F() { var l = new List<int>(); l.Add(1); return () => l.Count; } Console.WriteLine(F()());

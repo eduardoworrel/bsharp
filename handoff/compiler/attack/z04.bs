@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+var a = new Pos[2]; Console.WriteLine((int)a[0]);

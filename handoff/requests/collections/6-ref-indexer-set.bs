@@ -1,0 +1,1 @@
+class D { private int _v; public ref int this[string k] { get => ref _v; set { _v = value; } } }

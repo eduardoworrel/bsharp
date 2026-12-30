@@ -1,0 +1,2 @@
+class A : List2 { } class List2 { public E GetEnumerator() => new E(); } struct E { private int _i; public mut bool MoveNext() => ++_i < 3; public int Current => _i; }
+foreach (var x in new A()) Console.WriteLine(x);

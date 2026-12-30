@@ -1,0 +1,1 @@
+static void F(mut List<string> a, List<string> b) { a.Clear(); Console.WriteLine(b[0]); } List<string> l = ["x".Clone()]; F(mut l, l);

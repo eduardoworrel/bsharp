@@ -1,0 +1,6 @@
+delegate bool Pred<T>(T x);
+class Holder<T> { private view Pred<T> _f; public Holder(view Pred<T> f) { _f = f; } public bool Run(T x) { Pred<T> g = _f; return g(x); } }
+static Holder<string> Hold(Pred<string> f) => new Holder<string>(f);
+var hs = new List<Holder<string>>();
+for (int i = 0; i < 3; i++) { int k = i; hs.Add(Hold(x => x.Length > k)); }
+foreach (var h in hs) Console.WriteLine(h.Run("a1"));

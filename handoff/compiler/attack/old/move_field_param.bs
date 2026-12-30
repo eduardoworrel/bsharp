@@ -1,0 +1,1 @@
+class A { public string N = "n".Clone(); } static string T(A a) => move a.N; var a = new A(); T(a); Console.WriteLine(a.N);

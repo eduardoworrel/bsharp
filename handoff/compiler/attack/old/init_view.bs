@@ -1,0 +1,1 @@
+class C { public view string V; public C(string s) { V = s; } } static C F() { var s = "a".Clone(); return new C(s); } Console.WriteLine(F().V);

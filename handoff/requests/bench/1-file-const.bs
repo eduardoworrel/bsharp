@@ -1,0 +1,4 @@
+// A file-level `const` is a local of the top-level code, so functions and tests cannot see it (CS8801). File-level functions can be seen everywhere.
+const int Limit = 3;
+static int Twice() => Limit * 2;
+Console.WriteLine(Twice());

@@ -1,0 +1,1 @@
+class Node { public static readonly Node Root = new Node("r"); public string N; public Node(string n) { N = n; } public override string ToString() => N == Root.N ? "root" : N; } Console.WriteLine(Node.Root); Console.WriteLine(new Node("x"));

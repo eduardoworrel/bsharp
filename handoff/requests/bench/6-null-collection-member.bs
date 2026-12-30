@@ -1,0 +1,4 @@
+@derive(Json, Show)
+record User(string Name, List<string>? Tags = null);
+Console.WriteLine(Json.Write(new User("a", null)));
+Console.WriteLine(new User("a", null) == new User("a", null));   // same: List_Equals gets null

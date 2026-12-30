@@ -1,0 +1,8 @@
+static view string D2(List<string> q) => q[0];
+static void A() { var l = new List<string>(); var v = l[0]; l.Clear(); Console.WriteLine(v); }
+static void A2() { var l = new List<string>(); var v = D2(l); l.Clear(); Console.WriteLine(v); }
+static void A3() { var l = new List<string>(); var v = D2(l); l.Add("x"); Console.WriteLine(v); }
+static void A4() { var l = new List<string>(); view string v = l[0]; l.Add("x"); Console.WriteLine(v); }
+class Q<T> { T _p; public Q(move T p) { _p = move p; } public ref T P => ref _p; public ref T R(int i) { if (i > 1) Z(); return ref _p; } void Z() {} public mut void Clear() {} }
+static void B1() { var q = new Q<string>("a"); var v = q.P; q.Clear(); Console.WriteLine(v); }
+static void B2() { var q = new Q<string>("a"); var v = q.R(1); q.Clear(); Console.WriteLine(v); }

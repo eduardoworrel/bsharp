@@ -1,0 +1,2 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class X : IComparable<X> { public int CompareTo(X o) needs Log { Log.W("cmp"); return 0; } } var l = new List<X> { new X(), new X() }; l.Sort();

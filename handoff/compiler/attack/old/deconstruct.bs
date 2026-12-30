@@ -1,0 +1,1 @@
+record R(string N, int K); var r = new R("a".Clone(), 1); var (n, k) = r; r = new R("b".Clone(), 2); Console.WriteLine(n);

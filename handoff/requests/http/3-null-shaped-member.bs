@@ -1,0 +1,3 @@
+using System.Text;
+@derive(Json) class A { public List<int>? L { get; set; } public Dictionary<string,int>? D { get; set; } }
+static void Main() { Console.WriteLine(Json.Write(new A())); }

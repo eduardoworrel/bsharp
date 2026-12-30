@@ -1,0 +1,3 @@
+record Person(string Name, int Age);
+var p = new Person("a", 1);
+Console.WriteLine(p.Age);

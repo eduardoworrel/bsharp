@@ -1,0 +1,1 @@
+class C { public int V = 1; } static void A(List<C?> l) { if (l.First() is Some({ } w)) Console.WriteLine(w.V); }

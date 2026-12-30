@@ -1,0 +1,4 @@
+// Every named value has an arm, and the switch is refused: "missing cases: (Op)2". Expected: accepted, and a panic if a cast made another value.
+enum Op { Up, Down }
+static int F(Op o) => o switch { Op.Up => 1, Op.Down => 2 };
+Console.WriteLine(F(Op.Up));

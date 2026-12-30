@@ -1,0 +1,1 @@
+string s = "a".Clone(); (view string, int) t = (s, 1); s = "bbbb".Clone(); Console.WriteLine(t.Item1);

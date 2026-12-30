@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+enum E { A(Pos P), B } E e = default; Console.WriteLine(e is E.A);

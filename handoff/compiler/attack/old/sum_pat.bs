@@ -1,0 +1,1 @@
+enum E { S(string T), Z } var e = E.S("aa".Clone()); if (e is E.S(var t)) { e = E.Z; Console.WriteLine(t); }

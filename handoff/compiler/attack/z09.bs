@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+static T[] Many<T>() => new T[3]; Console.WriteLine((int)Many<Pos>()[0]);

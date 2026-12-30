@@ -1,0 +1,2 @@
+static class Ext { extension(int x) { public int Thrice => x * 3; } }
+Console.WriteLine(4.Thrice);

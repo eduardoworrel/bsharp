@@ -1,0 +1,2 @@
+using System.Security.Cryptography;
+Console.WriteLine(Hash.Size(HashAlgorithm.SHA256));

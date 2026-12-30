@@ -1,0 +1,39 @@
+// Wanted: @derive on a service, enough for a library to build a router and a typed client from one declaration
+// (Blood's @derive(http.Api)). Only the three marked primitives are the compiler's; the rest is library code.
+//
+// 1. Shape.Of<S>() for a service: ShapeKind.Service, one member per abstract method, with MemberName, MemberDoc and
+//    Attribute(i, ...) of the method. MemberShape(i) is a Record made of the parameters (names, attributes such as
+//    [FromBody], optional ones not required). Shape.Element of that record is the shape of the result (null for void).
+// 2. Shape.Invoke: reads the arguments of method i as that record, calls it and writes the result.
+//    public static void Invoke<S, R, W, E>(S service, int method, mut R reader, mut W writer) fails E
+//        where R : IShapeReader<E> where W : IShapeWriter;   // the methods fail with E too, or do not fail
+// 3. Shape.Proxy: a layer of S whose methods all go to one function. `call` returns the reader for the result.
+//    public interface IProxy<R, E> { R Call<A>(int method, A arguments) fails E; }   // A is shaped as in 1
+//    public static S Proxy<S, P, R, E>(move P proxy) where P : IProxy<R, E> where R : IShapeReader<E>;
+
+@derive(Json)
+record User(long Id, string Name);
+
+sealed class ApiError { }
+
+[ShapeTrait] static class Api { }
+sealed class GetAttribute : Attribute { public GetAttribute(string path) { } }
+
+@derive(Api)
+shareable service Users
+{
+    /// Finds a user.
+    [Get("/users/{id}")] User Find(long id) fails ApiError;
+    [Get("/users")] List<User> Search(string? name, int limit = 10) fails ApiError;
+}
+
+layer LiveUsers : Users
+{
+    public User Find(long id) fails ApiError => new User(id, "Ada");
+    public List<User> Search(string? name, int limit = 10) fails ApiError => new List<User>();
+}
+
+var s = Shape.Of<Users>();
+Console.WriteLine($"{s.Kind} {s.Name} {s.Count}");                                    // Service Users 2
+Console.WriteLine($"{s.MemberName(0)} {s.Attribute(0, "Get")} {s.MemberDoc(0)}");       // Find /users/{id} Finds a user.
+Console.WriteLine($"{s.MemberShape(1).MemberName(1)} {s.MemberShape(1).IsRequired(1)}"); // limit False

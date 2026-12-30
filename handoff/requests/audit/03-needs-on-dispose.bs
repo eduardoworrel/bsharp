@@ -1,0 +1,2 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class X : IDisposable { public mut void Dispose() needs Log { Log.W("disp"); } } { using var x = new X(); }

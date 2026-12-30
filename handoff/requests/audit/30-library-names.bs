@@ -1,0 +1,1 @@
+string[] n = ["b", "a"]; n.Sort(); Console.WriteLine(n[0]);

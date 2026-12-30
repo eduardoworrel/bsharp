@@ -1,0 +1,4 @@
+class Bag<T> : ICloneable<Bag<T>> { private List<T> _l = new(); static extern U Copy<U>(U v); public mut void Add(move T v) { _l.Add(move v); } public Bag<T> Clone() { var b = new Bag<T>(); foreach (var x in _l) b.Add(Dup.Clone(x)); return b; } }
+static class Dup { public static extern T Clone<T>(T v); }
+var b = new Bag<Action>();
+Console.WriteLine(1);

@@ -1,0 +1,1 @@
+int[] a = [1,2,3]; var s = a[1..]; a = [9]; Console.WriteLine(s[0]);

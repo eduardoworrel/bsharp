@@ -1,0 +1,1 @@
+class Box<T>(T v) { public T V => v; } static Box<view string> F() { var s = "a".Clone(); return new Box<view string>(s); } Console.WriteLine(F().V);

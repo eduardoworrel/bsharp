@@ -1,0 +1,5 @@
+delegate bool Pred<T>(T x);
+class Owner<T>(move Pred<T> f) { public bool Run(T x) => f(x); }
+string p = "a" + 1; view string v = p; int k = 2;
+Console.WriteLine(new Owner<string>(x => x.StartsWith(v) && x.Length > k).Run("a1b"));
+Console.WriteLine(new Owner<string>(x => x.StartsWith(p)).Run("a1b"));

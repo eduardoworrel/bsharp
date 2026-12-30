@@ -1,0 +1,18 @@
+class Node { public int V; public Node? Next; }
+static void Take(view Node n) { Console.WriteLine(n.V); }
+static view Node D(Node? h) { view Node? n = h; return n; }
+static view Node D2(Node? h) { return h; }
+static view Node D3(Node? h) => h;
+static void P1(Node? h) { Take(h); }
+static void P2(Node? h) { view Node? n = h; Take(n); }
+static void P3() { Take(null); }
+static void P4(Node? h) { view Node n = h; Take(n); }
+static void P5(view Node? h) { view Node n = h; Take(n); }
+static void P6(view Node? h) { List<view Node> l = []; l.Add(h); }
+static void P7(view Node? h) { (view Node, int) l = (h, 1); }
+static void P8(List<view Node?> h) { List<view Node> l = h.Clone(); }
+static void P9() { view Node n = null; Take(n); }
+static void P10(view Node? h) { view Node n; n = h; Take(n); }
+static void P11(view Node? h) { view Node[] n = [h]; }
+static void P12(List<Node?> h) { foreach (view Node n in h) Take(n); }
+class H { public view Node X; public H(view Node? n) { X = n; } }

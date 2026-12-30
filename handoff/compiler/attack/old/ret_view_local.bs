@@ -1,0 +1,1 @@
+static view string F() { string s = "a" + "b"; return s; } Console.WriteLine(F());

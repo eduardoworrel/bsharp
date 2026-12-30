@@ -1,0 +1,7 @@
+type NE = string where value.Length > 0;
+static NE Make() => (NE)("ab" + 1);
+static view string A() { NE n = Make(); return n; }
+static void B() { NE n = Make(); view string v = n; n = Make(); Console.WriteLine(v); }
+static void C() { view string v = ""; { NE n = Make(); v = n; } Console.WriteLine(v); }
+static view string D(NE n) { return n; }
+static void E() { NE n = Make(); view string v = n; Console.WriteLine(v); string s = move n; Console.WriteLine(s); }

@@ -1,0 +1,3 @@
+// Expected: compiles, a literal lives as long as the program. Today: BS1006, "borrows this temporary value".
+static void F() { var words = "b a".Split(" "); Console.WriteLine(words.Count); }
+F();

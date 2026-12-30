@@ -1,0 +1,7 @@
+class C { public int V = 1; }
+static view T Id<T>(T x) => x;
+static void Take(view C c) {}
+static void B(Dictionary<string, C?> d) { if (d.Get("a") is Some(var v)) { int q = v; Take(v); } }
+static void B2(Dictionary<string, C?> d) { int q = d.Get("a"); }
+static void E(List<C?> l) { int q = l.Where(y => true); foreach (var x in l.Where(y => true)) { int z = x; Take(x); } }
+static void P(C? s) { var t = (Id(s), 1); int z = t;  Take(t.Item1); }

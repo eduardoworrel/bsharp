@@ -1,0 +1,3 @@
+static IEnumerable<int> F() { yield return 1; }
+IEnumerable<int> x = F();
+Console.WriteLine(x == null);

@@ -1,0 +1,1 @@
+static int F(move string? s) fails string { fail move s; }  class C { public string? S; } static int G(move C s) fails string { fail move s.S; } static int H<E>(move E? s) fails E { fail move s; }  static int I<E>(move E s) fails E { fail move s; }

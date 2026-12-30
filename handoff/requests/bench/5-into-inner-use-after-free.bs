@@ -1,0 +1,3 @@
+using System.Threading;
+var sums = new Mutex<List<int>>(new List<int> { 1, 2 });
+Console.WriteLine((move sums).IntoInner().Sum());

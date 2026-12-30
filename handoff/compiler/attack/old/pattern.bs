@@ -1,0 +1,1 @@
+class A { public string N = "n".Clone(); } object o = new A(); if (o is A a) { o = new A(); Console.WriteLine(a.N); }

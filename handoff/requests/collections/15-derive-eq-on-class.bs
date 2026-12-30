@@ -1,0 +1,5 @@
+@derive(Eq) class E1 { public int M { get; set; } }
+@derive(Eq) class E2(int m) { public int M = m; }
+@derive(Eq, Ord) class E3 { public int M { get; set; } }
+var a = new E1(); var b = new E1(); var c = new E2(1); var d = new E2(1);
+Console.WriteLine($"{a == b} {a != b} {c == d}  {new E3() == new E3()}");

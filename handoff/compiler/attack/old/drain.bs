@@ -1,0 +1,1 @@
+List<string> l = ["a".Clone()]; var d = l.Drain(); l.Add("q".Clone()); foreach (var x in d) Console.WriteLine(x);

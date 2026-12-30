@@ -1,0 +1,2 @@
+static class X { public static int Twice(this int[] a) => a.Length * 2; public static string Own(this move string s) => s; }
+Console.WriteLine(new[] {1,2}.Twice());

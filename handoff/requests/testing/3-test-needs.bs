@@ -1,0 +1,3 @@
+// `needs` on a test does not parse (CS1002). Low priority: tests provide what they need.
+service Clock { long Now(); }
+test "x" needs Clock { }

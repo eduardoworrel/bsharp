@@ -1,0 +1,20 @@
+using System.Text;
+// a) null items of a reference type: "expected text, found `n`". List<int?> works.
+@derive(Json) class A { public List<string?> Words { get; set; } = []; }
+// b) byte[] goes to IShapeWriter one UInt at a time. A pair with default methods would let JSON use base64 and SQL a blob:
+//    IShapeWriter:    mut bool Bytes(byte[] value) => false;       // false: write it as a sequence
+//    IShapeReader<E>: mut byte[]? ReadBytes() fails E => null;     // null: read it as a sequence
+// c) BS1006 today: the error E is taken to borrow the message.
+struct Even : IShaped<Even>
+{
+    int _n;
+    public Even(int n) { _n = n; }
+    void IShaped<Even>.WriteShape<W>(mut W w) => w.Int(_n);
+    static Even IShaped<Even>.ReadShape<R, E>(mut R r) fails E
+    {
+        long n = r.ReadInt(0, 100)?;
+        if (n % 2 != 0) fail r.Invalid(Shape.Of<Even>(), $"{n} is odd");
+        return new Even((int)n);
+    }
+}
+static void Main() { var r = Json.Parse<A>("{\"Words\": [\"a\", null]}"); Console.WriteLine(r.IsOk ? "ok" : r.Error.ToString()); }

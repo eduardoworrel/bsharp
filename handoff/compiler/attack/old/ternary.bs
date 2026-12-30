@@ -1,0 +1,1 @@
+string a = "a".Clone(), b = "b".Clone(); view string v = a.Length > 0 ? a : b; a = "c".Clone(); Console.WriteLine(v);

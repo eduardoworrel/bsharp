@@ -1,0 +1,1 @@
+List<string> l = ["a".Clone(),"b".Clone()]; foreach (var s in l) { if (s == "a") l.Clear(); Console.WriteLine(s); }

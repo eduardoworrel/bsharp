@@ -1,0 +1,2 @@
+record Pt(int X, string Name);
+test "m" { var p = new Pt(1, "a"); Console.WriteLine($"{p} {p == new Pt(1, "a")}"); }

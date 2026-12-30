@@ -1,0 +1,5 @@
+// Expected: 7. Today `x` is bound on the branch where the pattern did not match.
+static int F(Option<string> o) { if (o is not Some(var x)) return -1; return x.Length; }
+static int G() { if (Option.Some("seven!!") is not Some(var x)) return -1; return x.Length; }
+Console.WriteLine(F(Option.Some("seven!!")));
+Console.WriteLine(G());

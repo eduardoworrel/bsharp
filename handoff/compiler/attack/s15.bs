@@ -1,0 +1,3 @@
+service Log { void W(string s); view string N(); mut view string M(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; public mut view string M() { _n = _n + "x"; return _n; } }
+shareable service Sh { view string Q(); } layer Shi : Sh { private readonly string _q = "q" + 2; public view string Q() => _q; }
+static view string Pick(bool b) needs Log, Sh => b ? Log.N() : Sh.Q(); view string v = ""; provide (new Con()) { provide (new Shi()) { v = Pick(false); } Console.WriteLine(v); }

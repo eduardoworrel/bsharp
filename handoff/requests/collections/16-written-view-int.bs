@@ -1,0 +1,2 @@
+int Total(IEnumerable<view int> xs) { int t = 0; foreach (var x in xs) t += x; return t; }
+Console.WriteLine(Total(new List<int> { 1, 2, 3 }));

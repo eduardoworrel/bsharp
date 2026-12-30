@@ -1,0 +1,15 @@
+type NE = string where value.Length > 0;
+static string A(NE n) => n;
+static NE Make() => (NE)("ab" + 1);
+static view string B() { NE n = Make(); string s = n; return s; }
+static void C() { NE n = Make(); string s = n; string t = move n; Console.WriteLine(s); }
+static void D(move string s) {}
+static void E() { NE n = Make(); D(n); }
+static void F() { NE n = Make(); D(move n); Console.WriteLine(n); }
+class K { public string S = ""; }
+static void G(mut K k, NE n) { k.S = n; }
+static void H() { List<string> l = []; NE n = Make(); l.Add(n); }
+static void I(NE a) { string s = "x".Clone(); s = a; s = move a; }
+class P { public NE N = Make2(); static NE Make2() => (NE)"x"; public view string V => N; }
+static void J() { var p = new P(); string s = move p.N; }
+static void L() { NE n = Make(); string s = n; n = Make(); Console.WriteLine(s); }

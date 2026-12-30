@@ -1,0 +1,8 @@
+using System.Runtime.CompilerServices;
+[InterpolatedStringHandler] sealed class Q { public StringBuilder T = new(); public List<string> A = new();
+  public Q(int lit, int n) { }
+  public mut void AppendLiteral(string s) { T.Append(s); }
+  public mut void AppendFormatted<X>(X v) { T.Append("?"); A.Add($"{v}"); } }
+static void Run(Q q) { Console.WriteLine(q.T.ToString()); foreach (var a in q.A) Console.WriteLine(a); }
+int id = 4; string n = "x' or 1=1";
+Run($"select * from t where id = {id} and n = {n}");

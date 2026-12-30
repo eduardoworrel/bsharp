@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+type N = int where value >= 0; struct S { public N P; } Console.WriteLine((int)new S().P); var l = new List<Pos>(); l.Add(3); var d = new Dictionary<int, Pos>(); d[1] = 2; Console.WriteLine(l.Count + (int)d[1]); Pos? q = default; Console.WriteLine(q is null); Pos[] a = l.ToArray(); Array.Sort(mut a); Console.WriteLine(a.Length); var e = new Pos[0]; Console.WriteLine(e.Length); foreach (var x in l.Where(v => (int)v > 1).OrderBy(v => (int)v)) Console.WriteLine((int)x);

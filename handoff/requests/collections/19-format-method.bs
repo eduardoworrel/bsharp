@@ -1,0 +1,10 @@
+// 19. `{x:format}` -> x.ToString("format") for every type that implements System.IFormattable (new, in lib/System/Format.bs),
+//     and a diagnostic for the others. Today all values are cast to a C long or double.
+//     bs_format_int and bs_format_double can go from the runtime after that.
+Console.WriteLine($"{ulong.MaxValue:D} {(sbyte)-1:X} {1234.5:#,##0.00}");     // 18446744073709551615 FF 1,234.50
+Console.WriteLine($"{new DateTime(2026, 12, 30, 7, 5, 9):yyyy-MM-dd HH:mm}");  // 2026-12-30 07:05
+Price p = new Price(5);
+Console.WriteLine($"[{p:short}] [{p,9:long}]");
+double? maybe = 2.5; Console.WriteLine($"[{maybe:F2}]");                       // 2.50; a null writes nothing
+// Console.WriteLine($"{true:F2}");   // error: `bool` has no formats
+struct Price(int v) : IFormattable { int _v = v; public string ToString(string format) => format == "short" ? $"{_v}" : $"{_v} coins"; }

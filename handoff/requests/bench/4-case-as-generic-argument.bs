@@ -1,0 +1,4 @@
+enum Shape { Rect(double Width, double Height), Empty; public double Area() => 1.0; }
+var s = Shape.Rect(2.0, 3.5);
+Console.WriteLine(s.Area());
+Console.WriteLine(Shape.Rect(1.0, 2.0));
