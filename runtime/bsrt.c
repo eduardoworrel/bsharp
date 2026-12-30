@@ -407,7 +407,7 @@ void bs_write(int32_t fd, bs_str s) {
     if (fd != 1) { flush_out(); write_all(fd, s.p, (size_t)s.len); return; }
     static int tty = -1;
     lock_out();
-    if (tty < 0) tty = isatty(1);
+    if (tty < 0) tty = isatty(1) || getenv("BSHARP_FLUSH");
     if (s_out_len + (size_t)s.len > sizeof s_out) flush_out();
     if ((size_t)s.len > sizeof s_out) write_all(1, s.p, (size_t)s.len);
     else if (s.len) { memcpy(s_out + s_out_len, s.p, (size_t)s.len); s_out_len += (size_t)s.len; }
@@ -573,6 +573,7 @@ static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_
     fflush(stdout); fflush(stderr);
     pid_t pid = fork();
     if (pid == 0) {
+        if (getenv("BSHARP_FLUSH")) dup2(1, 2); // an editor shows each test's panic before its result
         if (quiet) { freopen("/dev/null", "w", stdout); freopen("/dev/null", "w", stderr); }
         int64_t before = LIVE();
         if (!threads) bs_deterministic(seed, bound, trace);
@@ -632,6 +633,21 @@ int bs_run_tests(const bs_test* tests, int count) {
     const char* only = s_argc > 1 && s_argv[1][0] != '-' ? s_argv[1] : 0;
     int64_t seed = option("--seed", 0, 0), seeds = option("--seeds", 1, 100), bound = option("--explore", -1, 2);
     bool threads = option("--threads", 0, 1) != 0;
+    // The debugger runs one test, by its full name, in the process it already controls.
+    const char* here = getenv("BSHARP_DEBUG_TEST");
+    if (here) {
+        for (int i = 0; i < count; i++) {
+            if (strcmp(tests[i].name, here)) continue;
+#ifndef __wasm__
+            if (!threads) bs_deterministic((uint64_t)seed, -1, 0);
+#endif
+            tests[i].run();
+            printf("ok   %s\n", here);
+            return 0;
+        }
+        printf("no test is called \"%s\"\n", here);
+        return 1;
+    }
     for (int i = 0; i < count; i++) {
         if (only && !strstr(tests[i].name, only)) continue;
         ran++;

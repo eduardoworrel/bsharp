@@ -1,0 +1,388 @@
+{
+  "name": "bsharp",
+  "displayName": "B#",
+  "description": "B# language support: diagnostics, navigation, refactoring, tests and debugging.",
+  "version": "0.1.0",
+  "publisher": "bsharp",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eduardoworrel/bsharp",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers",
+    "Testing",
+    "Formatters",
+    "Linters"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/bsharp.toml",
+    "onDebugResolve:bsharp"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "bsharp",
+        "aliases": [
+          "B#",
+          "bsharp"
+        ],
+        "extensions": [
+          ".bs"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "bsharp",
+        "scopeName": "source.bsharp",
+        "path": "./syntaxes/bsharp.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.bsharp.codeblock",
+        "path": "./syntaxes/markdown.tmLanguage.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.bsharp": "bsharp"
+        }
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "bsharp",
+        "scopes": {
+          "enumMember": [
+            "variable.other.enummember.bsharp"
+          ],
+          "decorator": [
+            "entity.name.function.decorator.bsharp"
+          ],
+          "variable.moved": [
+            "comment.unused.moved.bsharp"
+          ]
+        }
+      }
+    ],
+    "commands": [
+      {
+        "command": "bsharp.run",
+        "title": "Run Program",
+        "category": "B#",
+        "icon": "$(play)"
+      },
+      {
+        "command": "bsharp.debug",
+        "title": "Debug Program",
+        "category": "B#",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "bsharp.runTest",
+        "title": "Run Test",
+        "category": "B#"
+      },
+      {
+        "command": "bsharp.debugTest",
+        "title": "Debug Test",
+        "category": "B#"
+      },
+      {
+        "command": "bsharp.restartServer",
+        "title": "Restart Language Server",
+        "category": "B#"
+      },
+      {
+        "command": "bsharp.showOutput",
+        "title": "Show Language Server Output",
+        "category": "B#"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "bsharp.run",
+          "when": "editorLangId == bsharp"
+        },
+        {
+          "command": "bsharp.debug",
+          "when": "editorLangId == bsharp"
+        },
+        {
+          "command": "bsharp.runTest",
+          "when": "false"
+        },
+        {
+          "command": "bsharp.debugTest",
+          "when": "false"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "bsharp.run",
+          "when": "resourceLangId == bsharp",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bsharp.debug",
+          "when": "resourceLangId == bsharp",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "breakpoints": [
+      {
+        "language": "bsharp"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "bsharp",
+        "label": "B#",
+        "languages": [
+          "bsharp"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "A .bs file, a folder, or a program built with `bsharp build`.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments of the program.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory.",
+                "default": "${workspaceFolder}"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables to add.",
+                "default": {}
+              },
+              "test": {
+                "type": "string",
+                "description": "Debug the test with this name instead of the program."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first line.",
+                "default": false
+              },
+              "justMyCode": {
+                "type": "boolean",
+                "description": "Step over the base library.",
+                "default": true
+              },
+              "console": {
+                "enum": [
+                  "internalConsole",
+                  "integratedTerminal",
+                  "externalTerminal"
+                ],
+                "description": "Where the program reads and writes. Use a terminal for programs that read the keyboard.",
+                "default": "internalConsole"
+              },
+              "initCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run first.",
+                "default": []
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "program",
+              "pid"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The running program, built with `bsharp build`."
+              },
+              "pid": {
+                "type": [
+                  "number",
+                  "string"
+                ],
+                "description": "Process id.",
+                "default": "${command:pickProcess}"
+              },
+              "justMyCode": {
+                "type": "boolean",
+                "description": "Step over the base library.",
+                "default": true
+              },
+              "initCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run first.",
+                "default": []
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "bsharp",
+            "request": "launch",
+            "name": "Debug B#",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "B#: Launch",
+            "description": "Build and debug a B# program",
+            "body": {
+              "type": "bsharp",
+              "request": "launch",
+              "name": "Debug B#",
+              "program": "^\"\\${file}\"",
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          },
+          {
+            "label": "B#: Test",
+            "description": "Debug one test",
+            "body": {
+              "type": "bsharp",
+              "request": "launch",
+              "name": "Debug test",
+              "program": "^\"\\${file}\"",
+              "test": "${1:name}"
+            }
+          }
+        ]
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "bsharp",
+        "owner": "bsharp-build",
+        "source": "bsharp",
+        "applyTo": "closedDocuments",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(\\d+): (error|warning) (\\w+): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "bsharp",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "enum": [
+              "build",
+              "check",
+              "test",
+              "run"
+            ],
+            "description": "The bsharp command."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files or folders. The default is the current file."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "More arguments, such as --release."
+          }
+        }
+      }
+    ],
+    "configuration": {
+      "title": "B#",
+      "properties": {
+        "bsharp.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path of the `bsharp` program. When empty, it is looked for in the workspace, in ~/.bsharp/bin and in PATH."
+        },
+        "bsharp.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log the messages exchanged with the language server."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[bsharp]": {
+        "editor.formatOnSave": true,
+        "editor.semanticHighlighting.enabled": true,
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true
+      }
+    }
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --minify --outfile=dist/extension.js",
+    "test": "npm run check && npm run build && node test/grammar.mjs && node test/manifest.mjs",
+    "package": "npm run build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vscode-languageclient": "^9.0.1",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
+  }
+}

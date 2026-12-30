@@ -67,7 +67,7 @@ public static class Password
         return FixedTime.Equal(hash, s.Hash);
     }
     /// True when the stored text was made with weaker settings than today's. Hash the password again after it was verified.
-    public static bool NeedsRehash(string stored) 
+    public static bool NeedsRehash(string stored)
     {
         var read = Stored.Read(stored);
         return !read.IsOk || read.Value.Memory < Memory || read.Value.Passes < Passes || read.Value.Hash.Length < 32;
