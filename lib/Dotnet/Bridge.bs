@@ -1,0 +1,160 @@
+// The B# side of the .NET bridge. See docs/dotnet.md.
+namespace Dotnet;
+
+using global::System.Runtime.CompilerServices;
+
+/// Capability to use .NET: static members and constructors of .NET types need it.
+public shareable service DotnetRuntime
+{
+    string Version();
+}
+
+/// The .NET runtime inside this process. Callbacks handed to .NET stop working when the last host is dropped.
+public unsafe layer DotnetHost : DotnetRuntime
+{
+    /// Finds and starts the installed .NET runtime. Starting it again is cheap.
+    public static DotnetHost Start() fails DotnetStartError
+    {
+        string error = "";
+        if (!DotnetBridge.Start(Raw.TypeOf<DotnetObject>(), mut error)) fail new DotnetStartError(move error);
+        return new DotnetHost();
+    }
+    private DotnetHost() { }
+    ~DotnetHost() { DotnetBridge.Stop(); }
+    public string Version() => DotnetBridge.Version();
+}
+
+public sealed class DotnetStartError
+{
+    public readonly string Message;
+    public DotnetStartError(move string message) { Message = move message; }
+    public override string ToString() => Message.Clone();
+}
+
+/// Ownership of one reference to a .NET object, as the generated constructors receive it.
+public readonly struct DotnetHandle
+{
+    public readonly long Value;
+    public DotnetHandle(long value) { Value = value; }
+}
+
+/// A .NET object. Dropping it releases this reference; the .NET collector frees the object when no reference is left.
+public unsafe class DotnetObject
+{
+    public readonly long DotnetReference;
+    public DotnetObject(DotnetHandle handle) { DotnetReference = handle.Value; }
+    ~DotnetObject() { if (DotnetReference != 0) DotnetBridge.Free(DotnetReference); }
+
+    // First virtual member after those of Object: runtime/bsdotnet.c calls it by position.
+    public virtual void DescribeDotnetType(void* sink) => DotnetBridge.TypeId(sink, 0);
+
+    public override string ToString()
+    {
+        string text = "";
+        DotnetBridge.Check(DotnetBridge.Text(DotnetReference, mut text));
+        return text;
+    }
+    /// The result of the object's own `Equals`.
+    public bool ValueEquals(DotnetObject? other) => DotnetBridge.Equal(DotnetReference, Reference(other));
+    public bool SameObject(DotnetObject? other) => DotnetBridge.Same(DotnetReference, Reference(other));
+
+    /// The object as T: another .NET type, a number, `bool`, `char`, `string`, an array or a .NET enum.
+    public T To<T>() fails DotnetException
+    {
+        T result = default!;
+        long error = DotnetBridge.To(DotnetReference, Raw.TypeOf<T>(), (void*)Raw.AddressOf(mut result));
+        if (error != 0) fail new DotnetException(new DotnetHandle(error));
+        return result;
+    }
+    public bool Is<T>() => DotnetBridge.Is(DotnetReference, Raw.TypeOf<T>());
+
+    /// Any value .NET understands, as a .NET object.
+    public static DotnetObject From<T>(T value) needs DotnetRuntime => Box(value);
+    private static DotnetObject Box<T>(T value)
+    {
+        view T v = value;
+        long result = 0;
+        DotnetBridge.Check(DotnetBridge.Box(Raw.TypeOf<T>(), (void*)Raw.AddressOf(mut v), mut result));
+        return new DotnetObject(new DotnetHandle(result));
+    }
+    public static implicit operator DotnetObject(string value) => Box(value);
+    public static implicit operator DotnetObject(int value) => Box(value);
+    public static implicit operator DotnetObject(long value) => Box(value);
+    public static implicit operator DotnetObject(double value) => Box(value);
+    public static implicit operator DotnetObject(bool value) => Box(value);
+
+    public static long Reference(DotnetObject? value) => value == null ? 0 : value.DotnetReference;
+}
+
+/// An exception thrown by .NET, as a B# error.
+public sealed class DotnetException : DotnetObject
+{
+    public DotnetException(DotnetHandle handle) : base(handle) { }
+    public string Message() { string text = ""; DotnetBridge.ErrorText(DotnetReference, 0, mut text); return text; }
+    /// Full name of the exception's type, such as `System.IO.FileNotFoundException`.
+    public string TypeName() { string text = ""; DotnetBridge.ErrorText(DotnetReference, 1, mut text); return text; }
+    /// The full report, with the .NET stack.
+    public string Details() { string text = ""; DotnetBridge.ErrorText(DotnetReference, 2, mut text); return text; }
+    public override string ToString() => $"{TypeName()}: {Message()}";
+}
+
+/// The .NET enumerator of a `foreach`, disposed when the loop ends or is left.
+internal sealed class DotnetCursor : DotnetObject
+{
+    public DotnetCursor(DotnetHandle handle) : base(handle) { }
+    ~DotnetCursor() { DotnetBridge.Check(DotnetBridge.Dispose(DotnetReference)); }
+}
+
+/// `foreach` over a .NET sequence. An exception while advancing ends the program.
+public unsafe struct DotnetEnumerator<T>
+{
+    private DotnetCursor _source;
+    private T _current;
+    public DotnetEnumerator(DotnetHandle handle) { _source = new DotnetCursor(handle); _current = default!; }
+    public T Current => _current;
+    public mut bool MoveNext()
+    {
+        T next = default!;
+        bool more = false;
+        DotnetBridge.Check(DotnetBridge.Next(_source.DotnetReference, (void*)Raw.AddressOf(mut next), mut more));
+        if (more) _current = move next;
+        return more;
+    }
+}
+
+/// What a closure looks like to .NET: it takes pointers to the arguments and to the place of the result, and returns the exception it failed with or 0.
+public unsafe delegate long DotnetCallback(void** args, void* result);
+
+/// Entry points of runtime/bsdotnet.c used by the generated bindings.
+public static unsafe class DotnetBridge
+{
+    [Native("bsdn_start")] public static extern bool Start(void* root, mut string error);
+    [Native("bsdn_stop")] public static extern void Stop();
+    [Native("bsdn_version")] public static extern string Version();
+    [Native("bsdn_free")] public static extern void Free(long reference);
+    [Native("bsdn_share")] public static extern long Share(long reference);
+    [Native("bsdn_text")] public static extern long Text(long reference, mut string text);
+    [Native("bsdn_error_text")] public static extern void ErrorText(long reference, int part, mut string text);
+    [Native("bsdn_equal")] public static extern bool Equal(long a, long b);
+    [Native("bsdn_same")] public static extern bool Same(long a, long b);
+    [Native("bsdn_is")] public static extern bool Is(long reference, void* type);
+    [Native("bsdn_to")] public static extern long To(long reference, void* type, void* result);
+    [Native("bsdn_box")] public static extern long Box(void* type, void* value, mut long result);
+    [Native("bsdn_next")] public static extern long Next(long reference, void* result, mut bool more);
+    [Native("bsdn_dispose")] public static extern long Dispose(long reference);
+    [Native("bsdn_callback")] public static extern long Callback([Owned] move DotnetCallback callback);
+    /// Moves the bits of a value to another address and leaves it empty.
+    [Native("bsdn_give")] public static extern void Give(long to, long from, long size);
+    /// Tells the bridge which B# type stands for a .NET type.
+    [Native("bsdn_know")] public static extern void Know(void* type);
+    [Native("bsdn_type_id")] public static extern void TypeId(void* sink, int id);
+    [Native("bsdn_type_arg")] public static extern void TypeArg(void* sink, void* type);
+
+    /// Ends the program when a member that cannot declare an error threw.
+    public static void Check(long error)
+    {
+        if (error == 0) return;
+        var e = new DotnetException(new DotnetHandle(error));
+        Rt.Panic($"unhandled .NET exception: {e}");
+    }
+}

@@ -40,3 +40,17 @@ static void ClosureLoop() { var hs = new List<Holder<string>>(); for (int i = 0;
 static Func<int, int> Adder(int n) => x => x + n;
 abstract class Seq<T> { public abstract mut Option<T> Next(); public move List<T> ToList() { var r = new List<T>(); while (Next() is Some(var x)) r.Add(move x); return r; } }
 sealed class BadSeq : Seq<view string> { private string _s = "a" + 1; public override mut Option<view string> Next() => Option<view string>.Some(_s); } //! BS1014
+static class Host { [System.Runtime.CompilerServices.Native("host_keep")] public static extern long Register(move Action f); }
+static long Keep([Owned] move Action f) => Host.Register(move f);
+static void KeepsFrame() { string s = "a" + 1; Keep(() => Console.WriteLine(s)); } //! BS1006
+static void KeepsParam(string s) { Keep(() => Console.WriteLine(s)); } //! BS1006
+static void KeepsForward(move Action f) { Keep(move f); } //! BS1006
+static void KeepsOwned() { string s = "a" + 1; Keep(move () => Console.WriteLine(s)); }
+static void KeepsOwnedForward([Owned] move Action f) { Keep(move f); }
+static void KeepsPlain() { Keep(() => Console.WriteLine("x")); }
+static view string Second(List<string> q) => q[0];
+static void StaleElement() { var l = new List<string>(); var v = l[0]; l.Clear(); Console.WriteLine(v); } //! BS1004
+static void StaleThroughCall() { var l = new List<string>(); var v = Second(l); l.Add("x"); Console.WriteLine(v); } //! BS1004
+static void Both(mut List<string> l, string s) { l.Clear(); Console.WriteLine(s); }
+static void ElementBesideList() { var l = new List<string>(); Both(mut l, l[0]); } //! BS1004
+static void LiteralReceiver() { var words = "b a".Split(" "); Console.WriteLine(words.Count); }

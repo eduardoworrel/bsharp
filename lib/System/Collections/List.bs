@@ -11,7 +11,8 @@ namespace System.Collections.Generic
     public interface IEnumerable<T> { }
     public interface IEnumerator<T> { }
 
-    public sealed unsafe class List<T>
+    [Shape(ShapeKind.Sequence)]
+    public sealed unsafe class List<T> : IShaped<List<T>>
     {
         private T* _items;
         private int _count;
@@ -28,6 +29,21 @@ namespace System.Collections.Generic
 
         /// Takes over memory from `Raw.Alloc` whose `count` elements are filled.
         internal static List<T> FromRaw(T* items, int count) { var r = new List<T>(); r._items = items; r._count = count; r._capacity = count; return r; }
+
+        void IShaped<List<T>>.WriteShape<W>(mut W writer)
+        {
+            writer.BeginSequence(_count);
+            for (int i = 0; i < _count; i++) { writer.Item(); Shape.Write(_items[i], mut writer); }
+            writer.EndSequence();
+        }
+
+        static List<T> IShaped<List<T>>.ReadShape<R, E>(mut R reader) fails E
+        {
+            var list = new List<T>();
+            reader.BeginSequence()?;
+            while (reader.NextItem()?) list.Add(Shape.Read<T, R, E>(mut reader)?);
+            return list;
+        }
 
         public int Count => _count;
         public int Capacity => _capacity;

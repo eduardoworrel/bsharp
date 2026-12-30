@@ -1,0 +1,13 @@
+using Dotnet.System.Text.RegularExpressions;
+
+static void Digits(string text) needs DotnetRuntime fails DotnetException
+{
+    var re = Regex.New("[0-9]+")?;
+    foreach (var m in re.Matches(text)?) Console.WriteLine($"{m.Index()?}: {m.Value()?} {m}");
+    Console.WriteLine(re.Replace(text, "#")?);
+}
+provide (DotnetHost.Start()?)
+{
+    Digits("a1 b22 çé333")?;
+    try { Regex.New("(")?; } catch (DotnetException e) { Console.WriteLine(e); }
+}

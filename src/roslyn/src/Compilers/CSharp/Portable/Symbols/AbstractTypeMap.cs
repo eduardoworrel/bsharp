@@ -100,6 +100,9 @@ namespace Microsoft.CodeAnalysis.CSharp.Symbols
             {
                 case SymbolKind.NamedType:
                     result = SubstituteNamedType((NamedTypeSymbol)previous);
+                    // B#: a view of a view, of a number or of a plain enum is that same type.
+                    if (!ReferenceEquals(result, previous) && result.IsView() && ((NamedTypeSymbol)result).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0] is var viewed && viewed.Type.IsPlainView())
+                        return viewed;
                     break;
                 case SymbolKind.TypeParameter:
                     return SubstituteTypeParameter((TypeParameterSymbol)previous);

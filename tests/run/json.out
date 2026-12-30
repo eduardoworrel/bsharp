@@ -1,0 +1,45 @@
+{"Name":"Ana \"A\" \n\u0001é","Age":30,"e-mail":null,"Admin":false}
+{"Name":"Bé😀","Age":5,"e-mail":"b@c","Admin":true}
+`Name` is missing in `User` at line 1, column 11
+5.5 is not a whole number from -2147483648 to 2147483647 at line 1, column 9
+99999999999 is not a whole number from -2147483648 to 2147483647 at line 1, column 9
+expected text, found `3` at line 2, column 11
+expected `,` or `}`, but the text ends at line 1, column 23
+expected the end, found `x` at line 1, column 25
+{"Title":"T","Members":[],"Scores":[1,2],"Rate":null,"Pair":[0,"none"]}
+{"Title":"T","Members":[{"Name":"x","Age":1,"e-mail":null,"Admin":false}],"Scores":[],"Rate":1500,"Pair":[3,"c"]}
+expected 2 items at line 1, column 27
+"Empty"
+{"Circle":{"Radius":2}}
+{"Group":{"Items":["Empty",{"Rect":{"Width":3,"Height":1}},{"Group":{"Items":[]}}]}}
+"Square" is not a `Figure` at line 1, column 1
+`Circle` needs its members at line 1, column 1
+{"type":"Login","User":"ana"}
+{"type":"Logout"}
+`type` is missing in `Event` at line 1, column 1
+{"Port":80,"Color":"green","Host":null,"Mark":"é"}
+must satisfy value > 0 && value < 65536 at line 1, column 11
+"pink" is not a `Color` at line 1, column 22
+{"Items":[{"Name":"x","Age":1,"e-mail":null,"Admin":false}],"Total":1}
+expected a number, found `,` at line 1, column 7
+a number cannot start with 0 at line 1, column 2
+{
+  "title": "T",
+  "members": [
+    {
+      "name": "x",
+      "age": 1,
+      "admin": false
+    }
+  ],
+  "scores": [
+    1,
+    2
+  ],
+  "pair": [
+    0,
+    "none"
+  ]
+}
+`User` has no `Aeg` at line 1, column 25
+User: Who can sign in.

@@ -50,8 +50,8 @@ public sealed class Checker
         {
             if (ret.HoldsViews)
             {
-                if (args[i].IsBorrow && !IsPlainNumber(args[i].Bare)) r.Add(new(i, false, !ret.IsBorrow));
-                if (args[i].Bare.HoldsViews) { r.Add(new(i, true, !ret.IsBorrow)); r.Add(new(i, true, true)); }
+                if (Points(args[i]) && !IsPlainNumber(args[i].Bare)) r.Add(new(i, false, !Points(ret)));
+                if (args[i].Bare.HoldsViews) { r.Add(new(i, true, !Points(ret))); r.Add(new(i, true, true)); }
             }
             for (int j = 0; j < args.Length; j++)
                 if (i != j && args[j] is { IsBorrow: true, Mut: true } && args[j].Bare.HoldsViews && args[j].Bare.Kind != TyKind.Delegate)
@@ -62,6 +62,9 @@ public sealed class Checker
         }
         return new(r.ToImmutable(), s.ToImmutable());
     }
+
+    /// <summary>A value that is itself a borrow: a view, a reference or a raw pointer into memory someone owns.</summary>
+    private static bool Points(Ty t) => t.IsBorrow || t.Kind == TyKind.Pointer;
 
     private static bool IsPlainNumber(Ty t) => t.IsNumeric || t.Kind == TyKind.Bool;
 
@@ -153,7 +156,7 @@ public sealed class Checker
         {
             var t = _b.Locals[i].Ty;
             var h = Held.None;
-            if (t.IsBorrow) h.Outer = [ParamLoan(i, false)];
+            if (Points(t)) h.Outer = [ParamLoan(i, false)];
             if (t.Bare.HoldsViews) h.Inner = [ParamLoan(i, true)];
             entry.Held[i] = h;
         }
@@ -312,11 +315,12 @@ public sealed class Checker
                 }
                 break;
             case RUse or RCast: result = held[0]; break;
+            case RBin when a.To?.Ty.Kind == TyKind.Pointer: foreach (var h in held) result = result.Union(h); break; // pointer arithmetic stays in the same block of memory
         }
         if (a.To is null) return;
         var ty = a.To.Ty;
         if (!ty.HoldsViews && a.Value is not RBox && !(ty.IsObject && result.All.Count > 0)) result = Held.None;
-        else if (!ty.IsBorrow) result = result.Sunk;
+        else if (!Points(ty)) result = result.Sunk;
 
         _live = liveAfter;
         if (a.To.IsLocal)
@@ -367,6 +371,7 @@ public sealed class Checker
     {
         var args = ops.Select(o => o.Ty).ToImmutableArray();
         Summary s;
+        if (v is RCall { Method.Def: var callee } && (callee.HasAttribute("StaticAttribute") || callee.AssociatedSymbol?.HasAttribute("StaticAttribute") == true)) return Held.None;
         switch (v)
         {
             case RCall { Kind: CallKind.Direct } c:
@@ -377,15 +382,23 @@ public sealed class Checker
                 if (Signature.ThisTy(c.Method.Def) is { } self) formals.Add(self);
                 formals.AddRange(c.Method.Def.Parameters.Select(Signature.ParamTy));
                 for (int i = 0; i < formals.Count && i < held.Length; i++)
-                    if (!formals[i].IsBorrow || formals[i].Bare.Kind == TyKind.Param) held[i].Inner = held[i].All;
+                    if (!Points(formals[i]) || formals[i].Bare.Kind == TyKind.Param) held[i].Inner = held[i].All;
                 break;
+            // What is read owns its parts, and a writer cannot keep what its interface shows as a plain parameter (BS1014).
+            case RRaw { Name: "WriteShape" or "ReadShape" }: return Held.None;
             case RRaw r:
-                // Raw memory belongs to the value whose method is running.
                 if (r.Name is "Put" or "Move")
+                {
+                    // What is written may be borrowed from: remember it in the place pointed at and, since raw memory
+                    // belongs to the value whose method is running, in that value too.
+                    var written = r.Name == "Put" ? held[1].All : held[1].Inner;
+                    foreach (int id in held[0].Outer) if (_loans[id].Place is { } target) Store(target, written);
                     for (int i = 1; i <= _b.ParamCount; i++)
-                        if (_b.Locals[i].Ty is { IsBorrow: true, Mut: true })
-                            foreach (var h in held) Store(new Place(i, [], _b.Locals[i].Ty), h.All);
+                        if (_b.Locals[i].Ty is { IsBorrow: true, Mut: true }) Store(new Place(i, [], _b.Locals[i].Ty), written);
+                }
                 s = ByTypes(args, v.Ty);
+                // The value taken out no longer lives in the memory it came from.
+                if (r.Name == "Take") s = s with { Returns = [.. s.Returns.Where(f => f.FromInner)] };
                 break;
             case RInvoke:
                 // A function never returns borrows of its own storage (checked where it is written), only of what it borrowed.
@@ -397,8 +410,14 @@ public sealed class Checker
                 var allowed = Declared(def);
                 s = new([.. s.Returns.Where(f => f.FromInner || allowed.Return(f.From))], [.. s.Stores.Where(f => f.FromInner || allowed.Store(f.From))]);
                 break;
+            case RNative { Name: "$clone" }:
+                // A clone owns everything except the borrows the original already held.
+                s = ByTypes(args, v.Ty);
+                s = s with { Returns = [.. s.Returns.Where(f => f.FromInner)] };
+                break;
             default: s = ByTypes(args, v.Ty); break;
         }
+        if (v is RCall called) Escaping(called, held);
         foreach (var (from, inner, to) in s.Stores)
             if (from < held.Length && to < held.Length && ops[to].Place is { } p && ops[to].Ty.Bare.HoldsViews)
             {
@@ -412,9 +431,26 @@ public sealed class Checker
             if (f.From >= held.Length) continue;
             var x = f.FromInner ? held[f.From].Inner : held[f.From].Outer;
             // A value passed by move has no outer borrow; what it holds is all there is.
-            if (f.ToInner || !v.Ty.IsBorrow) r2.Inner = r2.Inner.Union(x); else r2.Outer = r2.Outer.Union(x);
+            if (f.ToInner || !Points(v.Ty)) r2.Inner = r2.Inner.Union(x); else r2.Outer = r2.Outer.Union(x);
         }
         return r2;
+    }
+
+    /// <summary>`[Owned]` parameter: native code may keep the argument after everything around the call is gone.</summary>
+    private void Escaping(RCall c, Held[] held)
+    {
+        int self = Signature.ThisTy(c.Method.Def) is null ? 0 : 1;
+        for (int i = 0; i < c.Method.Def.Parameters.Length; i++)
+        {
+            if (i + self >= held.Length || !c.Method.Def.Parameters[i].HasAttribute("OwnedAttribute")) continue;
+            foreach (int id in held[i + self].All)
+            {
+                var loan = _loans[id];
+                if (loan.Param >= 0 && _b.Locals[loan.Param + 1].Symbol?.HasAttribute("OwnedAttribute") == true) continue;
+                Report("BS1006", _stmt?.At, null, loan.Param >= 0 ? _b.Locals[loan.Param + 1].Name : loan.Place is { } p ? Name(p) : "a parameter");
+                break;
+            }
+        }
     }
 
     private void Drop(SDrop d)
@@ -514,7 +550,8 @@ public sealed class Checker
     }
 
     /// <summary>Loans of a borrowing value copied out of a bigger one.</summary>
-    private static Held Inside(Place p, Held root) => p.Ty.IsBorrow ? new Held { Outer = root.Inner, Inner = root.Inner } : new Held { Outer = [], Inner = root.Inner };
+    private static Held Inside(Place p, Held root) => p.Ty.Kind == TyKind.Pointer ? root // memory of the owner: as good as a borrow of it
+        : p.Ty.IsBorrow ? new Held { Outer = root.Inner, Inner = root.Inner } : new Held { Outer = [], Inner = root.Inner };
 
     private Held Borrow(Place p, bool mut, int index, Held root, bool copyOfView)
     {

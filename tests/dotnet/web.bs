@@ -1,0 +1,21 @@
+#:sdk Microsoft.NET.Sdk.Web
+using Dotnet.Microsoft.AspNetCore.Builder;
+using Dotnet.Microsoft.AspNetCore.Http;
+using Dotnet.System.Net.Http;
+
+provide (DotnetHost.Start()?)
+{
+    string[] options = ["--urls", "http://127.0.0.1:0", "--Logging:LogLevel:Default=Warning"];
+    var app = WebApplication.CreateBuilder(options)?.Build()?;
+    int hits = 0;
+    app.MapGet("/hello", move (HttpContext c) => { hits++; return c.Response()?.WriteAsync($"hello {hits}")?; })?;
+    app.StartAsync()?.Await()?;
+    var http = HttpClient.New()?;
+    foreach (var url in app.Urls()?)
+    {
+        Console.WriteLine(http.GetStringAsync($"{url}/hello")?.Await()?);
+        Console.WriteLine(http.GetStringAsync($"{url}/hello")?.Await()?);
+        try { http.GetStringAsync($"{url}/other")?.Await()?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+    }
+    app.StopAsync()?.Await()?;
+}
