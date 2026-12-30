@@ -59,7 +59,7 @@ def build(target):
         shutil.copy2(root / file, tree / "licenses" / to)
     # The .NET runtime is inside the program.
     packs = pathlib.Path(os.environ.get("NUGET_PACKAGES") or pathlib.Path.home() / ".nuget/packages")
-    pack = max([p for id in (f"runtime.{rid}.microsoft.dotnet.ilcompiler", f"microsoft.netcore.app.runtime.{rid}") for p in (packs / id).glob("*/LICENSE.TXT")], key=lambda p: p.stat().st_mtime, default=None)
+    pack = max([p for id in (f"microsoft.netcore.app.runtime.nativeaot.{rid}", f"microsoft.netcore.app.runtime.{rid}") for p in (packs / id).glob("*/LICENSE.TXT")], key=lambda p: p.stat().st_mtime, default=None)
     if not pack: return f"{target}: cannot find the license of the .NET runtime in {packs}"
     shutil.copy2(pack, tree / "licenses/DotNet.txt"); shutil.copy2(pack.with_name("THIRD-PARTY-NOTICES.TXT"), tree / "licenses/DotNet-third-party.txt")
     shutil.rmtree(work)
