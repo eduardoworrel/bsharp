@@ -4,3 +4,4 @@ obj/
 /out/
 .bsharp/
 node_modules/
+__pycache__/
