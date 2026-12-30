@@ -205,6 +205,8 @@ void bs_sb_append(bs_obj* sb, bs_str s);
 void bs_sb_append_char(bs_obj* sb, uint32_t c);
 void bs_sb_append_int(bs_obj* sb, int64_t v);
 void bs_sb_splice(bs_obj* sb, int32_t at, int32_t remove, bs_str s);
+void bs_sb_append_double(bs_obj* sb, double v);
+bool bs_sb_append_quoted(bs_obj* sb, bs_str s);
 void bs_sb_append_byte(bs_obj* sb, uint8_t b);
 bs_str bs_sb_to_string(uint8_t* data, int32_t len);
 

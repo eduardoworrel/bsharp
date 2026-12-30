@@ -325,6 +325,15 @@ public sealed partial class Lowering
             en = Temp(Ty.ViewOf(from.Ty.Bare, true), block: true);
             Emit(en, new RUse(Operand.Of(Use.Mut, from)));
         }
+        else if (Signature2.Lazily(source) is { } lazy)
+        {
+            // Nobody else sees the list, so its items are found one by one while the loop runs.
+            var call = (IInvocationOperation)source;
+            var recv = Snapshot(Receiver(call.Instance!, lazy.Start, hoist: true), call.Arguments.Any(a => HasEffects(a.Value)));
+            en = Temp(Signature.ReturnTy(lazy.Start), block: true);
+            Emit(en, Call(lazy.Start, recv, Arguments(call.TargetMethod, call.Arguments), CallKind.Direct, Ty.Of(call.Instance!.Type).Bare, call));
+            (moveNext, current) = (lazy.MoveNext, lazy.Current);
+        }
         else
         {
             var recv = Receiver(source, get, hoist: true);
@@ -571,6 +580,14 @@ internal static class Signature2
         var type = source.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : source.Type;
         if (type is not INamedTypeSymbol { Name: "Seq", Arity: 1 } s || s.ContainingNamespace?.ToDisplayString() != "System.Collections.Generic") return null;
         return (Find<IMethodSymbol>(type, "MoveNext", m => m.Parameters.IsEmpty)!, Find<IPropertySymbol>(type, "Current", _ => true)!);
+    }
+
+    /// <summary>For a call to a library method marked `[Lazily("Name")]`, the method of that name with the same parameters, and the steps of the walk it returns.</summary>
+    public static (IMethodSymbol Start, IMethodSymbol MoveNext, IPropertySymbol Current)? Lazily(IOperation source)
+    {
+        if (source is not IInvocationOperation { Instance: not null, TargetMethod: { } m } || m.OriginalDefinition.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "LazilyAttribute") is not { } mark) return null;
+        var start = m.ContainingType.GetMembers((string)mark.ConstructorArguments[0].Value!).OfType<IMethodSymbol>().First(x => x.Parameters.Select(p => p.Type).SequenceEqual(m.Parameters.Select(p => p.Type), SymbolEqualityComparer.Default));
+        return (start, Find<IMethodSymbol>(start.ReturnType, "MoveNext", _ => true)!, Find<IPropertySymbol>(start.ReturnType, "Current", _ => true)!);
     }
 
     /// <summary>GetEnumerator, MoveNext and Current of a pattern-based foreach.</summary>

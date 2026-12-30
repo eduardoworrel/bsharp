@@ -1,0 +1,13 @@
+3 true [a][b][c]
+1 true []
+2 true [][]
+5 true [][a][][b][]
+1 true [abc]
+3 true [one][two][-three]
+3 true [a separator far away][after many bytes][is found too]
+1 true [a]
+a7 b7 c7 
+1 2+3 4 
+<k><v><y><z>
+longest
+words
