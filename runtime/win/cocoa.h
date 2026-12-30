@@ -189,6 +189,8 @@ static void sys_browse(const char* t) { @autoreleasepool { NSURL* u = [NSURL URL
 static void sys_cursor(int32_t kind) { s_cursor = kind == CURSOR_TEXT ? [NSCursor IBeamCursor] : kind == CURSOR_HAND ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor]; [s_cursor set]; }
 static bool sys_dark(void) { @autoreleasepool { return [[[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"]; } }
 
+static bool sys_is_read(void) { return false; }
+static void sys_news(int what, const part* now, const part* was, int32_t from, int32_t gone, int32_t come) { (void)what; (void)now; (void)was; (void)from; (void)gone; (void)come; }
 static bool sys_open(const char* title, int32_t w, int32_t h) {
     @autoreleasepool {
         [NSApplication sharedApplication];

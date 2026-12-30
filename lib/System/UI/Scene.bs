@@ -100,6 +100,47 @@ internal sealed class Scene
         for (int i = _states.Count - 1; i >= 0; i--) if (!_states[i].Touched) _states.RemoveAt(i);
     }
 
+    // ---- assistive programs ----
+
+    /// Does what a person would do with the element. Only what can be reached: not what is behind a dialog, nor disabled.
+    public mut bool Ask(ulong id, move PartRequest request)
+    {
+        int i = _tree.Find(id);
+        int top = _tree.Top();
+        if (i <= top || i >= _tree.Nodes[top].End || _tree.Nodes[i].Disabled) return false;
+        if (_tree.Nodes[i].CanFocus) SetFocus(i);
+        switch (move request)
+        {
+            case Press: Activate(i); return true;
+            case Focus: return _tree.Nodes[i].CanFocus;
+            case Write(var text):
+                if (!_tree.Nodes[i].IsEditor) return false;
+                ReplaceRange(i, 0, _tree.Nodes[i].Text.Length, _tree.Nodes[i].Kind == NodeKind.Input ? text.Replace("\n", " ") : text);
+                return true;
+            case Set(var value):
+                if (_tree.Nodes[i].Kind != NodeKind.Slider) return false;
+                Slide(i, value);
+                return true;
+            case Select(var anchor, var caret):
+            {
+                if (!_tree.Nodes[i].IsEditor) return false;
+                int s = StateOf(i);
+                _states[s].Anchor = PlaceOf(i, anchor);
+                _states[s].Caret = PlaceOf(i, caret);
+                return true;
+            }
+            default: return false;
+        }
+    }
+    // Assistive programs count the dots of a password, of three bytes each.
+    private int PlaceOf(int i, int at)
+    {
+        if (!_tree.Nodes[i].Secret) return TextUnits.Align(_tree.Nodes[i].Text, at);
+        int place = 0;
+        for (int k = at / 3; k > 0; k--) place = TextUnits.Next(_tree.Nodes[i].Text, place);
+        return place;
+    }
+
     // ---- input methods ----
 
     public bool IsComposing => _composition.Text.Length > 0;

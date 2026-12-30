@@ -129,3 +129,16 @@ test "a client has the methods of the service"
     }
 }
 static void Finds(Pets pets, int id) { Assert.Equal("", ApiProblem(pets.Find(id))); }
+
+@derive(HttpApi)
+[HoldsBorrows]
+shareable service Sums { [Get("/sum")] int Add(int a, int b) fails ApiError; }
+layer RealSums : Sums { public int Add(int a, int b) fails ApiError { if (b == 0) fail ApiError.Conflict("nothing to add"); return a + b; } }
+test "a client without a network"
+{
+    var real = new RealSums();
+    var api = new HttpApiServer<Sums>();
+    var sums = HttpApi.Connect<Sums>("http://test", new LoopbackHttp(r => api.Handle(real, move r)));
+    Assert.Equal(5, sums.Add(2, 3)?);
+    Assert.Equal("nothing to add (409)", ApiProblem(sums.Add(2, 0)));
+}
