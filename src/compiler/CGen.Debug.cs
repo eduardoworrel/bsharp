@@ -73,9 +73,9 @@ public sealed partial class CGen
     public string LayoutChecks()
     {
         var sb = new StringBuilder("#line 1 \"<generated>\"\n");
-        foreach (var t in _laidOut.OrderBy(t => t.Id))
+        foreach (var t in _laidOut.OrderBy(t => t.Stamp))
         {
-            var name = t.IsObject ? "struct o" + t.Id : "t" + t.Id;
+            var name = t.IsObject ? "struct o" + t.Stamp : "t" + t.Stamp;
             if (!t.IsObject) sb.Append($"_Static_assert(sizeof({name}) == {Layout(t).Size}, \"size of {name}\");\n");
             if (t.Kind is TyKind.Struct or TyKind.Case or TyKind.Class)
                 foreach (var (f, _, offset) in Offsets(t)) sb.Append($"_Static_assert(offsetof({name}, {f}) == {offset}, \"offset of {name}.{f}\");\n");
@@ -102,7 +102,7 @@ public sealed partial class CGen
             w.WriteStartObject("statics");
             foreach (var (f, t) in _staticFields)
             {
-                w.WriteStartObject("s" + Ty.SymbolId(f));
+                w.WriteStartObject("s" + Stamps.Of(Stamps.Key(f)));
                 w.WriteString("name", f.ContainingType.Name + "." + ((f as IFieldSymbol)?.AssociatedSymbol?.Name ?? f.Name));
                 w.WriteNumber("type", Ref(t));
                 w.WriteEndObject();

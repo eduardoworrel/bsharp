@@ -23,8 +23,8 @@ public readonly unsafe struct Shape
     public static void Invoke<S, R, W, E>(S service, int method, mut R reader, mut W writer) fails E where R : IShapeReader<E> where W : IShapeWriter
         => Raw.InvokeShape<S, R, W, E>(service, method, mut reader, mut writer)?;
 
-    /// A layer of the service `S` that turns every call into `proxy.Call`.
-    public static S Proxy<S, [Owned] P, E>(move P proxy) where P : IProxy<E> => Raw.ProxyShape<S, P>(move proxy);
+    /// A layer of the service `S` that turns every call into `proxy.Call`. The proxy may hold borrows when the service is marked `[HoldsBorrows]` (`System.Threading.Tasks`).
+    public static S Proxy<S, P, E>(move P proxy) where P : IProxy<E> => Raw.ProxyShape<S, P>(move proxy);
 
     public ShapeKind Kind => (ShapeKind)Ops.Kind(_p);
     /// Size of a number.

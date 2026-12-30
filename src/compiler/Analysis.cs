@@ -60,6 +60,7 @@ public sealed class Analysis
     {
         var a = this;
         Models.Register(Frontend.Core);
+        Driver.Step("library");
         a.Compilation = compilation;
         Register(compilation);
         foreach (var d in compilation.GetDiagnostics())
@@ -70,6 +71,7 @@ public sealed class Analysis
             a.Diagnostics.Add(a.Dotnet?.Explain(diag) ?? diag);
         }
 
+        Driver.Step("types and names");
         var methods = Methods(compilation).ToList();
         // A function C# already rejected has an incomplete tree; the others still get every B# check.
         var broken = a.Diagnostics.Where(d => d.Id.StartsWith("CS")).Select(d => d.Location).ToList();
@@ -81,6 +83,7 @@ public sealed class Analysis
             results[i] = (Lowering.Lower(methods[i], diags), diags);
             a._bodies[methods[i]] = results[i].Body;
         }
+        Driver.Step("lower");
         foreach (var r in results) a.Diagnostics.AddRange(r.Diags);
         a.SharedState(compilation, methods);
         foreach (var t in Types(((Compilation)compilation).Assembly.GlobalNamespace)) Deriving.Check(t, a.Diagnostics);
@@ -88,6 +91,7 @@ public sealed class Analysis
         for (int i = 0; i < results.Length; i++)
             if (results[i].Body is { } b && results[i].Diags.Count == 0) { Checker.Check(b, summaries, a.Diagnostics); Refinements.Check(b, a.Diagnostics); }
 
+        Driver.Step("borrows and refinements");
         a.Main = ((Compilation)compilation).GetEntryPoint(default);
         foreach (var m in methods)
             if (m.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Name == "testAttribute") is { } t) a.Tests.Add(((string)t.ConstructorArguments[0].Value!, m));

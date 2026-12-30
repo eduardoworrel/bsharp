@@ -392,7 +392,8 @@ public sealed class Checker
                     if (!Points(formals[i]) || formals[i].Bare.Kind == TyKind.Param) held[i].Inner = held[i].All;
                 break;
             // What is read owns its parts, and a writer cannot keep what its interface shows as a plain parameter (BS1014).
-            case RRaw { Name: "WriteShape" or "ReadShape" or "InvokeShape" or "ProxyShape" }: return Held.None;
+            case RRaw { Name: "WriteShape" or "ReadShape" or "InvokeShape" }: return Held.None;
+            case RRaw { Name: "ProxyShape" }: return held[0];
             case RRaw r:
                 if (r.Name is "Put" or "Move")
                 {

@@ -35,7 +35,7 @@ public sealed partial class CGen
         t = t.Bare;
         if (t.Def.IsRefinement()) return Shape(t.OwnFields[0].Type);
         if (t is { Method: { } m, Owned: false }) return Shape(Ty.ArgumentsOf(m, true));
-        var name = "sh" + t.Id;
+        var name = "sh" + t.Stamp;
         if (!_made.Add(name)) return name;
         _protos.Append($"extern const bs_shape {name};\n");
         _work.Enqueue(() =>
@@ -114,7 +114,7 @@ public sealed partial class CGen
     private string ShapeWriter(Ty t, Ty writer)
     {
         t = t.Bare;
-        var name = $"wr{t.Id}_{writer.Id}";
+        var name = $"wr{t.Stamp}_{writer.Stamp}";
         if (!_made.Add(name)) return name;
         var head = $"static void {name}({C(t)}* p, {C(writer)}* w)";
         _protos.Append(head + ";\n");
@@ -196,7 +196,7 @@ public sealed partial class CGen
     /// <summary>Result&lt;T, E&gt; f(R* w)</summary>
     private string ShapeReader(Ty t, Ty reader, Ty error)
     {
-        var name = $"rd{t.Id}_{reader.Id}";
+        var name = $"rd{t.Stamp}_{reader.Stamp}";
         if (!_made.Add(name)) return name;
         var ret = Ty.Named(TyKind.Struct, SystemType("Result", 2), [t, error]);
         var head = $"static {C(ret)} {name}({C(reader)}* w)";
@@ -376,7 +376,7 @@ public sealed partial class CGen
     /// <summary>Result&lt;Unit, E&gt; f(bs_obj* service, int32_t method, R* r, W* w): reads the arguments, calls, and writes what came back.</summary>
     private string Invoker(Ty service, Ty reader, Ty writer, Ty error)
     {
-        var name = $"iv{service.Id}_{reader.Id}_{writer.Id}";
+        var name = $"iv{service.Stamp}_{reader.Stamp}_{writer.Stamp}";
         if (!_made.Add(name)) return name;
         var ret = Fallible(UnitTy, error);
         var head = $"static {C(ret)} {name}(bs_obj* s, int32_t method, {C(reader)}* r, {C(writer)}* w)";
@@ -416,7 +416,7 @@ public sealed partial class CGen
     /// <summary>bs_obj* f(P proxy): a layer whose methods all call `proxy.Call`.</summary>
     private string Proxy(Ty service, Ty proxy)
     {
-        var name = $"px{service.Id}_{proxy.Id}";
+        var name = $"px{service.Stamp}_{proxy.Stamp}";
         if (!_made.Add(name)) return name;
         _protos.Append($"static bs_obj* {name}({C(proxy)} p);\nextern const bs_type {name}_type;\n");
         if (service.Def.IsShareableService() && proxy.WhyNotShareable() is { } why) Errors.Add($"`{service}` is a shareable service, so its proxy has to be shareable too: {why}");

@@ -14,9 +14,20 @@ public enum Measure { None, Benchmark, Profile, Allocations }
 
 public static class Driver
 {
+    private static readonly bool s_times = Environment.GetEnvironmentVariable("BSHARP_TIMES") == "1";
+    private static readonly System.Diagnostics.Stopwatch s_clock = System.Diagnostics.Stopwatch.StartNew();
+    /// <summary>With BSHARP_TIMES=1, says how long each step took.</summary>
+    internal static void Step(string name)
+    {
+        if (!s_times) return;
+        Console.Error.WriteLine($"{(DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds,6:0} ms at the end of `{name}`: {s_clock.ElapsedMilliseconds} ms");
+        s_clock.Restart();
+    }
+
     public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log)
     {
         var trees = files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), f)).ToList();
+        Step("parse");
         var program = Analysis.Run(trees, o.Tests);
         if (o.KeepC && program.Dotnet is { } shown) File.WriteAllText(o.Output + ".dotnet.bs", shown.Tree.ToString());
         foreach (var d in program.Diagnostics) log.WriteLine(Render(d));
@@ -37,6 +48,7 @@ public static class Driver
             if (program.Main is null) { log.WriteLine("error: the program has no entry point"); return false; }
             c = gen.Program(program.Main);
         }
+        Step("generate");
         foreach (var d in program.Late) log.WriteLine(Render(d));
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
@@ -51,6 +63,7 @@ public static class Driver
         var cfile = target + ".c";
         File.WriteAllText(cfile, c);
         if (NativeToolchain.Compile(cfile, target, o, program.Dotnet?.Write(o.Output)) is { } err) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
+        Step("C compiler");
         if (o.Measure >= Measure.Profile) File.WriteAllLines(o.Output + ".names", gen.FunctionNames.Select(n => $"{n.C}\t{n.Name}"));
         if (!o.KeepC) { File.Delete(cfile); if (program.Dotnet != null) File.Delete(Path.Combine(o.Output + ".dotnet", "stubs.c")); }
         if (o.Web) WebBundle.WritePage(o.Output);
