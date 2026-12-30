@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis;
 namespace BSharp;
 
 /// <summary>What one build produces.</summary>
-public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null);
+public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, bool Web = false);
 
 public static class Driver
 {
@@ -19,7 +19,7 @@ public static class Driver
             foreach (var d in own) Console.WriteLine(Render(d));
             return own.Count == 0 ? 0 : 1;
         }
-        if (args.Length < 2) { Console.Error.WriteLine("usage: bsharp <check|build|run|test> <files> [-o out] [--release] [--wasm] [--keep-c]"); return 2; }
+        if (args.Length < 2) { Console.Error.WriteLine("usage: bsharp <check|build|run|test> <files> [-o out] [--release] [--wasm] [--web] [--keep-c]"); return 2; }
         var files = new List<string>();
         var output = "a.out";
         var o = new BuildOptions(output);
@@ -31,6 +31,7 @@ public static class Driver
                 case "-o": output = args[++i]; break;
                 case "--release": o = o with { Release = true }; break;
                 case "--wasm": o = o with { Wasm = true }; break;
+                case "--web": o = o with { Wasm = true, Web = true }; break;
                 case "--keep-c": o = o with { KeepC = true }; break;
                 case "--sanitize": o = o with { Sanitize = "address,undefined" }; break;
                 case "--sanitize-threads": o = o with { Sanitize = "thread" }; break;
@@ -48,6 +49,7 @@ public static class Driver
         {
             if (!Build(files, o, args[0] == "check", Console.Error)) return 1;
             if (args[0] is not ("run" or "test")) return 0;
+            if (o.Web) return WebBundle.Serve(o.Output);
             var info = o.Wasm ? new ProcessStartInfo("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. rest]) : new ProcessStartInfo(o.Output, rest);
             using var p = Process.Start(info)!;
             p.WaitForExit();
@@ -76,19 +78,22 @@ public static class Driver
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
 
-        var cfile = o.Output + ".c";
+        if (o.Web) Directory.CreateDirectory(o.Output);
+        var target = o.Web ? WebBundle.Program(o.Output) : o.Output;
+        var cfile = target + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", o.Output, "-fno-strict-aliasing"];
+        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", target, "-fno-strict-aliasing"];
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
-        if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"]);
+        if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi", "-Wl,-z,stack-size=1048576"]);
         else args.AddRange(["-fuse-ld=lld", "-lm", "-pthread"]);
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();
         if (p.ExitCode != 0) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
         if (!o.KeepC) File.Delete(cfile);
+        if (o.Web) WebBundle.WritePage(o.Output);
         return true;
     }
 

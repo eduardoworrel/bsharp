@@ -103,4 +103,5 @@ test "add, finish and clear tasks"
     Assert.False(app.IsRunning);
 }
 
-TerminalApp.Run(new Tasks());
+if (WebApp.IsAvailable) WebApp.Run(new Tasks());
+else TerminalApp.Run(new Tasks());

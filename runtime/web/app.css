@@ -44,6 +44,8 @@ body { background: var(--surface); color: var(--text); font: 15px/1.4 system-ui,
 #app .bs-progress::-webkit-progress-bar { background: var(--control); }
 #app .bs-progress::-webkit-progress-value { background: var(--accent); }
 #app .bs-progress::-moz-progress-bar { background: var(--accent); }
+#app .bs-progress, #app .bs-range { width: 100%; margin: 0; }
+#app .bs-row > .bs-progress, #app .bs-row > .bs-range { width: 160px; flex-shrink: 1; }
 #app .bs-divider { border: 0; background: var(--border); align-self: stretch; flex: none; }
 #app .bs-col > .bs-divider, #app .bs-main > .bs-divider, #app .bs-scroll > .bs-divider { height: 1px; }
 #app .bs-row > .bs-divider { width: 1px; }
