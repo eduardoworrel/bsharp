@@ -1,0 +1,18 @@
+// `{x:format}` asks the value for its text.
+struct Coins(int count) : IFormattable
+{
+    int _count = count;
+    public string ToString(string format) => format == "short" ? $"{_count}" : $"{_count} coins";
+}
+sealed class Boat(string name) : IFormattable { public string ToString(string format) => $"{format} {name}"; }
+[Flags] enum Mode { None, Read, Write }
+static string Show<T>(T value) where T : IFormattable => $"<{value:F1}>";
+
+Console.WriteLine($"{ulong.MaxValue:D} {(sbyte)-1:X} {255:x4} {1234.5:#,##0.00} {0.256:P1} {5:D3} {12345:N0}");
+var p = new Coins(5);
+Console.WriteLine($"[{p:short}] [{p,9:long}] [{p,-9:long}]");
+double? maybe = 2.5; double? none = null;
+Console.WriteLine($"[{maybe:F2}] [{none:F2}] [{none,3:F2}]");
+Console.WriteLine($"{Show(2.55)} {Show(7m)} {new Boat("Ada"):the} {Mode.Write:D} {Mode.Write}");
+IFormattable any = new Boat("Bo");
+Console.WriteLine($"{any:a} {Math.PI:F3}");

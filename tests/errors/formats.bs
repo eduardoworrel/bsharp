@@ -1,0 +1,3 @@
+// Formats belong to types that implement `IFormattable`.
+Console.WriteLine($"{true:F2}"); //! BS7004
+Console.WriteLine($"{"text":X} {'c':D}"); //! BS7004

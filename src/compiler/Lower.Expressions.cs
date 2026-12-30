@@ -155,7 +155,8 @@ public sealed partial class Lowering
         {
             case IParenthesizedOperation p: return Borrowed(p.Operand, ty);
             case IConditionalOperation { WhenFalse: not null } or ICoalesceOperation or ISwitchExpressionOperation or IConditionalAccessOperation when !ty.IsCopy:
-                var t = Temp(Category(op) == Cat.Place ? Ty.ViewOf(ty) : ty);
+                // Literals belong to the program: choosing between them borrows.
+                var t = Temp(Category(op) == Cat.Place || Category(op) == Cat.Neutral && ty.Kind == TyKind.String ? Ty.ViewOf(ty) : ty);
                 Into(op, t, ty);
                 return Borrow(t);
             case IDelegateCreationOperation d: return Closure(d, owned: false);
@@ -231,7 +232,7 @@ public sealed partial class Lowering
     {
         if (v is null) return Operand.Const(null, ty.Bare);
         if (ty.Bare.Kind is TyKind.Struct && ty.Bare.Def!.IsSystem("Nullable", 1)) return NullableOf(Operand.Const(v, ty.Bare.Args[0]), ty.Bare);
-        if (ty.Bare.IsObject) return Take(Hold(new RBox(Operand.Const(v, v switch { string => Ty.String, bool => Ty.Bool, char => Ty.Char, double => Ty.F64, long => Ty.I64, _ => Ty.I32 }), ty.Bare)));
+        if (ty.Bare.IsObject) return Take(Hold(new RBox(Operand.Const(v, v switch { string => Ty.String, bool => Ty.Bool, char => Ty.Char, double => Ty.F64, float => Ty.F32, long => Ty.I64, uint => Ty.U32, ulong => Ty.U64, decimal => Ty.Of(Frontend.Library.GetSpecialType(SpecialType.System_Decimal)), _ => Ty.I32 }), ty.Bare)));
         return Operand.Const(v, ty.Bare);
     }
 
@@ -447,7 +448,7 @@ public sealed partial class Lowering
             case IRelationalPatternOperation r:
             {
                 p = Underlying(p, no);
-                Branch(Operand.Of(Use.Copy, Hold(new RBin(BinOp(r.OperatorKind), Borrow(p), Constant(r.Value.ConstantValue.Value, p.Ty.Bare), p.Ty.Bare, false, Ty.Bool))), yes, no);
+                Branch(Operand.Of(Use.Copy, Hold(Compute(BinOp(r.OperatorKind), Borrow(p), Constant(r.Value.ConstantValue.Value, p.Ty.Bare), p.Ty.Bare, false, Ty.Bool, r))), yes, no);
                 return;
             }
             case IDeclarationPatternOperation d:

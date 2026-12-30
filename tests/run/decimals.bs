@@ -1,0 +1,34 @@
+// `decimal` with the operators, constants and patterns of C#.
+type Price = decimal where value >= 0m && value < 1000.5m;
+enum Level { Low = 1, High = 2 }
+static decimal Total<T>(T[] items, Func<T, decimal> price)
+{
+    decimal sum = 0;
+    foreach (var i in items) sum += price(i);
+    return sum;
+}
+static decimal Tax(Price p, decimal rate = 0.10m) => p * rate;
+
+decimal a = 1.5m;
+decimal b = a * 3 + 0.05m;
+Console.WriteLine($"{a} {b} {b > a} {(int)b} {(double)b} {-b} {a == 1.50m} {a != 1.50m} {+a} {b % 1}");
+b += 1; b++; --b; b -= 0.05m; b *= 2; b /= 4;
+Console.WriteLine(b);
+const decimal Vat = 0.230m;
+Console.WriteLine($"{Vat} {1m / 3} {0.1m + 0.2m == 0.3m} {decimal.MaxValue} {79228162514264337593543950335m == decimal.MaxValue}");
+switch (a) { case 1.5m: Console.WriteLine("hit"); break; default: Console.WriteLine("miss"); break; }
+Console.WriteLine(a switch { > 2m => "large", >= 1.50m => "medium", _ => "small" });
+Console.WriteLine(a is 1.500m or < 0m);
+
+decimal? none = null, some = 2.25m;
+Console.WriteLine($"{(none ?? 0m) + 1} {some + 1} [{none + some}] {some > 2} {none > 2} {some == 2.250m} [{some:F1}] [{none:F1}]");
+int? count = 3;
+decimal? wide = count;
+Console.WriteLine($"{wide} {(int?)some} {(long)(decimal)Level.High} {(Level)1m == Level.Low} {(decimal)0.1} {(decimal)2.5f} {(byte)200.9m}");
+var parts = new[] { 0.1m, 0.2m, 10m };
+parts[1] += 5;
+parts[2]++;
+Console.WriteLine($"{Total(parts, x => x)} {parts[1]} {parts[2]:N2} {Tax((Price)20.5m)}");
+var byPrice = new Dictionary<decimal, string> { [1.0m] = "one" };
+Console.WriteLine($"{byPrice[1.00m]} {new[] { 3m, 1.5m, 2m }.Max()} {(object)1.5m}");
+long big = 7; decimal mixed = big * 0.5m; Console.WriteLine($"{mixed} {(a < b ? a : b)} {Math.Max(a, 9m)}");

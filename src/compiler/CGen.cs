@@ -720,6 +720,12 @@ public sealed partial class CGen
             case double d: return Real(d);
             case float f: return "(float)" + Real(f);
         }
+        if (t.IsDecimal)
+        {
+            // The fields of Decimal in lib/System/Decimal.bs.
+            var p = decimal.GetBits(Convert.ToDecimal(v, CultureInfo.InvariantCulture));
+            return $"(({C(t)}){{ {unchecked((uint)p[3])}u, {unchecked((uint)p[2])}u, {(ulong)unchecked((uint)p[1]) << 32 | unchecked((uint)p[0])}ull }})";
+        }
         var u = Underlying(t);
         if (u.Kind == TyKind.Float) return Real(Convert.ToDouble(v, CultureInfo.InvariantCulture));
         if (v is ulong or uint) return $"(({C(t)}){Convert.ToUInt64(v)}ull)";
