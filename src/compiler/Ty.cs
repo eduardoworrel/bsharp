@@ -46,6 +46,16 @@ public sealed class Ty
 
     public static int SymbolId(ISymbol s) => s_symbolIds.GetOrAdd(s, static _ => Interlocked.Increment(ref s_next));
 
+    private static HashSet<string>? s_markedTypes;
+    private static HashSet<ISymbol>? s_markedSymbols;
+    /// <summary>See <see cref="Analysis.Mark"/>.</summary>
+    public static void Mark() { s_markedTypes = [.. s_all.Keys]; s_markedSymbols = new(s_symbolIds.Keys, SymbolEqualityComparer.Default); }
+    public static void Release()
+    {
+        foreach (var k in s_all.Keys) if (s_markedTypes?.Contains(k) == false) s_all.TryRemove(k, out _);
+        foreach (var k in s_symbolIds.Keys) if (s_markedSymbols?.Contains(k) == false) s_symbolIds.TryRemove(k, out _);
+    }
+
     private static Ty Intern(string key, Func<Ty> make) => s_all.GetOrAdd(key, k =>
     {
         var t = make();
