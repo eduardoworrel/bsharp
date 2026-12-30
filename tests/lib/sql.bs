@@ -1,0 +1,182 @@
+using System.Data;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+static string SqlKind<T>(Result<T, SqlError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+
+enum Level { Low, High }
+
+@derive(SqlRow, Show, Eq)
+record Person(long Id, string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin = false, Level Level = Level.Low);
+@derive(SqlRow)
+record NewPerson(string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin, Level Level);
+
+static class Tables { public const string People = "create table people (id integer primary key, name text not null, age integer check (age >= 0), e_mail text not null unique, is_admin integer not null default 0, level text not null default 'Low'); create table notes (person bigint references people (id), text text)"; }
+
+static void AddPerson(string name, int? age) needs Database fails SqlError { Sql.Insert("people", new NewPerson(name.Clone(), age, $"{name}@x", age > 40, age > 40 ? Level.High : Level.Low))?; }
+static long HowMany() needs Database fails SqlError => Sql.First<long>("select count(*) from people")? is Some(var n) ? n : -1L;
+
+test "rows go to records, tuples and simple values"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Sql.Script(Tables.People)?;
+        AddPerson("ann", 30)?;
+        AddPerson("bob", null)?;
+        AddPerson("eve", 50)?;
+        var all = Sql.Query<Person>("select * from people order by id")?;
+        Assert.Equal(3, all.Count);
+        Assert.Equal(new Person(1L, "ann", 30, "ann@x"), all[0]);
+        Assert.True(all[1].Age == null);
+        Assert.Equal(new Person(3L, "eve", 50, "eve@x", true, Level.High), all[2]);
+
+        Assert.Equal("eve", Sql.First<string>("select name from people where age > ? and name <> ?", 20, "ann")? is Some(var s) ? s : "none");
+        Assert.True(Sql.First<string>("select name from people where age > ?", 99)?.IsNone);
+        foreach (var (name, age) in Sql.Query<(string, int?)>("select name, age from people order by name desc")?) Assert.Equal(name == "bob", age == null);
+        Assert.Equal(80L, Sql.First<long>("select sum(age) from people")? is Some(var sum) ? sum : 0L);
+
+        // Text from outside stays a value
+        var evil = "x'); drop table people; --";
+        AddPerson(evil, 1)?;
+        Assert.Equal(4L, HowMany()?);
+        Assert.Equal(evil, Sql.First<string>("select name from people where id = 4")? is Some(var e) ? e : "");
+
+        var done = Sql.Execute("update people set age = age + 1 where age is not null")?;
+        Assert.Equal(3L, done.Changes);
+        Assert.Equal(5L, Sql.Execute("insert into people (name, e_mail) values (?, ?)", "zed", "z@x")?.LastId);
+    }
+}
+@derive(SqlRow)
+class Mixed { public double Real { get; set; } public byte[] Data { get; set; } = []; public DateTime At { get; set; } public string? Missing { get; set; } public char Mark { get; set; } public ulong Big { get; set; } }
+test "every kind of value survives"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Sql.Script("create table mixed (real real, data blob, at text, missing text, mark text, big integer)")?;
+        var m = new Mixed { Real = 1.5, Data = new byte[] { 0, 255, 7 }, At = new DateTime(2026, 12, 30, 16, 46), Mark = 'é', Big = 5UL };
+        Sql.Insert("mixed", m)?;
+        var back = Sql.Query<Mixed>("select * from mixed")?;
+        Assert.Equal(1.5, back[0].Real);
+        Assert.True(Bytes.Equal(m.Data, back[0].Data));
+        Assert.Equal(m.At, back[0].At);
+        Assert.True(back[0].Missing == null);
+        Assert.Equal('é', back[0].Mark);
+        Assert.Equal(5UL, back[0].Big);
+        Assert.Equal(1, Sql.Query<Mixed>("select * from mixed where at < ?", new DateTime(2027, 1, 1))?.Count);
+        Assert.Equal("a\0b", Sql.First<string>("select ?", "a\0b")? is Some(var z) ? z : "");
+        Assert.Equal("", Sql.First<string>("select ?", "")? is Some(var y) ? y : "none");
+    }
+}
+test "errors say what happened"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Sql.Script(Tables.People)?;
+        AddPerson("ann", 30)?;
+        Assert.Equal("Unique", SqlKind(AddPerson("ann", 1)));
+        Assert.Equal("Check", SqlKind(AddPerson("bob", -1)));
+        Assert.Equal("NotNull", SqlKind(Sql.Execute("insert into people (e_mail) values ('q')")));
+        Assert.Equal("ForeignKey", SqlKind(Sql.Execute("insert into notes values (77, 'x')")));
+        Assert.Equal("Syntax", SqlKind(Sql.Execute("selec 1")));
+        Assert.Equal("Syntax", SqlKind(Sql.Execute("select 1; select 2")));
+        Assert.Equal("Syntax", SqlKind(Sql.Execute("select ?", 1, 2)));
+        Assert.Equal("Syntax", SqlKind(Sql.Execute("  ")));
+        Assert.Equal("Syntax", SqlKind(Sql.Execute("select \"text\"")));
+        Assert.Equal("ok", SqlKind(Sql.Execute("select 1; ")));
+        try { Sql.Query<int>("select name from people")?; Assert.Fail("expected an error"); } catch (SqlError e) { Assert.Equal("column name: expected a whole number from -2147483648 to 2147483647, found ann", e.ToString()); }
+        try { Sql.Query<Person>("select id, name from people")?; Assert.Fail("expected an error"); } catch (SqlError e) { Assert.Equal("no column for `Email` of `Person`", e.ToString()); }
+        try { Sql.Query<string>("select null as x")?; Assert.Fail("expected an error"); } catch (SqlError e) { Assert.Equal("column x: expected text, found null", e.ToString()); }
+        Assert.Equal(1L, HowMany()?);
+    }
+}
+static void AddTwo(bool wrong) needs Database fails SqlError
+{
+    var t = Sql.Begin()?;
+    provide (t) { AddPerson("one", 1)?; AddPerson(wrong ? "one" : "two", 2)?; }
+    (move t).Commit()?;
+}
+test "a transaction is all or nothing"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Sql.Script(Tables.People)?;
+        Assert.Equal("Unique", SqlKind(AddTwo(true)));
+        Assert.Equal(0L, HowMany()?);
+        AddTwo(false)?;
+        Assert.Equal(2L, HowMany()?);
+
+        // One inside another
+        var outer = Sql.Begin()?;
+        provide (outer)
+        {
+            AddPerson("three", 3)?;
+            Assert.Equal("Unique", SqlKind(AddTwo(true)));
+            Assert.Equal(3L, HowMany()?);
+            { var lost = Sql.Begin()?; provide (lost) { AddPerson("four", 4)?; Assert.Equal(4L, HowMany()?); } }
+            Assert.Equal(3L, HowMany()?);
+        }
+        (move outer).Commit()?;
+        Assert.Equal(3L, HowMany()?);
+        { var lost = Sql.Begin()?; provide (lost) { Sql.Execute("delete from people")?; } }
+        Assert.Equal(3L, HowMany()?);
+    }
+}
+test "rows one at a time, while the table is read by others"
+{
+    var db = Sqlite.Memory()?;
+    provide (db)
+    {
+        Sql.Script("create table n (v integer); with recursive c(x) as (select 1 union all select x + 1 from c where x < 5000) insert into n select x from c")?;
+        var rows = Sql.Rows<int>("select v from n order by v")?;
+        long sum = 0;
+        while (rows.Next()? is Some(var v)) { sum += v; if (v == 3) Assert.Equal(5000L, Sql.First<long>("select count(*) from n")? is Some(var n) ? n : 0L); if (v == 100) break; }
+        Assert.Equal(5050L, sum);
+        { var drop = move rows; }
+        Assert.Equal(2, db.IdleConnections);
+    }
+}
+test "tasks write at the same time"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Sql.Script("create table counter (n integer); insert into counter values (0)")?;
+        scope { for (int i = 0; i < 6; i++) fork Bump(); }
+        Assert.Equal(60, Sql.First<int>("select n from counter")? is Some(var n) ? n : 0);
+    }
+}
+static void Bump() needs Database
+{
+    for (int i = 0; i < 10; i++) try { Sql.Execute("update counter set n = n + 1")?; } catch (SqlError e) { Assert.Fail(e.ToString()); }
+}
+test "migrations run once"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Assert.Equal(1, Sql.Migrate(Tables.People)?);
+        Assert.Equal(0, Sql.Migrate(Tables.People)?);
+        Assert.Equal("Syntax", SqlKind(Sql.Migrate(Tables.People, "create table extra (a int); oops")));
+        Assert.Equal(2, Sql.Migrate(Tables.People, "create table extra (a int)", "insert into extra values (1)")?);
+        Assert.Equal(1, Sql.Query<int>("select a from extra")?.Count);
+    }
+}
+test "a file keeps its data"
+{
+    provide (new HostFileSystem(), new HostRandom(), new HostEnvironment())
+    {
+        var dir = Directory.CreateTemp("bsharp-sql")?;
+        var path = Path.Join(dir, "a.db");
+        provide (Sqlite.Open(path)?) { Sql.Script(Tables.People)?; AddPerson("ann", 30)?; }
+        var options = new SqliteOptions();
+        options.ReadOnly = true;
+        provide (Sqlite.Open(path, options)?)
+        {
+            Assert.Equal(1L, HowMany()?);
+            Assert.Equal("ReadOnly", SqlKind(AddPerson("bob", 1)));
+        }
+        File.WriteAllText(Path.Join(dir, "b.db"), "this is certainly not a database, only some text")?;
+        Assert.Equal("Connection", SqlKind(Sqlite.Open(Path.Join(dir, "b.db"))));
+        Assert.Equal("Connection", SqlKind(Sqlite.Open(Path.Join(dir, "none/c.db"))));
+        Directory.Delete(dir)?;
+    }
+}

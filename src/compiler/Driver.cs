@@ -88,6 +88,7 @@ public static class Driver
         List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", target, "-fno-strict-aliasing"];
         List<string> platform = o.Wasm ? ["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi"] : [];
         if (UsesVendor(c)) args.AddRange([.. Vendor.Includes(rt), .. Vendor.Objects(rt, platform), .. o.Wasm ? Array.Empty<string>() : [OperatingSystem.IsMacOS() ? "-Wl,-dead_strip" : "-Wl,--gc-sections"]]);
+        if (c.Contains("bsql_")) args.AddRange(["-I" + Path.Combine(rt, "vendor", "sqlite"), .. Vendor.Sqlite(rt, platform), .. o.Wasm ? Array.Empty<string>() : ["-ldl"]]);
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
         if (program.Dotnet is { } net) { args.AddRange(net.Write(o.Output)); args.AddRange(["-ldl"]); }
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
@@ -110,7 +111,7 @@ public static class Driver
     /// </summary>
     private static IEnumerable<string> RuntimeFiles(string dir, string c)
     {
-        bool Uses(string name) => c.Contains(name + "_") || name == "bscrypto" && UsesVendor(c) || name == "bsio" && UsesVendor(c);
+        bool Uses(string name) => c.Contains(name + "_") || name == "bscrypto" && UsesVendor(c) || name == "bsio" && (UsesVendor(c) || c.Contains("bsql_"));
         return Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n
             && (n is "bsrt" or "bstask" || (n.StartsWith("bs") ? Uses(n.Split('_')[0]) : c.Contains($"bs_{n}_"))));
     }
