@@ -528,6 +528,7 @@ public sealed partial class CGen
                 case "NeedsDrop": return e.NeedsDrop ? "true" : "false";
                 case "AddressOf": return A(0);
                 case "SizeOf": return $"((int64_t)sizeof({c}))";
+                case "TypeOf": return $"((void*){g.TypeInfo(e)})";
             }
             g.Errors.Add("unknown Raw operation: " + r.Name);
             return "0";

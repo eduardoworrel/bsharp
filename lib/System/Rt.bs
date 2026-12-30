@@ -40,6 +40,8 @@ public static unsafe class Raw
     public static extern bool NeedsDrop<T>();
     public static extern T* AddressOf<T>(mut T place);
     public static extern long SizeOf<T>();
+    /// The type descriptor (`bs_type*`) of T; value types give the descriptor of their box.
+    public static extern void* TypeOf<T>();
 }
 
 /// Ownership operations that the safe language cannot express.

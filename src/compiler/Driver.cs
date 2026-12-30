@@ -59,9 +59,11 @@ public static class Driver
     {
         var trees = files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), f)).ToList();
         var program = Analysis.Run(trees, o.Tests);
+        if (o.KeepC && program.Dotnet is { } shown) File.WriteAllText(o.Output + ".dotnet.bs", shown.Tree.ToString());
         foreach (var d in program.Diagnostics) log.WriteLine(Render(d));
         if (program.HasErrors) return false;
         if (checkOnly) return true;
+        if (o.Wasm && program.Dotnet != null) { log.WriteLine("error: .NET libraries need the .NET runtime, which WebAssembly programs cannot host"); return false; }
 
         var gen = new CGen(program.Body, program.Late, !o.Release);
         string c;
@@ -80,6 +82,7 @@ public static class Driver
         var rt = Path.Combine(Frontend.Root, "runtime");
         List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, Path.Combine(rt, "bsrt.c"), "-o", o.Output, "-fno-strict-aliasing"];
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
+        if (program.Dotnet is { } net) { args.AddRange(net.Write(o.Output)); args.AddRange(["-ldl", "-lpthread"]); }
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all"]);
         if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"]);
         else args.AddRange(["-fuse-ld=lld", "-lm"]);
@@ -87,7 +90,7 @@ public static class Driver
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();
         if (p.ExitCode != 0) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
-        if (!o.KeepC) File.Delete(cfile);
+        if (!o.KeepC) { File.Delete(cfile); if (program.Dotnet != null) File.Delete(Path.Combine(o.Output + ".dotnet", "stubs.c")); }
         return true;
     }
 
