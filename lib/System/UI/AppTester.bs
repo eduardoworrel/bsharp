@@ -1,0 +1,113 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using System.Tty;
+
+/// Uses an app the way a person would, without a screen. Time is virtual inside `test` blocks.
+public sealed class AppTester<[Owned] M>
+{
+    private TerminalSession<M> _session;
+    private int _width;
+    private int _height;
+    public string Title { get; private set; }
+    /// Last text the app copied.
+    public string Clipboard { get; private set; }
+    /// Last address the app opened.
+    public string Opened { get; private set; }
+
+    public AppTester(move App<M> app, int width = 60, int height = 20)
+    {
+        _width = width;
+        _height = height;
+        Title = "";
+        Clipboard = "";
+        Opened = "";
+        _session = new TerminalSession<M>(move app, width, height, Now);
+        Settle();
+    }
+
+    private static long Now => Task.Elapsed.Nanoseconds / 1000000;
+    public bool IsRunning => _session.IsRunning;
+
+    private mut void Settle()
+    {
+        while (_session.IsRunning)
+        {
+            if (_session.HasEffects)
+            {
+                var effect = _session.TakeEffect();
+                if (effect is Some(var e))
+                    switch (e)
+                    {
+                        case Title(var t): Title = t.Clone(); break;
+                        case Copy(var t): Clipboard = t.Clone(); break;
+                        case Open(var t): Opened = t.Clone(); break;
+                        default: break;
+                    }
+            }
+            else if (!_session.Step(Now)) break;
+        }
+    }
+
+    public mut void Press(Key key) { _session.Press(key, Now); Settle(); }
+    public mut void Type(string text) { foreach (var c in text) Press(Key.Of(c)); }
+    public mut void Paste(string text) { _session.Paste(text, Now); Settle(); }
+    public mut void Point(Pointer pointer) { _session.Point(pointer, Now); Settle(); }
+    public mut void Resize(int width, int height) { _width = width; _height = height; _session.Resize(width, height); Settle(); }
+
+    /// Clicks the control with this text or key. Fails the test if there is none that can be used.
+    public mut void Click(string name)
+    {
+        int at = Find(name);
+        if (at < 0) Rt.Panic($"no control named \"{name}\" on screen:\n{Screen()}");
+        int x = _session.Scene.Tree.Nodes[at].X + _session.Scene.Tree.Nodes[at].W / 2;
+        int y = _session.Scene.Tree.Nodes[at].Y + _session.Scene.Tree.Nodes[at].H / 2;
+        Point(new Pointer(PointerKind.Down, PointerButton.Left, x, y, 0, 0, KeyMods.None));
+        Point(new Pointer(PointerKind.Up, PointerButton.Left, x, y, 0, 0, KeyMods.None));
+    }
+    public bool Has(string name) => Find(name) >= 0;
+
+    private int Find(string name)
+    {
+        int top = _session.Scene.Tree.Top();
+        for (int i = top; i < _session.Scene.Tree.Nodes[top].End; i++)
+        {
+            var n = _session.Scene.Tree.Nodes[i];
+            if (n.CanFocus && (n.Key == name || !n.IsEditor && n.Text == name)) return i;
+        }
+        return -1;
+    }
+
+    /// Key or text of the element that has the keyboard; empty when none has.
+    public string Focused()
+    {
+        int f = _session.Scene.Focused;
+        if (f < 0) return "";
+        return _session.Scene.Tree.Nodes[f].Key.Length > 0 ? _session.Scene.Tree.Nodes[f].Key.Clone() : _session.Scene.Tree.Nodes[f].Text.Clone();
+    }
+
+    /// Lets time pass: timers fire and background work runs.
+    public mut void Advance(int milliseconds)
+    {
+        long end = Now + milliseconds;
+        while (_session.IsRunning)
+        {
+            Settle();
+            long left = end - Now;
+            if (left <= 0) break;
+            int wait = _session.Wait(Now);
+            Task.Sleep((int)(wait < 0 ? left : Math.Max(1L, Math.Min(left, (long)wait))));
+        }
+        Settle();
+    }
+
+    /// What the app shows, as text.
+    public string Screen()
+    {
+        var grid = new TerminalPainter(true, true).Paint(_session.Scene, _width, _height);
+        return grid.ToString();
+    }
+    public bool Shows(string text) => Screen().Contains(text);
+}

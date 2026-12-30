@@ -1,0 +1,507 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+public enum NodeKind
+{
+    Column, Row, Scroll, Overlay, Text, Button, Input, TextArea, Checkbox, Switch, Radio, Slider, Progress, Divider, Spacer, Canvas, Item, Link,
+}
+
+/// Drawing on a `Canvas`, in the coordinates the canvas declares.
+public enum Shape
+{
+    Line(double X1, double Y1, double X2, double Y2, double Thickness, Color Color),
+    Box(double X, double Y, double W, double H, Color Color),
+    Circle(double X, double Y, double Radius, Color Color),
+    Label(double X, double Y, string Text, Color Color)
+}
+
+/// Bytes [Start, Start + Length) of a text, shown on one line `Width` wide.
+public record struct TextLine(int Start, int Length, int Width);
+
+/// One element, described by the app and placed by the layout.
+public sealed class Node
+{
+    public NodeKind Kind;
+    /// Identity across redraws: comes from the keys and positions of the element and its containers.
+    public ulong Id;
+    public string Key = "";
+    public string Text = "";
+    /// Placeholder, title or address, depending on the kind.
+    public string Extra = "";
+    public Style Style;
+    public int Parent = -1;
+    /// Index after the last descendant.
+    public int End;
+    public bool Disabled;
+    public bool Secret;
+    public bool AutoFocus;
+    public bool Checked;
+    public double Value;
+    public double Min;
+    public double Max;
+    public double Step;
+    public List<Shape> Shapes = new();
+    // What to send, as indices kept by the view; -1 is nothing.
+    public int Message = -1;
+    public int Change = -1;
+    public int Submit = -1;
+
+    // ---- filled by the layout, in the backend's own coordinates ----
+    public int X;
+    public int Y;
+    public int W;
+    public int H;
+    public List<TextLine> Lines = new();
+    /// Full height of what a Scroll or TextArea holds.
+    public int ContentHeight;
+    public int Offset;
+    public int Caret;
+    public int Anchor;
+    internal int MeasuredFor = -1;
+    internal int MeasuredW;
+    internal int MeasuredH;
+
+    public bool IsContainer => Kind == NodeKind.Column || Kind == NodeKind.Row || Kind == NodeKind.Scroll || Kind == NodeKind.Overlay;
+    public bool IsEditor => Kind == NodeKind.Input || Kind == NodeKind.TextArea;
+    public bool CanFocus => !Disabled && (IsEditor || Kind == NodeKind.Slider && Change >= 0 || Message >= 0 && !IsContainer || Kind == NodeKind.Link);
+    public bool Contains(int x, int y) => x >= X && y >= Y && x < X + W && y < Y + H;
+}
+
+/// What the layout needs to know about a backend.
+public interface TextMetrics
+{
+    int UnitX { get; }
+    int UnitY { get; }
+    int BorderSize { get; }
+    int TextWidth(string text, Style style);
+    int LineHeight(Style style);
+    /// Room a control needs around its text.
+    int ControlWidth(NodeKind kind);
+    int ControlHeight(NodeKind kind);
+}
+
+/// The elements of one view, in the order they were declared: each is followed by its descendants.
+public sealed class Tree
+{
+    public List<Node> Nodes = new();
+
+    public int Next(int i) => Nodes[i].End;
+    private bool InFlow(int i) => Nodes[i].Kind != NodeKind.Overlay;
+
+    internal mut void AssignIds()
+    {
+        // Position among the siblings, for elements without a key.
+        var seen = new List<int>(Nodes.Count);
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            seen.Add(0);
+            int p = Nodes[i].Parent;
+            ulong parent = p < 0 ? 1UL : Nodes[p].Id;
+            int position = 0;
+            if (p >= 0) { position = seen[p]; seen[p] = position + 1; }
+            ulong own = Nodes[i].Key.Length > 0 ? Nodes[i].Key.Hash() : (ulong)(position * 64 + (int)Nodes[i].Kind + 1);
+            Nodes[i].Id = unchecked(Rt.Mix(parent * 31UL ^ own));
+        }
+    }
+
+    public int Find(ulong id)
+    {
+        if (id != 0UL) for (int i = 0; i < Nodes.Count; i++) if (Nodes[i].Id == id) return i;
+        return -1;
+    }
+    public int FindKey(string key)
+    {
+        for (int i = 0; i < Nodes.Count; i++) if (Nodes[i].Key == key) return i;
+        return -1;
+    }
+
+    /// The element that takes all input: the last overlay, or the root.
+    public int Top()
+    {
+        int top = 0;
+        for (int i = 0; i < Nodes.Count; i++) if (Nodes[i].Kind == NodeKind.Overlay) top = i;
+        return top;
+    }
+
+    /// Deepest element at a point, or -1.
+    public int Hit(int x, int y) => Hit(Top(), x, y);
+    private int Hit(int i, int x, int y)
+    {
+        if (!Nodes[i].Contains(x, y)) return -1;
+        int found = i;
+        for (int c = i + 1; c < Nodes[i].End; c = Next(c))
+        {
+            if (!InFlow(c)) continue;
+            int inner = Hit(c, x, y);
+            if (inner >= 0) found = inner;
+        }
+        return found;
+    }
+
+    // ---- layout ----
+
+    private int Left(TextMetrics m, int i) => Nodes[i].Style.Padding.Left * m.UnitX + Border(m, i);
+    private int Top(TextMetrics m, int i) => Nodes[i].Style.Padding.Top * m.UnitY + Border(m, i);
+    private int ChromeX(TextMetrics m, int i) => (Nodes[i].Style.Padding.Left + Nodes[i].Style.Padding.Right) * m.UnitX + 2 * Border(m, i);
+    private int ChromeY(TextMetrics m, int i) => (Nodes[i].Style.Padding.Top + Nodes[i].Style.Padding.Bottom) * m.UnitY + 2 * Border(m, i);
+    private int Border(TextMetrics m, int i) => Nodes[i].Style.Border == BorderKind.None ? 0 : m.BorderSize;
+
+    public mut void Layout(TextMetrics m, int width, int height)
+    {
+        if (Nodes.IsEmpty) return;
+        Arrange(m, 0, 0, 0, width, height);
+        for (int i = 1; i < Nodes.Count; i++) if (!InFlow(i)) Arrange(m, i, 0, 0, width, height);
+    }
+
+    private static int Limit(int v, int min, int max, int unit)
+    {
+        int r = v;
+        if (max > 0) r = Math.Min(r, max * unit);
+        return Math.Max(r, min * unit);
+    }
+
+    /// Size an element wants when at most `max` wide.
+    private mut void Measure(TextMetrics m, int i, int max)
+    {
+        if (Nodes[i].MeasuredFor == max) return;
+        var s = Nodes[i].Style;
+        int ux = m.UnitX;
+        int uy = m.UnitY;
+        int chromeX = ChromeX(m, i);
+        int room = s.Width > 0 ? Math.Min(s.Width * ux, max) : s.MaxWidth > 0 ? Math.Min(s.MaxWidth * ux, max) : max;
+        int inner = Math.Max(0, room - chromeX);
+        int w = 0;
+        int h = 0;
+        var kind = Nodes[i].Kind;
+        switch (kind)
+        {
+            case NodeKind.Column or NodeKind.Scroll or NodeKind.Overlay:
+            {
+                int n = 0;
+                for (int c = i + 1; c < Nodes[i].End; c = Next(c))
+                {
+                    if (!InFlow(c)) continue;
+                    Measure(m, c, inner);
+                    w = Math.Max(w, Nodes[c].MeasuredW);
+                    h += Nodes[c].MeasuredH;
+                    n++;
+                }
+                if (n > 1) h += (n - 1) * s.Gap * uy;
+                break;
+            }
+            case NodeKind.Row:
+            {
+                var widths = Widths(m, i, inner, false);
+                int n = 0;
+                for (int c = i + 1; c < Nodes[i].End; c = Next(c))
+                {
+                    if (!InFlow(c)) continue;
+                    Measure(m, c, widths[n]);
+                    w += widths[n];
+                    h = Math.Max(h, Nodes[c].MeasuredH);
+                    n++;
+                }
+                if (n > 1) w += (n - 1) * s.Gap * ux;
+                break;
+            }
+            case NodeKind.Text:
+                Nodes[i].Lines = Wrap(m, Nodes[i].Text, inner, s);
+                foreach (var line in Nodes[i].Lines) w = Math.Max(w, line.Width);
+                h = Nodes[i].Lines.Count * m.LineHeight(s);
+                break;
+            case NodeKind.TextArea:
+                w = 40 * ux + m.ControlWidth(kind);
+                h = 5 * m.LineHeight(s) + m.ControlHeight(kind);
+                break;
+            case NodeKind.Input or NodeKind.Slider or NodeKind.Progress:
+                w = 20 * ux + m.ControlWidth(kind);
+                h = m.LineHeight(s) + m.ControlHeight(kind);
+                break;
+            case NodeKind.Divider:
+                w = Vertical(i) ? m.BorderSize : 1;
+                h = m.BorderSize;
+                break;
+            case NodeKind.Spacer: break;
+            case NodeKind.Canvas:
+                w = 20 * ux;
+                h = 8 * uy;
+                break;
+            default:
+                w = m.TextWidth(Nodes[i].Text, s) + m.ControlWidth(kind);
+                h = m.LineHeight(s) + m.ControlHeight(kind);
+                break;
+        }
+        w += chromeX;
+        h += ChromeY(m, i);
+        if (s.Width > 0) w = s.Width * ux;
+        if (s.Height > 0) h = s.Height * uy;
+        Nodes[i].MeasuredW = Math.Min(max, Limit(w, s.MinWidth, s.MaxWidth, ux));
+        Nodes[i].MeasuredH = Limit(h, s.MinHeight, s.MaxHeight, uy);
+        Nodes[i].MeasuredFor = max;
+    }
+
+    /// A divider separates what is on both sides of it.
+    public bool Vertical(int i) => Nodes[i].Parent >= 0 && Nodes[Nodes[i].Parent].Kind == NodeKind.Row;
+
+    private bool Rigid(int i)
+    {
+        var k = Nodes[i].Kind;
+        return Nodes[i].Style.Width > 0 || !(Nodes[i].IsContainer || k == NodeKind.Text || Nodes[i].IsEditor || k == NodeKind.Slider || k == NodeKind.Progress || k == NodeKind.Canvas || k == NodeKind.Item);
+    }
+
+    /// Widths of the children of a row. `fill` hands out the spare room.
+    private mut List<int> Widths(TextMetrics m, int row, int inner, bool fill)
+    {
+        var widths = new List<int>();
+        int total = 0;
+        int grow = 0;
+        int flexible = 0;
+        for (int c = row + 1; c < Nodes[row].End; c = Next(c))
+        {
+            if (!InFlow(c)) continue;
+            Measure(m, c, inner);
+            int g = Nodes[c].Style.Grow;
+            int w = fill && g > 0 ? 0 : Nodes[c].MeasuredW;
+            widths.Add(w);
+            total += w;
+            grow += g;
+            if (!Rigid(c)) flexible += w;
+        }
+        if (widths.Count == 0) return widths;
+        int room = Math.Max(0, inner - (widths.Count - 1) * Nodes[row].Style.Gap * m.UnitX);
+        int n = 0;
+        if (total > room)
+        {
+            // Text and containers give way first; everything shrinks only when that is not enough.
+            int excess = total - room;
+            bool all = flexible < excess;
+            int from = all ? total : flexible;
+            int left = excess;
+            for (int c = row + 1; c < Nodes[row].End; c = Next(c))
+            {
+                if (!InFlow(c)) continue;
+                if (all || !Rigid(c))
+                {
+                    int cut = Math.Min(left, Math.Min(widths[n], (int)(((long)excess * widths[n] + from - 1) / Math.Max(1, from))));
+                    widths[n] -= cut;
+                    left -= cut;
+                }
+                n++;
+            }
+        }
+        else if (fill && grow > 0)
+        {
+            int spare = room - total;
+            int given = 0;
+            int weight = 0;
+            for (int c = row + 1; c < Nodes[row].End; c = Next(c))
+            {
+                if (!InFlow(c)) continue;
+                weight += Nodes[c].Style.Grow;
+                int upTo = (int)((long)spare * weight / grow);
+                if (Nodes[c].Style.Grow > 0) widths[n] = Limit(upTo - given, Nodes[c].Style.MinWidth, Nodes[c].Style.MaxWidth, m.UnitX);
+                given = upTo;
+                n++;
+            }
+        }
+        return widths;
+    }
+
+    /// `Align` in force for a child.
+    public Align CrossAlign(int child)
+    {
+        var own = Nodes[child].Style.Self;
+        if (own != Align.Auto) return own;
+        int p = Nodes[child].Parent;
+        var set = p < 0 ? Align.Auto : Nodes[p].Style.Align;
+        if (set != Align.Auto) return set;
+        if (Nodes[child].IsContainer || Nodes[child].Kind == NodeKind.Divider) return Align.Stretch;
+        if (p >= 0 && Nodes[p].Kind == NodeKind.Row) return Align.Center;
+        return Nodes[child].Kind switch { NodeKind.Button or NodeKind.Checkbox or NodeKind.Switch or NodeKind.Radio or NodeKind.Link => Align.Start, _ => Align.Stretch };
+    }
+
+    private static int Place(Align align, int room, int size) => align switch { Align.Center => (room - size) / 2, Align.End => room - size, _ => 0 };
+
+    private mut void Arrange(TextMetrics m, int i, int x, int y, int w, int h)
+    {
+        Nodes[i].X = x;
+        Nodes[i].Y = y;
+        Nodes[i].W = Math.Max(0, w);
+        Nodes[i].H = Math.Max(0, h);
+        int left = x + Left(m, i);
+        int top = y + Top(m, i);
+        int innerW = Math.Max(0, w - ChromeX(m, i));
+        int innerH = Math.Max(0, h - ChromeY(m, i));
+        var s = Nodes[i].Style;
+        switch (Nodes[i].Kind)
+        {
+            case NodeKind.Text: Nodes[i].Lines = Wrap(m, Nodes[i].Text, innerW, s); break;
+            case NodeKind.TextArea:
+                Nodes[i].Lines = Wrap(m, Nodes[i].Text, Math.Max(1, innerW - m.ControlWidth(NodeKind.TextArea)), s);
+                Nodes[i].ContentHeight = Nodes[i].Lines.Count * m.LineHeight(s);
+                break;
+            case NodeKind.Row: ArrangeRow(m, i, left, top, innerW, innerH); break;
+            case NodeKind.Column or NodeKind.Scroll or NodeKind.Overlay: ArrangeColumn(m, i, left, top, innerW, innerH); break;
+            default: break;
+        }
+    }
+
+    private mut void ArrangeRow(TextMetrics m, int row, int left, int top, int innerW, int innerH)
+    {
+        var s = Nodes[row].Style;
+        var widths = Widths(m, row, innerW, true);
+        int used = Math.Max(0, widths.Count - 1) * s.Gap * m.UnitX;
+        foreach (var w in widths) used += w;
+        int spare = Math.Max(0, innerW - used);
+        int at = left + (s.Justify == Justify.Center ? spare / 2 : s.Justify == Justify.End ? spare : 0);
+        int n = 0;
+        for (int c = row + 1; c < Nodes[row].End; c = Next(c))
+        {
+            if (!InFlow(c)) continue;
+            var align = CrossAlign(c);
+            Measure(m, c, widths[n]);
+            int h = align == Align.Stretch && Nodes[c].Style.Height == 0 ? Limit(innerH, Nodes[c].Style.MinHeight, Nodes[c].Style.MaxHeight, m.UnitY) : Math.Min(innerH, Nodes[c].MeasuredH);
+            Arrange(m, c, at, top + Place(align, innerH, h), widths[n], h);
+            at += widths[n] + s.Gap * m.UnitX;
+            if (s.Justify == Justify.Between && widths.Count > 1) at += spare * (n + 1) / (widths.Count - 1) - spare * n / (widths.Count - 1);
+            n++;
+        }
+    }
+
+    /// Can become shorter without hiding what others show.
+    private bool Yields(int i) => Nodes[i].Style.Height == 0 && (Nodes[i].Kind == NodeKind.Scroll || Nodes[i].Kind == NodeKind.TextArea || Nodes[i].IsContainer && HasScroll(i));
+    private bool HasScroll(int i)
+    {
+        for (int c = i + 1; c < Nodes[i].End; c++) if (Nodes[c].Kind == NodeKind.Scroll || Nodes[c].Kind == NodeKind.TextArea) return true;
+        return false;
+    }
+
+    private mut void ArrangeColumn(TextMetrics m, int column, int left, int top, int innerW, int innerH)
+    {
+        var s = Nodes[column].Style;
+        bool scroll = Nodes[column].Kind == NodeKind.Scroll;
+        bool overlay = Nodes[column].Kind == NodeKind.Overlay;
+        // The scroll bar has its own column.
+        int room = scroll ? Math.Max(0, innerW - m.UnitX) : innerW;
+        var heights = new List<int>();
+        int total = 0;
+        int grow = 0;
+        int yielding = 0;
+        for (int c = column + 1; c < Nodes[column].End; c = Next(c))
+        {
+            if (!InFlow(c)) continue;
+            Measure(m, c, room);
+            bool stretch = !overlay && CrossAlign(c) == Align.Stretch && Nodes[c].Style.Width == 0;
+            int w = stretch ? Limit(room, Nodes[c].Style.MinWidth, Nodes[c].Style.MaxWidth, m.UnitX) : Nodes[c].MeasuredW;
+            Measure(m, c, Math.Min(w, room));
+            int g = scroll ? 0 : Nodes[c].Style.Grow;
+            int h = g > 0 ? 0 : Nodes[c].MeasuredH;
+            Nodes[c].W = Math.Min(w, room);
+            heights.Add(h);
+            total += h;
+            grow += g;
+            if (Yields(c)) yielding += h;
+        }
+        int gaps = Math.Max(0, heights.Count - 1) * s.Gap * m.UnitY;
+        int spare = innerH - gaps - total;
+        Nodes[column].ContentHeight = total + gaps;
+        if (scroll) spare = 0;
+        int n = 0;
+        if (spare < 0 && yielding > 0)
+        {
+            int left2 = -spare;
+            for (int c = column + 1; c < Nodes[column].End; c = Next(c))
+            {
+                if (!InFlow(c)) continue;
+                if (Yields(c))
+                {
+                    int cut = Math.Min(left2, Math.Min(heights[n], (int)(((long)-spare * heights[n] + yielding - 1) / yielding)));
+                    heights[n] -= cut;
+                    left2 -= cut;
+                }
+                n++;
+            }
+        }
+        else if (spare > 0 && grow > 0)
+        {
+            int given = 0;
+            int weight = 0;
+            for (int c = column + 1; c < Nodes[column].End; c = Next(c))
+            {
+                if (!InFlow(c)) continue;
+                weight += Nodes[c].Style.Grow;
+                int upTo = (int)((long)spare * weight / grow);
+                if (Nodes[c].Style.Grow > 0) heights[n] = Limit(upTo - given, Nodes[c].Style.MinHeight, Nodes[c].Style.MaxHeight, m.UnitY);
+                given = upTo;
+                n++;
+            }
+            spare = 0;
+        }
+        spare = Math.Max(0, spare);
+        if (scroll) Nodes[column].Offset = Math.Max(0, Math.Min(Nodes[column].Offset, Nodes[column].ContentHeight - innerH));
+        var justify = overlay && s.Justify == Justify.Start ? Justify.Center : s.Justify;
+        int at = top - (scroll ? Nodes[column].Offset : 0) + (justify == Justify.Center ? spare / 2 : justify == Justify.End ? spare : 0);
+        n = 0;
+        for (int c = column + 1; c < Nodes[column].End; c = Next(c))
+        {
+            if (!InFlow(c)) continue;
+            int w = Nodes[c].W;
+            Arrange(m, c, left + Place(overlay ? Align.Center : CrossAlign(c), room, w), at, w, heights[n]);
+            at += heights[n] + s.Gap * m.UnitY;
+            if (justify == Justify.Between && heights.Count > 1) at += spare * (n + 1) / (heights.Count - 1) - spare * n / (heights.Count - 1);
+            n++;
+        }
+    }
+
+    /// Breaks text into lines at most `width` wide, between words where it can.
+    public static List<TextLine> Wrap(TextMetrics m, string text, int width, Style style)
+    {
+        var lines = new List<TextLine>();
+        int start = 0;
+        while (true)
+        {
+            int end = TextUnits.LineEnd(text, start);
+            WrapLine(m, text, start, end, width, style, mut lines);
+            if (end >= text.Length) break;
+            start = end + 1;
+        }
+        return lines;
+    }
+
+    private static void WrapLine(TextMetrics m, string text, int from, int end, int width, Style style, mut List<TextLine> lines)
+    {
+        int whole = m.TextWidth(text.Slice(from, end - from), style);
+        if (whole <= width || style.NoWrap) { lines.Add(new TextLine(from, end - from, whole)); return; }
+        int start = from;
+        int at = from;
+        int used = 0;
+        int space = -1;
+        int spaceWidth = 0;
+        while (at < end)
+        {
+            int next = Math.Min(end, TextUnits.Next(text, at));
+            int w = m.TextWidth(text.Slice(at, next - at), style);
+            if (text[at] == 32) { space = at; spaceWidth = used; }
+            if (used + w > width && at > start && text[at] != 32)
+            {
+                if (space >= start)
+                {
+                    lines.Add(new TextLine(start, space - start, spaceWidth));
+                    start = space + 1;
+                }
+                else
+                {
+                    lines.Add(new TextLine(start, at - start, used));
+                    start = at;
+                }
+                used = at > start ? m.TextWidth(text.Slice(start, at - start), style) : 0;
+                space = -1;
+            }
+            used += w;
+            at = next;
+        }
+        lines.Add(new TextLine(start, end - start, used));
+    }
+}
