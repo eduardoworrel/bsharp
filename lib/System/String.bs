@@ -21,7 +21,31 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
     public int CompareTo(string other) => StringOps.Compare(this, other);
     public static bool operator ==(string? a, string? b) => StringOps.Equal(a, b);
     public static bool operator !=(string? a, string? b) => !StringOps.Equal(a, b);
-    public static extern string Format(string format, params object?[] args);
+    /// `{0}`, `{1,8}` and `{0:F2}` as in C#. An interpolated string (`$"{x:F2}"`) checks the same thing at compile time.
+    public static string Format(string format, params object?[] args)
+    {
+        var text = new System.Text.StringBuilder();
+        int at = 0;
+        while (at < format.Length)
+        {
+            byte c = format[at];
+            bool doubled = at + 1 < format.Length && format[at + 1] == c;
+            if (c == '{' && !doubled)
+            {
+                int end = format.IndexOf("}", at);
+                if (end < 0) Rt.Panic("invalid format: `{` is never closed");
+                FormatOps.Append(mut text, StringOps.Slice(format, at + 1, end - at - 1), args);
+                at = end + 1;
+                continue;
+            }
+            if (c == '}' && !doubled) Rt.Panic("invalid format: `}` without `{`");
+            int stop = at + 1;
+            if (c != '{' && c != '}') while (stop < format.Length && format[stop] != '{' && format[stop] != '}') stop++;
+            text.Append(StringOps.Slice(format, at, stop - at));
+            at = c == '{' || c == '}' ? at + 2 : stop;
+        }
+        return text.ToString();
+    }
     public static string Concat(string? a, string? b) => StringOps.Concat(a, b);
 
     public int IndexOf(string value) => StringOps.IndexOf(this, value, 0);
@@ -30,15 +54,152 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
     public bool StartsWith(string value) => Length >= value.Length && StringOps.Equal(StringOps.Slice(this, 0, value.Length), value);
     public bool EndsWith(string value) => Length >= value.Length && StringOps.Equal(StringOps.Slice(this, Length - value.Length, value.Length), value);
 
-    public view string Trim()
+    // ---- by character ----
+
+    /// Characters, one by one. `Length` counts bytes; `CharCount` counts characters.
+    public Seq<char> Chars() => new CharSeq(this);
+    public int CharCount => StringOps.CharCount(this);
+    public int IndexOf(char value) => StringOps.IndexOf(this, value.ToString(), 0);
+    public bool Contains(char value) => IndexOf(value) >= 0;
+    public bool StartsWith(char value) => StartsWith(value.ToString());
+    public bool EndsWith(char value) => EndsWith(value.ToString());
+    public int LastIndexOf(string value) => StringOps.LastIndexOf(this, value);
+    public int LastIndexOf(char value) => StringOps.LastIndexOf(this, value.ToString());
+
+    // ---- trimming: the result is a view of this text ----
+
+    public view string Trim() { int from = SkipSpace(); return StringOps.Slice(this, from, EndOfText(from) - from); }
+    public view string TrimStart() { int from = SkipSpace(); return StringOps.Slice(this, from, Length - from); }
+    public view string TrimEnd() => StringOps.Slice(this, 0, EndOfText(0));
+    /// Without repetitions of a character at both ends.
+    public view string Trim(char c)
     {
-        int a = 0;
-        int b = Length;
-        while (a < b && IsSpace(this[a])) a++;
-        while (b > a && IsSpace(this[b - 1])) b--;
-        return StringOps.Slice(this, a, b - a);
+        string unit = c.ToString();
+        int from = 0;
+        int to = Length;
+        while (to - from >= unit.Length && StringOps.Equal(StringOps.Slice(this, from, unit.Length), unit)) from += unit.Length;
+        while (to - from >= unit.Length && StringOps.Equal(StringOps.Slice(this, to - unit.Length, unit.Length), unit)) to -= unit.Length;
+        return StringOps.Slice(this, from, to - from);
     }
-    private static bool IsSpace(byte c) => c == 32 || c >= 9 && c <= 13;
+    /// What follows `prefix`, or the whole text if it does not start with it.
+    public view string TrimPrefix(string prefix) { int n = StartsWith(prefix) ? prefix.Length : 0; return StringOps.Slice(this, n, Length - n); }
+    public view string TrimSuffix(string suffix) => StringOps.Slice(this, 0, EndsWith(suffix) ? Length - suffix.Length : Length);
+
+    private int SkipSpace()
+    {
+        int at = 0;
+        char c = ' ';
+        while (at < Length)
+        {
+            int next = StringOps.DecodeChar(this, at, mut c);
+            if (!char.IsWhiteSpace(c)) break;
+            at = next;
+        }
+        return at;
+    }
+    private int EndOfText(int from)
+    {
+        int end = Length;
+        char c = ' ';
+        while (end > from)
+        {
+            int start = end - 1;
+            while (start > from && (this[start] & 0xC0) == 0x80) start--;
+            StringOps.DecodeChar(this, start, mut c);
+            if (!char.IsWhiteSpace(c)) break;
+            end = start;
+        }
+        return end;
+    }
+
+    public static bool IsNullOrWhiteSpace(string? s) => s == null || s.SkipSpace() == s.Length;
+
+    // ---- splitting ----
+
+    public List<view string> Split(char separator) => Split(separator.ToString());
+    /// At most `count` parts; the last one keeps the rest.
+    public List<view string> Split(string separator, int count)
+    {
+        var parts = new List<view string>();
+        int start = 0;
+        while (parts.Count < count - 1 && separator.Length > 0)
+        {
+            int at = StringOps.IndexOf(this, separator, start);
+            if (at < 0) break;
+            parts.Add(StringOps.Slice(this, start, at - start));
+            start = at + separator.Length;
+        }
+        if (count > 0) parts.Add(StringOps.Slice(this, start, Length - start));
+        return parts;
+    }
+    /// The two sides of the first separator, or None when it does not appear.
+    public Option<(view string Before, view string After)> SplitOnce(string separator)
+    {
+        int at = StringOps.IndexOf(this, separator, 0);
+        if (at < 0) return Option<(view string Before, view string After)>.None;
+        int after = at + separator.Length;
+        return Option<(view string Before, view string After)>.Some((StringOps.Slice(this, 0, at), StringOps.Slice(this, after, Length - after)));
+    }
+    /// Lines without their ending, which may be `\n` or `\r\n`. A final line ending adds no empty line.
+    public Seq<view string> Lines() => new LineSeq(this);
+    /// The parts between white space, none of them empty.
+    public Seq<view string> Words() => new WordSeq(this);
+
+    // ---- building ----
+
+    public string PadLeft(int width) => PadLeft(width, ' ');
+    /// Widths count characters.
+    public string PadLeft(int width, char fill) { int n = width - CharCount; return n > 0 ? fill.ToString().Repeat(n) + this : Clone(); }
+    public string PadRight(int width) => PadRight(width, ' ');
+    public string PadRight(int width, char fill) { int n = width - CharCount; return n > 0 ? this + fill.ToString().Repeat(n) : Clone(); }
+    public string Repeat(int count)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < count; i++) sb.Append(this);
+        return sb.ToString();
+    }
+    public string Insert(int index, string text) => StringOps.Slice(this, 0, index) + text + StringOps.Slice(this, index, Length - index);
+    public string Remove(int index) => StringOps.Slice(this, 0, index).Clone();
+    public string Remove(int index, int length) => StringOps.Slice(this, 0, index) + StringOps.Slice(this, index + length, Length - index - length);
+    public static string Join<T>(string separator, IEnumerable<T> items) => items.Iter().Join(separator);
+    public static string Join<T>(string separator, T[] items) => items.Iter().Join(separator);
+
+    // ---- ignoring case ----
+
+    public bool EqualsIgnoreCase(string other) => CompareIgnoreCase(other) == 0;
+    public int CompareIgnoreCase(string other)
+    {
+        int i = 0;
+        int j = 0;
+        char a = ' ';
+        char b = ' ';
+        while (i < Length && j < other.Length)
+        {
+            i = StringOps.DecodeChar(this, i, mut a);
+            j = StringOps.DecodeChar(other, j, mut b);
+            // Through upper case, so characters with two lower cases, such as sigma, match.
+            int c = char.ToLower(char.ToUpper(a)).CompareTo(char.ToLower(char.ToUpper(b)));
+            if (c != 0) return c;
+        }
+        return i < Length ? 1 : j < other.Length ? -1 : 0;
+    }
+
+    // ---- bytes ----
+
+    public byte[] ToBytes()
+    {
+        var bytes = new byte[Length];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = this[i];
+        return bytes;
+    }
+    /// Text from UTF-8 bytes; fails if they are not valid.
+    public static string FromBytes(byte[] bytes) fails FormatError
+    {
+        if (StringOps.IsBroken(bytes)) fail new FormatError("byte sequence", "UTF-8 text");
+        var sb = new System.Text.StringBuilder();
+        sb.AppendBytes(bytes);
+        return sb.ToString();
+    }
 
     /// Parts without copying: each one borrows from this text.
     public List<view string> Split(string separator)
@@ -82,17 +243,6 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
         return sb.ToString();
     }
 
-    public static string Join(string separator, List<string> parts)
-    {
-        var sb = new System.Text.StringBuilder();
-        for (int i = 0; i < parts.Count; i++)
-        {
-            if (i > 0) sb.Append(separator);
-            sb.Append(parts[i]);
-        }
-        return sb.ToString();
-    }
-
     public CharEnumerator GetEnumerator() => new CharEnumerator(this);
 }
 
@@ -111,8 +261,106 @@ public struct CharEnumerator
     }
 }
 
-internal static class StringOps
+internal sealed unsafe class CharSeq(view string text) : Seq<char>
 {
+    private int _at;
+    internal override mut bool Advance(char* slot)
+    {
+        if (_at >= text.Length) return false;
+        char c = ' ';
+        _at = StringOps.DecodeChar(text, _at, mut c);
+        *slot = c;
+        return true;
+    }
+}
+
+internal sealed unsafe class LineSeq(view string text) : Seq<view string>
+{
+    private int _at;
+    internal override mut bool Advance(View<string>* slot)
+    {
+        if (_at >= text.Length) return false;
+        int end = StringOps.IndexOf(text, "\n", _at);
+        int next = end < 0 ? text.Length : end + 1;
+        if (end < 0) end = text.Length;
+        else if (end > _at && text[end - 1] == 13) end--;
+        Raw.Put(slot, StringOps.Slice(text, _at, end - _at));
+        _at = next;
+        return true;
+    }
+}
+
+internal sealed unsafe class WordSeq(view string text) : Seq<view string>
+{
+    private int _at;
+    internal override mut bool Advance(View<string>* slot)
+    {
+        char c = ' ';
+        int start = -1;
+        while (_at < text.Length)
+        {
+            int next = StringOps.DecodeChar(text, _at, mut c);
+            bool space = char.IsWhiteSpace(c);
+            if (space && start >= 0) break;
+            if (!space && start < 0) start = _at;
+            _at = next;
+        }
+        if (start < 0) return false;
+        Raw.Put(slot, StringOps.Slice(text, start, _at - start));
+        return true;
+    }
+}
+
+internal static class FormatOps
+{
+    /// One hole: `index[,width][:format]`.
+    internal static void Append(mut System.Text.StringBuilder text, string hole, object?[] args)
+    {
+        int colon = hole.IndexOf(":");
+        view string head = StringOps.Slice(hole, 0, colon < 0 ? hole.Length : colon);
+        view string spec = colon < 0 ? "" : StringOps.Slice(hole, colon + 1, hole.Length - colon - 1);
+        int comma = head.IndexOf(",");
+        int width = comma < 0 ? 0 : Number(StringOps.Slice(head, comma + 1, head.Length - comma - 1));
+        int index = Number(comma < 0 ? head : StringOps.Slice(head, 0, comma));
+        if (index < 0 || index >= args.Length) Rt.Panic($"invalid format: there is no argument {index}");
+        string value = Show(args[index], spec);
+        text.Append(width < 0 ? value.PadRight(-width) : value.PadLeft(width));
+    }
+    private static int Number(string text)
+    {
+        long n = 0;
+        if (!Rt.ParseInt(text.Trim(), mut n) || n > 1000000L || n < -1000000L) Rt.Panic($"invalid format: `{text}` is not a number");
+        return (int)n;
+    }
+    private static string Show(object? value, string spec)
+    {
+        if (value == null) return "";
+        if (spec.Length == 0) return value.ToString();
+        return value switch
+        {
+            int n => FormatInt((long)n, spec), long n => FormatInt(n, spec), uint n => FormatInt((long)n, spec), short n => FormatInt((long)n, spec),
+            ushort n => FormatInt((long)n, spec), byte n => FormatInt((long)n, spec), sbyte n => FormatInt((long)n, spec),
+            double n => FormatDouble(n, spec), float n => FormatDouble((double)n, spec),
+            _ => value.ToString(),
+        };
+    }
+    [Native("bs_format_int")] private static extern string FormatInt(long value, string format);
+    [Native("bs_format_double")] private static extern string FormatDouble(double value, string format);
+}
+
+internal static unsafe class StringOps
+{
+    internal static bool IsBroken(byte[] bytes) => bytes.Length > 0 && Utf8Error(Data(bytes), bytes.Length) >= 0;
+    /// First byte of an array, which is represented as { pointer, length }.
+    internal static byte* Data(byte[] bytes)
+    {
+        view byte[] same = bytes;
+        byte** array = (byte**)(nint)Raw.AddressOf(mut same);
+        return *array;
+    }
+    [Native("bs_utf8_error")] private static extern int Utf8Error(byte* data, int length);
+    [Native("bs_string_last_index_of")] internal static extern int LastIndexOf(string s, string value);
+    [Native("bs_string_char_count")] internal static extern int CharCount(string s);
     [Native("bs_string_clone")] internal static extern string Clone(string s);
     [Native("bs_string_equal")] internal static extern bool Equal(string? a, string? b);
     [Native("bs_string_hash")] internal static extern ulong Hash(string s);

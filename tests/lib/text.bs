@@ -1,0 +1,120 @@
+// string, char and StringBuilder.
+
+test "unicode: categories and case"
+{
+    Assert.Equal("AÇÃO ÑANDÚ ΣΊΣΥΦΟΣ ДОМ ß", "ação ñandú σίσυφος дом ß".ToUpper());
+    Assert.Equal("ação éèê дом", "AÇÃO ÉÈÊ ДОМ".ToLower());
+    Assert.True(char.IsLetter('é') && char.IsLetter('語') && char.IsLetter('ª') && !char.IsLetter('×') && !char.IsLetter('1'));
+    Assert.True(char.IsUpper('É') && !char.IsUpper('é') && char.IsLower('é') && !char.IsLower('語'));
+    Assert.True(char.IsWhiteSpace('\u2003') && char.IsWhiteSpace('\u00a0') && !char.IsWhiteSpace('_'));
+    Assert.True(char.IsPunctuation('!') && char.IsPunctuation('«') && char.IsSymbol('€') && char.IsSymbol('+'));
+    Assert.True(char.IsNumber('½') && !char.IsDigit('½') && char.IsLetterOrDigit('٣') && char.IsControl('\u0007'));
+    Assert.Equal('ǆ', char.ToLower('Ǆ'));
+    Assert.Equal('ÿ', char.ToLower('Ÿ'));
+}
+
+test "bytes and characters are counted apart"
+{
+    string s = "olá, 世界 🎉";
+    Assert.Equal(18, s.Length);
+    Assert.Equal(10, s.CharCount);
+    Assert.Equal("🎉 界世 ,álo", s.Chars().Reverse().Join(""));
+    Assert.Equal("[111, 108, 195, 161]", $"{"olá".ToBytes()}");
+    Assert.Equal("olá", string.FromBytes("olá".ToBytes()) ?? "broken");
+    Assert.Equal("broken", string.FromBytes(new byte[] { 0xC3 }) ?? "broken");
+    Assert.Equal("broken", string.FromBytes(new byte[] { 0xED, 0xA0, 0x80 }) ?? "broken");
+    Assert.Equal("broken", string.FromBytes(new byte[] { 0xC0, 0x80 }) ?? "broken");
+    Assert.Equal("", string.FromBytes(new byte[0]) ?? "broken");
+    Assert.Equal("\uFFFD", string.FromBytes(new byte[] { 0xEF, 0xBF, 0xBD }) ?? "broken");
+}
+
+test "searching"
+{
+    string s = "um dois um três";
+    Assert.Equal(8, s.LastIndexOf("um"));
+    Assert.Equal(-1, s.LastIndexOf("zz"));
+    Assert.Equal(3, s.IndexOf('d'));
+    Assert.Equal(13, s.IndexOf('ê'));
+    Assert.True(s.Contains('ê') && s.StartsWith('u') && s.EndsWith('s') && !s.EndsWith('u'));
+    Assert.Equal(0, "".LastIndexOf(""));
+}
+
+test "trimming gives views, for any white space"
+{
+    string s = "\u2003 \t café \u00a0\n";
+    Assert.True(s.Trim() == "café");
+    Assert.True(s.TrimStart() == "café \u00a0\n");
+    Assert.True(s.TrimEnd() == "\u2003 \t café");
+    Assert.True("  ".Trim() == "" && "".Trim() == "" && "é".Trim() == "é");
+    Assert.True("--a-b--".Trim('-') == "a-b" && "---".Trim('-') == "" && "ééxé".Trim('é') == "x");
+    Assert.True("v1.2".TrimPrefix("v") == "1.2" && "1.2".TrimPrefix("v") == "1.2" && "a.bs".TrimSuffix(".bs") == "a");
+    Assert.True(string.IsNullOrWhiteSpace(" \u3000") && string.IsNullOrWhiteSpace(null) && !string.IsNullOrWhiteSpace(" x"));
+}
+
+test "splitting"
+{
+    string csv = "a,b,,c";
+    Assert.Equal("[a, b, , c]", $"{csv.Split(',')}");
+    Assert.Equal("[a, b,,c]", $"{csv.Split(",", 2)}");
+    string pair = "key=a=b";
+    Assert.True(pair.SplitOnce("=") is Some(var kv) && kv.Before == "key" && kv.After == "a=b");
+    Assert.True(pair.SplitOnce(";").IsNone);
+    Assert.Equal("one|two||three", "one\ntwo\r\n\nthree\n".Lines().Join("|"));
+    Assert.Equal(0, "".Lines().Count());
+    Assert.Equal("the quick fox", "  the \t quick\u2003fox ".Words().Join(" "));
+    Assert.Equal(0, "  ".Words().Count());
+}
+
+test "building"
+{
+    Assert.Equal("007", "7".PadLeft(3, '0'));
+    Assert.Equal("é..", "é".PadRight(3, '.'));
+    Assert.Equal("long", "long".PadLeft(2));
+    Assert.Equal("ababab", "ab".Repeat(3));
+    Assert.Equal("", "ab".Repeat(0));
+    Assert.Equal("hello world", "hello".Insert(5, " world"));
+    Assert.Equal("held", "hello world".Remove(3, 7));
+    Assert.Equal("he", "hello".Remove(2));
+    Assert.Equal("1, 2, 3", string.Join(", ", new[] { 1, 2, 3 }));
+    Assert.Equal("a-b", string.Join("-", new List<string> { "a", "b" }));
+}
+
+test "comparing without case"
+{
+    Assert.True("ÁRVORE".EqualsIgnoreCase("árvore") && "ΣΟΦΟΣ".EqualsIgnoreCase("σοφος") && "ς".EqualsIgnoreCase("Σ"));
+    Assert.False("a".EqualsIgnoreCase("ab"));
+    Assert.True("apple".CompareIgnoreCase("Banana") < 0 && "b".CompareIgnoreCase("A") > 0);
+}
+
+test "string.Format"
+{
+    Assert.Equal("ann is 30 (030) {ok}", string.Format("{0} is {1} ({1:D3}) {{ok}}", "ann", 30));
+    Assert.Equal("[   7][7   ][3.14]", string.Format("[{0,4}][{0,-4}][{1:F2}]", 7, 3.14159));
+}
+
+test "string builder: edits in the middle"
+{
+    var sb = new StringBuilder();
+    sb.Append("hello"); sb.Append(' '); sb.Append(42); sb.Append(true); sb.Append(1.5);
+    Assert.Equal("hello 42true1.5", sb.ToString());
+    sb.Insert(5, ",");
+    Assert.Equal((byte)',', sb[5]);
+    sb.Remove(0, 1);
+    sb.Insert(0, "J");
+    sb.Truncate(6);
+    Assert.Equal("Jello,", sb.ToString());
+    sb.Replace("l", "LL");
+    Assert.Equal("JeLLLLo,", sb.ToString());
+    sb.Clear();
+    sb.AppendJoin("; ", new List<int> { 1, 2 });
+    sb.AppendLine();
+    Assert.Equal("1; 2\n", sb.ToString());
+    for (int i = 0; i < 500; i++) sb.Insert(sb.Length / 2, "ab");
+    Assert.Equal(1005, sb.Length);
+}
+
+test "ranges of text"
+{
+    string s = "abcdef";
+    Assert.True(s[1..3] == "bc" && s[^2..] == "ef" && s[..2] == "ab");
+}
