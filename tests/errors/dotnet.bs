@@ -1,0 +1,12 @@
+#:project ../dotnet/library/Library.csproj
+using Dotnet.Sample;
+using Dotnet.System.IO;
+static void NoRuntime() { Shapes.Big(); } //! BS2001 BS3002
+static void Unsupported() needs DotnetRuntime { Shapes.Pointer(); } //! CS0117
+static void Grid() needs DotnetRuntime { Shapes.Grid(); } //! CS0117
+static void Ignored() needs DotnetRuntime { Shapes.Big(); } //! BS3002
+static void Undeclared() needs DotnetRuntime { long n = Shapes.Big()?; } //! BS3001
+static void Missing() needs DotnetRuntime { Shapes.Nothing(); } //! CS0117
+static void NullArg(Dog? d) needs DotnetRuntime fails DotnetException { d.Name()?; } //! CS8602
+static void Wrong() needs DotnetRuntime fails DotnetException { var d = new Dog("x"); } //! CS1503
+static void Captures() needs DotnetRuntime fails DotnetException { string s = "a" + 1; Shapes.Keep(() => Console.WriteLine(s))?; } //! BS1006

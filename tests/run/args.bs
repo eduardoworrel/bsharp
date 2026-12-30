@@ -1,0 +1,57 @@
+enum Format { Text, Json, PrettyJson }
+
+@derive(Args, Show)
+/// Copies files somewhere else.
+record Copy(
+    /// Files to copy.
+    [Arg(Position = true)] List<string> Files,
+    /// Where they go.
+    [Arg(Short = "t")] string Target,
+    [Arg(Short = "v", Help = "Say more")] bool Verbose,
+    [Arg(Short = "j", Value = "tasks")] int Jobs = 4,
+    Format Format = Format.Text,
+    double? MaxRate = null,
+    List<int>? Skip = null);
+
+@derive(Args, Show)
+/// A tiny package tool.
+enum Tool
+{
+    /// Creates a project.
+    New([Arg(Position = true)] string Name, bool Library),
+    /// Adds a package.
+    Add([Arg(Position = true)] string Package, Option<string> Version),
+    /// Shows what is installed.
+    List,
+}
+
+@derive(Args, Show)
+record App(bool Quiet, Tool Command);
+
+static void Try<[Derives(typeof(Args))] T>(string line)
+{
+    var words = new List<string>();
+    foreach (var w in line.Split(" ")) if (w.Length > 0) words.Add(w.Clone());
+    switch (Args.Parse<T>("app", words)) { case { IsOk: true } r: Console.WriteLine(r.Value); break; case var e: Console.WriteLine(e.Error); break; }
+}
+
+Try<Copy>("a.txt b.txt --target out -v");
+Try<Copy>("-vtout --jobs=8 --format pretty-json --max-rate 1.5 --skip 1 --skip 2 -- --odd");
+Try<Copy>("a --target out --no-verbose");
+Try<Copy>("a");
+Try<Copy>("a -t");
+Try<Copy>("a -t x -j many");
+Try<Copy>("a -t x -t y");
+Try<Copy>("a -t x --speed 3");
+Try<Copy>("a -t x --format xml");
+Try<Copy>("--help");
+Try<Tool>("new site --library");
+Try<Tool>("add json --version 1.2");
+Try<Tool>("list");
+Try<Tool>("list x");
+Try<Tool>("drop");
+Try<Tool>("-h");
+Try<Tool>("add --help");
+Try<App>("--quiet add json");
+Try<App>("--quiet");
+Try<App>("--help");

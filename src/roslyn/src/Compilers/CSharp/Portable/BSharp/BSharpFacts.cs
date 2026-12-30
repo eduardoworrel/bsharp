@@ -46,6 +46,10 @@ namespace Microsoft.CodeAnalysis.CSharp
         internal static bool IsResultOrOption(this TypeSymbol? type) => IsSystemType(type, "Result", 2) || IsSystemType(type, "Option", 1);
         internal static bool IsView(this TypeSymbol? type) => IsSystemType(type, "View", 1);
 
+        /// <summary>`view T` adds nothing to these types: they already borrow, or copying them costs the same.</summary>
+        internal static bool IsPlainView(this TypeSymbol type) => type.IsView() || type.TypeKind == TypeKind.Enum
+            || type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_Double and not SpecialType.System_Decimal;
+
         /// <summary>T of Option&lt;T&gt; and Result&lt;T, E&gt;, the types that `??` unwraps.</summary>
         internal static TypeSymbol? CarrierValueType(this TypeSymbol? type) => IsSystemType(type, "Option", 1) || IsSystemType(type, "Result", 2)
             ? ((NamedTypeSymbol)type!).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type : null;

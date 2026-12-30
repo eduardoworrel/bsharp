@@ -701,7 +701,7 @@ public sealed partial class Lowering
             var v = view ? Borrowed(c.Operand, from) : Eval(c.Operand, from);
             return new RCast(v, !c.IsTryCast, view ? Ty.ViewOf(ty) : ty);
         }
-        if (c.Operand is IObjectCreationOperation or ITupleOperation or ICollectionExpressionOperation or IInterpolatedStringOperation or IDefaultValueOperation || conv.IsIdentity || conv.IsTupleLiteralConversion || conv.IsDefaultLiteral)
+        if (c.Operand is IObjectCreationOperation or ITupleOperation or ICollectionExpressionOperation or IInterpolatedStringOperation or IDefaultValueOperation || conv.IsIdentity || conv.IsConditionalExpression || conv.IsSwitchExpression || conv.IsTupleLiteralConversion || conv.IsDefaultLiteral)
         {
             var o = want.Kind == TyKind.View ? Borrowed(c.Operand, ty) : Eval(c.Operand, ty);
             return new RUse(o);
