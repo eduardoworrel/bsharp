@@ -72,7 +72,9 @@ public sealed class Analysis
         foreach (var d in some ? OfBodies(past!.Dirty!) : compilation.GetDiagnostics())
         {
             if (d.Severity != DiagnosticSeverity.Error || d.Id == "CS5001") continue;
-            if (d.Id is "CS8509" or "CS8524" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
+            // A switch with an arm for every named value of an enum is complete; a number that is not one of them ends the program.
+            if (d.Id == "CS8524") continue;
+            if (d.Id is "CS8509" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
             var diag = new Diag(d.Id, d.Location, d.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
             a.Diagnostics.Add(a.Dotnet?.Explain(diag) ?? diag);
         }

@@ -52,6 +52,16 @@ Calling a function whose service is neither declared nor provided does not compi
 - Arithmetic is checked by default; use `unchecked` to wrap.
 - Dereferencing a `T?` that was not tested is an error.
 
+## Collections and arrays
+
+- `[a, ..xs]` builds arrays, lists, sets and what takes them. Items that have an owner are moved out of a list given with `..move xs` or `..xs.Clone()`; from a borrowed one that is an error (`BS1007`).
+- `array[1..3]` is a view of the array, not a copy: the array cannot change while it is used. `.Clone()` gives an array of its own. `text[1..3]` is a new text.
+- `==` compares arrays, tuples and records by what they hold.
+- `T[,]` up to `T[,,,]` keep their items in one block and are printed as nested lists.
+- `new { X = 1, Name = "p" }` is a tuple with names: at most 7 members, no `ToString` with the names.
+- The clauses of `from x in xs where … select …` call the methods of `Seq<T>`, so they run as the result is read. The second source of a `from … from` or `join` is a `Seq` too: write `names.Iter()`.
+- A `switch` with an arm for each name of a plain enum is complete; another number, made with a cast, ends the program. `Enum.GetValues<T>()`, `GetNames`, `Parse`, `IsDefined` and `HasFlag` exist, and a `[Flags]` value is written as `Read, Run`.
+
 ## Derived traits
 
 `@derive(...)` before a type asks the compiler to write the obvious code for it. A member that cannot take part is an error at the member.
@@ -83,7 +93,7 @@ File-level functions are visible everywhere. `static` ones never capture; others
 
 ## Not in B#
 
-`dynamic`, reflection, finalizers that run at arbitrary times, `unsafe` outside the library, LINQ query syntax, exceptions.
+`dynamic`, reflection, finalizers that run at arbitrary times, `unsafe` outside the library, exceptions, `event` (keep a `List<Action<T>>`).
 
 ## Tasks
 

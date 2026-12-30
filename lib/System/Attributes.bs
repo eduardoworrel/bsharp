@@ -55,7 +55,8 @@ namespace System.Runtime.CompilerServices
     public interface IUnion { object? Value { get; } }
     /// Method implemented in C by the runtime or by a native library.
     public sealed class NativeAttribute : Attribute { public NativeAttribute(string symbol) { } }
-    public static class RuntimeHelpers { }
+    // The compiler makes a view for `array[a..b]`; Roslyn asks for this name.
+    public static class RuntimeHelpers { public static extern T[] GetSubArray<T>(T[] array, Range range); }
     /// Tells Roslyn which C# features this runtime has.
     public static class RuntimeFeature
     {

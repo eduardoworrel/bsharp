@@ -1,0 +1,16 @@
+// Names and values of plain enums.
+enum Color { Red, Green = 5, Blue }
+[Flags] enum Access { None = 0, Read = 1, Write = 2, Run = 4, Edit = 3 }
+enum Small : byte { Low = 1, High = 255 }
+
+foreach (var c in Enum.GetValues<Color>()) Console.WriteLine($"{c} {(int)c}");
+Console.WriteLine(string.Join("|", Enum.GetNames<Color>()));
+Console.WriteLine($"{Enum.IsDefined(Color.Blue)} {Enum.IsDefined((Color)9)} {(Color)9}");
+Console.WriteLine(Enum.GetName((Color)9) ?? "no name");
+Console.WriteLine($"{Access.Read | Access.Run}; {Access.Read | Access.Write}; {Access.None}; {(Access)9}; {(Access)7}");
+var mine = Access.Read | Access.Run;
+Console.WriteLine($"{mine.HasFlag(Access.Run)} {mine.HasFlag(Access.Write)}");
+Console.WriteLine($"{(int)Enum.Parse<Access>("Read, Run").Value} {Enum.Parse<Color>("green", true).Value} {Enum.Parse<Color>("6").Value}");
+var pink = Enum.Parse<Color>("Pink");
+Console.WriteLine(pink.IsError ? $"{pink.Error}" : "?");
+Console.WriteLine($"{Enum.ToInt64(Small.High)} {Enum.FromInt64<Small>(1)}");

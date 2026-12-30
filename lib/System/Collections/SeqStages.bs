@@ -124,6 +124,35 @@ internal sealed unsafe class SelectManySeq<T, R>(move Seq<T> source, move Mapper
     }
 }
 
+internal sealed unsafe class PairManySeq<T, U, R>(move Seq<T> source, move Mapper<T, Seq<U>> map, move Pairing<T, U, R> pair) : Seq<R>
+{
+    // The item whose list is being walked.
+    private List<T> _item = new();
+    private Seq<U>? _inner;
+    internal override mut bool Advance(R* slot)
+    {
+        while (true)
+        {
+            if (_inner != null && _inner.Next() is Some(var second)) { Raw.Put(slot, pair(Structural.Copy(_item.Data), move second)); return true; }
+            _inner = null;
+            _item.Clear();
+            if (source.Next() is not Some(var item)) return false;
+            _item.Add(move item);
+            _inner = map(Structural.Copy(_item.Data));
+        }
+    }
+}
+
+internal sealed unsafe class PairSeq<T, U, R>(move Seq<(T Left, U Right)> source, move Pairing<T, U, R> pair) : Seq<R>
+{
+    internal override mut bool Advance(R* slot)
+    {
+        if (source.Next() is not Some(var both)) return false;
+        Raw.Put(slot, pair(move both.Left, move both.Right));
+        return true;
+    }
+}
+
 internal sealed unsafe class TakeSeq<T>(move Seq<T> source, int count) : Seq<T>
 {
     private int _left = count;

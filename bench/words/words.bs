@@ -24,7 +24,7 @@ static void Run(int words)
 {
     var text = Text(words);
     var counts = new Dictionary<string, int>();
-    foreach (var word in text.Split(" ")) counts.GetOrAdd(word.Clone(), 0)++;
+    foreach (var word in text.Split(" ")) counts.GetOrAddClone(word, 0)++;
     var list = new List<(string Word, int Count)>();
     foreach (var (word, count) in counts) list.Add((word.Clone(), count));
     list.Sort((a, b) => a.Count != b.Count ? b.Count - a.Count : a.Word.CompareTo(b.Word));

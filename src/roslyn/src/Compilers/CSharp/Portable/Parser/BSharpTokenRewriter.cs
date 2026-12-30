@@ -266,7 +266,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             {
                 if (K(i) == SyntaxKind.QuestionToken) { if (IsPropagation(i)) Propagate(i); continue; }
                 if (K(i) == SyntaxKind.EnumKeyword) { SumType(i); continue; }
-                if (!IsId(i) || K(i - 1) == SyntaxKind.DotToken) continue;
+                if (!IsId(i) || K(i - 1) == SyntaxKind.DotToken && K(i - 2) != SyntaxKind.DotToken) continue; // `..` is still two tokens here
                 switch (T(i))
                 {
                     case "mut": Mut(i); break;

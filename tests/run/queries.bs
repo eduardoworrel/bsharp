@@ -1,0 +1,17 @@
+// LINQ query syntax: the clauses become calls of the methods of Seq.
+int[] two = [2, 3];
+int[] xs = [1,2,3,4];
+List<string> names = ["ann", "bob", "cid"];
+var q = from x in xs where x % 2 == 0 orderby x descending select x * x;
+foreach (var v in q) Console.Write($"{v} ");
+Console.WriteLine();
+foreach (var v in from x in xs let y = x * 10 where y > 10 select x + y) Console.Write($"{v} ");
+Console.WriteLine();
+foreach (var v in from x in xs from n in names.Iter() where x < 2 select $"{x}{n}") Console.Write($"{v} ");
+Console.WriteLine();
+foreach (var g in from x in xs group x by x % 2) Console.Write($"{g.Key}:{g.Count()} ");
+Console.WriteLine();
+foreach (var v in from x in xs join y in two.Iter() on x equals y select x * y) Console.Write($"{v} ");
+Console.WriteLine();
+foreach (var v in from n in names orderby n.Length, n descending select n) Console.Write($"{v} ");
+Console.WriteLine();

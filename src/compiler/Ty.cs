@@ -106,6 +106,7 @@ public sealed class Ty
         switch (type)
         {
             case null: return Void;
+            case IArrayTypeSymbol { Rank: > 1 and <= 4 } grid: return Named(TyKind.Struct, Frontend.Library.GetTypeByMetadataName($"System.Runtime.CompilerServices.Array{grid.Rank}`1")!, [Of(grid.ElementType)]);
             case IArrayTypeSymbol a: return ArrayOf(Of(a.ElementType));
             case IPointerTypeSymbol p: return PointerTo(Of(p.PointedAtType));
             case ITypeParameterSymbol tp: return ParamOf(tp);
@@ -131,6 +132,11 @@ public sealed class Ty
         }
 
         if (type is not INamedTypeSymbol n) return Error;
+        if (n.IsAnonymousType)
+        {
+            var items = n.GetMembers().OfType<IPropertySymbol>().Select(p => Of(p.Type)).ToImmutableArray();
+            return Named(TyKind.Struct, Frontend.Library.GetTypeByMetadataName("System.ValueTuple`" + items.Length) ?? throw new NotSupportedException("an anonymous object with more than 7 members"), items);
+        }
         if (n.IsTupleType && n.TupleUnderlyingType is { } u) n = u;
         var def = n.OriginalDefinition;
         var args = FlatArgs(n);
@@ -257,7 +263,7 @@ public sealed class Ty
         switch (Kind)
         {
             case TyKind.Void or TyKind.Bool or TyKind.Char or TyKind.Int or TyKind.Float or TyKind.Enum or TyKind.Pointer or TyKind.Error: return true;
-            case TyKind.Param: return Param!.HasUnmanagedTypeConstraint;
+            case TyKind.Param: return IsPlain(Param!);
             case TyKind.View: return !Mut;
             case TyKind.Ref: return !Mut;
             case TyKind.Struct or TyKind.Case: _copy = false; return !Def!.IsLinear() && OwnFields.All(f => f.Type.IsCopy);
@@ -266,13 +272,16 @@ public sealed class Ty
         }
     }
 
+    /// <summary>A type parameter that only stands for types made of bits: `where T : unmanaged` or `where T : struct, Enum`.</summary>
+    private static bool IsPlain(ITypeParameterSymbol p) => p.HasUnmanagedTypeConstraint || p.ConstraintTypes.Any(c => c.SpecialType == SpecialType.System_Enum);
+
     public bool NeedsDrop => _drop ??= ComputeDrop();
     private bool ComputeDrop()
     {
         switch (Kind)
         {
             case TyKind.String or TyKind.Array or TyKind.Class or TyKind.Interface or TyKind.Delegate: return true;
-            case TyKind.Param: return !Param!.HasUnmanagedTypeConstraint;
+            case TyKind.Param: return !IsPlain(Param!);
             case TyKind.Struct or TyKind.Case: _drop = true; return OwnFields.Any(f => f.Type.NeedsDrop);
             case TyKind.Sum: _drop = true; return Cases.Any(c => c.NeedsDrop) || IsRecursiveSum;
             default: return false;
@@ -372,6 +381,9 @@ public sealed class Ty
         };
     }
 
+    /// <summary>Dimensions of an array, 0 for other types.</summary>
+    public int Rank => Kind == TyKind.Array ? 1 : Kind == TyKind.Struct && Def is { Name: "Array2" or "Array3" or "Array4", Arity: 1 } && Def.ContainingNamespace.Name == "CompilerServices" ? Def.Name[^1] - '0' : 0;
+
     public override string ToString() => Kind switch
     {
         TyKind.Void => "void", TyKind.Bool => "bool", TyKind.Char => "char", TyKind.String => "string", TyKind.Error => "?",
@@ -382,6 +394,7 @@ public sealed class Ty
         _ when Method != null => Method.Def.Name,
         TyKind.Case => (Def!.ContainingType?.Name) + "." + Def.Name,
         _ when Def!.IsTupleType || Def.Name == "ValueTuple" => "(" + string.Join(", ", Args) + ")",
+        _ when Rank > 1 => $"{Args[0]}[{new string(',', Rank - 1)}]",
         _ when Def.Name == "Nullable" && Args.Length == 1 => Args[0] + "?",
         _ => Def.Name + (Args.IsEmpty ? "" : "<" + string.Join(", ", Args) + ">"),
     };
@@ -394,6 +407,13 @@ public sealed class TyMap
     public TyMap(ImmutableArray<ITypeParameterSymbol> ps, ImmutableArray<Ty> args)
     {
         for (int i = 0; i < ps.Length && i < args.Length; i++) _map[ps[i].OriginalDefinition] = args[i];
+    }
+    /// <summary>The same with more parameters.</summary>
+    public TyMap With(ImmutableArray<ITypeParameterSymbol> ps, ImmutableArray<Ty> args)
+    {
+        var r = new TyMap(ps, args);
+        foreach (var (p, t) in _map) r._map.TryAdd(p, t);
+        return r;
     }
     public bool IsEmpty => _map.Count == 0;
     public Ty? Get(ITypeParameterSymbol p) => _map.GetValueOrDefault(p);

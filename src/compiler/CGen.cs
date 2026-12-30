@@ -38,7 +38,74 @@ public sealed partial class CGen
         return Finish(sb.ToString());
     }
 
-    private void Drain() { while (_work.TryDequeue(out var a)) a(); }
+    private void Drain()
+    {
+        do while (_work.TryDequeue(out var a)) a();
+        while (FindOverrides());
+    }
+
+    // ---- generic methods that types override ----
+
+    private sealed record Choice(MethodRef Method, string Name, Dictionary<Ty, string> Cases);
+    private readonly Dictionary<string, Choice> _choices = [];
+    private readonly List<Ty> _described = [];
+
+    /// <summary>
+    /// A virtual or interface method with type parameters has no place in a table: there would be one for each set of types.
+    /// Each set in use gets a function that chooses by the type of the object among all the types of the program.
+    /// </summary>
+    private string Chosen(MethodRef m)
+    {
+        var name = "any_" + Names.Safe(m.Def.ContainingType.Name + "_" + m.Def.Name) + "_" + Stamps.Of($"{Stamps.Key(m.Def)}<{string.Join(",", m.Args.Select(a => a.Stamp))}>", !Stamps.InLibrary(m.Def) || m.Args.Any(a => a.IsOwn));
+        if (!_choices.ContainsKey(name))
+        {
+            _choices[name] = new(m, name, []);
+            var (ret, ps) = Shape(m);
+            _protos.Append($"static {C(ret)} {name}({string.Join(", ", ps.Skip(1).Select((p, i) => $"{C(p)} a{i}").Prepend("bs_obj* o"))});\n");
+        }
+        return name;
+    }
+
+    private bool FindOverrides()
+    {
+        foreach (var c in _choices.Values.ToList())
+            foreach (var t in _described.ToList())
+            {
+                if (c.Cases.ContainsKey(t)) continue;
+                var own = c.Method.Args.TakeLast(c.Method.Def.TypeParameters.Length);
+                MethodRef? impl = null;
+                if (c.Method.Def.ContainingType.TypeKind == TypeKind.Interface)
+                {
+                    if (Implementation(t, Ty.Of(c.Method.Def.ContainingType).Subst(c.Method.Map), c.Method.Def) is { } i) impl = new(i.Def, [.. i.Args.SkipLast(i.Def.TypeParameters.Length), .. own]);
+                }
+                else if (t.IsObject)
+                    for (var b = t; b != null && impl is null; b = b.BaseClass)
+                        if (b.Def!.GetMembers(c.Method.Def.Name).OfType<IMethodSymbol>().FirstOrDefault(x => !x.IsAbstract && SymbolEqualityComparer.Default.Equals(RootOf(x), RootOf(c.Method.Def))) is { } x) impl = new(x, [.. b.Args, .. own]);
+                c.Cases[t] = impl is null ? "" : t.IsObject ? Function(impl) : BoxThunk(t, impl);
+            }
+        return _work.Count > 0;
+    }
+
+    private static IMethodSymbol RootOf(IMethodSymbol m)
+    {
+        while (m.OverriddenMethod is { } o) m = o;
+        return m.OriginalDefinition;
+    }
+
+    private void WriteChoices()
+    {
+        foreach (var c in _choices.Values)
+        {
+            var (ret, ps) = Shape(c.Method);
+            var args = string.Join(", ", ps.Skip(1).Select((_, i) => "a" + i).Prepend("o"));
+            // Types of the same class in the end call the same function: one test is enough only for one type, so all are listed.
+            _code.Append($"static {C(ret)} {c.Name}({string.Join(", ", ps.Skip(1).Select((p, i) => $"{C(p)} a{i}").Prepend("bs_obj* o"))}) {{\n");
+            foreach (var (t, f) in c.Cases.Where(x => x.Value != "").OrderBy(x => x.Key.Stamp))
+                _code.Append($"  if (o->type == {TypeInfo(t)}) {(ret.Kind == TyKind.Void ? $"{{ {f}({args}); return; }}" : $"return {f}({args});")}\n");
+            _code.Append("  __builtin_unreachable();\n}\n");
+        }
+    }
+
 
     private string Finish(string main)
     {
@@ -46,6 +113,7 @@ public sealed partial class CGen
             .ThenBy(s => s.Type.DeclaringSyntaxReferences[0].SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(s => s.Type.DeclaringSyntaxReferences[0].Span.Start).ToList();
         var drops = _staticFields.Where(f => f.Value.NeedsDrop).Select(f => $"  {Drop(f.Value, "&s" + Stamps.Of(Stamps.Key(f.Key)))};\n").ToList();
         Drain();
+        WriteChoices();
         var fields = string.Concat(_staticFields.Select(f => $"static {C(f.Value)} s{Stamps.Of(Stamps.Key(f.Key))}; // {f.Key.ToDisplayString()}\n"));
         var layouts = Layouts();
         return "#include \"bsrt.h\"\n" + layouts + _protos + fields + _data + _code
@@ -516,6 +584,10 @@ public sealed partial class CGen
 
         private string Dispatch(MethodRef m, CallKind kind, Ty recv, Ty ret, string self, List<(string Type, string Value)> args)
         {
+            if (m.Def.TypeParameters.Length > 0)
+            {
+                return $"{g.Chosen(m)}({string.Join(", ", args.Select(a => a.Value).Prepend(self))})";
+            }
             string slot;
             if (kind == CallKind.Interface)
             {
@@ -617,6 +689,8 @@ public sealed partial class CGen
                     if (e.Kind != TyKind.Int) g.Errors.Add($"`Atomic<{e}>` cannot add: `{e}` is not an integer");
                     return $"__atomic_fetch_add({A(0)}, {A(1)}, __ATOMIC_SEQ_CST)";
                 case "TypeOf": return $"((void*){g.TypeInfo(e)})";
+                case "EnumTo": return $"((int64_t)*{A(0)})";
+                case "EnumFrom": return $"(({c}){A(0)})";
                 case "SizeOf": return $"((int64_t)sizeof({c}))";
             }
             g.Errors.Add("unknown Raw operation: " + r.Name);
@@ -631,14 +705,16 @@ public sealed partial class CGen
             if (!_closures.TryGetValue(c.Body, out var fn))
             {
                 _closures[c.Body] = fn = $"closure_{name}_{_closures.Count}";
+                var inner = c.Instance is { } inst ? map.With(inst.Def.TypeParameters, [.. inst.Args.TakeLast(inst.Def.TypeParameters.Length).Select(T)]) : map;
+                string C(Ty t) => g.C(t.Subst(inner));
                 var ps = c.Body.Locals.Skip(1).Take(c.Body.ParamCount).Select((l, i) => $"{C(l.Ty)} l{i + 1}");
                 var head = $"{C(c.Body.Sequence ?? c.Body.ReturnTy)} {fn}({string.Join(", ", ps)})";
                 foreach (var cap in c.Body.Captures) C(cap.Ty);
                 g._protos.Append($"static {head};\n");
                 // Emitted before the function that creates the closure, so the layout is known to both.
                 g._data.Append($"struct env_{fn} {{ bs_fn h; {string.Concat(c.Body.Captures.Select((x, i) => $"{C(x.Ty)} c{i}; "))}}};\n");
-                if (c.Body.IsIterator) new Body(g, c.Body, map, fn).WriteIterator(head, T(c.Body.Sequence!));
-                else new Body(g, c.Body, map, fn).Write(head);
+                if (c.Body.IsIterator) new Body(g, c.Body, inner, fn).WriteIterator(head, c.Body.Sequence!.Subst(inner));
+                else new Body(g, c.Body, inner, fn).Write(head);
                 if (c.OnHeap && c.Body.Captures.Count > 0)
                     g._code.Append($"static void drop_{fn}(bs_fn* f) {{ struct env_{fn}* e = (void*)f; (void)e; {string.Concat(c.Body.Captures.Select((x, i) => T(x.Ty).NeedsDrop ? g.Drop(T(x.Ty), "&e->c" + i) + "; " : ""))}}}\n");
             }

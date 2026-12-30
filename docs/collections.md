@@ -7,7 +7,7 @@ var ages = new Dictionary<string, int> { { "ann", 30 } };
 ages["bob"] = 25;                      // adds or replaces; a new key is cloned
 ages["bob"]++;                         // changes in place; the key must exist
 int c = ages.Get("carl") is Some(var a) ? a : 0;
-counts.GetOrAdd(word.Clone(), 0)++;
+counts.GetOrAddClone(word, 0)++;
 foreach (var (name, age) in ages) { … }
 ```
 

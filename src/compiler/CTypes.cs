@@ -137,16 +137,23 @@ public sealed partial class CGen
     {
         if (!t.NeedsDrop) return "(void)0";
         if (t.Kind == TyKind.String) return $"bs_str_drop({address})";
-        if (IsExact(t)) return Fn("dobj", t, "inline void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (!o) return; *p = 0; {ObjectDrop(t)}(o); bs_free_sized(o, sizeof({ObjectStruct(t)}));\n") + $"({address})";
+        // The test for an empty place is apart from the work, which takes the value: the C compiler then removes the drop of what was moved.
+        if (IsExact(t))
+        {
+            var free = Fn("fobj", t, "void $(bs_obj* o)", () => $"  {ObjectDrop(t)}(o); bs_free_sized(o, sizeof({ObjectStruct(t)}));\n");
+            return Fn("dobj", t, "inline void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (o) {{ *p = 0; {free}(o); }}\n") + $"({address})";
+        }
         if (t.IsObject) return $"bs_obj_drop({address})";
         if (t.Kind == TyKind.Delegate) return $"bs_fn_drop({address})";
+        if (t.Kind == TyKind.Array)
+        {
+            var each = !t.Elem!.NeedsDrop ? "bs_free" : Fn("farr", t, $"void $({C(t.Elem)}* a, int64_t n)", () => $"  for (int64_t i = 0; i < n; i++) {Drop(t.Elem, "&a[i]")};\n  bs_free(a);\n");
+            return Fn("drop", t, $"inline void $({C(t)}* p)", () => $"  {C(t)} a = *p; if (a.p) {{ p->p = 0; p->len = 0; {each}(a.p{(t.Elem.NeedsDrop ? ", a.len" : "")}); }}\n") + $"({address})";
+        }
         return Fn("drop", t, $"void $({C(t)}* p)", () =>
         {
             switch (t.Kind)
             {
-                case TyKind.Array:
-                    var each = t.Elem!.NeedsDrop ? $"  for (int64_t i = 0; i < p->len; i++) {Drop(t.Elem, "&p->p[i]")};\n" : "";
-                    return $"  if (!p->p) return;\n{each}  bs_free(p->p); p->p = 0; p->len = 0;\n";
                 case TyKind.Sum:
                     var sb = new StringBuilder("  switch (p->tag) {\n");
                     for (int i = 0; i < t.Cases.Length; i++)
@@ -251,7 +258,7 @@ public sealed partial class CGen
         l = t.BaseClass is { } b ? [.. Slots(b)] : [];
         foreach (var m in t.Def!.GetMembers().OfType<IMethodSymbol>())
         {
-            if (m.IsStatic || !(m.IsVirtual || m.IsAbstract || m.IsOverride)) continue;
+            if (m.IsStatic || m.TypeParameters.Length > 0 || !(m.IsVirtual || m.IsAbstract || m.IsOverride)) continue;
             var root = m;
             while (root.OverriddenMethod is { } o) root = o;
             root = root.OriginalDefinition;
@@ -268,6 +275,7 @@ public sealed partial class CGen
         var name = (t.IsObject ? "ti" : "tb") + t.Stamp;
         if (!_made.Add(name)) return "&" + name;
         _protos.Append($"extern const bs_type {name};\n");
+        if (t.Kind != TyKind.Interface && t.Def is not { IsAbstract: true }) _described.Add(t);
         _work.Enqueue(() =>
         {
             if (t.Kind == TyKind.Interface) { _data.Append($"const bs_type {name} = {{ {CStr(t.ToString())} }};\n"); return; }
@@ -317,6 +325,11 @@ public sealed partial class CGen
     /// <summary>Adapts a method of a value type to the object calling convention.</summary>
     private string BoxThunk(Ty t, MethodRef impl)
     {
+        if (impl.Def is { IsImplicitlyDeclared: true, Name: "Equals" })
+        {
+            var other = Shape(impl).Params[1];
+            return Fn("bxeq", t, $"bool $(bs_obj* a, {C(other)} b)", () => $"  return {Equal(t, $"(({Box(t)}*)a)->v", "b")};\n");
+        }
         var target = Function(impl);
         if (impl.Def.ContainingType.TypeKind == TypeKind.Interface) return target; // default method: `this` is the box itself
         var (ret, ps) = Shape(impl);
@@ -350,7 +363,7 @@ public sealed partial class CGen
             {
                 case TyKind.Enum:
                     var names = t.Def!.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).DistinctBy(f => f.ConstantValue);
-                    return $"  switch (*p) {{\n{string.Concat(names.Select(f => $"    case {Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)}: return {StrLit(f.Name)};\n"))}    default: return bs_int_to_string((int64_t)*p);\n  }}\n";
+                    return $"  switch (*p) {{\n{string.Concat(names.Select(f => $"    case {Convert.ToString(f.ConstantValue, CultureInfo.InvariantCulture)}: return {StrLit(f.Name)};\n"))}{Unnamed(t)}\n";
                 case TyKind.Array:
                     return $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, \"[\");\n  for (int64_t i = 0; i < p->len; i++) {{ if (i) bs_buf_lit(&b, \", \"); bs_buf_take(&b, {Show(t.Elem!, "p->p[i]")}); }}\n  bs_buf_lit(&b, \"]\"); return bs_buf_done(&b);\n";
                 case TyKind.Sum:
@@ -366,6 +379,20 @@ public sealed partial class CGen
             if (t.Def.IsRecord || t.Derives("Show")) return ShowFields(t, "p->", t.OwnFields.Select(f => (f.Name, f.Type)));
             return $"  return {StrLit(t.ToString())};\n";
         }) + $"(&{place})";
+    }
+
+    /// <summary>End of the switch that names an enum value: a `[Flags]` value without a name of its own is the list of its parts, and any other is a number.</summary>
+    private static string Unnamed(Ty t)
+    {
+        const string number = "bs_int_to_string((int64_t)*p)";
+        if (!t.Def!.GetAttributes().Any(a => a.AttributeClass?.Name == "FlagsAttribute")) return $"    default: return {number};\n  }}";
+        var parts = t.Def.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).Select(f => (f.Name, Bits: f.ConstantValue is ulong u ? u : unchecked((ulong)Convert.ToInt64(f.ConstantValue))))
+            .Where(f => f.Bits != 0).DistinctBy(f => f.Bits).OrderBy(f => f.Bits).ToList();
+        return $"    default: break;\n  }}\n  static const struct {{ const char* name; uint64_t bits; }} names[] = {{ {string.Join(", ", parts.Select(f => $"{{ {CStr(f.Name)}, {f.Bits}ull }}").DefaultIfEmpty("{ \"\", 0 }"))} }};\n"
+            + $"  uint64_t left = (uint64_t)(int64_t)*p; bool used[{Math.Max(parts.Count, 1)}] = {{0}};\n"
+            + $"  for (int i = {parts.Count - 1}; i >= 0; i--) if ((left & names[i].bits) == names[i].bits) {{ left &= ~names[i].bits; used[i] = true; }}\n"
+            + $"  if (left || !*p) return {number};\n  bs_sbuf b = {{0}}; bool any = false;\n"
+            + $"  for (int i = 0; i < {parts.Count}; i++) if (used[i]) {{ if (any) bs_buf_lit(&b, \", \"); bs_buf_lit(&b, names[i].name); any = true; }}\n  return bs_buf_done(&b);";
     }
 
     /// <summary>Name as written in the source, from the name of the C field.</summary>

@@ -11,3 +11,10 @@ static void Lives() { var seen = new List<int>(); Names n = Shape.Proxy<Names, C
 static Names Escapes() { var seen = new List<int>(); return Shape.Proxy<Names, Counting, NoError>(new Counting(seen)); } //! BS1006
 static void Changes() { var seen = new List<int>(); Names n = Shape.Proxy<Names, Counting, NoError>(new Counting(seen)); seen.Add(1); Console.WriteLine(n.Length("a")); } //! BS1004
 static void Hidden() { var seen = new List<int>(); Plain n = Shape.Proxy<Plain, Counting, NoError>(new Counting(seen)); } //! BS1013
+
+// ---- through a generic function ----
+static S Make<S>(move Counting c) => Shape.Proxy<S, Counting, NoError>(move c); //! BS1013
+static S Marked<[HoldsBorrows] S>(move Counting c) => Shape.Proxy<S, Counting, NoError>(move c);
+static Plain NotMarked() { var seen = new List<int>(); return Marked<Plain>(new Counting(seen)); } //! BS1015
+static Names StillEscapes() { var seen = new List<int>(); return Marked<Names>(new Counting(seen)); } //! BS1006
+static void Fine() { var seen = new List<int>(); Names n = Marked<Names>(new Counting(seen)); Console.WriteLine(n.Length("a")); }

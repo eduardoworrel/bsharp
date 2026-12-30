@@ -1,0 +1,28 @@
+// `[..a, x]`, `a[1..3]`, list patterns, anonymous objects and tuple comparison.
+int[] a = [1, 2, 3];
+int[] b = [0, .. a, .. a[1..], 9];
+Console.WriteLine($"{b} {b.Length}");
+List<string> names = ["ann", "bob"];
+List<string> all = [.. names.Clone(), "cid"];
+List<string> moved = ["z", .. move names];
+Console.WriteLine($"{all} {moved}");
+List<string> two = [.. (move moved), .. (move all)];
+Console.WriteLine(two);
+HashSet<int> set = [.. a, 3, 4];
+Console.WriteLine(set.Count);
+static int Sum(IEnumerable<int> xs) { int s = 0; foreach (var x in xs) s += x; return s; }
+Console.WriteLine(Sum([.. a, 10]));
+
+var middle = b[1..^1];
+Console.WriteLine($"{middle} {b[^1]} {b[..2]}");
+
+static string Tell(int[] xs) => xs switch { [] => "none", [var x] => $"one {x}", [1, .., 9] => "1 to 9", [var h, .. var rest] => $"{h} and {rest.Length} more" };
+Console.WriteLine($"{Tell([])}; {Tell([5])}; {Tell([1, 4, 9])}; {Tell(b)}");
+Console.WriteLine(a is [1, .., 3]);
+
+var point = new { X = 1, Name = "p" };
+Console.WriteLine($"{point.X} {point.Name}");
+(int, string) t = (1, "a");
+Console.WriteLine($"{t == (1, "a")} {t != (2, "a")} {(1, (2, "b")) == (1, (2, "c"))}");
+int[] same = [1, 2, 3];
+Console.WriteLine($"{a == same} {a != b}");

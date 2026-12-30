@@ -112,7 +112,16 @@ public static partial class Cli
         }
         catch (CliError e) { Console.Error.WriteLine("error: " + e.Message); return e.Code; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("error: " + e.Message); return 1; }
+        catch (Exception) when (LibraryErrors() is { Count: > 0 } broken)
+        {
+            // A mistake in the base library shows up as a failure anywhere in the compiler.
+            Console.Error.WriteLine("error: the base library has errors");
+            foreach (var d in broken) Console.Error.WriteLine(d);
+            return 1;
+        }
     }
+
+    private static List<Diagnostic> LibraryErrors() => Frontend.Library.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
 
     private static int Help(string? name)
     {
@@ -145,7 +154,7 @@ public static partial class Cli
 
     private static int CheckLibrary()
     {
-        var errs = Frontend.Library.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        var errs = LibraryErrors();
         foreach (var d in errs) Console.WriteLine(d);
         if (errs.Count > 0) return 1;
         var own = Analysis.CheckLibrary();

@@ -25,6 +25,8 @@ class Dictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<Dic
     mut void Set(move K key, move V value);
     /// The value of a key, after adding it with `initial` if it was missing: `counts.GetOrAdd(word, 0)++`.
     mut ref V GetOrAdd(move K key, move V initial);
+    /// As `GetOrAdd`, with a key that is only borrowed: it is cloned the first time it appears.
+    mut ref V GetOrAddClone(K key, move V initial);
     mut bool Remove(K key);
     /// Removes a key and returns its value, with ownership.
     mut Option<V> Take(K key);
@@ -70,6 +72,8 @@ static class Enumerable
     /// Items computed from a state: `Unfold(1, n => n > 100 ? None : Some((n, n * 2)))`.
     static Seq<T> Unfold<S, T>(move S state, move Step<S, T> step);
     static Seq<view T> Iter<T>(this T[] array);
+    /// Gives the items away, one by one.
+    static Seq<T> Drain<T>(move this T[] array);
     static T Sum<T>(this Seq<T> xs) where T : struct, INumber<T>;
     static double? Average<T>(this Seq<T> xs) where T : struct, INumber<T>;
     static T Sum<T>(this Seq<view T> xs) where T : struct, INumber<T>;
@@ -83,6 +87,8 @@ static class Enumerable
     static Seq<T> Where<T>(this IEnumerable<T> xs, move Func<T, bool> test);
     static Seq<R> Select<T, R>(this IEnumerable<T> xs, move Mapper<T, R> map);
     static Seq<R> SelectMany<T, R>(this IEnumerable<T> xs, move Mapper<T, Seq<R>> map);
+    static Seq<R> SelectMany<T, U, R>(this IEnumerable<T> xs, move Mapper<T, Seq<U>> map, move Pairing<T, U, R> pair);
+    static Seq<R> Join<T, U, K, R>(this IEnumerable<T> xs, move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, U, R> pair);
     static Seq<T> Take<T>(this IEnumerable<T> xs, int count);
     static Seq<T> Skip<T>(this IEnumerable<T> xs, int count);
     static Seq<T> TakeWhile<T>(this IEnumerable<T> xs, move Func<T, bool> test);
@@ -134,6 +140,8 @@ static class Enumerable
     static Seq<view T> Where<T>(this T[] xs, move Func<view T, bool> test);
     static Seq<R> Select<T, R>(this T[] xs, move Mapper<view T, R> map);
     static Seq<R> SelectMany<T, R>(this T[] xs, move Mapper<view T, Seq<R>> map);
+    static Seq<R> SelectMany<T, U, R>(this T[] xs, move Mapper<view T, Seq<U>> map, move Pairing<view T, U, R> pair);
+    static Seq<R> Join<T, U, K, R>(this T[] xs, move Seq<U> right, move Mapper<view T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<view T, U, R> pair);
     static Seq<view T> Take<T>(this T[] xs, int count);
     static Seq<view T> Skip<T>(this T[] xs, int count);
     static Seq<view T> TakeWhile<T>(this T[] xs, move Func<view T, bool> test);
@@ -355,6 +363,14 @@ class OrderedSeq<T> : Seq<T>
 }
 ```
 
+## Pairing<A, B, R>
+
+Makes one value of two.
+
+```csharp
+delegate R Pairing<A, B, R>(move A first, move B second);
+```
+
 ## PriorityQueue<T, P>
 
 Gives back the item with the lowest priority value first; equal priorities come out in the order they went in.
@@ -441,6 +457,8 @@ abstract class Seq<T>
     move Seq<T> Where(move Func<T, bool> test);
     move Seq<R> Select<R>(move Mapper<T, R> map);
     move Seq<R> SelectMany<R>(move Mapper<T, Seq<R>> map);
+    /// Each item with each of those it leads to: `from a in xs from b in a.Items.Iter() select ...`.
+    move Seq<R> SelectMany<U, R>(move Mapper<T, Seq<U>> map, move Pairing<T, U, R> pair);
     move Seq<T> Take(int count);
     move Seq<T> Skip(int count);
     move Seq<T> TakeWhile(move Func<T, bool> test);
@@ -472,6 +490,7 @@ abstract class Seq<T>
     move Seq<Grouping<K, T>> GroupBy<K>(move Mapper<T, K> key);
     /// Every pair of items with the same key.
     move Seq<(T Left, U Right)> Join<U, K>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey);
+    move Seq<R> Join<U, K, R>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, U, R> pair);
     mut List<T> ToList();
     mut T[] ToArray();
     mut HashSet<T> ToHashSet();

@@ -12,6 +12,8 @@ public interface IEnumerable<T> : System.Collections.IEnumerable
 
 /// Transforms an item it owns. What it returns cannot borrow from an owned item.
 public delegate R Mapper<T, R>(move T item);
+/// Makes one value of two.
+public delegate R Pairing<A, B, R>(move A first, move B second);
 
 /// One walk over items produced on demand. Methods that return a sequence consume this one, and
 /// nothing runs until items are requested. Collections produce sequences of views, so no item is copied.
@@ -65,6 +67,8 @@ public abstract unsafe class Seq<T>
     public move Seq<T> Where(move Func<T, bool> test) => new WhereSeq<T>(move this, move test);
     public move Seq<R> Select<R>(move Mapper<T, R> map) => new SelectSeq<T, R>(move this, move map);
     public move Seq<R> SelectMany<R>(move Mapper<T, Seq<R>> map) => new SelectManySeq<T, R>(move this, move map);
+    /// Each item with each of those it leads to: `from a in xs from b in a.Items.Iter() select ...`.
+    public move Seq<R> SelectMany<U, R>(move Mapper<T, Seq<U>> map, move Pairing<T, U, R> pair) => new PairManySeq<T, U, R>(move this, move map, move pair);
     public move Seq<T> Take(int count) => new TakeSeq<T>(move this, count);
     public move Seq<T> Skip(int count) => new SkipSeq<T>(move this, count);
     public move Seq<T> TakeWhile(move Func<T, bool> test) => new TakeWhileSeq<T>(move this, move test);
@@ -101,6 +105,8 @@ public abstract unsafe class Seq<T>
     /// Every pair of items with the same key.
     public move Seq<(T Left, U Right)> Join<U, K>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey)
         => new JoinSeq<T, U, K>(move this, move right, move leftKey, move rightKey);
+    public move Seq<R> Join<U, K, R>(move Seq<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey, move Pairing<T, U, R> pair)
+        => new PairSeq<T, U, R>(new JoinSeq<T, U, K>(move this, move right, move leftKey, move rightKey), move pair);
 
     // ---- results ----
     // These run the sequence. They borrow it, so what they leave unread can still be read.

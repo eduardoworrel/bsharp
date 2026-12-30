@@ -4998,7 +4998,9 @@ namespace Microsoft.CodeAnalysis.CSharp
                 out BoundTypeExpression boundType)
             {
                 bindAsTypeDiagnostics = BindingDiagnosticBag.GetInstance(withDiagnostics: true, withDependencies: diagnostics.AccumulatesDependencies);
-                TypeWithAnnotations targetTypeWithAnnotations = BindType(possibleType, bindAsTypeDiagnostics, out AliasSymbol alias);
+                // B#: the cases of the enum on the left are visible by simple name.
+                Binder caseBinder = inputType?.StrippedType() is NamedTypeSymbol sum && sum.IsSumType() ? new SumTypePatternBinder(sum, this) : this;
+                TypeWithAnnotations targetTypeWithAnnotations = caseBinder.BindType(possibleType, bindAsTypeDiagnostics, out AliasSymbol alias);
                 TypeSymbol targetType = targetTypeWithAnnotations.Type;
                 boundType = new BoundTypeExpression(possibleType, alias, targetTypeWithAnnotations);
                 return !(targetType?.IsErrorType() == true && bindAsTypeDiagnostics.HasAnyResolvedErrors());
