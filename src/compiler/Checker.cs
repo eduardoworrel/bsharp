@@ -530,7 +530,7 @@ public sealed class Checker
                 Movable(p);
                 Read(p);
                 foreach (var (loan, holder) in Active(p.Static is null ? p.Local : -1))
-                    if (Overlap(loan.Path, Path(p)) && holder != 0) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder)); break; }
+                    if (Overlap(loan.Path, Path(p)) && holder != 0) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder, loan)); break; }
                 if (p.Static is null && p.Projs.All(x => x.Kind is ProjKind.Field or ProjKind.Case or ProjKind.Capture)) _s.Moved = _s.Moved.SetItem(Path(p), _stmt?.At);
                 if (p.IsLocal && p.Static is null) _s.Held[p.Local] = Held.None; // the borrows go with the value
                 return !p.Ty.HoldsViews ? Held.None : p.IsLocal ? root : Inside(p, root);
@@ -554,7 +554,7 @@ public sealed class Checker
             if (l == p.Local || !RunsUserCode(_b.Locals[l].Ty)) continue;
             var loans = _s.Held[l].All;
             foreach (int id in held.All)
-                if ((_loans[id].Mut || _loans[id].Param >= 0) && loans.Contains(id)) { Report("BS1004", _stmt?.At, _loans[id], Name(p), HolderName(l)); return; }
+                if ((_loans[id].Mut || _loans[id].Param >= 0) && loans.Contains(id)) { Report("BS1004", _stmt?.At, _loans[id], Name(p), HolderName(l, _loans[id])); return; }
         }
     }
 
@@ -624,7 +624,7 @@ public sealed class Checker
         foreach (var (loan, holder) in Active(p.Local))
         {
             if (holder == p.Local || !(writing || loan.Mut) || !Overlap(loan.Path, path)) continue;
-            Report(writing ? "BS1004" : "BS1005", _stmt?.At, loan, Name(p), HolderName(holder));
+            Report(writing ? "BS1004" : "BS1005", _stmt?.At, loan, Name(p), HolderName(holder, loan));
             return;
         }
     }
@@ -634,7 +634,7 @@ public sealed class Checker
         if (!_reporting || p.Static != null) return;
         var path = Path(p);
         foreach (var (loan, holder) in Active(p.Local))
-            if (holder != p.Local && Overlap(loan.Path, path)) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder)); return; }
+            if (holder != p.Local && Overlap(loan.Path, path)) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder, loan)); return; }
     }
 
     /// <summary>Two arguments of one call may not alias when one of them is `mut`.</summary>
@@ -712,17 +712,18 @@ public sealed class Checker
         return s == "" ? "this temporary value" : s;
     }
 
-    private string HolderName(int l) => _b.Locals[l] is { Kind: LocalKind.Var or LocalKind.Param } x ? x.Name : l == 0 ? "the return value" : "a later use";
+    private string HolderName(int l, Loan loan) => _b.Locals[l] is { Kind: LocalKind.Var or LocalKind.Param } x ? $"`{x.Name}`" : l == 0 ? "the return value"
+        : loan.At?.Where() is { SourceTree: { } tree } at && tree.GetText().ToString(at.SourceSpan).StartsWith("fork") ? $"the task forked on line {at.GetLineSpan().StartLinePosition.Line + 1}" : "a later use";
 
     private void ReportMoved(Place p, SyntaxNode? at)
-        => Report("BS1001", _stmt?.At, null, Name(p), at is null ? null : (at.GetLocation(), "moved here"));
+        => Report("BS1001", _stmt?.At, null, Name(p), at is null ? null : (at.Where(), "moved here"));
 
     private void Report(string id, SyntaxNode? at, Loan? loan, params object?[] args)
     {
         if (!_reporting || at is null) return;
         var notes = new List<(Location, string)>();
-        if (loan?.At != null) notes.Add((loan.At.GetLocation(), "borrowed here"));
+        if (loan?.At != null) notes.Add((loan.At.Where(), "borrowed here"));
         if (args is [_, (Location where, string text)]) { notes.Add((where, text)); args = args[..1]; }
-        if (_reported.Add((id, at.SpanStart, args.FirstOrDefault()?.ToString() ?? ""))) _diags!.Add(Diag.Create(id, at.GetLocation(), args) with { Notes = notes });
+        if (_reported.Add((id, at.SpanStart, args.FirstOrDefault()?.ToString() ?? ""))) _diags!.Add(Diag.Create(id, at.Where(), args) with { Notes = notes });
     }
 }

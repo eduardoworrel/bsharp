@@ -650,6 +650,7 @@ public sealed partial class Lowering
             Assign(r.Field("f_Value", from), Take(v), true);
             return new RUse(Take(r));
         }
+        _cur.Stmts.Add(new SRefine(v, ty, !c.IsImplicit) { At = c.Operand.Syntax });
         var ok = Hold(new RCall(MethodRef.Of(check), CallKind.Direct, [Borrow(v)], null, [], Ty.Bool));
         Block good = NewBlock(), bad = NewBlock();
         Branch(Operand.Of(Use.Copy, ok), good, bad);

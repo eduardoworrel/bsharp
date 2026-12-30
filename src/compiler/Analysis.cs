@@ -86,7 +86,7 @@ public sealed class Analysis
         foreach (var t in Types(((Compilation)compilation).Assembly.GlobalNamespace)) Deriving.Check(t, a.Diagnostics);
         var summaries = new Checker.Summaries(a.Body);
         for (int i = 0; i < results.Length; i++)
-            if (results[i].Body is { } b && results[i].Diags.Count == 0) Checker.Check(b, summaries, a.Diagnostics);
+            if (results[i].Body is { } b && results[i].Diags.Count == 0) { Checker.Check(b, summaries, a.Diagnostics); Refinements.Check(b, a.Diagnostics); }
 
         a.Main = ((Compilation)compilation).GetEntryPoint(default);
         foreach (var m in methods)
@@ -135,7 +135,7 @@ public sealed class Analysis
         var summaries = new Checker.Summaries(a.Body);
         var diags = new List<Diag>();
         foreach (var m in Methods(Frontend.Core))
-            if (a.Body(m) is { } b) Checker.Check(b, summaries, diags);
+            if (a.Body(m) is { } b) { Checker.Check(b, summaries, diags); Refinements.Check(b, diags); }
         return [.. a.Late, .. diags];
     }
 

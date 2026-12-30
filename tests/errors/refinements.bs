@@ -1,0 +1,56 @@
+// A conversion to a refined type compiles only when its condition is proved, by constants, comparisons or `Check`.
+type Port = int where value > 0 && value < 65536;
+type Percent = int where value is >= 0 and <= 100;
+type Even = int where value % 2 == 0;
+type Name = string where value.Length > 0 && value.Length <= 20;
+type Mail = string where value.Contains("@");
+type Ratio = double where value >= 0.0 && value <= 1.0;
+type Byte = int where value >= 0 && value < 256;
+type Digit = int where IsDigit(value);
+static bool IsDigit(int x) => x >= 0 && x < 10;
+
+static void Open(Port p) { }
+static bool Tick() => true;
+static void Change(mut int x) { x = -5; }
+
+// ---- proved ----
+static void Compared(int x) { if (x > 0 && x < 65536) Open(x); }
+static void Returned(int x) { if (x <= 0) return; if (x > 65535) return; Open(x); }
+static void Either(int x) { if (x < 1 || x >= 65536) return; Port p = x; Open(p); }
+static void Called(int x) { if (!Port.Check(x)) return; Tick(); Open(x); }
+static void Named(int x) { bool ok = Port.Check(x); if (ok) Open(x); }
+static void Copied(int x) { int y = x; if (y > 0 && y < 10) { Open(x); Open(y); Open(y + 1); } }
+static void Pattern(int x) { if (x is > 0 and < 100) Open(x); }
+static Percent Rest(Percent p) => 100 - p;
+static Percent Half(Percent p) => p / 2;
+static Percent Average(Percent a, Percent b) => (a + b) / 2;
+static Percent Clamped(int x) => Math.Clamp(x, 0, 100);
+static Port FromByte(Byte b) => b + 1;
+static Byte Low(int x) => x & 255;
+static void Counted() { for (int i = 1; i < 100; i++) Open(i); for (int i = 100; i > 0; i--) Open(i); }
+static void Until(int n) { int i = 0; while (i < n && i < 50) { i++; Open(i); } }
+static void Taken(move string s) { if (s.Length > 0 && s.Length <= 20) { Name n = move s; } }
+static void Text(string s) { if (s.Length > 0 && s.Length <= 20) { Name n = s.Clone(); } if (s.Contains("@")) { Mail m = s.Clone(); } if (!Name.Check(s)) return; Name k = s.Clone(); }
+static void Literal() { var s = "ada"; Name n = move s; int e = 4; Even v = e; }
+static void Real(double x) { if (x >= 0.0 && x < 0.5) { Ratio r = x; } }
+static void Function(int x) { if (IsDigit(x)) { Digit d = x; } }
+class Server(int port) { private int _port = port; public void Start() { if (_port > 0 && _port < 1000) { Tick(); Open(_port); } } }
+static void Written(int x) { Open((Port)x); }
+
+// ---- not proved ----
+static void Unknown(int x) { Open(x); } //! BS4002
+static void HalfWay(int x) { if (x > 0) Open(x); } //! BS4002
+static void Wrong(int x) { if (x > 0 || x < 65536) Open(x); } //! BS4002
+static void Off(int x) { if (x > 0 && x <= 65536) Open(x); } //! BS4002
+static void Never(int x) { if (x < 0) Open(x); } //! BS4001
+static void NeverWritten(int x) { if (x < 0) Open((Port)x); } //! BS4001
+static void Later(int x) { if (x > 0 && x < 9) { x = x - 5; Open(x); } } //! BS4002
+static void Lent(int x) { if (x > 0 && x < 9) { Change(mut x); Open(x); } } //! BS4002
+static void Captured(int x) { var f = () => { x = -1; }; if (Port.Check(3)) f(); Open(x); } //! BS4002
+static void Grown() { int i = 1; while (Tick()) { Open(i); i *= 2; } } //! BS4002
+static Percent Sum(Percent a, Percent b) => a + b; //! BS4002
+static void Longer(string s) { if (s.Length > 0) { Name n = s.Clone(); } } //! BS4002
+static void OtherText(string s) { if (s.Contains("#")) { Mail m = s.Clone(); } } //! BS4002
+static void NotANumber(double x) { if (x < 0.0) return; if (x > 1.0) return; Ratio r = x; } //! BS4002
+static void NotEven() { int x = 5; Even e = x; } //! BS4001
+class Moving(int port) { private int _port = port; public mut void Move() { _port = -1; } public mut void Start() { if (_port > 0 && _port < 1000) { Move(); Open(_port); } } } //! BS4002

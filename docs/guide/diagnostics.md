@@ -24,7 +24,8 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 | `BS3001` | An error can leave the function without being declared. | Add it to `fails`, or handle it with `??` or `catch`. |
 | `BS3002` | A result that may be an error is thrown away. | Use `?`, `??` or `catch`; write `_ = call();` to ignore it on purpose. |
 | `BS3003` | `?` was used on a value that is neither `Result` nor `Option`. | Remove the `?`. |
-| `BS4001` | A constant does not meet the condition of its type. | Use a value that does. |
+| `BS4001` | The value can never meet the condition of its type. | Use a value that does. |
+| `BS4002` | The value may not meet the condition of its type. | Compare it or call `Check` first, or write the conversion, `(Port)x`, to check it while the program runs. |
 | `BS5001` | A `switch` does not cover every case. | Add the missing cases, or `_`. |
 | `BS6001` | Nobody waits for this task. | Put it in a `scope`, or keep it: `var task = fork …`. |
 | `BS6002` | A value that is not safe to share reaches several tasks. | Give each task its own, or use `Mutex<T>`, `Atomic<T>` or `Channel<T>`. |

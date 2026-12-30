@@ -101,6 +101,8 @@ public sealed record SAssign(Place? To, Rvalue Value, bool Init) : Stmt;
 public sealed record SDrop(Place Place) : Stmt;
 /// <summary>The variable goes out of scope (after the SDrop).</summary>
 public sealed record SDead(int Local) : Stmt;
+/// <summary>The value is about to become refined. Produces no code: <see cref="Refinements"/> proves it, or accepts the check that follows when the conversion is written out.</summary>
+public sealed record SRefine(Place Value, Ty Type, bool Explicit) : Stmt;
 
 public abstract record Term { public SyntaxNode? At; }
 public sealed record TGoto(Block To) : Term;
