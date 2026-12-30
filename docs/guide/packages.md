@@ -62,6 +62,8 @@ geo = { git = "https://github.com/ana/geo", version = "1.2.0", services = ["File
 text = ["Clock"]           # for a package that another one brings in
 ```
 
+A package that uses [.NET libraries](../dotnet.md) asks for the service `DotnetRuntime` in the same way.
+
 ## Workspaces
 
 A workspace is a folder of packages that share one lock file and one toolchain.

@@ -33,12 +33,15 @@ public sealed class PackageView
             yield return m.Success && Path.IsPathRooted(m.Groups[1].Value) ? new(m.Groups[1].Value, m.Groups[2].Success ? int.Parse(m.Groups[2].Value) - 1 : 0, "BS8500", m.Groups[3].Value) : new(ManifestPath, 0, "BS8500", Error);
         }
         if (Unit is null || Project is null) yield break;
-        foreach (var (unit, compilation) in Unit.Closure(true).Zip(program.References))
+        foreach (var (unit, compilation) in Unit.Closure(true).Zip(program.Exact().References))
         {
             int line = Math.Max(0, Array.FindIndex(File.ReadAllLines(ManifestPath), l => Regex.IsMatch(l, $@"^\s*""?{Regex.Escape(unit.Name)}""?\s*=")));
             if (Verify(unit, compilation, Project.Allowed(Unit, unit)) is { } bad) yield return new(ManifestPath, line, bad.Code, bad.Message);
         }
     }
+
+    /// <summary>Whether a dependency may use .NET. The others must not even make the editor restore what they ask for.</summary>
+    public bool MayUseDotnet(int dependency, CSharpCompilation c) => Unit is null || Project is null || Unit.Closure(true) is var all && dependency < all.Count && Permissions.CheckDotnet("", c.SyntaxTrees, Project.Allowed(Unit, all[dependency])).Count == 0;
 
     // A dependency keeps its compilation until one of its files changes.
     private static readonly ConditionalWeakTable<CSharpCompilation, Tuple<string, (string Code, string Message)?>> s_verified = [];
@@ -47,8 +50,7 @@ public sealed class PackageView
         var key = allowed is null ? "*" : string.Join(',', allowed.Order(StringComparer.Ordinal));
         if (s_verified.TryGetValue(c, out var known) && known.Item1 == key) return known.Item2;
         (string, string)? r = null;
-        if (c.SyntaxTrees.Any(DotnetBinder.IsUsed)) r = ("BS8500", $"package `{u.Name}` uses .NET libraries; for now only the program itself can");
-        else if (Permissions.Check(u.Name, c, allowed, !u.Fetched).FirstOrDefault() is { } d) r = (d.Id, $"{d.Message}\n{Place(d.Location)}" + (d.Hint is null ? "" : "\nhelp: " + d.Hint));
+        if (Permissions.Check(u.Name, c, allowed, !u.Fetched).FirstOrDefault() is { } d) r = (d.Id, $"{d.Message}\n{Place(d.Location)}" + (d.Hint is null ? "" : "\nhelp: " + d.Hint));
         else if (c.GetDiagnostics().FirstOrDefault(x => x.Severity == DiagnosticSeverity.Error && x.Id != "CS5001") is { } e)
             r = (e.Id, $"package `{u.Name}` has errors: {e.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}\n{Place(e.Location)}");
         s_verified.AddOrUpdate(c, new(key, r));
