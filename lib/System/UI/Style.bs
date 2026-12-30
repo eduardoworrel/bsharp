@@ -1,0 +1,51 @@
+namespace System.UI;
+
+/// Space on the four sides, in units.
+public record struct Edges(int Top, int Right, int Bottom, int Left)
+{
+    public Edges(int all) : this(all, all, all, all) { }
+    public Edges(int vertical, int horizontal) : this(vertical, horizontal, vertical, horizontal) { }
+    public static implicit operator Edges(int all) => new Edges(all);
+}
+
+/// Position of children across the direction of their container. `Auto`: containers and text fill, controls keep their size.
+public enum Align { Auto, Start, Center, End, Stretch }
+/// How spare room along the container is used.
+public enum Justify { Start, Center, End, Between }
+public enum BorderKind { None, Line, Rounded, Double, Thick }
+
+/// Looks and size of an element. Lengths are in units: one cell in a terminal, 8 pixels in windows and browsers.
+public record struct Style
+{
+    public Color Fg;
+    public Color Bg;
+    public Color BorderColor;
+    public BorderKind Border;
+    public bool Bold;
+    public bool Italic;
+    public bool Underline;
+    public bool Strike;
+    public bool Dim;
+    public bool Mono;
+    /// One line, cut at the edge, instead of wrapping.
+    public bool NoWrap;
+    /// Text size relative to normal: 2 is twice as big. 0 means 1. Terminals have a single size.
+    public double Scale;
+    public Edges Padding;
+    public int Gap;
+    /// Fixed and limiting sizes; 0 means not set.
+    public int Width;
+    public int Height;
+    public int MinWidth;
+    public int MaxWidth;
+    public int MinHeight;
+    public int MaxHeight;
+    /// Share of the spare room in the container.
+    public int Grow;
+    public Align Align;
+    /// Overrides the container's `Align` for this element.
+    public Align Self;
+    public Justify Justify;
+    /// Position of the text inside its element.
+    public Align TextAlign;
+}

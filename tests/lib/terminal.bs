@@ -1,0 +1,136 @@
+using System.Tty;
+using System.UI;
+
+static string Decode(string bytes, bool flush = true)
+{
+    var d = new InputDecoder();
+    d.Feed(bytes);
+    if (flush) d.Flush();
+    var sb = new StringBuilder();
+    while (!d.IsEmpty)
+    {
+        if (sb.Length > 0) sb.Append(' ');
+        switch (d.Take())
+        {
+            case Press(var k): sb.Append(k.ToString()); break;
+            case Paste(var t): sb.Append($"paste({t})"); break;
+            case Mouse(var m): sb.Append($"{m.Kind}/{m.Button}@{m.X},{m.Y}/{m.WheelY}"); break;
+            case Resized: sb.Append("resized"); break;
+            case Focused: sb.Append("focus"); break;
+            case Unfocused: sb.Append("blur"); break;
+            case Background(var c): sb.Append($"background({c.R},{c.G},{c.B})"); break;
+            case Closed: sb.Append("closed"); break;
+        }
+    }
+    return sb.ToString();
+}
+
+test "decode plain and control keys" { Assert.Equal("a é 世 Enter Tab Backspace Ctrl+c Ctrl+Space", Decode("aé世\r\t\u007f\u0003\0")); }
+test "decode cursor and function keys" { Assert.Equal("Up Ctrl+Right Shift+Tab Home End Delete F1 F5 Alt+x", Decode("\e[A\e[1;5C\e[Z\e[H\eOF\e[3~\eOP\e[15~\ex")); }
+test "decode enhanced key reports" { Assert.Equal("Ctrl+Enter Shift+Enter Ctrl+i Escape", Decode("\e[13;5u\e[13;2u\e[105;5u\e[27u")); }
+test "a lone escape waits for time to pass" { Assert.Equal("", Decode("\e", false)); Assert.Equal("Escape", Decode("\e")); }
+test "decode mouse" { Assert.Equal("Down/Left@4,2/0 Up/Left@4,2/0 Wheel/None@0,0/1 Move/None@1,1/0", Decode("\e[<0;5;3M\e[<0;5;3m\e[<65;1;1M\e[<35;2;2M")); }
+test "decode paste and focus" { Assert.Equal("paste(a\nb\e[A) focus blur", Decode("\e[200~a\r\nb\e[A\e[201~\e[I\e[O")); }
+test "decode the background colour" { Assert.Equal("background(255,240,16) x Alt+]", Decode("\e]11;rgb:ffff/f0f0/1010\e\\x\e]")); }
+test "bytes may arrive one at a time"
+{
+    string all = "é\e[1;5C\e[200~hi\e[201~\e[<0;5;3M";
+    var d = new InputDecoder();
+    int n = 0;
+    for (int i = 0; i < all.Length; i++) { d.Feed(all.Slice(i, 1)); while (!d.IsEmpty) { d.Take(); n++; } }
+    Assert.Equal(4, n);
+}
+
+test "text width counts what people see"
+{
+    Assert.Equal(5, TextUnits.Width("hello"));
+    Assert.Equal(4, TextUnits.Width("世界"));
+    Assert.Equal(1, TextUnits.Width("e\u0301"));
+    Assert.Equal(2, TextUnits.Width("👩‍👩‍👧"));
+    Assert.Equal(2, TextUnits.Width("🇧🇷"));
+    Assert.Equal(2, TextUnits.Width("👍🏽"));
+    Assert.Equal(2, TextUnits.Width("❤️"));
+    Assert.Equal(0, TextUnits.Previous("👩‍👩‍👧", 18));
+    Assert.Equal(1, TextUnits.Previous("a世", 4));
+}
+
+test "grid keeps wide characters whole"
+{
+    var g = new Grid(6, 1);
+    g.Write(0, 0, "a世b", CellStyle.Plain);
+    Assert.Equal("a世b", g.Line(0));
+    g.Write(2, 0, "x", CellStyle.Plain);
+    Assert.Equal("a xb", g.Line(0));
+    g.Write(5, 0, "世", CellStyle.Plain);
+    Assert.Equal("a xb", g.Line(0));
+}
+
+static Grid Sample(int step)
+{
+    var g = new Grid(20, 4);
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 20; x++)
+        {
+            int k = (x * 7 + y * 13) * step % 11;
+            var style = new CellStyle(k < 3 ? Color.Red : k < 6 ? Color.Rgb(k * 20, 9, 200) : Color.Default, k == 7 ? Color.Palette(100) : Color.Default, k == 8 ? TextAttributes.Bold | TextAttributes.Underline : k == 9 ? TextAttributes.Reverse : TextAttributes.None);
+            g.Write(x, y, k == 4 ? "世" : k == 5 ? "👩‍👩‍👧" : k == 6 ? " " : $"{k % 10}", style);
+        }
+    return g;
+}
+static void SameScreen(Grid expected, Grid actual)
+{
+    for (int y = 0; y < expected.Height; y++)
+        for (int x = 0; x < expected.Width; x++)
+        {
+            Assert.Equal(expected.TextAt(x, y), actual.TextAt(x, y));
+            Assert.Equal(expected.At(x, y).Style, actual.At(x, y).Style);
+        }
+}
+test "drawing the difference gives the same screen"
+{
+    var e = new Emulator(20, 4);
+    var before = Sample(1);
+    e.Feed(before.Diff(null, 3));
+    SameScreen(before, e.Screen);
+    for (int step = 2; step < 11; step++)
+    {
+        var after = Sample(step);
+        e.Feed(after.Diff(before, 3));
+        SameScreen(after, e.Screen);
+        before = move after;
+    }
+    Assert.Equal("", before.Diff(before, 3));
+}
+test "colours are reduced to what the terminal has"
+{
+    var g = new Grid(1, 1);
+    g.Write(0, 0, "x", new CellStyle(Color.Rgb(255, 0, 0), Color.Default, TextAttributes.None));
+    Assert.True(g.Diff(null, 3).Contains("38;2;255;0;0"));
+    Assert.True(g.Diff(null, 2).Contains("38;5;196"));
+    Assert.True(g.Diff(null, 1).Contains("\e[31m"));
+    Assert.False(g.Diff(null, 0).Contains("38;"));
+}
+test "emulator scrolls, erases and switches screens"
+{
+    var e = new Emulator(10, 3);
+    e.Feed("one\r\ntwo\r\nthree\r\nfour");
+    Assert.Equal("two\nthree\nfour", e.Text());
+    e.Feed("\e[?1049h\e[2;2Happ\e[?25l");
+    Assert.Equal("\n app", e.Text());
+    Assert.False(e.CursorVisible);
+    e.Feed("\e[?1049l\e[3;1H\e[2Kend");
+    Assert.Equal("two\nthree\nend", e.Text());
+}
+test "fake terminal plays its script"
+{
+    var t = new FakeTerminal(10, 2);
+    t.Send("a\e[B");
+    provide (t)
+    {
+        Assert.True(Terminal.Read(-1) == Option<TerminalEvent>.Some(TerminalEvent.Press(Key.Of('a'))));
+        Assert.True(Terminal.Read(-1) == Option<TerminalEvent>.Some(TerminalEvent.Press(Key.Down)));
+        Assert.True(Terminal.Read(50).IsNone);
+        Assert.Equal(50L, Terminal.Now());
+        Assert.True(Terminal.Read(-1) == Option<TerminalEvent>.Some(TerminalEvent.Closed));
+    }
+}

@@ -79,7 +79,7 @@ public static class Driver
         var cfile = o.Output + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. Directory.EnumerateFiles(rt, "*.c").Order(StringComparer.Ordinal), "-o", o.Output, "-fno-strict-aliasing"];
+        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", o.Output, "-fno-strict-aliasing"];
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"]);
@@ -91,6 +91,10 @@ public static class Driver
         if (!o.KeepC) File.Delete(cfile);
         return true;
     }
+
+    /// <summary>runtime/bsrt.c and bstask.c, plus runtime/NAME.c for every NAME whose functions (`bs_NAME_...`) the program calls.</summary>
+    private static IEnumerable<string> RuntimeFiles(string dir, string c)
+        => Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n && (n is "bsrt" or "bstask" || c.Contains(n.StartsWith("bs") ? n.Split('_')[0] + "_" : $"bs_{n}_")));
 
     public static string Render(Diag d)
     {

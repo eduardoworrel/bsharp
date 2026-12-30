@@ -1,0 +1,217 @@
+namespace System.Tty;
+
+using System.Collections.Generic;
+using System.UI;
+using System.Runtime.CompilerServices;
+
+[Flags] public enum TextAttributes { None = 0, Bold = 1, Dim = 2, Italic = 4, Underline = 8, Reverse = 16, Strike = 32 }
+
+/// Colours and attributes of one cell. Colours are default, palette or RGB; roles are resolved before drawing.
+public record struct CellStyle(Color Fg, Color Bg, TextAttributes Attributes)
+{
+    public static CellStyle Plain => new CellStyle(Color.Default, Color.Default, TextAttributes.None);
+    public static CellStyle Ink(Color fg, TextAttributes attributes = TextAttributes.None) => new CellStyle(fg, Color.Default, attributes);
+}
+
+/// One column of the screen. `Glyph` is a character, a cluster of the grid, or 0 for the right half of a wide character.
+public record struct Cell(int Glyph, CellStyle Style);
+
+/// A rectangle of cells.
+public sealed class Grid
+{
+    private const int FirstCluster = 0x110000;
+    private Cell[] _cells;
+    // Characters made of several code points. Each distinct one is stored once.
+    private List<string> _clusters = new();
+    public int Width { get; private set; }
+    public int Height { get; private set; }
+
+    public Grid(int width, int height)
+    {
+        Width = Math.Max(0, width);
+        Height = Math.Max(0, height);
+        _cells = new Cell[Width * Height];
+        Clear();
+    }
+
+    public mut void Clear() => Fill(0, 0, Width, Height, CellStyle.Plain);
+
+    public mut void Fill(int x, int y, int w, int h, CellStyle style)
+    {
+        for (int r = Math.Max(0, y); r < Math.Min(Height, y + h); r++)
+            for (int c = Math.Max(0, x); c < Math.Min(Width, x + w); c++) Set(c, r, 32, style);
+    }
+
+    public Cell At(int x, int y) => _cells[y * Width + x];
+
+    /// Text of one cell; empty for the right half of a wide character.
+    public string TextAt(int x, int y)
+    {
+        int g = _cells[y * Width + x].Glyph;
+        return g == 0 ? "" : g >= FirstCluster ? _clusters[g - FirstCluster].Clone() : ((char)g).ToString();
+    }
+
+    private mut void Set(int x, int y, int glyph, CellStyle style)
+    {
+        int i = y * Width + x;
+        // Half of a wide character cannot stay behind.
+        if (_cells[i].Glyph == 0 && glyph != 0 && x > 0) _cells[i - 1].Glyph = 32;
+        if (x + 1 < Width && _cells[i + 1].Glyph == 0 && glyph != 0) _cells[i + 1].Glyph = 32;
+        _cells[i] = new Cell(glyph, style);
+    }
+
+    /// Changes only the style of a cell.
+    public mut void Restyle(int x, int y, CellStyle style)
+    {
+        if (x >= 0 && y >= 0 && x < Width && y < Height) _cells[y * Width + x].Style = style;
+    }
+
+    /// Writes one line of text inside the columns [clipLeft, clipRight) and returns the column after it. A default background keeps what is there.
+    public mut int Write(int x, int y, string text, CellStyle style, int clipLeft, int clipRight)
+    {
+        int column = x;
+        int left = Math.Max(0, clipLeft);
+        int right = Math.Min(Width, clipRight);
+        bool visible = y >= 0 && y < Height;
+        int at = 0;
+        while (at < text.Length)
+        {
+            int w = 0;
+            int next = TextUnits.Next(text, at, mut w);
+            if (w > 0)
+            {
+                if (visible && column >= left && column + w <= right)
+                {
+                    var s = style.Bg.IsDefault ? style with { Bg = _cells[y * Width + column].Style.Bg } : style;
+                    Set(column, y, GlyphOf(text, at, next), s);
+                    if (w == 2)
+                    {
+                        if (column + 2 < Width && _cells[y * Width + column + 2].Glyph == 0) _cells[y * Width + column + 2].Glyph = 32;
+                        _cells[y * Width + column + 1] = new Cell(0, s);
+                    }
+                }
+                column += w;
+            }
+            at = next;
+        }
+        return column;
+    }
+    public mut int Write(int x, int y, string text, CellStyle style) => Write(x, y, text, style, 0, Width);
+
+    private mut int GlyphOf(string text, int at, int next)
+    {
+        char c = '\0';
+        if (StringOps.DecodeChar(text, at, mut c) >= next) return (int)c;
+        var cluster = text.Slice(at, next - at);
+        for (int i = 0; i < _clusters.Count; i++) if (_clusters[i] == cluster) return FirstCluster + i;
+        _clusters.Add(cluster.Clone());
+        return FirstCluster + _clusters.Count - 1;
+    }
+
+    /// The characters of one line, without trailing spaces.
+    public string Line(int y)
+    {
+        var sb = new System.Text.StringBuilder();
+        int end = Width;
+        while (end > 0 && _cells[y * Width + end - 1].Glyph == 32) end--;
+        for (int x = 0; x < end; x++) Append(mut sb, _cells[y * Width + x].Glyph);
+        return sb.ToString();
+    }
+
+    /// All lines, without trailing spaces or trailing empty lines.
+    public override string ToString()
+    {
+        var sb = new System.Text.StringBuilder();
+        int blank = 0;
+        for (int y = 0; y < Height; y++)
+        {
+            string line = Line(y);
+            if (line.Length == 0) { blank++; continue; }
+            for (; blank > 0; blank--) sb.Append('\n');
+            sb.Append(line);
+            blank = 1;
+        }
+        return sb.ToString();
+    }
+
+    private void Append(mut System.Text.StringBuilder sb, int glyph)
+    {
+        if (glyph >= FirstCluster) sb.Append(_clusters[glyph - FirstCluster]);
+        else if (glyph != 0) sb.Append((char)glyph);
+    }
+
+    private bool SameCell(Grid other, int i)
+    {
+        Cell a = _cells[i];
+        Cell b = other._cells[i];
+        if (a.Style != b.Style) return false;
+        if (a.Glyph < FirstCluster || b.Glyph < FirstCluster) return a.Glyph == b.Glyph;
+        return _clusters[a.Glyph - FirstCluster] == other._clusters[b.Glyph - FirstCluster];
+    }
+
+    /// Terminal output that turns `shown` (null: an unknown screen) into this grid. `colors`: 0 none, 1 basic, 2 palette of 256, 3 RGB.
+    public string Diff(Grid? shown, int colors)
+    {
+        var sb = new System.Text.StringBuilder();
+        bool all = shown == null || shown.Width != Width || shown.Height != Height;
+        if (all) sb.Append("\e[0m\e[2J");
+        var pen = CellStyle.Plain;
+        int cx = -1;
+        int cy = -1;
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+            {
+                int i = y * Width + x;
+                if (_cells[i].Glyph == 0) continue;
+                if (shown != null && !all && SameCell(shown, i) && (x + 1 >= Width || _cells[i + 1].Glyph != 0 || SameCell(shown, i + 1))) continue;
+                if (all && _cells[i].Glyph == 32 && _cells[i].Style == CellStyle.Plain) continue;
+                if (cy != y || cx != x)
+                {
+                    if (cy == y && x > cx) sb.Append(x == cx + 1 ? "\e[C" : $"\e[{x - cx}C");
+                    else sb.Append($"\e[{y + 1};{x + 1}H");
+                }
+                Pen(mut sb, pen, _cells[i].Style, colors);
+                pen = _cells[i].Style;
+                Append(mut sb, _cells[i].Glyph);
+                cx = x + (x + 1 < Width && _cells[i + 1].Glyph == 0 ? 2 : 1);
+                // At the right edge the cursor waits to wrap; its position is not reliable.
+                cy = cx >= Width ? -1 : y;
+            }
+        if (pen != CellStyle.Plain) sb.Append("\e[0m");
+        return sb.ToString();
+    }
+
+    private static void Pen(mut System.Text.StringBuilder sb, CellStyle from, CellStyle to, int colors)
+    {
+        if (from == to) return;
+        sb.Append("\e[");
+        bool first = true;
+        var was = from;
+        // Attributes can only be removed together, so start again from nothing.
+        if ((was.Attributes & ~to.Attributes) != TextAttributes.None) { sb.Append('0'); first = false; was = CellStyle.Plain; }
+        var added = to.Attributes & ~was.Attributes;
+        if ((added & TextAttributes.Bold) != TextAttributes.None) Code(mut sb, mut first, "1");
+        if ((added & TextAttributes.Dim) != TextAttributes.None) Code(mut sb, mut first, "2");
+        if ((added & TextAttributes.Italic) != TextAttributes.None) Code(mut sb, mut first, "3");
+        if ((added & TextAttributes.Underline) != TextAttributes.None) Code(mut sb, mut first, "4");
+        if ((added & TextAttributes.Reverse) != TextAttributes.None) Code(mut sb, mut first, "7");
+        if ((added & TextAttributes.Strike) != TextAttributes.None) Code(mut sb, mut first, "9");
+        if (was.Fg != to.Fg) Paint(mut sb, mut first, to.Fg, false, colors);
+        if (was.Bg != to.Bg) Paint(mut sb, mut first, to.Bg, true, colors);
+        sb.Append('m');
+    }
+    private static void Code(mut System.Text.StringBuilder sb, mut bool first, string code)
+    {
+        if (!first) sb.Append(';');
+        first = false;
+        sb.Append(code);
+    }
+    private static void Paint(mut System.Text.StringBuilder sb, mut bool first, Color c, bool background, int colors)
+    {
+        int add = background ? 10 : 0;
+        if (c.IsDefault || colors == 0) Code(mut sb, mut first, $"{39 + add}");
+        else if (c.IsRgb && colors >= 3) Code(mut sb, mut first, $"{38 + add};2;{c.R};{c.G};{c.B}");
+        else if (colors >= 2 && !(c.IsPalette && c.Index < 16)) Code(mut sb, mut first, $"{38 + add};5;{c.ToPalette256()}");
+        else { int i = c.ToPalette16(); Code(mut sb, mut first, $"{(i < 8 ? 30 + i : 82 + i) + add}"); }
+    }
+}
