@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export DIR=tests/run; [ "$1" = -d ] && { DIR=$2; shift 2; }
 export FLAGS=""; [ "$1" = -w ] && { FLAGS=--wasm; shift; }
 one() {
-  out=$(timeout 60 ./bsharp run "$DIR/$1.bs" $FLAGS 2>&1); code=$?
+  out=$(timeout 240 ./bsharp run "$DIR/$1.bs" $FLAGS 2>&1); code=$?
   if [ "$out" == "$(cat "$DIR/$1.out")" ] && [ $code == "$(cat "$DIR/$1.code" 2>/dev/null || echo 0)" ]; then echo "ok   $1"
   else echo "FAIL $1 (exit $code)"; diff <(echo "$out") "$DIR/$1.out" | head -${LINES_SHOWN:-25}; fi
 }

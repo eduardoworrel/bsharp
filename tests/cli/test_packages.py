@@ -46,11 +46,11 @@ def test_internal_stays_inside_the_package(b):
 
 def test_generic_code_and_ownership_across_packages(b):
     b.write("lib/bsharp.toml", manifest("lib"))
-    b.write("lib/src/L.bs", "namespace Lib;\npublic class Stack<T> {\n  private List<T> _items = new();\n  public mut void Push(move T x) { _items.Add(move x); }\n  public int Count => _items.Count;\n}\n")
+    b.write("lib/src/L.bs", "namespace Lib;\npublic class Pile<T> {\n  private List<T> _items = new();\n  public mut void Push(move T x) { _items.Add(move x); }\n  public int Count => _items.Count;\n}\n")
     b.write("app/bsharp.toml", manifest("app", 'lib = { path = "../lib" }'))
-    b.write("app/src/M.bs", 'using Lib;\nvar s = new Stack<string>();\nvar t = "x" + "y";\ns.Push(move t);\nConsole.WriteLine($"{s.Count}");\n')
+    b.write("app/src/M.bs", 'using Lib;\nvar s = new Pile<string>();\nvar t = "x" + "y";\ns.Push(move t);\nConsole.WriteLine($"{s.Count}");\n')
     has(b.bsharp("run", cwd="app"), "1")
-    b.write("app/src/M.bs", 'using Lib;\nvar s = new Stack<string>();\nvar t = "x" + "y";\ns.Push(move t);\nConsole.WriteLine(t);\n')
+    b.write("app/src/M.bs", 'using Lib;\nvar s = new Pile<string>();\nvar t = "x" + "y";\ns.Push(move t);\nConsole.WriteLine(t);\n')
     has(b.bsharp("check", cwd="app", code=1), "error BS1001")
 
 def test_errors_inside_a_dependency_stop_the_build(b):

@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# Runs every test suite, all at once, and prints what failed. Build first with eng/b.sh.
+# Runs every test suite, all at once, and prints what failed.
+# BSHARP names the compiler to test; without it, one is built ahead of time, because the suites start it hundreds of times.
 cd "$(dirname "$0")/.."
+export BSHARP_HOME=$PWD
+if [ -z "$BSHARP" ]; then
+  out=$PWD/src/compiler/bin/tested
+  rid=$(dotnet --info | sed -n 's/^ *RID: *//p' | sed 's/^\(osx\|win\).*-/\1-/; s/^\(linux-musl\|osx\|win\)-/\1-/; t; s/^.*-/linux-/')
+  dotnet publish src/compiler -c Release -r "$rid" --self-contained false -p:PublishReadyToRun=true -o "$out" -v q -nologo >/tmp/publish.$$ 2>&1 || { grep error /tmp/publish.$$ | sort -u | head; rm -f /tmp/publish.$$; exit 1; }
+  rm -f /tmp/publish.$$
+  export BSHARP=$out/BSharp.Compiler
+fi
 logs=$(mktemp -d); trap 'rm -rf "$logs"' EXIT
 declare -A jobs
 suite() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & jobs[$name]=$!; }
