@@ -107,7 +107,9 @@ static class Enumerable
     static List<T> ToList<T>(this IEnumerable<T> xs);
     static T[] ToArray<T>(this IEnumerable<T> xs);
     static HashSet<T> ToHashSet<T>(this IEnumerable<T> xs);
+    static SortedSet<T> ToSortedSet<T>(this IEnumerable<T> xs);
     static Dictionary<K, V> ToDictionary<T, K, V>(this IEnumerable<T> xs, Mapper<T, K> key, Mapper<T, V> value);
+    static SortedDictionary<K, V> ToSortedDictionary<T, K, V>(this IEnumerable<T> xs, Mapper<T, K> key, Mapper<T, V> value);
     static int Count<T>(this IEnumerable<T> xs);
     static int Count<T>(this IEnumerable<T> xs, Func<T, bool> test);
     static bool Any<T>(this IEnumerable<T> xs);
@@ -156,7 +158,9 @@ static class Enumerable
     static List<view T> ToList<T>(this T[] xs);
     static View<T>[] ToArray<T>(this T[] xs);
     static HashSet<view T> ToHashSet<T>(this T[] xs);
+    static SortedSet<view T> ToSortedSet<T>(this T[] xs);
     static Dictionary<K, V> ToDictionary<T, K, V>(this T[] xs, Mapper<view T, K> key, Mapper<view T, V> value);
+    static SortedDictionary<K, V> ToSortedDictionary<T, K, V>(this T[] xs, Mapper<view T, K> key, Mapper<view T, V> value);
     static int Count<T>(this T[] xs);
     static int Count<T>(this T[] xs, Func<view T, bool> test);
     static bool Any<T>(this T[] xs);
@@ -356,16 +360,26 @@ class OrderedSeq<T> : Seq<T>
 Gives back the item with the lowest priority value first; equal priorities come out in the order they went in.
 
 ```csharp
-class PriorityQueue<T, P>
+class PriorityQueue<T, P> : ICloneable<PriorityQueue<T, P>>
 {
     PriorityQueue();
     int Count { get; }
     bool IsEmpty { get; }
     mut void Enqueue(move T item, move P priority);
+    mut void EnqueueRange(move Seq<(T Item, P Priority)> pairs);
     mut Option<T> Dequeue();
+    /// Next item and its priority, with ownership of both.
+    mut Option<(T Item, P Priority)> DequeueEntry();
+    /// Removes every item the function accepts; the others keep their order.
+    mut void RemoveAll(Func<T, P, bool> test);
     /// Next item and its priority, without removing it.
     Option<(view T Item, view P Priority)> Peek();
     mut void Clear();
+    /// Every item and its priority, in no particular order. `Drain` gives them in order.
+    Seq<(view T Item, view P Priority)> Iter();
+    /// Empties the queue into a sequence that owns the items, in the order `Dequeue` gives.
+    move Seq<T> Drain();
+    PriorityQueue<T, P> Clone();
 }
 ```
 
@@ -461,8 +475,11 @@ abstract class Seq<T>
     mut List<T> ToList();
     mut T[] ToArray();
     mut HashSet<T> ToHashSet();
+    mut SortedSet<T> ToSortedSet();
     /// Repeated keys end the program, as in `Dictionary.Add`.
     mut Dictionary<K, V> ToDictionary<K, V>(Mapper<T, K> key, Mapper<T, V> value);
+    /// Repeated keys end the program, as in `SortedDictionary.Add`.
+    mut SortedDictionary<K, V> ToSortedDictionary<K, V>(Mapper<T, K> key, Mapper<T, V> value);
     mut int Count();
     mut int Count(Func<T, bool> test);
     mut bool Any(Func<T, bool> test);
@@ -514,6 +531,144 @@ struct SeqOwner<T>
     SeqOwner(move Seq<T> seq);
     mut bool MoveNext();
     ref T Current { get; }
+}
+```
+
+## SortedDictionary<K, V>
+
+Keys in order. The order is the key's own (`IComparable<K>`, or its parts for tuples and records).
+Entries sit in small sorted blocks, so walking is as fast as an array and a change moves few of them.
+
+```csharp
+class SortedDictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<SortedDictionary<K, V>>, IHashable, ICloneable<SortedDictionary<K, V>>, IShaped<SortedDictionary<K, V>>
+{
+    SortedDictionary();
+    int Count { get; }
+    bool IsEmpty { get; }
+    bool ContainsKey(K key);
+    /// Reading or changing in place needs an existing key: a missing one ends the program, so use `Get` when it may be absent.
+    /// Assigning replaces the value or adds the key, cloning it; `Set` adds it by `move`.
+    ref V this[K key] { get; set; }
+    Option<view V> Get(K key);
+    /// Entry with the lowest key.
+    Option<(view K Key, view V Value)> First();
+    /// Entry with the highest key.
+    Option<(view K Key, view V Value)> Last();
+    /// Lowest entry whose key is `key` or above.
+    Option<(view K Key, view V Value)> AtLeast(K key);
+    /// Lowest entry whose key is above `key`.
+    Option<(view K Key, view V Value)> Above(K key);
+    /// Highest entry whose key is `key` or below.
+    Option<(view K Key, view V Value)> AtMost(K key);
+    /// Highest entry whose key is below `key`.
+    Option<(view K Key, view V Value)> Below(K key);
+    /// Adds a new key. A key that already exists ends the program; use `TryAdd` or `Set` when it may.
+    mut void Add(move K key, move V value);
+    /// Adds the pair and returns true, or changes nothing if the key exists.
+    mut bool TryAdd(move K key, move V value);
+    /// Adds the key or replaces its value.
+    mut void Set(move K key, move V value);
+    /// The value of a key, after adding it with `initial` if it was missing: `counts.GetOrAdd(word, 0)++`.
+    mut ref V GetOrAdd(move K key, move V initial);
+    mut void AddRange(move Seq<(K Key, V Value)> pairs);
+    mut bool Remove(K key);
+    /// Removes a key and returns its value, with ownership.
+    mut Option<V> Take(K key);
+    /// Removes and returns the entry with the lowest key.
+    mut Option<(K Key, V Value)> TakeFirst();
+    /// Removes and returns the entry with the highest key.
+    mut Option<(K Key, V Value)> TakeLast();
+    /// Removes every entry the function accepts.
+    mut void RemoveAll(Func<K, V, bool> test);
+    mut void Clear();
+    Seq<(view K Key, view V Value)> Iter();
+    /// From the highest key to the lowest.
+    Seq<(view K Key, view V Value)> Descending();
+    /// Entries whose keys are `from` or above.
+    Seq<(view K Key, view V Value)> From(K from);
+    /// Entries whose keys are below `to`.
+    Seq<(view K Key, view V Value)> Until(K to);
+    /// Entries whose keys are `from` or above and below `to`.
+    Seq<(view K Key, view V Value)> Range(K from, K to);
+    SortedEnumerator<K, V> GetEnumerator();
+    Seq<view K> Keys();
+    Seq<view V> Values();
+    /// Empties the dictionary into a sequence that owns the pairs, in order.
+    move Seq<(K Key, V Value)> Drain();
+    SortedDictionary<K, V> Clone();
+    bool Equals(SortedDictionary<K, V> other);
+    ulong Hash();
+    string ToString();
+}
+```
+
+## SortedEnumerator<K, V>
+
+```csharp
+struct SortedEnumerator<K, V>
+{
+    mut bool MoveNext();
+    (view K Key, view V Value) Current { get; }
+}
+```
+
+## SortedSet<T>
+
+Unique items in their own order.
+
+```csharp
+class SortedSet<T> : IEnumerable<view T>, IEquatable<SortedSet<T>>, IHashable, ICloneable<SortedSet<T>>, IShaped<SortedSet<T>>
+{
+    SortedSet();
+    int Count { get; }
+    bool IsEmpty { get; }
+    bool Contains(T item);
+    Option<view T> First();
+    Option<view T> Last();
+    /// Lowest item that is `item` or above.
+    Option<view T> AtLeast(T item);
+    /// Lowest item above `item`.
+    Option<view T> Above(T item);
+    /// Highest item that is `item` or below.
+    Option<view T> AtMost(T item);
+    /// Highest item below `item`.
+    Option<view T> Below(T item);
+    /// True if the item was not there yet.
+    mut bool Add(move T item);
+    mut void AddRange(move Seq<T> items);
+    mut bool Remove(T item);
+    mut void RemoveAll(Func<T, bool> test);
+    mut Option<T> TakeFirst();
+    mut Option<T> TakeLast();
+    mut void Clear();
+    bool IsSubsetOf(SortedSet<T> other);
+    bool IsSupersetOf(SortedSet<T> other);
+    bool Overlaps(SortedSet<T> other);
+    Seq<view T> Iter();
+    Seq<view T> Descending();
+    /// Items that are `from` or above.
+    Seq<view T> From(T from);
+    /// Items below `to`.
+    Seq<view T> Until(T to);
+    /// Items that are `from` or above and below `to`.
+    Seq<view T> Range(T from, T to);
+    SortedSetEnumerator<T> GetEnumerator();
+    /// Empties the set into a sequence that owns the items, in order.
+    move Seq<T> Drain();
+    SortedSet<T> Clone();
+    bool Equals(SortedSet<T> other);
+    ulong Hash();
+    string ToString();
+}
+```
+
+## SortedSetEnumerator<T>
+
+```csharp
+struct SortedSetEnumerator<T>
+{
+    mut bool MoveNext();
+    view T Current { get; }
 }
 ```
 

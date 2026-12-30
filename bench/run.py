@@ -120,7 +120,7 @@ def main():
         print(text)
         if o.write:
             f = f"{HERE}/README.md"; s = open(f).read()
-            s = re.sub(r"(<!-- results -->\n).*(\n<!-- end -->)", lambda m: m[1] + text + m[2], s, flags=re.S); open(f, "w").write(s)
+            s = re.sub(r"(<!-- results -->\n).*(<!-- end -->)", lambda m: f"{m[1]}\n{text}\n\n{m[2]}", s, flags=re.S); open(f, "w").write(s)
     finally: shutil.rmtree(out)
 
 

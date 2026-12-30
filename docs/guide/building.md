@@ -25,6 +25,8 @@ bsharp build app.bs --web -o site        # that page, as files
 
 [examples/ui/tasks.bs](../../examples/ui/tasks.bs) is one program that runs in a terminal and in a browser.
 
+Programs with tasks also need `wasm-opt`, from Binaryen, to build.
+
 What differs there: tasks take turns on one thread and switch where they wait, there are no file locks, processes or raw sockets, and .NET libraries are not available.
 
 ## What costs time
