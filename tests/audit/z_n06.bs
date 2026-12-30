@@ -1,0 +1,4 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+interface I<T> where T : I<T> { static abstract int G(); } class C : I<C> { public static int G() needs Log { Log.W("x"); return 2; } }
+static int U<T>() where T : I<T> => T.G(); Console.WriteLine(U<C>());

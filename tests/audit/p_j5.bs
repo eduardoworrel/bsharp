@@ -1,0 +1,4 @@
+class Lst { public int V; public Lst? N; }
+static Lst? Rev(move Lst? h) { Lst? p = null; while (h != null) { var n = move h.N; h.N = move p; p = move h; h = move n; } return p; }
+Lst? h = null; for (int i = 0; i < 3; i++) h = new Lst { V = i, N = move h };
+h = Rev(move h); Lst? c = h; while (c != null) { Console.WriteLine(c.V); c = c.N; }

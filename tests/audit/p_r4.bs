@@ -1,0 +1,1 @@
+type Pos = int where value > 0; Pos p = 5; p -= 5; Console.WriteLine((int)p); p--; Action f = () => { p = 0; }; Pos? q = null; Pos z = q ?? 0;

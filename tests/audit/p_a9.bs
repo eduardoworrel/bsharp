@@ -1,0 +1,2 @@
+class R { public List<string> L = new() { "a" + 1, "b" + 2 }; public mut void Each(Action<string> f) { foreach (var x in L) f(x); } }
+var r = new R(); r.Each(x => { r.L.Clear(); Console.WriteLine(x); });

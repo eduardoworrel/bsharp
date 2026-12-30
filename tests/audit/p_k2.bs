@@ -1,0 +1,3 @@
+interface IShape { string Name() => "shape"; }
+class A : IShape { }
+IShape s = new A(); Console.WriteLine(s.Name());

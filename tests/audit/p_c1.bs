@@ -1,0 +1,2 @@
+static class Ext { extension(string s) { public int Vowels() { int n = 0; foreach (var c in s) if ("aeiou".Contains(c)) n++; return n; } } }
+Console.WriteLine("banana".Vowels());

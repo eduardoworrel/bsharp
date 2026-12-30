@@ -1,0 +1,1 @@
+static void Fill(mut List<string?> l) { l.Add(null); } var l = new List<string>(); Fill(mut l); Console.WriteLine(l[0].Length);

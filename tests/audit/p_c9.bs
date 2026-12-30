@@ -1,0 +1,3 @@
+using System.Text; using System.Globalization;
+var sb = new StringBuilder(); sb.Append("a").Append(3).AppendLine(); Console.Write(sb.ToString());
+var sw = System.Diagnostics.Stopwatch.StartNew(); Console.WriteLine(sw.ElapsedMilliseconds >= 0);

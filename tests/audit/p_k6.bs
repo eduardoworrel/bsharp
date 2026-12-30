@@ -1,0 +1,6 @@
+record P(int X, int Y) { public static P operator +(P a, P b) => new P(a.X + b.X, a.Y + b.Y); }
+record struct V(int A) { public int this[int i] => A * i; }
+class Grid { private int[] _d = new int[9]; public int this[int r, int c] { get => _d[r * 3 + c]; set => _d[r * 3 + c] = value; } }
+var p = new P(1, 2) + new P(3, 4); var q = p with { X = 9 };
+Console.WriteLine(q); Console.WriteLine(new V(4)[3]);
+var g = new Grid(); g[1, 2] = 5; Console.WriteLine(g[1, 2]);

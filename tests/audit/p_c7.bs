@@ -1,0 +1,3 @@
+class Animal { public virtual string Say() => "?"; } class Dog : Animal { public override string Say() => "w" + base.Say(); }
+static string All<T>(IEnumerable<view T> xs) where T : Animal { string r = ""; foreach (var x in xs) r += x.Say(); return r; }
+var l = new List<Animal> { new Dog(), new Animal() }; Console.WriteLine(All(l)); Console.WriteLine(new Dog().GetType().Name);

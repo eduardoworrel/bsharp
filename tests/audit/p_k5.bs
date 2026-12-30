@@ -1,0 +1,4 @@
+partial class Pt { public partial int G(); }
+partial class Pt { public partial int G() => 4; }
+static int Opt(int a, int b = 2, params int[] r) => a + b + r.Length;
+Console.WriteLine(Opt(1) + Opt(b: 5, a: 1) + Opt(1, 2, 3, 4)); Console.WriteLine(new Pt().G());

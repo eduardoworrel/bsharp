@@ -1,0 +1,4 @@
+using System.Threading.Tasks; using System.Threading;
+static int S(int ms, int v) { if (!Task.Sleep(ms)) Console.WriteLine($"cancelled {v}"); return v; }
+Console.WriteLine(race { S(300, 1), S(5, 2) }); var (a, b, c) = all { S(1, 1), S(2, 2), S(3, 3) }; Console.WriteLine(a + b + c);
+Console.WriteLine(Task.WithTimeout(TimeSpan.FromMilliseconds(5), () => S(400, 7)) ?? -7); Console.WriteLine(Parallel.Map([1, 2, 3], x => x * x).Sum());

@@ -1,0 +1,2 @@
+type NE = string where value.Length > 0; 
+NE? n = (NE)("ab" + 1); string? s = n; Console.WriteLine(s ?? "z"); var o = Option<NE>.Some((NE)("k" + 1)); if (o is Some(var z)) { string y = z; Console.WriteLine(y); }

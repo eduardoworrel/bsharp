@@ -1,0 +1,2 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class X { public int V; public override string ToString() needs Log { Log.W("ts"); return "x"; } } Console.WriteLine(new X());

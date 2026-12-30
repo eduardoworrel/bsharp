@@ -1,0 +1,2 @@
+class Pt(int x, int y) { public void Deconstruct(out int a, out int b) { a = x; b = y; } }
+object? z = null; var p = new Pt(1, 2); if (p is (1, var q)) Console.WriteLine(q);

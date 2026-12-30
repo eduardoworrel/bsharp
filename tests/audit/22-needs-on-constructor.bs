@@ -1,0 +1,3 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class B { public B() needs Log { Log.W("b"); } }
+provide (new Con()) { var b = new B(); }

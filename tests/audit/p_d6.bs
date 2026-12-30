@@ -1,0 +1,4 @@
+static int F(int n) fails string { if (n > 1) fail "big".Clone(); return n; }
+try { Console.WriteLine(F(2)?); } catch (string e) when (e.Length > 1) { Console.WriteLine("w" + e); } finally { Console.WriteLine("f"); }
+int v = F(3) ?? F(1) ?? 0; Console.WriteLine(v); Console.WriteLine(sizeof(long)); 
+static T Id<T>(T x) where T : unmanaged => x; Console.WriteLine(Id<byte>(3)); Console.WriteLine(default(int?) == null);

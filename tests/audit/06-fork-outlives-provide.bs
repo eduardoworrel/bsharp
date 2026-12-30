@@ -1,0 +1,4 @@
+using System.Threading.Tasks; using System.Threading;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+static int M() needs Log { Task.Sleep(20); Log.W("m"); return 1; } static int G() { Task<int>? t = null; provide (new Con()) { t = fork M(); } return (move t)!.Join(); }
+Console.WriteLine(G());

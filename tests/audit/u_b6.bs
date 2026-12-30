@@ -1,0 +1,1 @@
+type Pos = int where value > 0; var o = Option<Pos>.None; Console.WriteLine((int)(o ?? 1)); if (o is None) Console.WriteLine("n"); static Pos? F(bool b) => b ? 3 : null; Console.WriteLine((int)(F(false) ?? 2)); unsafe { }

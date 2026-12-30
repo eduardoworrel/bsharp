@@ -1,0 +1,2 @@
+Func<int, string?> f = x => x > 0 ? "p" : null; string[] names = ["b", "a"]; Array.Sort(names); Console.WriteLine(names[0]); Console.WriteLine(f(1) ?? "n");
+Console.WriteLine(string.Format("{0}-{1}", 1, "a")); Console.WriteLine(Math.Round(2.567, 2)); Console.WriteLine(int.TryParse("12", out var n) ? n : 0);

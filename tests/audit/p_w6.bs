@@ -1,0 +1,3 @@
+using System.Threading.Tasks; using System.Threading;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+static Seq<int> It(List<int> x) { foreach (var y in x) yield return y; } Seq<int> s; { var l = new List<int> { 1 }; s = It(l); } foreach (var x in s) Console.WriteLine(x);

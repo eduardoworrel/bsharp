@@ -1,0 +1,5 @@
+int[] a = [3, 1, 2];
+var l = a.OrderByDescending(z => z).ToList(); Console.WriteLine(string.Join(",", l));
+foreach (var g in new[] { "aa", "b", "cc" }.GroupBy(s => s.Length)) Console.WriteLine($"{g.Key}");
+var q = from x in a where x > 1 orderby x select x * 2; foreach (var x in q) Console.WriteLine(x);
+Console.WriteLine(a.Sum() + a.Aggregate(0, (p, c) => p + c)); Console.WriteLine(a.Any(z => z == 2)); Console.WriteLine(a.Zip(l).Count());

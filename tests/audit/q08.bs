@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+record R(C? P); var r = new R(null); if (r is R(var p)) Console.WriteLine(p.V);

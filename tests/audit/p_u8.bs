@@ -1,0 +1,2 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class F2 { public int V = G(); static int G() needs Log { Log.W("fi"); return 1; } } Console.WriteLine(new F2().V);

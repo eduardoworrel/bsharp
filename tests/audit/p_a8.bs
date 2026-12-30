@@ -1,0 +1,5 @@
+using System.Threading.Tasks;
+static void W(view string s) { Task.Sleep(5); Console.WriteLine(s); }
+Task<int>? k = null;
+{ string s = "loc" + 1; k = fork { W(s); return 1; }; }
+Console.WriteLine((move k)!.Join());

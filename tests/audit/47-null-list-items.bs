@@ -1,0 +1,1 @@
+class C { public int V = 1; } var l = new List<C?> { null }; var f = l.First(); if (f is Some(var v)) Console.WriteLine(v.V); foreach (var x in l.Where(z => true)) Console.WriteLine(x.V);

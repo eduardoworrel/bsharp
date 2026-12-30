@@ -1,0 +1,2 @@
+var xs = new List<(string N, int A)> { ("x", 3), ("y", 1) }; foreach (var (n, a) in xs.OrderBy(p => p.A)) Console.WriteLine(n); var dd = xs.ToDictionary(p => p.N.Clone(), p => p.A); Console.WriteLine(dd["x"]);
+var w = xs.Select(p => p.A).Where(v => v > 1).Select(v => $"{v}!").ToList(); Console.WriteLine(w[0]); Console.WriteLine(string.Concat("a", "b") + 'c');

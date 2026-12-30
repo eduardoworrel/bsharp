@@ -1,0 +1,1 @@
+var b = System.Numerics.BigInteger.Pow(2, 100); Console.WriteLine(b);

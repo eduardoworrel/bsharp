@@ -1,0 +1,3 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class T { public T() { Log.W("ctor"); } ~T() { Log.W("d"); } public int P => Log2(); static int Log2() { Log.W("x"); return 1; } }
+Func<int, int> g = x => { Log.W("a"); return x; }; Console.WriteLine(g(1));

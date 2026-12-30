@@ -1,0 +1,4 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+interface I { static abstract I operator +(I a, I b); } struct V { public int X; public override bool Equals(object? o) needs Log { Log.W("x"); return true; } public override int GetHashCode() needs Log { Log.W("h"); return 1; } }
+var s = new HashSet<V> { new V(), new V() }; Console.WriteLine(s.Count);

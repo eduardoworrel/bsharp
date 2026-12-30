@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+abstract class B { public B() { I(); } public abstract void I(); } class D : B { private C _c; public D() { _c = new C(); } public override void I() { Console.WriteLine(_c.V); } } new D();

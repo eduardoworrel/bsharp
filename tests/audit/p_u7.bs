@@ -1,0 +1,2 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class B { public B() needs Log { Log.W("b"); } } class D : B { } var d = new D(); class S2 { public static readonly int V = Init(); static int Init() needs Log { Log.W("si"); return 2; } } Console.WriteLine(S2.V);

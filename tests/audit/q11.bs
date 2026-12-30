@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+Func<C?> f = () => null; Console.WriteLine(f().V);

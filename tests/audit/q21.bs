@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+var l = new List<C?> { null, new C() }; int s = 0; foreach (var x in l.Where(z => z != null)) s += x!.V; Console.WriteLine(s); if (l.First() is Some(var v) && v != null) Console.WriteLine(v.V); if (l[1] is C c) Console.WriteLine(c.V); Console.WriteLine(l[0]?.V ?? 5);

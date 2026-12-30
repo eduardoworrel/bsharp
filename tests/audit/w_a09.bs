@@ -1,0 +1,1 @@
+string? g = "a" + 1; if (g == null) return; string h = move g; Console.WriteLine(g.Length);

@@ -1,0 +1,3 @@
+abstract class B { public abstract int F(); } class D : B { public override int F() needs Clock fails string { return 1; } }
+service S { int G(); } layer L : S { public int G() needs Clock => 1; }
+Console.WriteLine(1);

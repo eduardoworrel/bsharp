@@ -1,0 +1,2 @@
+class N { public string V = "v" + 1; public N? L; } static Seq<view string> Go(N? n) { if (n == null) yield break; foreach (var x in Go(n.L)) yield return x; yield return n.V; }
+Seq<view string> s; { var n = new N { L = new N() }; s = Go(n); } foreach (var x in s) Console.WriteLine(x);

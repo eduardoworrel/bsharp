@@ -1,0 +1,1 @@
+class C { public string? N; } var c = new C { N = "a" + 1 }; Action f = () => { c.N = null; }; if (c.N != null) { f(); Console.WriteLine(c.N.Length); }

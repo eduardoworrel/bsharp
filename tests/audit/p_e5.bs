@@ -1,0 +1,1 @@
+int[] a = [1]; ref int r = ref a[0]; r = 9; Console.WriteLine(a[0]);

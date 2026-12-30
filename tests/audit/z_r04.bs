@@ -1,0 +1,3 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+type Pos = int where value > 0; class K { public Pos P; public K(bool b) { if (b) P = 3; } } Console.WriteLine((int)new K(false).P);

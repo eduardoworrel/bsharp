@@ -1,0 +1,2 @@
+struct Mat<T> where T : unmanaged, INumber<T> { public T A; public static Mat<T> operator *(Mat<T> x, Mat<T> y) => new Mat<T> { A = x.A * y.A }; }
+Console.WriteLine((new Mat<double> { A = 2.0 } * new Mat<double> { A = 1.5 }).A); nint q = 3; Console.WriteLine(q); Half h = (Half)1.5; Console.WriteLine(h);

@@ -1,0 +1,3 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+type NE = string where value.Length > 0; class K { public NE N = "a"; public mut string Take() { var r = Memory.Replace(mut N, default!); return r; } } var k = new K(); k.Take(); Console.WriteLine(((string)k.N).Length);

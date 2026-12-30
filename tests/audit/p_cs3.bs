@@ -1,0 +1,8 @@
+(int a, string b) t = (1, "z"); Console.WriteLine(t.b);
+int Local(int n) => n < 2 ? 1 : n * Local(n - 1); Console.WriteLine(Local(5));
+Func<int, Func<int, int>> add = a => b => a + b; Console.WriteLine(add(2)(3));
+var m = new Dictionary<string, List<int>> { ["a"] = new() { 1, 2 } }; foreach (var (k, v) in m) Console.WriteLine($"{k}:{v.Count}");
+Console.WriteLine($"{1234.5:N1}|{255:X4}|{"r",5}|{3.14159:0.00}"); Console.WriteLine("""raw "q" """);
+long big = long.MaxValue; Console.WriteLine(unchecked(big + 1)); uint u = 0xFFu; Console.WriteLine(u >>> 2);
+char c = 'é'; Console.WriteLine(char.IsLetter(c)); string s = "héllo"; Console.WriteLine(s.ToUpper())
+lock (new object()) { }

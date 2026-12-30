@@ -1,0 +1,2 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+static Seq<int> It() needs Log { Log.W("it"); yield return 1; } Seq<int> s; provide (new Con()) { s = It(); } foreach (var x in s) Console.WriteLine(x);

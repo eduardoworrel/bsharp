@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+enum E { A(C? X), B } E e = E.A(null); if (e is A(var x)) Console.WriteLine(x.V);

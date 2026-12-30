@@ -1,0 +1,1 @@
+type NE = string where value.Length > 0; static void Eat(move string s) { Console.WriteLine(s); } NE n = (NE)("ab" + 1); Eat(move n);

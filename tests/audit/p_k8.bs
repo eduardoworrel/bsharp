@@ -1,0 +1,2 @@
+long big = long.MaxValue; Console.WriteLine(unchecked(big + 1)); uint u = 0xFFu; Console.WriteLine(u >>> 2);
+char c = 'é'; Console.WriteLine(char.IsLetter(c)); string s = "héllo"; Console.WriteLine(s.ToUpper());

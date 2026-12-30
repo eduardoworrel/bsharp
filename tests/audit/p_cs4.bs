@@ -1,0 +1,4 @@
+class A { public int V; } class B : A { }
+static void F(object o) { if (o is string s) Console.WriteLine(s); }
+A a = new B { V = 2 }; if (a is B b) Console.WriteLine(b.V);
+F("x"); 

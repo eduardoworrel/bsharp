@@ -1,0 +1,1 @@
+class C { public string? N; public mut void Clr() { N = null; } } var c = new C { N = "a" + 1 }; if (c.N != null) { c.Clr(); Console.WriteLine(c.N.Length); }

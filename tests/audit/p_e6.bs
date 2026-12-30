@@ -1,0 +1,3 @@
+using System.Threading.Tasks;
+static async Task<int> F() { await Task.Yield(); return 1; }
+Console.WriteLine(1);

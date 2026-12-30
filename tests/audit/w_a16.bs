@@ -1,0 +1,1 @@
+class H { private List<int> _l = new() { 1 }; static int F() fails string => 1; public mut int Go() fails string { var t = move _l; int x = F()?; _l = move t; return _l.Count + x; } } var h = new H(); Console.WriteLine(h.Go() ?? 0);

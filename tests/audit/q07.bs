@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+(C?, int) t = (null, 1); var (x, y) = t; Console.WriteLine(x.V);

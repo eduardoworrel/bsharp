@@ -1,0 +1,3 @@
+readonly ref struct Sl { public readonly view int[] D; public Sl(view int[] d) { D = d; } public int First => D[0]; }
+int[] a = [5]; Console.WriteLine(new Sl(a).First); file class Priv { } 
+global using System.Text;

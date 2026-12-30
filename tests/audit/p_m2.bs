@@ -1,0 +1,1 @@
+record struct Pt(int X, int Y); var p = new Pt(1, 2); var l = new List<Pt> { p }; foreach (var (a, b) in l) Console.WriteLine(a + b); foreach (var (a, b) in l.Where(q => q.X > 0)) Console.WriteLine(a * b);

@@ -1,0 +1,1 @@
+type Pos = int where value > 0; Pos? n = null; Pos p = n.GetValueOrDefault(); Console.WriteLine((int)p);

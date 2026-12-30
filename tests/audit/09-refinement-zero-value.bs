@@ -1,0 +1,3 @@
+type Pos = int where value > 0;
+struct S { public Pos P; } class K { public Pos P; }
+Console.WriteLine((int)new S().P); Console.WriteLine((int)new K().P); Console.WriteLine((int)default(Pos)); var a = new Pos[2]; Console.WriteLine((int)a[0]);

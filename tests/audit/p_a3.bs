@@ -1,0 +1,2 @@
+static Func<string> Make() { var l = new List<string> { "a" + 1 }; var e = l.Iter(); return () => l[0]; }
+Console.WriteLine(Make()());

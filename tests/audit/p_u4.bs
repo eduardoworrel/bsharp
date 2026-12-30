@@ -1,0 +1,2 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class X { public static X operator +(X a, X b) needs Log { Log.W("op"); return new X(); } } var z = new X() + new X();

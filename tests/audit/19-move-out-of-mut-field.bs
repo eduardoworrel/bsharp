@@ -1,0 +1,2 @@
+class Holder { private List<int>? _l = new() { 1 }; public mut int Go() { _l = Pass(move _l); return _l!.Count; } static List<int>? Pass(move List<int>? l) => l; }
+var h = new Holder(); Console.WriteLine(h.Go());

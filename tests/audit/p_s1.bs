@@ -1,0 +1,3 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+static Action Later() needs Log => move () => Log.W("late");
+Action f; provide (new Con()) { f = Later(); } f();

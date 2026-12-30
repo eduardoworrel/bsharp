@@ -1,0 +1,3 @@
+class Box<T> { public T V; public Box(move T v) { V = move v; } public view T Peek() => V; public mut void Set(move T v) { V = move v; } }
+var b = new Box<string>("a" + 1);
+var p = b.Peek(); b.Set("b" + 2); Console.WriteLine(p);

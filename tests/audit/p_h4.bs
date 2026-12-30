@@ -1,0 +1,3 @@
+readonly ref struct Sl { public readonly view int[] D; public Sl(view int[] d) { D = d; } public int First => D[0]; }
+int[] a = [5]; Console.WriteLine(new Sl(a).First); Console.WriteLine(a.Length); string[] n = ["b", "a"]; n.Sort(); Console.WriteLine(n[0]);
+Console.WriteLine(string.Format("{0}-{1}", 1, "a")); Console.WriteLine(Math.Round(2.567, 2));

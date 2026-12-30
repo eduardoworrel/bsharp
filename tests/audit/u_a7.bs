@@ -1,0 +1,2 @@
+interface I { int G() => 1; } interface J : I { int I.G() => 2; } class C : J { }
+I i = new C(); Console.WriteLine(i.G());

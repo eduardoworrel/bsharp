@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+C c = null!; Console.WriteLine(c.V);

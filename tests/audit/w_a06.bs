@@ -1,0 +1,1 @@
+class B { public string? N = "x"; } class C { public B? P = new B(); public mut void X() { P = null; } } var c = new C(); if (c.P?.N != null) { c.X(); Console.WriteLine(c.P.N.Length); }

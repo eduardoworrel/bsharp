@@ -1,0 +1,4 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+type Pos = int where value > 0; type Any = int where value >= 0; Any z = default; Console.WriteLine((int)z); Pos p = 5; p += 1; p++; Console.WriteLine((int)p); struct S { public Pos P = 4; public S() { } } Console.WriteLine((int)new S().P);
+view string v = ""; var c = new Con(); provide (c) { v = Log.N(); Console.WriteLine(v); }

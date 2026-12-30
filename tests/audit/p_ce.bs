@@ -1,0 +1,1 @@
+Func<int, int, int> f = static (a, b) => a * b; Predicate<int> p = x => x > 2; Comparison<int> c = (a, b) => b - a; var l = new List<int> { 1, 3, 2 }; l.Sort(c); Console.WriteLine(f(2, 3)); Console.WriteLine(l[0]); Console.WriteLine(l.FindIndex(p)); Action<string> g = Console.WriteLine; g("mg");

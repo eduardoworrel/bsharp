@@ -1,0 +1,1 @@
+static void Run(Action f) => f(); view string v = ""; { string s = "abc" + 1; Run(() => { v = s; }); } Console.WriteLine(v);

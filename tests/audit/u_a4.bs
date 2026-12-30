@@ -1,0 +1,1 @@
+view string v = ""; { string s = "abc" + 1; void F() { v = s; } F(); } Console.WriteLine(v);

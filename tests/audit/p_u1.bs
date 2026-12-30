@@ -1,0 +1,3 @@
+service Log { void W(string s); } layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+static void M() needs Log { Log.W("m"); }
+Action f = M; f();

@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+class K { public C P; public K() { Console.WriteLine(P.V); P = new C(); } } new K();

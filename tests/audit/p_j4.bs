@@ -1,0 +1,5 @@
+class Node { public int V; public Node? L; public Node? R; }
+static void Ins(mut Node n, int v) { if (v < n.V) { if (n.L == null) n.L = new Node { V = v }; else Ins(mut n.L, v); } else { if (n.R == null) n.R = new Node { V = v }; else Ins(mut n.R, v); } }
+static int Sum(Node? n) => n == null ? 0 : n.V + Sum(n.L) + Sum(n.R);
+var r = new Node { V = 5 }; foreach (var v in new[] { 3, 8, 1, 9 }) Ins(mut r, v); Console.WriteLine(Sum(r));
+Node? cur = r; int d = 0; while (cur != null) { d++; cur = cur.L; } Console.WriteLine(d);

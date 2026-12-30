@@ -1,0 +1,2 @@
+static class Ext { extension(string s) { public int Twice => s.Length * 2; public string Rep(int n) { string r = ""; for (int i = 0; i < n; i++) r += s; return r; } } extension<T>(List<T> l) { public bool Empty => l.Count == 0; } }
+Console.WriteLine("ab".Twice); Console.WriteLine("ab".Rep(2)); Console.WriteLine(new List<int>().Empty);

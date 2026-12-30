@@ -1,0 +1,2 @@
+type NE = string where value.Length > 0; 
+NE n = (NE)("ab" + 1); view string v = n; n = (NE)("cd" + 2); Console.WriteLine(v);

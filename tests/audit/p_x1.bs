@@ -1,0 +1,2 @@
+class D2 : IEquatable<D2> { public int V; public bool Equals(D2 o) => V == o.V; } interface IA { int X() => 1; } interface IB : IA { int IA.X() => 2; } class C : IB { }
+IA a = new C(); Console.WriteLine(a.X()); object o = 5; Console.WriteLine(o is int n ? n : 0); object b = "s".Clone(); Console.WriteLine(b); int[,] g = { { 1, 2 }, { 3, 4 } }; Console.WriteLine(g[1, 0]);

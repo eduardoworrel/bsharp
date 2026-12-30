@@ -1,0 +1,1 @@
+type NE = string where value.Length > 0; class K { public NE N = "ab"; } static void T(mut K k) { var x = move k.N; k.N = "cd"; Console.WriteLine(x); } var k = new K(); T(mut k); string r = k.N; Console.WriteLine(r); NE[] a = [(NE)("a" + 1)]; string z = a[0]; Console.WriteLine(z);

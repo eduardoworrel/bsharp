@@ -1,0 +1,1 @@
+type Pos = int where value > 0; static X Mk<X>() where X : new() => new X(); Console.WriteLine((int)Mk<Pos>());

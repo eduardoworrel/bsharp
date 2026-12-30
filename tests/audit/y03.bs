@@ -1,0 +1,2 @@
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+class H { public view string S = ""; public mut void Set(view string s) { S = s; } } var h = new H(); provide (new Con()) { void F() { h.Set(Log.N()); } F(); } Console.WriteLine(h.S);

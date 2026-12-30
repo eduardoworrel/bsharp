@@ -1,0 +1,3 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+struct X { public int V; public static implicit operator X(int v) needs Log { Log.W("c"); return new X { V = v }; } } static int T(X x) => x.V; Func<int> f = () => T(3); Console.WriteLine(f());

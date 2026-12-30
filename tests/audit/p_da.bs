@@ -1,0 +1,4 @@
+type Pos = int where value > 0; static Pos F(int n) { if (n > 0) return n; return 1; }
+static Pos G(int n) { while (n < 5) n++; return n; } static Pos H(List<int> x) { if (x.Count == 0) return 1; return x.Count; }
+static Pos I(Pos a, Pos b) => a + b; static Pos J(Pos a) => a - 1;
+Console.WriteLine(F(-1) + G(1)); int.Parse("4"); 

@@ -1,0 +1,10 @@
+service Log { void Write(string s); }
+layer Con : Log { public void Write(string s) { Console.WriteLine(s); } }
+class Bad { }
+static void Each(int[] xs, Action<int> f) { foreach (var x in xs) f(x); }
+static void Go() needs Log { Each([1, 2], x => Log.Write($"{x}")); }
+static int Try(Func<int, Result<int, Bad>> f) fails Bad => f(3)?;
+interface IStore { int Get(string k) needs Log fails Bad; }
+class S : IStore { public int Get(string k) needs Log fails Bad { Log.Write(k); if (k == "") fail new Bad(); return 1; } }
+static int Use(IStore s) needs Log => s.Get("k") ?? 0;
+provide (new Con()) { Go(); Console.WriteLine(Use(new S())); Console.WriteLine(Try(x => x + 1) ?? -1); Console.WriteLine(Try(x => { if (x > 1) fail new Bad(); return 1; }) ?? -1); }

@@ -1,0 +1,1 @@
+type Pos = int where value > 0; Pos p = 1; p--; Console.WriteLine((int)p); Pos[] a = [3]; a[0] -= 3; Console.WriteLine((int)a[0]);

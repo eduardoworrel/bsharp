@@ -1,0 +1,3 @@
+enum E { A(string S), B(int N) }
+E e = E.A("x" + 1);
+switch (e) { case A(var s): e = E.B(3); Console.WriteLine(s); break; default: break; }

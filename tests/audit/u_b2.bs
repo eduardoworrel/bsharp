@@ -1,0 +1,1 @@
+service Log { void W(string s); } class B { public B() needs Log { Log.W("b"); } } class D : B { } var d = new D();

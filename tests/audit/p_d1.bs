@@ -1,0 +1,2 @@
+int[] a = [1, 2, 3]; Console.WriteLine(a[^1]); Console.WriteLine(a[^2..].Length); List<int> l = [4, 5]; Console.WriteLine(l[^1]); l[^1]++; l[0] += 3; Console.WriteLine(l[1] + l[0]);
+int[]? n = null; Console.WriteLine(n?[0] ?? 9); var s = "abc"[1..]; Console.WriteLine(s); ref int r = ref a[0]; r = 9; Console.WriteLine(a[0]);

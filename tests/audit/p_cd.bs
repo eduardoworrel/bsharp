@@ -1,0 +1,1 @@
+namespace My.App { public class Q { public class In { public int V = 2; } } public static class Program { public static int Main(string[] args) { Console.WriteLine(new Q.In().V + args.Length); return 3; } } }

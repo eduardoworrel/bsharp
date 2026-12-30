@@ -1,0 +1,2 @@
+type Pos = int where value > 0; Pos p = 5; p = p + 1; Console.WriteLine((int)p); Pos r = 2; int s = r * 3; s += r; Console.WriteLine(s);
+type Name = string where value.Length > 0; Name n = "a"; string u = n; Console.WriteLine(u + n);

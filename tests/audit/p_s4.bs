@@ -1,0 +1,2 @@
+abstract class B { public abstract int F(); } class D : B { public override int F() needs Clock => 1; }
+Console.WriteLine(1);

@@ -1,0 +1,2 @@
+class Q { public int V; } static view Q Bad(bool b) { var q = new Q(); ref Q r = ref q; return r; }
+var x = new Q(); var a = x; a.V = 3; Console.WriteLine(x.V);

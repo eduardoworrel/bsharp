@@ -1,0 +1,1 @@
+type Pos = int where value > 0; Console.WriteLine((int)(new List<Pos>().FirstOrDefault()));

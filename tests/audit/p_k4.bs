@@ -1,0 +1,2 @@
+class Req { public required string N { get; init; } public int Z { get => field; set => field = value < 0 ? 0 : value; } }
+var r = new Req { N = "n" }; r.Z = -4; Console.WriteLine(r.N + r.Z);

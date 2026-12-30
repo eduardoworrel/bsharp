@@ -1,0 +1,1 @@
+var a = new List<string?> { null }; IEnumerable<view string> e = a; foreach (var x in e) Console.WriteLine(x.Length);

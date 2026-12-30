@@ -1,0 +1,2 @@
+type NE = string where value.Length > 0; 
+var l = new List<NE> { (NE)("ab" + 1) }; string s = l[0].Clone(); foreach (var x in l) { string y = x; Console.WriteLine(y); } Console.WriteLine(s);

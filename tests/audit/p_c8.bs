@@ -1,0 +1,1 @@
+var d = DateTime.Parse("2026-12-30T10:00:00Z") ; Console.WriteLine(Guid.NewGuid().ToString().Length);

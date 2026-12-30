@@ -1,0 +1,2 @@
+type Pos = int where value > 0; static void Z(mut int x) { x = 0; } 
+Pos p = 3; Z(mut p); Console.WriteLine((int)p);

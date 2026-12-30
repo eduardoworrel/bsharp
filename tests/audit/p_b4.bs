@@ -1,0 +1,4 @@
+class T { public string N; public T(string n) { N = n.Clone(); } ~T() { Console.WriteLine("drop " + N); } }
+static T Mk(bool b) fails int { var t = new T("x"); if (b) fail 3; return t; }
+var a = new T("a"); a = new T("b"); _ = Mk(true); var z = Mk(false) ?? new T("alt"); { var l = new List<T> { new T("l1"), new T("l2") }; l.RemoveAt(0); }
+var o = new[] { new T("arr") }; T? n = new T("n"); n = null; Console.WriteLine("end");

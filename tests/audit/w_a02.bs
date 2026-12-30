@@ -1,0 +1,1 @@
+type Pos = int where value > 0; struct S { public Pos P; } static X Mk<X>() where X : new() => new X(); Console.WriteLine((int)Mk<S>().P);

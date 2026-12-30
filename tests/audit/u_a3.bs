@@ -1,0 +1,1 @@
+var l = new List<view string>(); { string s = "abc" + 1; Action f = () => l.Add(s); f(); } Console.WriteLine(l[0]);

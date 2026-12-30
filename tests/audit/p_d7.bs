@@ -1,0 +1,2 @@
+class C { static int s_n; static C() { s_n = 4; } public static int N => s_n; }
+Console.WriteLine(C.N);

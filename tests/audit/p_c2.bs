@@ -1,0 +1,3 @@
+interface IRepo<T> { mut void Add(move T t); int Count { get; } }
+class Repo<T> : IRepo<T> { private List<T> _l = new(); mut void IRepo<T>.Add(move T t) { _l.Add(move t); } int IRepo<T>.Count => _l.Count; }
+IRepo<string> r = new Repo<string>(); r.Add("a".Clone()); Console.WriteLine(r.Count);

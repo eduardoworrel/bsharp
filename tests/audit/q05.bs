@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+var q = new Queue<C?>(); q.Enqueue(null); if (q.Dequeue() is Some(var v)) Console.WriteLine(v.V); 

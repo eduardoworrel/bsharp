@@ -1,0 +1,1 @@
+class H { public List<int> L = new() { 1 }; public int N() => L.Count; public mut int Go() { var t = move L; int n = N(); L = move t; return n; } } var h = new H(); Console.WriteLine(h.Go());

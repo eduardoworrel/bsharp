@@ -1,0 +1,1 @@
+static Seq<view string> Bad() { var l = new List<string> { "a" + 1 }; static Seq<view string> In(List<string> z) { foreach (var x in z) yield return x; } foreach (var x in In(l)) yield return x; } var it = Bad(); var a = it.Next(); var b = it.Next(); if (a is Some(var q)) Console.WriteLine(q);

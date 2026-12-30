@@ -1,0 +1,4 @@
+type Pos = int where value > 0;
+class C { public int N = 1; public mut void Zero() { N = 0; } }
+static Pos A(mut C c) { if (c.N > 0) { c.Zero(); return c.N; } return 1; }
+Console.WriteLine(1);

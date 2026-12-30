@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+var d = new SortedDictionary<string, C?>(); d["a"] = null; foreach (var (k, v) in d) Console.WriteLine(v.V);

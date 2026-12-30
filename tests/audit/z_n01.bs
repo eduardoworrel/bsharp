@@ -1,0 +1,4 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+abstract class B { public int T() => F(); public virtual int F() => 0; } class M : B { } class D : M { public override int F() needs Log { Log.W("x"); return 1; } }
+B b = new D(); Console.WriteLine(b.T());

@@ -1,0 +1,5 @@
+type Even = int where value % 2 == 0; type NE = string where value.Length > 0;
+type Pct = double where value >= 0.0 && value <= 1.0;
+static int Half(Even e) => e / 2; static Even Dbl(int n) => n * 2;
+static Pct Mid(Pct a, Pct b) => (a + b) / 2.0;
+Console.WriteLine(Half(4)); Console.WriteLine(Dbl(3));

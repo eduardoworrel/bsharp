@@ -1,0 +1,3 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+static Option<view string> O() needs Log => Option<view string>.Some(Log.N()); Option<view string> o = default; provide (new Con()) { o = O(); } if (o is Some(var s)) Console.WriteLine(s);

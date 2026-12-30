@@ -1,0 +1,2 @@
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+static view string Get(Func<view string> f) => f(); view string v = ""; provide (new Con()) { v = Get(() => Log.N()); } Console.WriteLine(v);

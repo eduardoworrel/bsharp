@@ -1,0 +1,1 @@
+record R(int A, string B); var r = new R(1, "z"); var (a, b) = r; Console.WriteLine($"{a}{b}"); if (r is (1, "z")) Console.WriteLine("m"); foreach (var (x, y) in new[] { r.Clone() }) Console.WriteLine(y);

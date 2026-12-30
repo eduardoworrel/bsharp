@@ -1,0 +1,1 @@
+type NE = string where value.Length > 0; static string Un(move NE n) => n; Console.WriteLine(Un((NE)("ab" + 1)));

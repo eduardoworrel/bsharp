@@ -1,0 +1,2 @@
+static async Task<int> F() { return 1; }
+Console.WriteLine(1);

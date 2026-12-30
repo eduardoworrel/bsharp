@@ -1,0 +1,4 @@
+interface IVisitor<[Owned] R> { R Num(int n); R Add(Expr a, Expr b); } abstract class Expr { public abstract R Accept<[Owned] R>(IVisitor<R> v); }
+class Num(int n) : Expr { public override R Accept<[Owned] R>(IVisitor<R> v) => v.Num(n); } class Add : Expr { private Expr _a, _b; public Add(move Expr a, move Expr b) { _a = move a; _b = move b; } public override R Accept<[Owned] R>(IVisitor<R> v) => v.Add(_a, _b); }
+class Ev : IVisitor<int> { public int Num(int n) => n; public int Add(Expr a, Expr b) => a.Accept(this) + b.Accept(this); }
+Expr e = new Add(new Num(2), new Add(new Num(3), new Num(4))); Console.WriteLine(e.Accept(new Ev()));

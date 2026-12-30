@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+class Box<T> { public T V; public Box(move T v) { V = move v; } public view T Get() => V; } var b = new Box<C?>(null); Console.WriteLine(b.Get().V);

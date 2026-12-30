@@ -1,0 +1,2 @@
+type NE = string where value.Length > 0; 
+record P(NE N); var p = new P((NE)("ab" + 1)); string s = p.N; var q = p with { }; Console.WriteLine(s + q.N); view string v = p.N; Console.WriteLine(v);

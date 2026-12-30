@@ -1,0 +1,1 @@
+view string v = ""; { string s = "abc" + 1; Func<int> f = () => { v = s; return 1; }; var n = f(); } Console.WriteLine(v);

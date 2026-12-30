@@ -1,0 +1,4 @@
+interface IAdd<T> where T : IAdd<T> { static abstract T Zero { get; } static abstract T operator +(T a, T b); }
+struct M : IAdd<M> { public int V; public static M Zero => new M(); public static M operator +(M a, M b) => new M { V = a.V + b.V }; }
+static T Sum<T>(T[] xs) where T : struct, IAdd<T> { T s = T.Zero; foreach (var x in xs) s = s + x; return s; }
+Console.WriteLine(Sum(new[] { new M { V = 1 }, new M { V = 5 } }).V);

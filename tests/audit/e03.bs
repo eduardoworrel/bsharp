@@ -1,0 +1,1 @@
+class C { public string N; public C() { } } Console.WriteLine(new C().N.Length);

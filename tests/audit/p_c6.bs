@@ -1,0 +1,3 @@
+class Res : IDisposable { public mut void Dispose() { Console.WriteLine("disposed"); } }
+using (var r = new Res()) { Console.WriteLine("in"); }
+{ using var q = new Res(); }

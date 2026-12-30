@@ -1,0 +1,4 @@
+static view string Pick(List<string> a, List<string> b, bool c) { view string r = a[0]; if (c) r = b[0]; return r; }
+var a = new List<string> { "a" + 1 }; view string v;
+{ var b = new List<string> { "b" + 1 }; v = Pick(a, b, true); }
+Console.WriteLine(v);

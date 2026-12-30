@@ -1,0 +1,1 @@
+Span<int> sp = stackalloc int[4]; sp[0] = 3; Console.WriteLine(sp[0]);

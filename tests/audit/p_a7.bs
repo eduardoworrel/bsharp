@@ -1,0 +1,6 @@
+using System.Threading;
+var m = new Mutex<List<string>>(new List<string> { "a" + 1 });
+view string leak = "";
+m.With((mut xs) => { leak = xs[0]; });
+m.With((mut xs) => { xs.Clear(); });
+Console.WriteLine(leak);

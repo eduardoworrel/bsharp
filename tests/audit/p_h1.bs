@@ -1,0 +1,2 @@
+var xs = new List<(string N, int A)> { ("x", 3), ("y", 1) }; foreach (var (n, a) in xs) Console.WriteLine(n);
+foreach (var (n, a) in xs.Where(p => p.A > 1)) Console.WriteLine(n);

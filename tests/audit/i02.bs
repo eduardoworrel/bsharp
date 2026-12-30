@@ -1,0 +1,2 @@
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+abstract class A { public abstract void R(); } class B : A { public sealed override void R() needs Log => Log.W("r"); } A a = new B(); a.R();

@@ -1,0 +1,5 @@
+goto end;
+end:
+int x = 5;
+string d = x switch { < 0 => "neg", > 3 and < 10 => "mid", _ => "big" };
+Console.WriteLine(d);

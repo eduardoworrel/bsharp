@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+var t = new Mutex2(); class Mutex2 { public C?[] A = new C?[2]; public view C? G(int i) => A[i]; } Console.WriteLine(t.G(0).V);

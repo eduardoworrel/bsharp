@@ -1,0 +1,1 @@
+type NE = string where value.Length > 0; class K { public string S = ""; } var k = new K(); { NE n = (NE)("ab" + 1); k.S = move n; } Console.WriteLine(k.S);

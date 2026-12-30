@@ -1,0 +1,2 @@
+static void F(int n) { if (n < 0) throw new Exception(); }
+F(1);

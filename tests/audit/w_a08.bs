@@ -1,0 +1,1 @@
+var d = new Dictionary<string, string?> { ["a"] = null }; if (d.Get("a") is Some(var v)) Console.WriteLine(v.Length);

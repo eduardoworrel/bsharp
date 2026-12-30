@@ -1,0 +1,1 @@
+type NE = string where value.Length > 0; class K { public NE N = "a"; } static void Eat(move string s) { } var k = new K(); Eat(move k.N); Console.WriteLine(((string)k.N).Length);

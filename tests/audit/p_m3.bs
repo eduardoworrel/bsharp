@@ -1,0 +1,1 @@
+var l = new List<(int, string)> { (1, "a") }; foreach (var x in l.Where(q => q.Item1 > 0)) Console.WriteLine(x.Item2); foreach (var t in l.Iter()) if (t is (1, var s)) Console.WriteLine(s);

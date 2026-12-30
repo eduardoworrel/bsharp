@@ -1,0 +1,3 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+type Pos = int where value > 0; static void O(out Pos p) { p = 2; } record R(Pos P, int Q); var r = new R(1, 2); var d = new Dictionary<string, Pos>(); Console.WriteLine((int)d.GetValueOrDefault("x")); Console.WriteLine((int)new List<Pos>().FirstOrDefault());

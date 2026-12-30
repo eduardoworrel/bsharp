@@ -1,0 +1,1 @@
+static view T Id<T>(T x) => x; string? s = null; var t = Id(s); Console.WriteLine(t.Length);

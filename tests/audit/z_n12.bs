@@ -1,0 +1,4 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+service A { int G(); int H() needs Log; } layer LA : A { public int G() => 1; public int H() needs Log, A { Log.W("h"); return A.G(); } }
+static int U() needs A, Log => A.H(); provide (new Con(), new LA()) { Console.WriteLine(U()); }

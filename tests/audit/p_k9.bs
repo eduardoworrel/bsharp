@@ -1,0 +1,3 @@
+abstract class Base(string id) { public string Id { get; } = id.Clone(); public abstract double Area(); }
+sealed class Sq(string id, double s) : Base(id.Clone()) { public override double Area() => s * s; }
+Base s = new Sq("q", 3.0); Console.WriteLine($"{s.Area():F2} {s.Id}");

@@ -1,0 +1,5 @@
+using System.Threading.Tasks;
+class Bad { }
+static int F() fails Bad { fail new Bad(); }
+Func<int> g = () => F(); var l = new List<int> { 1 }; l.Select(x => F()).ToList(); var r = F();
+if (F() is { IsOk: true }) { } scope { fork F()?; }

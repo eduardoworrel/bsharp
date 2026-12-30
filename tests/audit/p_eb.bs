@@ -1,0 +1,5 @@
+using System.Text;
+@derive(Json) enum Shape { Circle(double R), Sq(double S), Nothing } type Port = int where value > 0;
+@derive(Json, Show, Eq, Clone) record Cfg(string Name, Port Port, Shape S, Dictionary<string, int[]> M, (int, string) T, DateTime? At = null);
+var c = new Cfg("n".Clone(), 80, Shape.Circle(1.5), new() { ["k"] = [1, 2] }, (1, "x".Clone())); var j = Json.Write(c); Console.WriteLine(j);
+Console.WriteLine(Json.Parse<Cfg>(j) is { IsOk: true } k && k.Value == c); Console.WriteLine(c); if (Json.Parse<Cfg>("""{"Name":"a","Port":0,"S":"Nothing","M":{},"T":[1,"b"]}""") is { IsError: true } e) Console.WriteLine(e.Error);

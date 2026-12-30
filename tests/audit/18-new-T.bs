@@ -1,0 +1,1 @@
+class A { public int V = 7; } static T Mk<T>() where T : new() => new T(); Console.WriteLine(Mk<A>().V);

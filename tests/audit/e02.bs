@@ -1,0 +1,1 @@
+var l = new List<string?> { "a", null }; foreach (var x in l) Console.WriteLine(x.Length); List<string> m = l;

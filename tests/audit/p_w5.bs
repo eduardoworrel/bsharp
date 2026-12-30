@@ -1,0 +1,3 @@
+using System.Threading.Tasks; using System.Threading;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+Func<string> f; provide (new Con()) { f = () => Log.N().Clone(); } Console.WriteLine(f());

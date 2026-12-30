@@ -1,0 +1,2 @@
+struct Vec { public double X, Y; public readonly double Len => Math.Sqrt(X * X + Y * Y); public static implicit operator Vec(double d) => new Vec { X = d, Y = d }; public static bool operator true(Vec v) => v.X > 0; public static bool operator false(Vec v) => v.X <= 0; public void Deconstruct(out double x, out double y) { x = X; y = Y; } }
+Vec v = 3.0; var (x, y) = v; Console.WriteLine(x + y); if (v) Console.WriteLine($"{v.Len:F3}");

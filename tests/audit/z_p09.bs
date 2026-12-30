@@ -1,0 +1,3 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+static Seq<int> It() needs Log { Log.W("it"); yield return 1; } static Seq<int> Mk() { provide (new Con()) { return It().Select(x => x + 1); } } foreach (var x in Mk()) Console.WriteLine(x);

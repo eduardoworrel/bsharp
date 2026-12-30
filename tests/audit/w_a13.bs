@@ -1,0 +1,1 @@
+abstract class B { public B() { Init(); } public abstract void Init(); } class D : B { public string N = "a" + 1; public override void Init() { Console.WriteLine(N.Length); } } new D();

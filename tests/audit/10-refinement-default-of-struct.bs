@@ -1,0 +1,2 @@
+type Pos = int where value > 0; enum E { A(Pos P), B } record struct RS(Pos P); static Pos Un() { Pos p; RS r = default; (Pos, int) t = default; return r.P; }
+Console.WriteLine((int)Un());

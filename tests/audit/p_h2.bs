@@ -1,0 +1,1 @@
+var xs = new List<(string N, int A)> { ("x", 3), ("y", 1) }; foreach (var p in xs.OrderBy(p => p.A)) { var (n, a) = p; Console.WriteLine(n); } var dd = xs.ToDictionary(p => p.N.Clone(), p => p.A); Console.WriteLine(dd["x"]);

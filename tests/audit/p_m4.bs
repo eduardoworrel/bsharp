@@ -1,0 +1,2 @@
+class M { public string? A; public mut string? Take() { var r = move A; A = null; return r; } }
+var m = new M { A = "x" + 1 }; Console.WriteLine(m.Take() ?? "none");

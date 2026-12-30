@@ -1,0 +1,1 @@
+static (int, int) Div(int a, int b) => (a / b, a % b); var (q, r) = Div(7, 2); Console.WriteLine($"{q} {r}"); (int, int)[] ps = [(1, 2)]; foreach (var (i, j) in ps) Console.WriteLine(i + j); var (_, z) = Div(9, 4); Console.WriteLine(z); var (e, (f, h)) = (1, (2, 3)); Console.WriteLine(e + f + h);

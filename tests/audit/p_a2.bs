@@ -1,0 +1,2 @@
+var d = new Dictionary<string, string> { ["a"] = "x" + 1 };
+if (d.Get("a") is Some(var v)) { d["a"] = "y" + 2; Console.WriteLine(v); }

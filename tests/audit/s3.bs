@@ -1,0 +1,1 @@
+type NE = string where value.Length > 0; view string v = ""; { NE n = (NE)("ab" + 1); v = n; } Console.WriteLine(v);

@@ -1,0 +1,7 @@
+class Node { public string S = "n" + 1; public Node? Next; }
+static view string First(Node n) => n.S;
+static void Swap(mut Node a, mut Node b) { var t = move a.S; a.S = move b.S; b.S = move t; }
+var a = new Node(); a.Next = new Node();
+view string v = First(a.Next!);
+a.Next = null;
+Console.WriteLine(v);

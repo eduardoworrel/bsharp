@@ -1,0 +1,2 @@
+service Log { void W(string s); } interface I { int G(); } class C : I { public int G() needs Log { Log.W("hi"); return 1; } }
+I i = new C(); Console.WriteLine(i.G());

@@ -1,0 +1,4 @@
+class Tree<T> where T : IComparable<T> { private Node? _r; private class Node { public T V; public Node? L, R; public Node(move T v) { V = move v; } }
+ public mut void Add(move T v) { _r = Ins(move _r, move v); } private static Node Ins(move Node? n, move T v) { if (n == null) return new Node(move v); if (v.CompareTo(n.V) < 0) n.L = Ins(move n.L, move v); else n.R = Ins(move n.R, move v); return n; }
+ public Seq<view T> Walk() => Go(_r); private static Seq<view T> Go(Node? n) { if (n == null) yield break; foreach (var x in Go(n.L)) yield return x; yield return n.V; foreach (var x in Go(n.R)) yield return x; } }
+var t = new Tree<string>(); foreach (var w in "d b a c e".Split(" ")) t.Add(w.Clone()); foreach (var x in t.Walk()) Console.Write(x); Console.WriteLine("");

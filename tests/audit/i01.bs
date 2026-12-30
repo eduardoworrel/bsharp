@@ -1,0 +1,2 @@
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+interface I<T> { int G(T t); } interface J<T> : I<T> { int I<T>.G(T t) needs Log { Log.W("x"); return 2; } } class C : J<int> { } I<int> i = new C(); Console.WriteLine(i.G(1));

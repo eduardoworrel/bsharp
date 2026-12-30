@@ -1,0 +1,2 @@
+type NE = string where value.Length > 0; 
+var n = (NE)("ab" + 1); string s = move n; NE m = (NE)(move s); object o = m.Clone(); Console.WriteLine(o); Console.WriteLine(n);

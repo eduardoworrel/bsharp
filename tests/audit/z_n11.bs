@@ -1,0 +1,3 @@
+using System.Threading; using System.Threading.Tasks; using System.Runtime.CompilerServices;
+service Log { void W(string s); view string N(); } layer Con : Log { private string _n = "nm" + 1; public void W(string s) { Console.WriteLine(s); } public view string N() => _n; }
+class K { public string S = "a"; public bool Equals(K o) needs Log { Log.W("e"); return true; } } class E : IEquatable<E> { public bool Equals(E o) needs Log { Log.W("e"); return true; } } Console.WriteLine(new List<E> { new E() }.Contains(new E()));

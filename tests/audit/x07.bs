@@ -1,0 +1,1 @@
+type Few = List<int> where value.Count > 0; Few f = (Few)new List<int> { 1 }; List<int> l = move f; Console.WriteLine(l.Count);

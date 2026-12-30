@@ -1,0 +1,8 @@
+type Pos = int where value > 0; type Sm = byte where value < 10;
+static Pos W(long x) { if (x > 0) return (int)x; return 1; }
+static Pos U(int a, int b) { if (a > 0 && b > 0) return unchecked(a * b); return 1; }
+static Pos L(int n) { int i = 0; while (i < n) i++; return i; }
+static Sm Q(int n) => (byte)(n % 10);
+struct S { public Pos P; }
+static int D() { var s = new S(); return s.P; } static Pos[] Arr() => new Pos[3]; static Pos Df() => default;
+Console.WriteLine(D()); Console.WriteLine((int)Arr()[0]);

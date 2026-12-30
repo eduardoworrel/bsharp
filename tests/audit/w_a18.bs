@@ -1,0 +1,1 @@
+static Seq<view string> Go(List<string> l, int d) { if (d == 0) yield break; foreach (var x in l) yield return x; foreach (var x in Go(l, d - 1)) yield return x; } var l = new List<string> { "a" + 1 }; var s = Go(l, 2); var f = s.Next(); l.Clear(); if (f is Some(var q)) Console.WriteLine(q);

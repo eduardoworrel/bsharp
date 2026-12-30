@@ -1,0 +1,1 @@
+try { throw new Exception("x"); } catch (Exception e) when (e.Message == "x") { Console.WriteLine("c"); } finally { Console.WriteLine("f"); }

@@ -1,0 +1,3 @@
+static Seq<view string> Items(List<string> xs) { foreach (var x in xs) yield return x; }
+var xs = new List<string> { "a" + 1, "b" + 1 };
+var it = Items(xs); var f = it.Next(); xs.Clear(); if (f is Some(var q)) Console.WriteLine(q);

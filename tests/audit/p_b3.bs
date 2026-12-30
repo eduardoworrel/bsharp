@@ -1,0 +1,2 @@
+interface IG { view string Get(string k); } class G : IG { private string _s = "g" + 1; public view string Get(string k) => k; }
+IG g = new G(); view string r; { string t = "tmp" + 5; r = g.Get(t); } Console.WriteLine(r);

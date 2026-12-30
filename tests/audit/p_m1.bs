@@ -1,0 +1,1 @@
+string[] n = ["b", "a"]; var l = n.ToList(); l.Sort(); Console.WriteLine(l[0]); Parallel.For(0, 1, i => { });

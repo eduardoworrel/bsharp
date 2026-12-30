@@ -1,0 +1,1 @@
+static void F(mut int x) { } static void G(List<int> l) { F(mut l.Count); } 

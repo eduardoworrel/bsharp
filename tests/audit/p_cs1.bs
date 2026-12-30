@@ -1,0 +1,27 @@
+using System.Collections.Generic;
+interface IShape { double Area(); string Name() => "shape"; }
+abstract class Base(string id) : IShape { public string Id { get; } = id.Clone(); public abstract double Area(); public virtual string Kind() => "base"; }
+sealed class Sq(string id, double s) : Base(id.Clone()) { public override double Area() => s * s; public override string Kind() => "sq"; }
+record P(int X, int Y) { public static P operator +(P a, P b) => new P(a.X + b.X, a.Y + b.Y); }
+record struct V(int A) { public int this[int i] => A * i; }
+class Grid { private int[] _d = new int[9]; public int this[int r, int c] { get => _d[r * 3 + c]; set => _d[r * 3 + c] = value; } }
+static class Ext { public static int Twice(this int x) => x * 2; extension(int x) { public int Thrice => x * 3; } }
+class Req { public required string N { get; init; } public int Z { get => field; set => field = value < 0 ? 0 : value; } }
+interface IAdd<T> where T : IAdd<T> { static abstract T Zero { get; } static abstract T operator +(T a, T b); }
+struct M : IAdd<M> { public int V; public static M Zero => new M(); public static M operator +(M a, M b) => new M { V = a.V + b.V }; }
+class Ev { public delegate int D(int x); public D? F; }
+static T Sum<T>(T[] xs) where T : struct, IAdd<T> { T s = T.Zero; foreach (var x in xs) s = s + x; return s; }
+static int Opt(int a, int b = 2, params int[] r) => a + b + r.Length;
+partial class Pt { public partial int G(); }
+partial class Pt { public partial int G() => 4; }
+
+IShape s = new Sq("q", 3.0);
+Console.WriteLine($"{s.Area():F2} {s.Name()}");
+var p = new P(1, 2) + new P(3, 4); var q = p with { X = 9 };
+Console.WriteLine(q); Console.WriteLine(new V(4)[3]);
+var g = new Grid(); g[1, 2] = 5; Console.WriteLine(g[1, 2]); Console.WriteLine(4.Twice() + 4.Thrice);
+var r = new Req { N = "n" }; r.Z = -4; Console.WriteLine(r.N + r.Z);
+Console.WriteLine(Sum(new[] { new M { V = 1 }, new M { V = 5 } }).V);
+Console.WriteLine(Opt(1) + Opt(b: 5, a: 1) + Opt(1, 2, 3, 4)); Console.WriteLine(new Pt().G());
+int[] arr = [1, 2, 3, 4]; Console.WriteLine(arr is [1, .., var last] ? last : -1);
+int w = 0; do { w++; if (w == 3) continue; if (w > 5) break; } while (true); Console.WriteLine(w);
