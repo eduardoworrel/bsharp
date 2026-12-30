@@ -1,0 +1,106 @@
+// A task list. The same file runs in a terminal, in a window and in a browser:
+//   bsharp run examples/ui/tasks.bs
+//   bsharp run examples/ui/tasks.bs -- --window
+//   bsharp build examples/ui/tasks.bs --web -o out
+using System.Runtime.CompilerServices;
+using System.UI;
+
+enum Msg { Draft(string Text), Add, Toggle(int Index), Filter(int Index), AskClear, Clear, Cancel, Quit }
+
+struct Item { public string Text; public bool Done; }
+
+class Tasks : App<Msg>
+{
+    private List<Item> _items = new();
+    private string _draft = "";
+    private int _filter;
+    private bool _asking;
+
+    public void View(mut Ui<Msg> ui)
+    {
+        int done = 0;
+        foreach (var item in _items) if (item.Done) done++;
+
+        ui.Column((mut ui) =>
+        {
+            ui.Heading("Tasks");
+            ui.Row((mut ui) =>
+            {
+                ui.Input("draft", _draft, text => Msg.Draft(move text), "What needs doing?", focus: true, new Style { Grow = 1 });
+                ui.OnEnter(Msg.Add);
+                ui.PrimaryButton("Add", Msg.Add, disabled: _draft.Length == 0);
+            }, new Style { Gap = 1 });
+            ui.Tabs(["All", "Open", "Done"], _filter, i => Msg.Filter(i));
+            ui.Scroll("list", (mut ui) =>
+            {
+                for (int i = 0; i < _items.Count; i++)
+                    if (_filter == 0 || _items[i].Done == (_filter == 2)) ui.Checkbox(_items[i].Text, _items[i].Done, Msg.Toggle(i));
+                if (_items.IsEmpty) ui.Muted("Nothing here yet.");
+            }, new Style { Grow = 1 });
+            ui.Progress(_items.IsEmpty ? 0.0 : (double)done / (double)_items.Count);
+            ui.Row((mut ui) =>
+            {
+                ui.Muted($"{done} of {_items.Count} done");
+                ui.Spacer();
+                ui.Button("Clear done", Msg.AskClear, default, done == 0);
+                ui.Button("Quit", Msg.Quit);
+            }, new Style { Gap = 1 });
+        }, new Style { Padding = 1, Gap = 1, Grow = 1 });
+
+        if (_asking)
+        {
+            ui.Dialog("Clear", (mut ui) =>
+            {
+                ui.Text($"Remove {done} finished tasks?");
+                ui.Row((mut ui) => { ui.PrimaryButton("Remove", Msg.Clear); ui.Button("Cancel", Msg.Cancel); }, new Style { Gap = 1 });
+            });
+            ui.Shortcut(Key.Escape, Msg.Cancel);
+        }
+        else ui.Shortcut(Key.Escape, Msg.Quit);
+    }
+
+    public mut void On(move Msg message, mut Commands<Msg> commands)
+    {
+        switch (move message)
+        {
+            case Draft(var text): _draft = move text; break;
+            case Add:
+                if (_draft.Length == 0) break;
+                _items.Add(new Item { Text = Memory.Replace(mut _draft, "") });
+                commands.Focus("draft");
+                break;
+            case Toggle(var i): _items[i].Done = !_items[i].Done; break;
+            case Filter(var i): _filter = i; break;
+            case AskClear: _asking = true; break;
+            case Cancel: _asking = false; break;
+            case Clear:
+                for (int i = _items.Count - 1; i >= 0; i--) if (_items[i].Done) _items.RemoveAt(i);
+                _asking = false;
+                break;
+            case Quit: commands.Quit(); break;
+        }
+    }
+}
+
+test "add, finish and clear tasks"
+{
+    var app = new AppTester<Msg>(new Tasks());
+    Assert.Equal("draft", app.Focused());
+    app.Type("buy milk");
+    app.Press(Key.Enter);
+    app.Type("write tests");
+    app.Click("Add");
+    Assert.Equal("draft", app.Focused());
+    app.Click("buy milk");
+    Assert.True(app.Shows("1 of 2 done"));
+    app.Click("Clear done");
+    Assert.True(app.Shows("Remove 1 finished tasks?"));
+    Assert.False(app.Has("Quit"));
+    app.Click("Remove");
+    Assert.True(app.Shows("0 of 1 done"));
+    Assert.False(app.Shows("buy milk"));
+    app.Press(Key.Escape);
+    Assert.False(app.IsRunning);
+}
+
+TerminalApp.Run(new Tasks());

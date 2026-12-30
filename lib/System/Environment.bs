@@ -1,0 +1,177 @@
+namespace System;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading;
+
+public enum Platform { Linux, MacOS, Windows, WebAssembly }
+
+/// What the program sees of the process and machine it runs in.
+public shareable service Environment
+{
+    /// Value of a variable, or null.
+    string? GetVariable(string name);
+    List<string> VariableNames();
+    /// Arguments after the program's name.
+    List<string> Arguments();
+    string CurrentDirectory() fails IoError;
+    string HomeDirectory() fails IoError;
+    string TempDirectory();
+    string UserName() fails IoError;
+    string MachineName() fails IoError;
+    Platform Platform();
+    int ProcessorCount();
+    long ProcessId();
+
+    string GetVariable(string name, string fallback) => GetVariable(name) ?? fallback.Clone();
+}
+
+[Host]
+public layer HostEnvironment : Environment
+{
+    public string? GetVariable(string name)
+    {
+        string value = "";
+        if (!Native.Get(name, mut value)) return null;
+        return value;
+    }
+    public List<string> VariableNames()
+    {
+        var names = new List<string>();
+        string name = "";
+        while (Native.At(names.Count, mut name)) names.Add(Memory.Replace(mut name, ""));
+        return names;
+    }
+    public List<string> Arguments()
+    {
+        var all = new List<string>();
+        for (int i = 0; i < Native.ArgumentCount(); i++) all.Add(Native.Argument(i));
+        return all;
+    }
+    public string CurrentDirectory() fails IoError
+    {
+        string path = "";
+        Sys.Check(Native.CurrentDirectory(mut path), "find the current directory", "")?;
+        return path;
+    }
+    public string HomeDirectory() fails IoError
+    {
+        var set = GetVariable(Platform() == System.Platform.Windows ? "USERPROFILE" : "HOME");
+        if (set != null && set.Length > 0) return set;
+        string name = "";
+        string home = "";
+        Sys.Check(Native.User(mut name, mut home), "find the home directory", "")?;
+        return home;
+    }
+    public string TempDirectory()
+    {
+        var set = GetVariable(Platform() == System.Platform.Windows ? "TEMP" : "TMPDIR");
+        if (set != null && set.Length > 0) return set;
+        return Platform() == System.Platform.Windows ? "C:\\Windows\\Temp" : "/tmp";
+    }
+    public string UserName() fails IoError
+    {
+        string name = "";
+        string home = "";
+        Sys.Check(Native.User(mut name, mut home), "find the user name", "")?;
+        return name;
+    }
+    public string MachineName() fails IoError
+    {
+        string name = "";
+        Sys.Check(Native.HostName(mut name), "find the machine name", "")?;
+        return name;
+    }
+    public Platform Platform() => (Platform)Native.Platform();
+    public int ProcessorCount() => Native.ProcessorCount();
+    public long ProcessId() => Native.ProcessId();
+
+    private static class Native
+    {
+        [Native("bsio_env_get")] internal static extern bool Get(string name, mut string value);
+        [Native("bsio_env_at")] internal static extern bool At(int index, mut string name);
+        [Native("bsio_argument_count")] internal static extern int ArgumentCount();
+        [Native("bsio_argument")] internal static extern string Argument(int index);
+        [Native("bsio_current_directory")] internal static extern long CurrentDirectory(mut string path);
+        [Native("bsio_user")] internal static extern long User(mut string name, mut string home);
+        [Native("bsio_host_name")] internal static extern long HostName(mut string name);
+        [Native("bsio_platform")] internal static extern int Platform();
+        [Native("bsio_processor_count")] internal static extern int ProcessorCount();
+        [Native("bsio_process_id")] internal static extern long ProcessId();
+    }
+}
+
+/// An environment described by the test. Variables, arguments and directories hold only what was set.
+public layer MemoryEnvironment : Environment
+{
+    private sealed class State
+    {
+        public List<(string, string)> Variables = new();
+        public List<string> Arguments = new();
+        public string Current = "/";
+        public string Home = "/home/test";
+        public string User = "test";
+        public Platform Platform = System.Platform.Linux;
+        public int Processors = 1;
+        public State() { }
+    }
+    private readonly Mutex<State> _state = new(new State());
+
+    public void SetVariable(string name, string value)
+    {
+        RemoveVariable(name);
+        var s = _state.Lock();
+        s.Value.Variables.Add((name.Clone(), value.Clone()));
+    }
+    public void RemoveVariable(string name)
+    {
+        var s = _state.Lock();
+        Remove(mut s.Value.Variables, name);
+    }
+    private static void Remove(mut List<(string, string)> all, string name)
+    {
+        for (int i = 0; i < all.Count; i++) if (all[i].Item1 == name) { all.RemoveAt(i); return; }
+    }
+    public void SetArguments(List<string> arguments)
+    {
+        var copy = new List<string>();
+        foreach (var a in arguments) copy.Add(a.Clone());
+        var s = _state.Lock();
+        s.Value.Arguments = move copy;
+    }
+    public void SetCurrentDirectory(string path) { var s = _state.Lock(); s.Value.Current = path.Clone(); }
+    public void SetHomeDirectory(string path) { var s = _state.Lock(); s.Value.Home = path.Clone(); }
+    public void SetUserName(string name) { var s = _state.Lock(); s.Value.User = name.Clone(); }
+    public void SetPlatform(Platform platform) { var s = _state.Lock(); s.Value.Platform = platform; }
+    public void SetProcessorCount(int count) { var s = _state.Lock(); s.Value.Processors = count; }
+
+    public string? GetVariable(string name)
+    {
+        var s = _state.Lock();
+        foreach (var v in s.Value.Variables) if (v.Item1 == name) return v.Item2.Clone();
+        return null;
+    }
+    public List<string> VariableNames()
+    {
+        var names = new List<string>();
+        var s = _state.Lock();
+        foreach (var v in s.Value.Variables) names.Add(v.Item1.Clone());
+        return names;
+    }
+    public List<string> Arguments()
+    {
+        var all = new List<string>();
+        var s = _state.Lock();
+        foreach (var a in s.Value.Arguments) all.Add(a.Clone());
+        return all;
+    }
+    public string CurrentDirectory() fails IoError { var s = _state.Lock(); return s.Value.Current.Clone(); }
+    public string HomeDirectory() fails IoError { var s = _state.Lock(); return s.Value.Home.Clone(); }
+    public string TempDirectory() => "/tmp";
+    public string UserName() fails IoError { var s = _state.Lock(); return s.Value.User.Clone(); }
+    public string MachineName() fails IoError => "test";
+    public Platform Platform() { var s = _state.Lock(); return s.Value.Platform; }
+    public int ProcessorCount() { var s = _state.Lock(); return s.Value.Processors; }
+    public long ProcessId() => 1;
+}

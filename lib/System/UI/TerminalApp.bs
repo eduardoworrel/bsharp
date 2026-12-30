@@ -1,0 +1,569 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using System.Tty;
+
+/// Area where drawing is allowed: right and bottom are outside it.
+internal record struct Clip(int Left, int Top, int Right, int Bottom)
+{
+    public Clip Within(int x, int y, int w, int h) => new Clip(Math.Max(Left, x), Math.Max(Top, y), Math.Min(Right, x + w), Math.Min(Bottom, y + h));
+    public bool IsEmpty => Right <= Left || Bottom <= Top;
+}
+
+internal sealed class TerminalMetrics : TextMetrics
+{
+    public int UnitX => 1;
+    public int UnitY => 1;
+    public int BorderSize => 1;
+    public int TextWidth(string text, Style style) => TextUnits.Width(text);
+    public int LineHeight(Style style) => 1;
+    public int ControlWidth(NodeKind kind) => kind switch
+    {
+        NodeKind.Button or NodeKind.Checkbox or NodeKind.Radio => 4,
+        NodeKind.Switch => 5,
+        NodeKind.Input or NodeKind.TextArea or NodeKind.Item => 2,
+        _ => 0,
+    };
+    public int ControlHeight(NodeKind kind) => 0;
+}
+
+/// Draws a scene as cells.
+internal sealed class TerminalPainter
+{
+    private readonly bool _dark;
+    private readonly bool _colors;
+    private Grid _grid = new(0, 0);
+    public int CursorX { get; private set; }
+    public int CursorY { get; private set; }
+
+    public TerminalPainter(bool dark, bool colors) { _dark = dark; _colors = colors; }
+
+    public mut Grid Paint(Scene scene, int width, int height)
+    {
+        _grid = new Grid(width, height);
+        CursorX = -1;
+        CursorY = -1;
+        if (!scene.Tree.Nodes.IsEmpty)
+        {
+            var all = new Clip(0, 0, width, height);
+            Element(scene, 0, all, Color.Default);
+            for (int i = 1; i < scene.Tree.Nodes.Count; i++) if (scene.Tree.Nodes[i].Kind == NodeKind.Overlay) Element(scene, i, all, Color.Default);
+        }
+        return Memory.Replace(mut _grid, new Grid(0, 0));
+    }
+
+    /// Terminals bring their own theme: use its colours where they exist.
+    private Color Resolve(Color c)
+    {
+        if (!c.IsRole) return c;
+        return c.Role switch
+        {
+            Role.Muted => Color.Palette(_dark ? 245 : 243),
+            Role.Accent => Color.Palette(_dark ? 33 : 26),
+            Role.OnAccent => Color.Palette(231),
+            Role.Raised => Color.Palette(_dark ? 236 : 254),
+            Role.Border => Color.Palette(_dark ? 240 : 248),
+            Role.Success => Color.Palette(2),
+            Role.Warning => Color.Palette(3),
+            Role.Danger => Color.Palette(1),
+            _ => Color.Default,
+        };
+    }
+    private Color Field => Color.Palette(_dark ? 238 : 252);
+
+    private static TextAttributes Attributes(Style s)
+    {
+        var a = TextAttributes.None;
+        if (s.Bold) a |= TextAttributes.Bold;
+        if (s.Dim) a |= TextAttributes.Dim;
+        if (s.Italic) a |= TextAttributes.Italic;
+        if (s.Underline) a |= TextAttributes.Underline;
+        if (s.Strike) a |= TextAttributes.Strike;
+        return a;
+    }
+
+    private mut void Fill(Clip c, CellStyle style) { if (!c.IsEmpty) _grid.Fill(c.Left, c.Top, c.Right - c.Left, c.Bottom - c.Top, style); }
+    private mut void Write(Clip c, int x, int y, string text, CellStyle style) { if (y >= c.Top && y < c.Bottom) _grid.Write(x, y, text, style, c.Left, c.Right); }
+
+    private mut void Element(Scene scene, int i, Clip outer, Color inherited)
+    {
+        var n = scene.Tree.Nodes[i];
+        var clip = outer.Within(n.X, n.Y, n.W, n.H);
+        if (clip.IsEmpty) return;
+        var s = n.Style;
+        var fg = s.Fg.IsDefault ? inherited : Resolve(s.Fg);
+        if (n.Disabled) fg = Resolve(Color.Muted);
+        var bg = Resolve(s.Bg);
+        bool focused = scene.Focused == i;
+        bool hovered = scene.Hovered == i;
+        var style = new CellStyle(fg, bg, Attributes(s));
+        if (n.IsContainer)
+        {
+            if (!s.Bg.IsDefault) Fill(clip, new CellStyle(Color.Default, bg, TextAttributes.None));
+            if (s.Border != BorderKind.None) Border(n, clip);
+            var inside = s.Border == BorderKind.None ? clip : clip.Within(n.X + 1, n.Y + 1, n.W - 2, n.H - 2);
+            for (int c = i + 1; c < n.End; c = scene.Tree.Next(c))
+                if (scene.Tree.Nodes[c].Kind != NodeKind.Overlay) Element(scene, c, inside, fg);
+            if (n.Kind == NodeKind.Scroll) ScrollBar(n, clip);
+            return;
+        }
+        if (s.Border != BorderKind.None) Border(n, clip);
+        int edge = s.Border == BorderKind.None ? 0 : 1;
+        int x = n.X + s.Padding.Left + edge;
+        int y = n.Y + s.Padding.Top + edge;
+        int w = Math.Max(0, n.W - s.Padding.Left - s.Padding.Right - 2 * edge);
+        int h = Math.Max(0, n.H - s.Padding.Top - s.Padding.Bottom - 2 * edge);
+        var room = clip.Within(x, y, w, h);
+        switch (n.Kind)
+        {
+            case NodeKind.Text:
+                if (!s.Bg.IsDefault) Fill(clip, new CellStyle(Color.Default, bg, TextAttributes.None));
+                for (int l = 0; l < n.Lines.Count; l++)
+                {
+                    var line = n.Lines[l];
+                    int shift = s.TextAlign == Align.Center ? (w - line.Width) / 2 : s.TextAlign == Align.End ? w - line.Width : 0;
+                    Write(room, x + Math.Max(0, shift), y + l, n.Text.Slice(line.Start, line.Length), style);
+                    // Text that does not fit says so.
+                    if (line.Width > w && w > 1) Write(room, x + w - 1, y + l, "…", style);
+                }
+                break;
+            case NodeKind.Link: Write(room, x, y, n.Text, focused ? style with { Attributes = style.Attributes | TextAttributes.Reverse } : style); break;
+            case NodeKind.Button: Button(n, room, x, y, w, style, focused, hovered); break;
+            case NodeKind.Item:
+            {
+                var st = style;
+                if (n.Checked) st = new CellStyle(Resolve(Color.OnAccent), focused ? Resolve(Color.Accent) : Color.Palette(_dark ? 24 : 67), TextAttributes.Bold);
+                else if (focused || hovered) st = style with { Bg = Field };
+                if (!_colors && n.Checked) st = CellStyle.Ink(Color.Default, TextAttributes.Reverse);
+                Fill(room, st);
+                Write(room, x, y, focused ? "›" : " ", st);
+                Write(room.Within(x, y, w - 1, h), x + 1, y, n.Text, st);
+                break;
+            }
+            case NodeKind.Checkbox or NodeKind.Radio or NodeKind.Switch:
+            {
+                var mark = style;
+                if (n.Checked && !n.Disabled) mark = style with { Fg = Resolve(Color.Accent), Attributes = TextAttributes.Bold };
+                string box = n.Kind switch
+                {
+                    NodeKind.Checkbox => n.Checked ? "[✓]" : "[ ]",
+                    NodeKind.Radio => n.Checked ? "(•)" : "( )",
+                    _ => n.Checked ? "[━●]" : "[●━]",
+                };
+                Write(room, x, y, box, mark);
+                Write(room, x + TextUnits.Width(box) + 1, y, n.Text, focused ? style with { Attributes = style.Attributes | TextAttributes.Reverse } : hovered ? style with { Attributes = style.Attributes | TextAttributes.Underline } : style);
+                break;
+            }
+            case NodeKind.Input: Input(n, room, x, y, w, style, focused); break;
+            case NodeKind.TextArea: TextArea(n, room, x, y, w, h, style, focused); break;
+            case NodeKind.Slider or NodeKind.Progress:
+            {
+                double span = n.Max - n.Min;
+                double part = span <= 0.0 ? 0.0 : (n.Value - n.Min) / span;
+                var on = CellStyle.Ink(s.Fg.IsDefault ? Resolve(Color.Accent) : fg);
+                var off = CellStyle.Ink(Resolve(Color.Border));
+                bool slider = n.Kind == NodeKind.Slider;
+                int full = slider ? (int)(part * (double)(w - 1) + 0.5) : (int)(part * (double)w + 0.5);
+                for (int c = 0; c < w; c++) Write(room, x + c, y, slider ? "━" : _colors ? "█" : c < full ? "█" : "░", c < full ? on : off);
+                if (slider) Write(room, x + full, y, "●", focused ? on with { Attributes = TextAttributes.Reverse } : on);
+                break;
+            }
+            case NodeKind.Divider:
+            {
+                var line = CellStyle.Ink(Resolve(s.Fg.IsDefault ? Color.Border : s.Fg));
+                if (scene.Tree.Vertical(i)) for (int r = 0; r < n.H; r++) Write(clip, n.X, n.Y + r, "│", line);
+                else for (int c = 0; c < n.W; c++) Write(clip, n.X + c, n.Y, "─", line);
+                break;
+            }
+            case NodeKind.Canvas: Canvas(n, room, x, y, w, h, fg); break;
+            default: break;
+        }
+    }
+
+    private mut void Button(Node n, Clip room, int x, int y, int w, CellStyle style, bool focused, bool hovered)
+    {
+        var st = style;
+        if (st.Bg.IsDefault) st = st with { Bg = hovered && !n.Disabled ? Resolve(Color.Border) : Field };
+        if (focused) st = st with { Attributes = st.Attributes | TextAttributes.Bold };
+        Fill(room, st);
+        int width = TextUnits.Width(n.Text);
+        int at = x + Math.Max(2, (w - width) / 2);
+        Write(room, at, y, n.Text, st);
+        if (focused) { Write(room, at - 2, y, "‹", st); Write(room, at + width + 1, y, "›", st); }
+        else if (!_colors) { Write(room, at - 2, y, "[", st); Write(room, at + width + 1, y, "]", st); }
+    }
+
+    private CellStyle FieldStyle(Node n, CellStyle style, bool focused)
+        => style with { Bg = style.Bg.IsDefault ? Field : style.Bg, Attributes = _colors ? style.Attributes : style.Attributes | TextAttributes.Underline };
+
+    private mut void Input(Node n, Clip room, int x, int y, int w, CellStyle style, bool focused)
+    {
+        var st = FieldStyle(n, style, focused);
+        Fill(room, st);
+        var text = room.Within(x + 1, y, w - 2, 1);
+        if (n.Text.Length == 0) Write(text, x + 1, y, n.Extra, st with { Fg = Resolve(Color.Muted) });
+        string shown = Scene.Shown(n);
+        Write(text, x + 1 - n.Offset, y, shown, st);
+        if (!focused) return;
+        var m = new TerminalMetrics();
+        int left = x + 1 - n.Offset;
+        int caret = left + Scene.Span(m, n, 0, n.Caret);
+        int anchor = left + Scene.Span(m, n, 0, n.Anchor);
+        Select(text, y, Math.Min(caret, anchor), Math.Max(caret, anchor));
+        CursorX = caret;
+        CursorY = y;
+    }
+
+    private mut void Select(Clip c, int y, int from, int to)
+    {
+        if (y < c.Top || y >= c.Bottom) return;
+        for (int x = Math.Max(from, c.Left); x < Math.Min(to, c.Right); x++)
+        {
+            var st = _grid.At(x, y).Style;
+            _grid.Restyle(x, y, st with { Attributes = st.Attributes | TextAttributes.Reverse });
+        }
+    }
+
+    private mut void TextArea(Node n, Clip room, int x, int y, int w, int h, CellStyle style, bool focused)
+    {
+        var st = FieldStyle(n, style, focused);
+        Fill(room, st);
+        var text = room.Within(x + 1, y, w - 2, h);
+        if (n.Text.Length == 0) Write(text, x + 1, y, n.Extra, st with { Fg = Resolve(Color.Muted) });
+        int from = Math.Min(n.Caret, n.Anchor);
+        int to = Math.Max(n.Caret, n.Anchor);
+        for (int l = Math.Max(0, n.Offset); l < n.Lines.Count && l < n.Offset + h; l++)
+        {
+            var line = n.Lines[l];
+            int row = y + l - n.Offset;
+            Write(text, x + 1, row, n.Text.Slice(line.Start, line.Length), st);
+            if (!focused || to < line.Start || from > line.Start + line.Length) continue;
+            int a = TextUnits.Width(n.Text.Slice(line.Start, Math.Max(0, from - line.Start)));
+            int end = Math.Min(to, line.Start + line.Length);
+            // A selected line break shows as one more column.
+            int b = TextUnits.Width(n.Text.Slice(line.Start, end - line.Start)) + (to > end ? 1 : 0);
+            Select(text, row, x + 1 + a, x + 1 + b);
+        }
+        if (focused)
+        {
+            int l = Scene.LineOf(n, n.Caret);
+            int row = y + l - n.Offset;
+            if (row >= room.Top && row < room.Bottom)
+            {
+                CursorX = Math.Min(x + 1 + TextUnits.Width(n.Text.Slice(n.Lines[l].Start, n.Caret - n.Lines[l].Start)), x + w - 1);
+                CursorY = row;
+            }
+        }
+        if (n.Lines.Count > h) Bar(room, x + w - 1, y, h, n.Offset, n.Lines.Count);
+    }
+
+    private mut void ScrollBar(Node n, Clip clip)
+    {
+        int edge = n.Style.Border == BorderKind.None ? 0 : 1;
+        int h = n.H - 2 * edge;
+        if (n.ContentHeight > h) Bar(clip, n.X + n.W - 1 - edge, n.Y + edge, h, n.Offset, n.ContentHeight);
+    }
+    private mut void Bar(Clip clip, int x, int y, int h, int offset, int content)
+    {
+        int size = Math.Max(1, h * h / Math.Max(1, content));
+        int at = content <= h ? 0 : (int)((long)offset * (h - size) / (content - h));
+        for (int r = 0; r < h; r++) Write(clip, x, y + r, r >= at && r < at + size ? "┃" : "│", CellStyle.Ink(Resolve(r >= at && r < at + size ? Color.Muted : Color.Border)));
+    }
+
+    private mut void Border(Node n, Clip clip)
+    {
+        string p = n.Style.Border switch { BorderKind.Rounded => "╭─╮│╰╯", BorderKind.Double => "╔═╗║╚╝", BorderKind.Thick => "┏━┓┃┗┛", _ => "┌─┐│└┘" };
+        var st = CellStyle.Ink(Resolve(n.Style.BorderColor.IsDefault ? Color.Border : n.Style.BorderColor));
+        // Each of these characters takes three bytes.
+        var side = p.Slice(3, 3);
+        var wall = p.Slice(9, 3);
+        int right = n.X + n.W - 1;
+        int bottom = n.Y + n.H - 1;
+        for (int x = n.X + 1; x < right; x++) { Write(clip, x, n.Y, side, st); Write(clip, x, bottom, side, st); }
+        for (int y = n.Y + 1; y < bottom; y++) { Write(clip, n.X, y, wall, st); Write(clip, right, y, wall, st); }
+        Write(clip, n.X, n.Y, p.Slice(0, 3), st);
+        Write(clip, right, n.Y, p.Slice(6, 3), st);
+        Write(clip, n.X, bottom, p.Slice(12, 3), st);
+        Write(clip, right, bottom, p.Slice(15, 3), st);
+        if (n.IsContainer && n.Extra.Length > 0) Write(clip.Within(n.X + 1, n.Y, n.W - 2, 1), n.X + 2, n.Y, $" {n.Extra} ", CellStyle.Ink(Color.Default, TextAttributes.Bold));
+    }
+
+    /// Shapes become braille dots: 2 by 4 in each cell.
+    private mut void Canvas(Node n, Clip room, int x, int y, int w, int h, Color fg)
+    {
+        if (w <= 0 || h <= 0 || n.Max <= 0.0 || n.Step <= 0.0) return;
+        var dots = new Dots(w, h);
+        double sx = (double)(w * 2) / n.Max;
+        double sy = (double)(h * 4) / n.Step;
+        foreach (var shape in n.Shapes)
+            switch (shape)
+            {
+                case Line(var x1, var y1, var x2, var y2, _, var c): dots.Line(x1 * sx, y1 * sy, x2 * sx, y2 * sy, c); break;
+                case Box(var bx, var by, var bw, var bh, var c): dots.Box(bx * sx, by * sy, bw * sx, bh * sy, c); break;
+                case Circle(var cx, var cy, var r, var c): dots.Circle(cx * sx, cy * sy, r * sx, r * sy, c); break;
+                case Label: break;
+            }
+        for (int r = 0; r < h; r++)
+            for (int c = 0; c < w; c++)
+            {
+                int bits = dots.Bits[r * w + c];
+                if (bits == 0) continue;
+                Color color = dots.Colors[r * w + c];
+                Write(room, x + c, y + r, (bits == 255 ? '█' : (char)(0x2800 + bits)).ToString(), new CellStyle(color.IsDefault ? fg : Resolve(color), Color.Default, TextAttributes.None));
+            }
+        foreach (var shape in n.Shapes)
+            if (shape is Label(var lx, var ly, var text, var c))
+                Write(room, x + (int)(lx * sx / 2.0), y + Math.Min(h - 1, (int)(ly * sy / 4.0)), text, new CellStyle(c.IsDefault ? fg : Resolve(c), Color.Default, TextAttributes.None));
+    }
+}
+
+/// Dots inside character cells.
+internal sealed class Dots
+{
+    private readonly int _w;
+    private readonly int _h;
+    public int[] Bits;
+    public Color[] Colors;
+    public Dots(int w, int h) { _w = w; _h = h; Bits = new int[w * h]; Colors = new Color[w * h]; }
+
+    private mut void Set(int x, int y, Color color)
+    {
+        if (x < 0 || y < 0 || x >= _w * 2 || y >= _h * 4) return;
+        int cell = y / 4 * _w + x / 2;
+        int row = y % 4;
+        Bits[cell] |= x % 2 == 0 ? (row == 3 ? 0x40 : 1 << row) : (row == 3 ? 0x80 : 8 << row);
+        Colors[cell] = color;
+    }
+    public mut void Line(double x1, double y1, double x2, double y2, Color color)
+    {
+        double length = Math.Max(Math.Abs(x2 - x1), Math.Abs(y2 - y1));
+        int steps = (int)Math.Min(100000.0, Math.Ceiling(length));
+        for (int i = 0; i <= steps; i++)
+        {
+            double t = steps == 0 ? 0.0 : (double)i / (double)steps;
+            Set((int)Math.Floor(x1 + (x2 - x1) * t), (int)Math.Floor(y1 + (y2 - y1) * t), color);
+        }
+    }
+    public mut void Box(double x, double y, double w, double h, Color color)
+    {
+        for (int r = Math.Max(0, (int)Math.Floor(y + 0.5)); r < Math.Min(_h * 4, (int)Math.Floor(y + h + 0.5)); r++)
+            for (int c = Math.Max(0, (int)Math.Floor(x + 0.5)); c < Math.Min(_w * 2, (int)Math.Floor(x + w + 0.5)); c++) Set(c, r, color);
+    }
+    public mut void Circle(double cx, double cy, double rx, double ry, Color color)
+    {
+        if (rx <= 0.0 || ry <= 0.0) return;
+        for (int r = Math.Max(0, (int)Math.Floor(cy - ry)); r <= Math.Min(_h * 4 - 1, (int)Math.Ceiling(cy + ry)); r++)
+            for (int c = Math.Max(0, (int)Math.Floor(cx - rx)); c <= Math.Min(_w * 2 - 1, (int)Math.Ceiling(cx + rx)); c++)
+            {
+                double dx = ((double)c + 0.5 - cx) / rx;
+                double dy = ((double)r + 0.5 - cy) / ry;
+                if (dx * dx + dy * dy <= 1.0) Set(c, r, color);
+            }
+    }
+}
+
+/// An app shown as cells, one event at a time.
+internal sealed class TerminalSession<[Owned] M>
+{
+    private Host<M> _host;
+    private Scene _scene = new();
+    private TerminalMetrics _metrics = new();
+    private int _width;
+    private int _height;
+    private bool _stale = true;
+
+    public TerminalSession(move App<M> app, int width, int height, long now)
+    {
+        _host = new Host<M>(move app, now);
+        _width = width;
+        _height = height;
+    }
+
+    public view Scene Scene => _scene;
+    public bool IsRunning => _host.IsRunning;
+    public int Wait(long now) => _host.Wait(now);
+    public mut void Stop() => _host.Stop();
+
+    private mut void Refresh(long now)
+    {
+        var scrolls = new List<ScrollPosition>();
+        foreach (var n in _scene.Tree.Nodes)
+            if (n.Kind == NodeKind.Scroll && n.Key.Length > 0) { var at = _scene.ScrollOf(n.Key); scrolls.Add(new ScrollPosition(n.Key.Hash(), at.Item1, at.Item2)); }
+        _scene.Show(_host.View(_width, _height, 1, move scrolls, now), _metrics, _width, _height);
+        _stale = false;
+    }
+
+    /// Runs one thing that is due. Returns false when there is nothing left to do now.
+    public mut bool Step(long now)
+    {
+        if (_stale) { Refresh(now); return true; }
+        if (!_host.Advance(now)) return false;
+        _stale = true;
+        return true;
+    }
+
+    public bool HasEffects => !_stale && _host.HasEffects;
+    /// Next request of the app that the scene cannot handle by itself.
+    public mut Option<Effect> TakeEffect()
+    {
+        var e = _host.TakeEffect();
+        switch (e)
+        {
+            case Focus(var key): if (_scene.FocusKey(key)) _stale = true; return Option<Effect>.None;
+            case Quit: _host.Stop(); return Option<Effect>.None;
+            default: return Option<Effect>.Some(move e);
+        }
+    }
+
+    private mut void Act(long now)
+    {
+        while (_scene.HasActions) if (_host.Do(_scene.TakeAction(), now)) break;
+        _stale = true;
+    }
+
+    /// Returns whether the key did something.
+    public mut bool Press(Key key, long now)
+    {
+        if (_stale) Refresh(now);
+        int f = _scene.Focused;
+        bool typing = f >= 0 && _scene.Tree.Nodes[f].IsEditor;
+        if (typing && _scene.Press(_metrics, key)) { Act(now); return true; }
+        if (_host.Shortcut(key, now)) { _stale = true; return true; }
+        if (!typing && _scene.Press(_metrics, key)) { Act(now); return true; }
+        return false;
+    }
+    public mut void Point(Pointer p, long now)
+    {
+        if (_stale) Refresh(now);
+        if (_scene.Point(_metrics, p)) Act(now);
+    }
+    public mut void Paste(string text, long now)
+    {
+        if (_stale) Refresh(now);
+        if (_scene.Insert(text)) Act(now);
+    }
+    public mut void Resize(int width, int height) { _width = width; _height = height; _stale = true; }
+}
+
+/// Runs apps in the terminal.
+public static class TerminalApp
+{
+    /// Takes over the terminal until the app quits. Ctrl+C also quits, unless the app uses it.
+    public static void Run<[Owned] M>(move App<M> app)
+    {
+        provide (new SystemTerminal()) { RunOn(move app); }
+    }
+
+    /// Same, on the terminal provided by the caller.
+    public static void RunOn<[Owned] M>(move App<M> app) needs Terminal
+    {
+        if (!Terminal.Enter(TerminalModes.App))
+        {
+            Console.WriteLine("This program needs an interactive terminal.");
+            return;
+        }
+        var size = Terminal.Size();
+        int colors = Terminal.Colors();
+        var session = new TerminalSession<M>(move app, size.Width, size.Height, Terminal.Now());
+        bool dark = true;
+        Grid? shown = null;
+        long drawn = Terminal.Now();
+        bool changed = true;
+        while (session.IsRunning)
+        {
+            long now = Terminal.Now();
+            while (session.IsRunning && session.HasEffects) Apply(session.TakeEffect());
+            // Under a flood of events, still draw thirty times a second.
+            bool late = changed && now - drawn > 33;
+            if (!late && session.IsRunning && session.Step(now)) { changed = true; continue; }
+            if (!session.IsRunning) break;
+            var next = late ? Option<TerminalEvent>.None : Terminal.Read(0);
+            if (next.IsNone)
+            {
+                if (changed)
+                {
+                    var painter = new TerminalPainter(dark, colors > 0);
+                    var grid = painter.Paint(session.Scene, size.Width, size.Height);
+                    Draw(grid, shown, painter.CursorX, painter.CursorY, colors);
+                    shown = move grid;
+                    changed = false;
+                    drawn = now;
+                }
+                if (late) continue;
+                next = Terminal.Read(session.Wait(Terminal.Now()));
+            }
+            switch (move next)
+            {
+                case Some(var e):
+                    if (e is TerminalEvent.Resized) { size = Terminal.Size(); session.Resize(size.Width, size.Height); shown = null; }
+                    if (e is TerminalEvent.Background(var color)) dark = color.R * 3 + color.G * 6 + color.B < 1280;
+                    Handle(mut session, move e, now);
+                    changed = true;
+                    break;
+                default: break;
+            }
+        }
+        Terminal.Leave();
+    }
+
+    private static void Handle<[Owned] M>(mut TerminalSession<M> session, move TerminalEvent e, long now)
+    {
+        switch (e)
+        {
+            case Press(var key): if (!session.Press(key, now) && key == Key.Ctrl('c')) session.Stop(); break;
+            case Paste(var text): session.Paste(text, now); break;
+            case Mouse(var p): session.Point(p, now); break;
+            case Closed: session.Stop(); break;
+            default: break;
+        }
+    }
+
+    private static void Apply(move Option<Effect> effect) needs Terminal
+    {
+        if (effect is not Some(var e)) return;
+        switch (e)
+        {
+            case Title(var text): Terminal.Write($"\e]2;{Printable(text)}\e\\"); break;
+            case Copy(var text): Terminal.Write($"\e]52;c;{Base64(text)}\e\\"); break;
+            // The terminal decides what to do with an address: make it available to paste.
+            case Open(var address): Terminal.Write($"\e]52;c;{Base64(address)}\e\\"); break;
+            default: break;
+        }
+    }
+
+    private static string Printable(string text)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in text) if (c >= ' ' && c != '\u007f') sb.Append(c);
+        return sb.ToString();
+    }
+
+    private static void Draw(Grid grid, Grid? shown, int cursorX, int cursorY, int colors) needs Terminal
+    {
+        var sb = new System.Text.StringBuilder();
+        // Synchronized output: the terminal shows the whole change at once.
+        sb.Append("\e[?2026h\e[?25l");
+        sb.Append(grid.Diff(shown, colors));
+        if (cursorX >= 0) sb.Append($"\e[{cursorY + 1};{cursorX + 1}H\e[?25h");
+        sb.Append("\e[?2026l");
+        Terminal.Write(sb.ToString());
+    }
+
+    internal static string Base64(string text)
+    {
+        const string Digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < text.Length; i += 3)
+        {
+            int left = text.Length - i;
+            int v = text[i] << 16 | (left > 1 ? text[i + 1] << 8 : 0) | (left > 2 ? (int)text[i + 2] : 0);
+            sb.Append((char)Digits[v >> 18]);
+            sb.Append((char)Digits[v >> 12 & 63]);
+            sb.Append(left > 1 ? (char)Digits[v >> 6 & 63] : '=');
+            sb.Append(left > 2 ? (char)Digits[v & 63] : '=');
+        }
+        return sb.ToString();
+    }
+}

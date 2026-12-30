@@ -22,6 +22,16 @@ namespace Microsoft.CodeAnalysis.CSharp
             return conversion.Exists ? CreateConversion(value, conversion, target, diagnostics) : value;
         }
 
+        private static bool IsPropagation(BoundExpression? receiver) => receiver is BoundCall { WasCompilerGenerated: true, Method: { Name: "Propagate", IsExtern: true } };
+
+        private bool CanPropagate(BoundExpression receiver, out BoundExpression result, BindingDiagnosticBag diagnostics)
+        {
+            result = receiver;
+            if (!receiver.Syntax.IsBSharp() || !receiver.Type.IsResultOrOption()) return false;
+            result = MakeInvocationExpression(receiver.Syntax, receiver, "Propagate", ImmutableArray<BoundExpression>.Empty, diagnostics).MakeCompilerGenerated();
+            return true;
+        }
+
         /// <summary>Shape.Circle(2.0): builds an enum case without `new`.</summary>
         private bool TryBindSumTypeCase(InvocationExpressionSyntax node, BindingDiagnosticBag diagnostics, out BoundExpression result)
         {

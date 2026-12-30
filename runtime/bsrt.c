@@ -17,8 +17,18 @@ static char** s_argv;
 
 static void flush_out(void);
 
+// Runs when the program ends by any path the runtime controls, before the last message.
+static void (*s_at_exit[8])(void);
+static int s_at_exit_count;
+void bs_at_exit(void (*f)(void)) {
+    for (int i = 0; i < s_at_exit_count; i++) if (s_at_exit[i] == f) return;
+    if (s_at_exit_count < 8) s_at_exit[s_at_exit_count++] = f;
+}
+static void run_at_exit(void) { while (s_at_exit_count > 0) s_at_exit[--s_at_exit_count](); }
+
 _Noreturn static void die(const char* kind, const char* p, int len) {
     flush_out();
+    run_at_exit();
     fprintf(stderr, "%s: %.*s\n", kind, len, p);
     fflush(stderr);
     if (getenv("BSHARP_ABORT")) abort();
@@ -318,6 +328,7 @@ void bs_sb_append(bs_obj* o, bs_str t) {
     s->length += t.len;
 }
 void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; s->length += encode(c, (char*)sb_room(s, 4)); }
+void bs_sb_append_byte(bs_obj* o, uint8_t b) { sb_obj* s = (sb_obj*)o; *sb_room(s, 1) = b; s->length++; }
 bs_str bs_sb_to_string(uint8_t* d, int32_t len) { return bs_string_new((char*)d, len); }
 
 // ---- process ----
@@ -365,8 +376,10 @@ bs_str* bs_args(void) {
     for (int64_t i = 0; i < n; i++) a[i] = bs_string_new(s_argv[i + 1], (int64_t)strlen(s_argv[i + 1]));
     return a;
 }
+void bs_flush(void) { lock_out(); flush_out(); unlock_out(); }
 int bs_finish(int code) {
     flush_out();
+    run_at_exit();
 #ifdef BS_COUNT
     if (s_live != 0) { fprintf(stderr, "memory leak: %" PRId64 " blocks were not freed\n", (int64_t)s_live); if (code == 0) code = 102; }
 #endif

@@ -1,0 +1,197 @@
+using System.IO;
+
+// The same checks run on the real disk and on the one in memory, so the double cannot drift from the real thing.
+static string Say(Result<Unit, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+
+// `posix` is false on WebAssembly, which has no locks, permissions or real paths.
+static void Contract(string root, bool posix) needs FileSystem, Random fails IoError
+{
+    var deep = Path.Join(root, "a/b/c");
+    Assert.Equal("NotFound", Say(FileSystem.CreateDirectory(deep)));
+    Directory.Create(deep)?;
+    Directory.Create(deep)?;
+    Assert.Equal("AlreadyExists", Say(FileSystem.CreateDirectory(deep)));
+
+    var x = Path.Join(deep, "x.txt");
+    File.WriteAllText(x, "one\r\ntwo\n")?;
+    File.AppendAllText(x, "três")?;
+    var lines = File.ReadAllLines(x)?;
+    Assert.Equal(3, lines.Count);
+    Assert.Equal("one", lines[0]);
+    Assert.Equal("três", lines[2]);
+    var info = FileSystem.GetInfo(x)?;
+    Assert.Equal(FileKind.File, info.Kind);
+    Assert.Equal(14L, info.Length);
+    Assert.True(File.Exists(x));
+    Assert.False(File.Exists(Path.Join(deep, "y")));
+    Assert.True(Directory.Exists(deep));
+    Assert.False(Directory.Exists(x));
+
+    // Modes
+    Assert.True(FileSystem.Open(x, FileMode.CreateNew) is { IsError: true });
+    Assert.True(FileSystem.Open(deep, FileMode.Read) is { IsError: true } d && d.Error.Kind == IoErrorKind.IsADirectory);
+    Assert.True(FileSystem.Open(Path.Join(x, "z"), FileMode.Read) is { IsError: true } n && n.Error.Kind == IoErrorKind.NotADirectory);
+    {
+        var f = FileSystem.Open(Path.Join(root, "rw"), FileMode.ReadWrite)?;
+        f.Write("0123456789")?;
+        f.Seek(4)?;
+        f.Write("XY")?;
+        Assert.Equal(6L, f.Position()?);
+        f.Seek(12)?;
+        f.Write("Z")?;
+        Assert.Equal(13L, f.Length()?);
+        f.Seek(3)?;
+        var b = new byte[4];
+        f.ReadExactly(mut b, 0, 4)?;
+        Assert.Equal("3XY6", Utf8.GetString(b));
+        f.SetLength(5)?;
+        f.Seek(0)?;
+        Assert.Equal("0123X", f.ReadTextToEnd()?);
+        Assert.Equal(0, f.Read(mut b, 0, 4)?);
+        f.SetLength(7)?;
+        f.Seek(5)?;
+        var zeros = f.ReadToEnd()?;
+        Assert.Equal(2, zeros.Length);
+        Assert.Equal((byte)0, zeros[1]);
+        f.Sync()?;
+        f.Close()?;
+    }
+
+    // Locks belong to the open file.
+    if (posix)
+    {
+        var one = FileSystem.Open(x, FileMode.ReadWrite)?;
+        var two = FileSystem.Open(x, FileMode.ReadWrite)?;
+        one.Lock()?;
+        Assert.False(two.TryLock()?);
+        Assert.False(two.TryLock(shared: true)?);
+        one.Unlock()?;
+        Assert.True(two.TryLock(shared: true)?);
+        Assert.True(one.TryLock(shared: true)?);
+        Assert.False(one.TryLock()?);
+    }
+
+    // A removed file stays readable while open.
+    {
+        var open = File.Open(x)?;
+        FileSystem.Remove(x)?;
+        Assert.False(File.Exists(x));
+        Assert.Equal(14, open.ReadToEnd()? is var all ? all.Length : 0);
+    }
+
+    // Links
+    File.WriteAllText(Path.Join(deep, "real"), "content")?;
+    var link = Path.Join(root, "link");
+    FileSystem.CreateLink(link, "a/b/c/real")?;
+    Assert.Equal("content", File.ReadAllText(link)?);
+    Assert.Equal("a/b/c/real", FileSystem.ReadLink(link)?);
+    Assert.Equal(FileKind.SymbolicLink, FileSystem.GetLinkInfo(link) is { IsOk: true } l ? l.Value.Kind : FileKind.Other);
+    if (posix) Assert.Equal(FileSystem.GetRealPath(Path.Join(deep, "real"))?, FileSystem.GetRealPath(link)?);
+    FileSystem.CreateLink(Path.Join(root, "loop"), "loop")?;
+    Assert.True(File.ReadAllText(Path.Join(root, "loop")) is { IsError: true } e && e.Error.Kind == IoErrorKind.InvalidInput);
+    FileSystem.CreateLink(Path.Join(root, "dir"), "a/b")?;
+    Assert.Equal("content", File.ReadAllText(Path.Join(root, "dir/c/real"))?);
+    FileSystem.Remove(Path.Join(root, "loop"))?;
+
+    // Rename and copy
+    var y = Path.Join(root, "y");
+    FileSystem.Copy(link, y)?;
+    Assert.Equal("content", File.ReadAllText(y)?);
+    Assert.Equal("InvalidInput", Say(FileSystem.Copy(y, y)));
+    File.WriteAllText(Path.Join(root, "z"), "zed")?;
+    FileSystem.Rename(Path.Join(root, "z"), y)?;
+    Assert.Equal("zed", File.ReadAllText(y)?);
+    Assert.Equal("InvalidInput", Say(FileSystem.Rename(Path.Join(root, "a"), Path.Join(deep, "inside"))));
+    Assert.Equal("NotADirectory", Say(FileSystem.Rename(Path.Join(root, "a"), y)));
+    Assert.Equal("NotFound", Say(FileSystem.Rename(Path.Join(root, "none"), y)));
+
+    // Whole trees
+    var walked = Directory.Walk(root)?;
+    Assert.Equal("a/b/c/real dir link rw y", Names(root, walked));
+    Directory.Copy(Path.Join(root, "a"), Path.Join(root, "copy"))?;
+    Assert.Equal("content", File.ReadAllText(Path.Join(root, "copy/b/c/real"))?);
+    Assert.Equal("DirectoryNotEmpty", Say(FileSystem.RemoveDirectory(Path.Join(root, "copy"))));
+    Directory.Delete(Path.Join(root, "copy"))?;
+    Assert.False(Directory.Exists(Path.Join(root, "copy")));
+
+    // Replacing in one step leaves no temporary file behind.
+    File.WriteAtomically(y, Utf8.View("new"))?;
+    Assert.Equal("new", File.ReadAllText(y)?);
+    Assert.Equal(5, Directory.Walk(root) is { IsOk: true } w ? w.Value.Count : 0);
+
+    // Attributes
+    if (posix) FileSystem.SetPermissions(y, 384)?;
+    var when = new DateTime(2020, 2, 29, 12, 30, 15);
+    FileSystem.SetModified(y, when)?;
+    var after = FileSystem.GetInfo(y)?;
+    if (posix) Assert.Equal(384, after.Permissions);
+    Assert.Equal(when, after.Modified);
+
+    // Bad data and bad names
+    File.WriteAllBytes(y, new byte[] { 104, 255 })?;
+    Assert.True(File.ReadAllText(y) is { IsError: true } u && u.Error.Kind == IoErrorKind.InvalidData);
+    Assert.Equal("NotFound", Say(FileSystem.Remove("")));
+}
+
+static string Names(string root, List<string> paths)
+{
+    var text = new StringBuilder();
+    foreach (var p in paths) { if (text.Length > 0) text.Append(' '); text.Append(Path.GetRelative(root, p)); }
+    return text.ToString();
+}
+
+test "file system contract in memory"
+{
+    provide (new MemoryFileSystem(), new SeededRandom(1)) { Contract("/", true)?; }
+}
+test "file system contract on disk"
+{
+    provide (new HostFileSystem(), new HostRandom(), new HostEnvironment())
+    {
+        var root = Directory.CreateTemp("bsharp-test-")?;
+        defer { _ = Directory.Delete(root); }
+        Contract(root, Environment.Platform() != Platform.WebAssembly)?;
+    }
+}
+test "failures can be injected"
+{
+    var disk = new MemoryFileSystem();
+    disk.FailOn("/etc/config", IoErrorKind.StorageFull);
+    provide (disk)
+    {
+        Directory.Create("/etc")?;
+        Assert.Equal("StorageFull", Say(File.WriteAllText("/etc/config", "x")));
+    }
+    disk.ClearFailures();
+    provide (disk) { File.WriteAllText("/etc/config", "x")?; }
+}
+test "read-only files cannot be written in memory"
+{
+    provide (new MemoryFileSystem())
+    {
+        File.WriteAllText("/f", "x")?;
+        FileSystem.SetPermissions("/f", 256)?;
+        Assert.Equal("PermissionDenied", Say(File.WriteAllText("/f", "y")));
+        Assert.Equal("x", File.ReadAllText("/f")?);
+    }
+}
+test "paths"
+{
+    Assert.Equal<string>("c.txt", Path.GetFileName("/a/b/c.txt"));
+    Assert.Equal<string>(".txt", Path.GetExtension("/a.b/c.txt"));
+    Assert.Equal<string>("", Path.GetExtension("/a.b/.profile"));
+    Assert.Equal<string>("c.tar", Path.GetFileNameWithoutExtension("c.tar.gz"));
+    Assert.Equal<string>("/a/x.md", Path.ChangeExtension("/a/x.txt", ".md"));
+    Assert.Equal<string>("/a/c", Path.Normalize("//a/./b/../c/"));
+    Assert.Equal<string>("../x", Path.Normalize("a/../../x"));
+    Assert.Equal<string>("/", Path.Normalize("/.."));
+    Assert.Equal<string>(".", Path.Normalize("a/.."));
+    Assert.Equal<string>("../../d/e", Path.GetRelative("/a/b/c", "/a/d/e"));
+    Assert.Equal<string>(".", Path.GetRelative("/a", "/a/"));
+    Assert.Equal<string>("/b", Path.Join("/a", "/b"));
+    Assert.Equal<string>("a/b", Path.Join("a", "b"));
+    Assert.True(Path.GetDirectoryName("x") is null);
+    Assert.True(Path.GetDirectoryName("/") is null);
+    Assert.True(Path.GetDirectoryName("/x") is string r && r == "/");
+    Assert.True(Path.GetDirectoryName("/a/x") is string s && s == "/a");
+}

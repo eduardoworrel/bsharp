@@ -1,0 +1,397 @@
+namespace System.IO;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// Files in memory, for tests. Starts with only `/`, which is also what relative paths start from.
+/// Behaves like a POSIX disk: links, permissions, locks, and open files that outlive their removal.
+public layer MemoryFileSystem : FileSystem
+{
+    private const int MaxLinks = 40;
+
+    private sealed class Node
+    {
+        public string Name;
+        public FileKind Kind;
+        public int Parent;
+        public List<int> Children = new();
+        public Shared<Mutex<MemoryContent>> Content = new(new Mutex<MemoryContent>(new MemoryContent()));
+        public string Target = "";
+        public int Mode;
+        public DateTime Modified;
+        public Node(string name, FileKind kind, int parent, DateTime now) { Name = name.Clone(); Kind = kind; Parent = parent; Mode = kind == FileKind.Directory ? 493 : 420; Modified = now; }
+    }
+    /// Nodes are numbered by position; removed ones leave their place empty. The root is 0.
+    private sealed class Disk
+    {
+        public List<Node?> Nodes = new();
+        public List<(string, IoErrorKind)> Failures = new();
+        public DateTime Now = new DateTime(2000, 1, 1);
+        public Disk() { Nodes.Add(new Node("", FileKind.Directory, 0, Now)); }
+    }
+    private readonly Mutex<Disk> _disk = new(new Disk());
+
+    /// Every operation on this path fails with the given error until `ClearFailures`.
+    public void FailOn(string path, IoErrorKind kind) { var d = _disk.Lock(); d.Value.Failures.Add((Absolute(path), kind)); }
+    public void ClearFailures() { var d = _disk.Lock(); d.Value.Failures.Clear(); }
+    /// The modification time given to files from now on.
+    public void SetTime(DateTime now) { var d = _disk.Lock(); d.Value.Now = now; }
+
+    private static string Absolute(string path) => Path.Normalize(Path.Join("/", path));
+
+    private static view Node At(Disk d, int id) { if (d.Nodes[id] is Node n) return n; Rt.Panic("removed file"); return d.Nodes[id]!; }
+
+    private static int Child(Disk d, int dir, string name)
+    {
+        foreach (var id in At(d, dir).Children) if (At(d, id).Name == name) return id;
+        return -1;
+    }
+
+    /// Node of a path, or minus the error kind.
+    private static int Find(Disk d, int from, string path, bool follow, int links)
+    {
+        if (path.Length == 0) return -(int)IoErrorKind.NotFound;
+        int at = path[0] == '/' ? 0 : from;
+        var parts = path.Split("/");
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var part = parts[i];
+            if (part.Length == 0 || part == ".") continue;
+            if (At(d, at).Kind != FileKind.Directory) return -(int)IoErrorKind.NotADirectory;
+            if (part == "..") { at = At(d, at).Parent; continue; }
+            int next = Child(d, at, part);
+            if (next < 0) return -(int)IoErrorKind.NotFound;
+            if (At(d, next).Kind == FileKind.SymbolicLink && (follow || i < parts.Count - 1))
+            {
+                if (links >= MaxLinks) return -(int)IoErrorKind.InvalidInput;
+                next = Find(d, at, At(d, next).Target, true, links + 1);
+                if (next < 0) return next;
+            }
+            at = next;
+        }
+        return at;
+    }
+
+    private static int Lookup(Disk d, string path, bool follow, string operation) fails IoError
+    {
+        Injected(d, path, operation)?;
+        int id = Find(d, 0, path, follow, 0);
+        if (id < 0) fail new IoError((IoErrorKind)(-id), operation, path);
+        return id;
+    }
+    private static void Injected(Disk d, string path, string operation) fails IoError
+    {
+        if (d.Failures.Count == 0) return;
+        var full = Absolute(path);
+        for (int i = 0; i < d.Failures.Count; i++) if (d.Failures[i].Item1 == full) fail new IoError(d.Failures[i].Item2, operation, path);
+    }
+
+    /// Directory where a new entry goes; fails if the name is taken.
+    private static int Room(Disk d, string path, string operation) fails IoError
+    {
+        Injected(d, path, operation)?;
+        if (Find(d, 0, path, false, 0) >= 0) fail new IoError(IoErrorKind.AlreadyExists, operation, path);
+        return Folder(d, path, operation)?;
+    }
+    private static int Folder(Disk d, string path, string operation) fails IoError
+    {
+        var clean = Trimmed(path);
+        int dir = 0;
+        if (Path.GetDirectoryName(clean) is string parent) dir = Lookup(d, parent, true, operation)?;
+        var node = At(d, dir);
+        if (node.Kind != FileKind.Directory) fail new IoError(IoErrorKind.NotADirectory, operation, path);
+        if ((node.Mode & 128) == 0) fail new IoError(IoErrorKind.PermissionDenied, operation, path);
+        return dir;
+    }
+    /// `a/b/` names the same entry as `a/b`.
+    private static view string Trimmed(string path)
+    {
+        int n = path.Length;
+        while (n > 1 && path[n - 1] == '/') n--;
+        return path.Substring(0, n);
+    }
+
+    private static int Insert(mut Disk d, int dir, string name, FileKind kind)
+    {
+        var node = new Node(name, kind, dir, d.Now);
+        int id = 0;
+        for (int i = 1; i < d.Nodes.Count; i++) if (d.Nodes[i] == null) { id = i; break; }
+        if (id == 0) { id = d.Nodes.Count; d.Nodes.Add(move node); }
+        else d.Nodes[id] = move node;
+        d.Nodes[dir]!.Children.Add(id);
+        d.Nodes[dir]!.Modified = d.Now;
+        return id;
+    }
+    private static void Detach(mut Disk d, int id)
+    {
+        int parent = At(d, id).Parent;
+        var now = d.Now;
+        var folder = d.Nodes[parent]!;
+        for (int i = 0; i < d.Nodes[parent]!.Children.Count; i++)
+            if (d.Nodes[parent]!.Children[i] == id) { d.Nodes[parent]!.Children.RemoveAt(i); break; }
+        d.Nodes[parent]!.Modified = now;
+    }
+
+    public FileStream Open(string path, FileMode mode) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = -1;
+        Injected(g.Value, path, "open")?;
+        int found = Find(g.Value, 0, path, true, 0);
+        if (found < 0 && found != -(int)IoErrorKind.NotFound) fail new IoError((IoErrorKind)(-found), "open", path);
+        if (found >= 0)
+        {
+            if (mode == FileMode.CreateNew) fail new IoError(IoErrorKind.AlreadyExists, "open", path);
+            var node = At(g.Value, found);
+            if (node.Kind == FileKind.Directory) fail new IoError(IoErrorKind.IsADirectory, "open", path);
+            int wanted = mode == FileMode.Read ? 256 : mode == FileMode.ReadWrite ? 384 : 128;
+            if ((node.Mode & wanted) != wanted) fail new IoError(IoErrorKind.PermissionDenied, "open", path);
+            id = found;
+        }
+        else
+        {
+            if (mode == FileMode.Read) fail new IoError(IoErrorKind.NotFound, "open", path);
+            int dir = Folder(g.Value, path, "open")?;
+            if (path[path.Length - 1] == '/') fail new IoError(IoErrorKind.IsADirectory, "open", path);
+            // A link to nothing already has the name.
+            if (Child(g.Value, dir, Path.GetFileName(path)) >= 0) fail new IoError(IoErrorKind.NotFound, "open", path);
+            id = Insert(mut g.Value, dir, Path.GetFileName(path), FileKind.File);
+        }
+        var content = At(g.Value, id).Content.Share();
+        if (mode != FileMode.Read)
+        {
+            var now = g.Value.Now;
+            if (mode == FileMode.Create) { var c = content.Value.Lock(); c.Value.Bytes.Clear(); }
+            if (mode == FileMode.Create) g.Value.Nodes[id]!.Modified = now;
+        }
+        return new MemoryFile(move content, path, mode);
+    }
+
+    public FileInfo GetInfo(string path) fails IoError => Info(path, true)?;
+    public FileInfo GetLinkInfo(string path) fails IoError => Info(path, false)?;
+    private FileInfo Info(string path, bool follow) fails IoError
+    {
+        var g = _disk.Lock();
+        var n = At(g.Value, Lookup(g.Value, path, follow, "inspect")?);
+        long length = n.Target.Length;
+        if (n.Kind == FileKind.File) { var c = n.Content.Value.Lock(); length = c.Value.Bytes.Length; }
+        return new FileInfo(n.Kind, length, n.Modified, n.Mode);
+    }
+
+    public List<DirectoryEntry> List(string directory) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = Lookup(g.Value, directory, true, "list")?;
+        if (At(g.Value, id).Kind != FileKind.Directory) fail new IoError(IoErrorKind.NotADirectory, "list", directory);
+        var all = new List<DirectoryEntry>();
+        foreach (var c in At(g.Value, id).Children) { var n = At(g.Value, c); all.Add(new DirectoryEntry(n.Name.Clone(), n.Kind)); }
+        all.Sort((a, b) => a.Name.CompareTo(b.Name));
+        return all;
+    }
+
+    public void CreateDirectory(string path) fails IoError
+    {
+        var g = _disk.Lock();
+        int dir = Room(g.Value, path, "create directory")?;
+        Insert(mut g.Value, dir, Path.GetFileName(Trimmed(path)), FileKind.Directory);
+    }
+
+    public void Remove(string path) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = Lookup(g.Value, path, false, "remove")?;
+        if (At(g.Value, id).Kind == FileKind.Directory) fail new IoError(IoErrorKind.IsADirectory, "remove", path);
+        Folder(g.Value, path, "remove")?;
+        Detach(mut g.Value, id);
+        g.Value.Nodes[id] = null;
+    }
+
+    public void RemoveDirectory(string path) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = Lookup(g.Value, path, false, "remove directory")?;
+        if (At(g.Value, id).Kind != FileKind.Directory) fail new IoError(IoErrorKind.NotADirectory, "remove directory", path);
+        if (id == 0) fail new IoError(IoErrorKind.Busy, "remove directory", path);
+        if (At(g.Value, id).Children.Count > 0) fail new IoError(IoErrorKind.DirectoryNotEmpty, "remove directory", path);
+        Folder(g.Value, path, "remove directory")?;
+        Detach(mut g.Value, id);
+        g.Value.Nodes[id] = null;
+    }
+
+    public void Rename(string from, string to) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = Lookup(g.Value, from, false, "rename")?;
+        Folder(g.Value, from, "rename")?;
+        Injected(g.Value, to, "rename")?;
+        int dir = Folder(g.Value, to, "rename")?;
+        // A directory cannot move into itself.
+        for (int up = dir; up != 0; up = At(g.Value, up).Parent) if (up == id) fail new IoError(IoErrorKind.InvalidInput, "rename", from);
+        var name = Path.GetFileName(Trimmed(to)).Clone();
+        int old = Child(g.Value, dir, name);
+        if (old == id) return;
+        bool folder = At(g.Value, id).Kind == FileKind.Directory;
+        if (old >= 0)
+        {
+            bool oldFolder = At(g.Value, old).Kind == FileKind.Directory;
+            if (oldFolder && !folder) fail new IoError(IoErrorKind.IsADirectory, "rename", from);
+            if (!oldFolder && folder) fail new IoError(IoErrorKind.NotADirectory, "rename", from);
+            if (At(g.Value, old).Children.Count > 0) fail new IoError(IoErrorKind.DirectoryNotEmpty, "rename", from);
+            Detach(mut g.Value, old);
+            g.Value.Nodes[old] = null;
+        }
+        Detach(mut g.Value, id);
+        g.Value.Nodes[id]!.Name = move name;
+        g.Value.Nodes[id]!.Parent = dir;
+        g.Value.Nodes[dir]!.Children.Add(id);
+    }
+
+    public void Copy(string from, string to) fails IoError
+    {
+        var source = Open(from, FileMode.Read)?;
+        var info = GetInfo(from)?;
+        {
+            var g = _disk.Lock();
+            if (Find(g.Value, 0, from, true, 0) == Find(g.Value, 0, to, true, 0)) fail new IoError(IoErrorKind.InvalidInput, "copy", from);
+        }
+        bool isNew = GetInfo(to).IsError;
+        var target = Open(to, FileMode.Create)?;
+        source.CopyTo(mut target)?;
+        if (isNew) SetPermissions(to, info.Permissions)?;
+    }
+
+    public void CreateLink(string path, string target) fails IoError
+    {
+        var g = _disk.Lock();
+        if (target.Length == 0) fail new IoError(IoErrorKind.NotFound, "create link", path);
+        int dir = Room(g.Value, path, "create link")?;
+        int id = Insert(mut g.Value, dir, Path.GetFileName(path), FileKind.SymbolicLink);
+        g.Value.Nodes[id]!.Target = target.Clone();
+    }
+    public string ReadLink(string path) fails IoError
+    {
+        var g = _disk.Lock();
+        var n = At(g.Value, Lookup(g.Value, path, false, "read link")?);
+        if (n.Kind != FileKind.SymbolicLink) fail new IoError(IoErrorKind.InvalidInput, "read link", path);
+        return n.Target.Clone();
+    }
+    public void SetPermissions(string path, int mode) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = Lookup(g.Value, path, true, "change permissions of")?;
+        g.Value.Nodes[id]!.Mode = mode & 4095;
+    }
+    public void SetModified(string path, DateTime time) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = Lookup(g.Value, path, true, "set the time of")?;
+        g.Value.Nodes[id]!.Modified = time;
+    }
+    public string GetRealPath(string path) fails IoError
+    {
+        var g = _disk.Lock();
+        int id = Lookup(g.Value, path, true, "resolve")?;
+        if (id == 0) return "/";
+        var text = "";
+        for (int at = id; at != 0; at = At(g.Value, at).Parent) text = $"/{At(g.Value, at).Name}{text}";
+        return text;
+    }
+}
+
+internal sealed class MemoryContent
+{
+    public ByteBuffer Bytes = new();
+    /// Tasks holding the shared lock, or -1 for the exclusive one.
+    public int Locks;
+    public MemoryContent() { }
+}
+
+internal sealed class MemoryFile : FileStream
+{
+    private readonly Shared<Mutex<MemoryContent>> _content;
+    private readonly string _path;
+    private readonly bool _reads;
+    private readonly bool _writes;
+    private readonly bool _appends;
+    private long _at;
+    private int _lock; // 0 none, 1 shared, 2 exclusive
+    private bool _closed;
+
+    internal MemoryFile(move Shared<Mutex<MemoryContent>> content, string path, FileMode mode)
+    {
+        _content = move content;
+        _path = path.Clone();
+        _reads = mode is FileMode.Read or FileMode.ReadWrite or FileMode.CreateNew;
+        _writes = mode != FileMode.Read;
+        _appends = mode == FileMode.Append;
+    }
+    ~MemoryFile() { Release(); }
+
+    private mut void Release()
+    {
+        if (_lock == 0) return;
+        var c = _content.Value.Lock();
+        c.Value.Locks = _lock == 2 ? 0 : c.Value.Locks - 1;
+        _lock = 0;
+    }
+    private void Open(string operation) fails IoError { if (_closed) fail new IoError(IoErrorKind.Closed, operation, _path); }
+
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        Open("read")?;
+        if (!_reads) fail new IoError(IoErrorKind.Closed, "read", _path, "opened only for writing");
+        var c = _content.Value.Lock();
+        int n = (int)Math.Min((long)count, Math.Max(0L, c.Value.Bytes.Length - _at));
+        Bytes.Copy(c.Value.Bytes.Data, n == 0 ? 0 : (int)_at, mut buffer, offset, n);
+        _at += n;
+        return n;
+    }
+    public override mut void Write(byte[] data, int offset, int count) fails IoError
+    {
+        Open("write")?;
+        if (!_writes) fail new IoError(IoErrorKind.Closed, "write", _path, "opened only for reading");
+        var c = _content.Value.Lock();
+        if (_appends) _at = c.Value.Bytes.Length;
+        if (_at + count > int.MaxValue) fail new IoError(IoErrorKind.StorageFull, "write", _path);
+        if (_at > c.Value.Bytes.Length) c.Value.Bytes.Resize((int)_at);
+        c.Value.Bytes.WriteAt((int)_at, data, offset, count);
+        _at += count;
+    }
+    public override mut long Position() fails IoError { Open("seek in")?; return _at; }
+    public override mut void Seek(long position) fails IoError
+    {
+        Open("seek in")?;
+        if (position < 0) fail new IoError(IoErrorKind.InvalidInput, "seek in", _path);
+        _at = position;
+    }
+    public override mut void SeekToEnd() fails IoError { _at = Length()?; }
+    public override mut long Length() fails IoError { Open("inspect")?; var c = _content.Value.Lock(); return c.Value.Bytes.Length; }
+    public override mut void SetLength(long length) fails IoError
+    {
+        Open("resize")?;
+        if (length < 0 || !_writes) fail new IoError(IoErrorKind.InvalidInput, "resize", _path);
+        if (length > int.MaxValue) fail new IoError(IoErrorKind.StorageFull, "resize", _path);
+        var c = _content.Value.Lock();
+        c.Value.Bytes.Resize((int)length);
+    }
+    public override mut void Sync() fails IoError { Open("sync")?; }
+    public override mut void Lock(bool shared = false) fails IoError
+    {
+        while (!TryLock(shared)?)
+            if (!Task.Sleep(1)) fail new IoError(IoErrorKind.Cancelled, "lock", _path);
+    }
+    public override mut bool TryLock(bool shared = false) fails IoError
+    {
+        Open("lock")?;
+        Release();
+        var c = _content.Value.Lock();
+        if (shared ? c.Value.Locks < 0 : c.Value.Locks != 0) return false;
+        c.Value.Locks = shared ? c.Value.Locks + 1 : -1;
+        _lock = shared ? 1 : 2;
+        return true;
+    }
+    public override mut void Unlock() fails IoError { Open("unlock")?; Release(); }
+    public override mut void Close() fails IoError { Open("close")?; Release(); _closed = true; }
+}

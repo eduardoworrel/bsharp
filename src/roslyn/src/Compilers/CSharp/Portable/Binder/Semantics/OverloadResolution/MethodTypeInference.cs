@@ -648,6 +648,9 @@ namespace Microsoft.CodeAnalysis.CSharp
             {
                 // Either the argument is not a tuple literal, or we were unable to do the inference from its elements, let's try to infer from argument type
                 var argumentType = _extensions.GetTypeWithAnnotations(argument);
+                // B#: passing a `view X` to a `T` means X; parameters borrow anyway.
+                if (kind is ExactOrBoundsKind.LowerBound && argumentType.Type.IsView() && target.Type is TypeParameterSymbol)
+                    argumentType = ((NamedTypeSymbol)argumentType.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
                 if (IsReallyAType(argumentType.Type))
                 {
                     ExactOrBoundsInference(kind, argumentType, target, ref useSiteInfo);
