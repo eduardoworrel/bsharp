@@ -53,7 +53,7 @@ public static class NativeToolchain
     {
         if (Environment.GetEnvironmentVariable("WASI_SDK_PATH") is { Length: > 0 } sdk) return ["--target=wasm32-wasi", "--sysroot=" + Path.Combine(sdk, "share", "wasi-sysroot")];
         if (Directory.Exists("/usr/include/wasm32-wasi")) return ["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"];
-        throw new CliError("WebAssembly builds need the WASI SDK: set WASI_SDK_PATH, or on Debian and Ubuntu install wasi-libc and libclang-rt-18-dev-wasm32", 1);
+        throw new CliError("WebAssembly builds need the WASI SDK: set WASI_SDK_PATH, or on Debian and Ubuntu install wasi-libc, libclang-rt-18-dev-wasm32 and binaryen", 1);
     }
 
     /// <summary>Compiles and links; `more` are C files of this program alone. Returns what the compiler printed when it fails.</summary>
@@ -62,6 +62,10 @@ public static class NativeToolchain
         var flags = CompileFlags(o);
         // The runtime rarely changes, so its objects are kept between builds.
         var c = File.ReadAllText(cfile);
+        bool fibers = o.Wasm && (c.Contains("bs_task_start(") || c.Contains("bs_scope_spawn("));
+        // With -O2, clang runs wasm-opt by itself after linking, which would inline the functions that switch stacks before
+        // the Asyncify pass sees them. So clang gets -O0, and its two halves get their real level.
+        if (fibers) flags.AddRange(["-DBS_FIBERS", .. o.Release ? ["-O0", "-Xclang", "-O2"] : Array.Empty<string>()]);
         var vendor = c.Contains("bscrypto_") || c.Contains("bstls_");
         if (vendor) flags.AddRange(Vendor.Includes(RuntimeDir));
         var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
@@ -73,8 +77,8 @@ public static class NativeToolchain
         // TLS builds on cryptography, and cryptography on bsio.
         bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio");
 
-        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. Libraries()]);
-        return code == 0 ? null : err;
+        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. fibers && o.Release ? ["-Wl,-O2,--lto-O2"] : Array.Empty<string>(), .. Libraries()]);
+        return code != 0 ? err : fibers ? Asyncify(output, o.Release) : null;
 
         IEnumerable<string> Libraries()
         {
@@ -83,6 +87,14 @@ public static class NativeToolchain
             if (OperatingSystem.IsWindows()) foreach (var l in new[] { "-lgdi32", "-luser32", "-lshell32", "-ladvapi32" }) yield return l;
             if (OperatingSystem.IsMacOS()) { yield return "-framework"; yield return "Cocoa"; }
         }
+    }
+
+    /// <summary>Lets the program suspend a stack and resume another, which is how tasks take turns on WebAssembly.</summary>
+    private static string? Asyncify(string file, bool release)
+    {
+        var tool = Processes.Which("wasm-opt") ?? throw new CliError("programs with tasks need wasm-opt to run on WebAssembly: install binaryen", 1);
+        var (code, _, err) = Processes.Capture(tool, ["--asyncify", release ? "-O2" : "-g", "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", file, "-o", file]);
+        return code == 0 ? null : err;
     }
 
     private static (List<string> Objects, string? Error) Runtime(List<string> flags, List<string> sources)
