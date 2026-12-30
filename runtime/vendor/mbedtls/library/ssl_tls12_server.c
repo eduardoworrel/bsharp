@@ -709,6 +709,8 @@ static int ssl_pick_cert(mbedtls_ssl_context *ssl,
                               cur->cert);
 
         int key_type_matches = 0;
+        /* B#: the suites for ECDSA also serve Ed25519, if the client knows it (RFC 8422) */
+        const int is_ed25519 = mbedtls_pk_get_type(cur->key) == MBEDTLS_PK_ED25519;
 #if defined(MBEDTLS_SSL_ASYNC_PRIVATE)
         key_type_matches = ((ssl->conf->f_async_sign_start != NULL ||
                              mbedtls_pk_can_do_psa(cur->key, pk_alg, pk_usage)) &&
@@ -718,6 +720,10 @@ static int ssl_pick_cert(mbedtls_ssl_context *ssl,
         key_type_matches = (
             mbedtls_pk_can_do_psa(cur->key, pk_alg, pk_usage));
 #endif /* MBEDTLS_SSL_ASYNC_PRIVATE */
+        if (is_ed25519) {
+            key_type_matches = ciphersuite_info->key_exchange == MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA &&
+                               mbedtls_ssl_sig_alg_is_received(ssl, MBEDTLS_TLS1_3_SIG_ED25519);
+        }
         if (!key_type_matches) {
             MBEDTLS_SSL_DEBUG_MSG(3, ("certificate mismatch: key type"));
             continue;
@@ -848,6 +854,7 @@ static int ssl_ciphersuite_match(mbedtls_ssl_context *ssl, int suite_id,
      * a suitable hash algorithm is present. */
     sig_type = mbedtls_ssl_get_ciphersuite_sig_alg(suite_info);
     if (sig_type != MBEDTLS_PK_SIGALG_NONE &&
+        mbedtls_pk_get_type(ssl->handshake->key_cert->key) != MBEDTLS_PK_ED25519 && /* B# */
         mbedtls_ssl_tls12_get_preferred_hash_for_sig_alg(
             ssl, mbedtls_ssl_sig_from_pk_alg(sig_type)) == MBEDTLS_SSL_HASH_NONE) {
         MBEDTLS_SSL_DEBUG_MSG(3, ("ciphersuite mismatch: no suitable hash algorithm "
@@ -2392,7 +2399,8 @@ static int ssl_write_certificate_request(mbedtls_ssl_context *ssl)
     for (; *sig_alg != MBEDTLS_TLS_SIG_NONE; sig_alg++) {
         unsigned char hash = MBEDTLS_BYTE_1(*sig_alg);
 
-        if (mbedtls_ssl_set_calc_verify_md(ssl, hash)) {
+        if (*sig_alg != MBEDTLS_TLS1_3_SIG_ED25519 && /* B# */
+            mbedtls_ssl_set_calc_verify_md(ssl, hash)) {
             continue;
         }
         if (!mbedtls_ssl_sig_alg_is_supported(ssl, *sig_alg)) {
@@ -2745,6 +2753,26 @@ curve_matching_done:
         unsigned char hash[MBEDTLS_MD_MAX_SIZE];
 
         int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+
+        /* B#: Ed25519 signs the parameters after the random bytes of both sides, not their hash. */
+        if (mbedtls_ssl_own_key(ssl) != NULL &&
+            mbedtls_pk_get_type(mbedtls_ssl_own_key(ssl)) == MBEDTLS_PK_ED25519) {
+            unsigned char *message = mbedtls_calloc(1, 64 + dig_signed_len);
+            if (message == NULL) {
+                return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+            }
+            memcpy(message, ssl->handshake->randbytes, 64);
+            memcpy(message + 64, dig_signed, dig_signed_len);
+            MBEDTLS_PUT_UINT16_BE(MBEDTLS_TLS1_3_SIG_ED25519, ssl->out_msg, ssl->out_msglen);
+            ssl->out_msglen += 2;
+            ret = mbedtls_pk_sign_ext(MBEDTLS_PK_SIGALG_ED25519, mbedtls_ssl_own_key(ssl),
+                                      MBEDTLS_MD_NONE, message, 64 + dig_signed_len,
+                                      ssl->out_msg + ssl->out_msglen + 2,
+                                      out_buf_len - ssl->out_msglen - 2,
+                                      signature_len);
+            mbedtls_free(message);
+            return ret;
+        }
 
         /*
          * 2.1: Choose hash algorithm:
@@ -3389,6 +3417,21 @@ static int ssl_parse_certificate_verify(mbedtls_ssl_context *ssl)
         MBEDTLS_SSL_PEND_FATAL_ALERT(MBEDTLS_SSL_ALERT_MSG_HANDSHAKE_FAILURE,
                                      MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER);
         return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
+    }
+
+    /* B#: Ed25519 signs all the messages, not their hash. */
+    if (sig_alg == MBEDTLS_TLS1_3_SIG_ED25519) {
+        if (!mbedtls_pk_can_do_psa(peer_pk, PSA_ALG_PURE_EDDSA, PSA_KEY_USAGE_VERIFY_HASH)) {
+            return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
+        }
+        if (i + 2 > ssl->in_hslen ||
+            i + 2 + (sig_len = MBEDTLS_GET_UINT16_BE(ssl->in_msg, i)) != ssl->in_hslen) {
+            return MBEDTLS_ERR_SSL_DECODE_ERROR;
+        }
+        ret = mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ED25519, peer_pk, MBEDTLS_MD_NONE,
+                                    ssl->handshake->transcript, ssl->handshake->transcript_len,
+                                    ssl->in_msg + i + 2, sig_len);
+        return ret != 0 ? ret : mbedtls_ssl_update_handshake_status(ssl);
     }
 
     /*

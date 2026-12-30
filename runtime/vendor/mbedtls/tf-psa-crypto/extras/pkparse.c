@@ -473,6 +473,12 @@ static int pk_get_pk_alg(unsigned char **p,
         return MBEDTLS_ERROR_ADD(MBEDTLS_ERR_PK_INVALID_ALG, ret);
     }
 
+    /* B#: id-Ed25519 (RFC 8410), which never has parameters */
+    if (alg_oid.len == 3 && memcmp(alg_oid.p, "\x2B\x65\x70", 3) == 0) {
+        *pk_alg = MBEDTLS_PK_ED25519;
+        return params->tag == 0 && params->len == 0 ? 0 : MBEDTLS_ERR_PK_INVALID_ALG;
+    }
+
     ret = mbedtls_oid_get_pk_alg(&alg_oid, pk_alg);
 #if defined(PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY)
     if (ret == MBEDTLS_ERR_OID_NOT_FOUND) {
@@ -543,6 +549,10 @@ int mbedtls_pk_parse_subpubkey(unsigned char **p, const unsigned char *end,
         return ret;
     }
 
+    if (pk_alg == MBEDTLS_PK_ED25519) { /* B# */
+        ret = mbedtls_pk_ed25519_set_pubkey(pk, *p, (size_t) (end - *p));
+        *p += end - *p;
+    } else
 #if defined(PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY)
     if (pk_alg == MBEDTLS_PK_RSA) {
         ret = mbedtls_pk_rsa_set_pubkey(pk, *p, (size_t) (end - *p));
@@ -794,6 +804,17 @@ MBEDTLS_STATIC_TESTABLE int mbedtls_pk_parse_key_pkcs8_unencrypted_der(
         return ret;
     }
 
+    if (pk_alg == MBEDTLS_PK_ED25519) { /* B#: the seed, inside an octet string of its own */
+        if (len != 34 || p[0] != MBEDTLS_ASN1_OCTET_STRING || p[1] != 32) {
+            ret = MBEDTLS_ERR_PK_KEY_INVALID_FORMAT;
+        } else {
+            ret = mbedtls_pk_ed25519_set_key(pk, p + 2, 32);
+        }
+        if (ret != 0) {
+            mbedtls_pk_free(pk);
+            return ret;
+        }
+    } else
 #if defined(PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY)
     if (pk_alg == MBEDTLS_PK_RSA) {
         if (((ret = mbedtls_pk_rsa_set_key(pk, p, len)) != 0) ||

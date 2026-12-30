@@ -734,6 +734,11 @@ struct mbedtls_ssl_handshake_params {
 
     mbedtls_ssl_ciphersuite_t const *ciphersuite_info;
 
+    /* B#: every handshake message so far. In TLS 1.2 a client signs them all with Ed25519, not their hash.
+     * Kept only when a certificate of a client may need it. */
+    unsigned char *transcript;
+    size_t transcript_len, transcript_size;
+
     MBEDTLS_CHECK_RETURN_CRITICAL
     int (*update_checksum)(mbedtls_ssl_context *, const unsigned char *, size_t);
     MBEDTLS_CHECK_RETURN_CRITICAL
@@ -2375,6 +2380,8 @@ static inline int mbedtls_ssl_tls13_sig_alg_for_cert_verify_is_supported(
     const uint16_t sig_alg)
 {
     switch (sig_alg) {
+        case MBEDTLS_TLS1_3_SIG_ED25519: /* B# */
+            break;
 #if defined(PSA_HAVE_ALG_SOME_ECDSA)
 #if defined(PSA_WANT_ALG_SHA_256) && defined(PSA_WANT_ECC_SECP_R1_256)
         case MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256:
@@ -2469,6 +2476,10 @@ static inline int mbedtls_ssl_get_pk_sigalg_and_md_alg_from_sig_alg(
     }
 
     switch (sig_alg) {
+        case MBEDTLS_TLS1_3_SIG_ED25519: /* B#: signs the message itself */
+            *md_alg = MBEDTLS_MD_NONE;
+            *pk_type = MBEDTLS_PK_SIGALG_ED25519;
+            break;
 #if defined(PSA_WANT_ALG_RSA_PSS)
 #if defined(PSA_WANT_ALG_SHA_256)
         case MBEDTLS_TLS1_3_SIG_RSA_PSS_RSAE_SHA256:
@@ -2502,6 +2513,10 @@ static inline int mbedtls_ssl_tls12_sig_alg_is_supported(
     /* High byte is hash */
     unsigned char hash = MBEDTLS_BYTE_1(sig_alg);
     unsigned char sig = MBEDTLS_BYTE_0(sig_alg);
+
+    if (sig_alg == MBEDTLS_TLS1_3_SIG_ED25519) { /* B# */
+        return 1;
+    }
 
     switch (hash) {
 #if defined(PSA_WANT_ALG_MD5)

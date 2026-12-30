@@ -408,7 +408,11 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
 
     /* There's no direct way of extracting a signature algorithm
      * (represented as an element of mbedtls_pk_type_t) from a PK instance. */
-    if (PSA_KEY_TYPE_IS_RSA(key_type)) {
+    const int is_ed25519 = mbedtls_pk_get_type(ctx->issuer_key) == MBEDTLS_PK_ED25519; /* B# */
+    const mbedtls_md_type_t md_alg = is_ed25519 ? MBEDTLS_MD_NONE : ctx->md_alg;
+    if (is_ed25519) {
+        pk_alg = MBEDTLS_PK_SIGALG_ED25519;
+    } else if (PSA_KEY_TYPE_IS_RSA(key_type)) {
         pk_alg = MBEDTLS_PK_SIGALG_RSA_PKCS1V15;
     } else if (PSA_KEY_TYPE_IS_ECC(key_type)) {
         pk_alg = MBEDTLS_PK_SIGALG_ECDSA;
@@ -416,7 +420,7 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
         return MBEDTLS_ERR_X509_INVALID_ALG;
     }
 
-    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg((mbedtls_pk_sigalg_t) pk_alg, ctx->md_alg,
+    if ((ret = mbedtls_x509_oid_get_oid_by_sig_alg((mbedtls_pk_sigalg_t) pk_alg, md_alg,
                                                    &sig_oid, &sig_oid_len)) != 0) {
         return ret;
     }
@@ -489,7 +493,7 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
     /*
      *  Signature   ::=  AlgorithmIdentifier
      */
-    if (pk_alg == MBEDTLS_PK_SIGALG_ECDSA) {
+    if (pk_alg == MBEDTLS_PK_SIGALG_ECDSA || is_ed25519) {
         /*
          * The AlgorithmIdentifier's parameters field must be absent for DSA/ECDSA signature
          * algorithms, see https://www.rfc-editor.org/rfc/rfc5480#page-17 and
@@ -560,7 +564,8 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
     /* Compute hash of CRT. */
     psa_algorithm = mbedtls_md_psa_alg_from_type(ctx->md_alg);
 
-    status = psa_hash_compute(psa_algorithm,
+    status = is_ed25519 ? PSA_SUCCESS :
+             psa_hash_compute(psa_algorithm,
                               c,
                               len,
                               hash,
@@ -571,8 +576,8 @@ int mbedtls_x509write_crt_der(mbedtls_x509write_cert *ctx,
     }
 
 
-    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->issuer_key, ctx->md_alg,
-                                   hash, hash_length, sig, sizeof(sig), &sig_len)) != 0) {
+    if ((ret = mbedtls_pk_sign_ext(pk_alg, ctx->issuer_key, md_alg,
+                                   is_ed25519 ? c : hash, is_ed25519 ? len : hash_length, sig, sizeof(sig), &sig_len)) != 0) {
         return ret;
     }
 
