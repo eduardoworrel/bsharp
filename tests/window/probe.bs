@@ -1,0 +1,42 @@
+// Driven by eng/run-window.py on a real screen. Its state goes to the title of the window, where the script reads it.
+using System.UI;
+
+enum Msg { Name(string Text), Press, Copy, Key, Tick, Leave }
+
+class Probe : App<Msg>
+{
+    private string _name = "";
+    private int _presses;
+    private int _keys;
+    private int _ticks;
+
+    private void Report(mut Commands<Msg> commands) => commands.SetTitle($"probe [{_name}] presses={_presses} keys={_keys} ticks={_ticks}");
+    public mut void Start(mut Commands<Msg> commands) => Report(mut commands);
+    public void View(mut Ui<Msg> ui)
+    {
+        // The button takes the whole width, 40 to 80 units of 1/96 inch from the top.
+        ui.Input("name", _name, t => Msg.Name(move t), "", focus: true, new Style { Height = 5 });
+        ui.Button("Press", Msg.Press, new Style { Height = 5, Self = Align.Stretch });
+        ui.Shortcut(Key.Ctrl('b'), Msg.Copy);
+        ui.Shortcut(Key.Ctrl('k'), Msg.Key);
+        ui.Shortcut(Key.Escape, Msg.Leave);
+        ui.Text($"{ui.Width}x{ui.Height}");
+        if (_presses == 2 && _ticks < 5) ui.Every("tick", 20, Msg.Tick);
+    }
+    public mut void On(move Msg m, mut Commands<Msg> commands)
+    {
+        switch (move m)
+        {
+            case Name(var t): _name = move t; break;
+            case Press: _presses++; break;
+            case Copy: commands.Copy(_name); break;
+            case Key: _keys++; break;
+            case Tick: _ticks++; break;
+            case Leave: commands.Quit(); break;
+        }
+        Report(mut commands);
+    }
+}
+
+if (!WindowApp.Run(new Probe(), "probe", 400, 300)) Console.WriteLine("no screen");
+else Console.WriteLine("closed");

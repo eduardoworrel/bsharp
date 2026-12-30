@@ -1,0 +1,491 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using System.Tty;
+
+/// Sizes of everything in a window, for a screen density.
+internal sealed class WindowMetrics : TextMetrics
+{
+    internal const double TextSize = 15.0;
+    private readonly double _scale;
+    public WindowMetrics(double scale) { _scale = scale; }
+
+    public double Scale => _scale;
+    public int Px(double units) => (int)(units * _scale + 0.5);
+    public double FontSize(Style style) => TextSize * _scale * (style.Scale > 0.0 ? style.Scale : 1.0);
+    public static TextLook Look(Style s) => (s.Bold ? TextLook.Bold : TextLook.None) | (s.Italic ? TextLook.Italic : TextLook.None) | (s.Mono ? TextLook.Mono : TextLook.None);
+
+    public int UnitX => Px(8.0);
+    public int UnitY => Px(8.0);
+    public int BorderSize => Math.Max(1, Px(1.0));
+    public int TextWidth(string text, Style style) => (int)Math.Ceiling(Picture.TextWidth(text, FontSize(style), Look(style)) - 0.2);
+    public int LineHeight(Style style) => (int)(FontSize(style) * 1.4 + 0.5);
+    public int ControlWidth(NodeKind kind) => Px(kind switch
+    {
+        NodeKind.Button => 28.0,
+        NodeKind.Checkbox or NodeKind.Radio => 26.0,
+        NodeKind.Switch => 42.0,
+        NodeKind.Input or NodeKind.TextArea or NodeKind.Item => 20.0,
+        _ => 0.0,
+    });
+    public int ControlHeight(NodeKind kind) => kind switch
+    {
+        // A row of a list takes exactly four units.
+        NodeKind.Item => 4 * UnitY - LineHeight(default),
+        NodeKind.Button => 2 * Px(6.0),
+        NodeKind.Input or NodeKind.TextArea => 2 * Px(7.0),
+        NodeKind.Checkbox or NodeKind.Radio or NodeKind.Switch => 2 * Px(4.0),
+        _ => 0,
+    };
+    public int TitleHeight => LineHeight(default) + Px(4.0);
+}
+
+/// Draws a scene as pixels.
+internal sealed class WindowPainter
+{
+    private readonly bool _dark;
+    /// The person moves with the keyboard: show where the focus is on every control, not only on text.
+    private readonly bool _keyboard;
+    private readonly WindowMetrics _m;
+    private Picture _p = new(1, 1);
+    private double _opacity = 1.0;
+    // Where the focused control is: its ring goes over everything, within the scroll area that holds it.
+    private Clip _view;
+    private Clip _ring;
+    private Clip _ringView;
+    private double _ringRadius;
+
+    public WindowPainter(double scale, bool dark, bool keyboard) { _m = new WindowMetrics(scale); _dark = dark; _keyboard = keyboard; }
+
+    public mut Picture Paint(Scene scene, int width, int height)
+    {
+        _p = new Picture(width, height);
+        _p.Fill(0, 0, width, height, Theme(Role.Surface));
+        if (!scene.Tree.Nodes.IsEmpty)
+        {
+            var all = new Clip(0, 0, width, height);
+            _view = all;
+            Element(scene, 0, all, Theme(Role.Text));
+            for (int i = 1; i < scene.Tree.Nodes.Count; i++)
+            {
+                if (scene.Tree.Nodes[i].Kind != NodeKind.Overlay) continue;
+                Use(all);
+                if (scene.Tree.Nodes[i].Style.Bg.IsDefault) _p.Fill(0, 0, width, height, Color.Hex(0x000000u), 0.45);
+                Element(scene, i, all, Theme(Role.Text));
+            }
+            Ring();
+        }
+        return Memory.Replace(mut _p, new Picture(1, 1));
+    }
+
+    // The same colours as runtime/web/app.css.
+    private Color Theme(Role role) => Color.Hex(_dark
+        ? role switch
+        {
+            Role.Text => 0xe8eaedu, Role.Muted => 0x9aa1abu, Role.Accent => 0x6ba1ffu, Role.OnAccent => 0x0c1626u, Role.Surface => 0x16181cu,
+            Role.Raised => 0x20242au, Role.Border => 0x3a4049u, Role.Success => 0x55c67du, Role.Warning => 0xe0b040u, _ => 0xf0716fu,
+        }
+        : role switch
+        {
+            Role.Text => 0x1c2024u, Role.Muted => 0x60666eu, Role.Accent => 0x2f6fdeu, Role.OnAccent => 0xffffffu, Role.Surface => 0xffffffu,
+            Role.Raised => 0xf7f8fau, Role.Border => 0xd4d8deu, Role.Success => 0x1f8a4cu, Role.Warning => 0x9a6700u, _ => 0xc93434u,
+        });
+    private Color FieldColor => Color.Hex(_dark ? 0x1c1f24u : 0xffffffu);
+    private Color ControlColor => Color.Hex(_dark ? 0x2b3038u : 0xeceef2u);
+    private Color HoverColor => Color.Hex(_dark ? 0x363c46u : 0xe0e3e9u);
+    private Color Resolve(Color c, Color fallback) => c.IsDefault ? fallback : c.IsRole ? Theme(c.Role) : Color.Hex(c.ToRgb());
+
+    private mut void Use(Clip c) => _p.Clip(c.Left, c.Top, c.Right, c.Bottom);
+
+    /// One line of text, `y` at the top of the line.
+    private mut void Line(double x, int y, string text, Style s, Color color)
+    {
+        if (text.Length == 0) return;
+        double size = _m.FontSize(s);
+        double line = (double)_m.LineHeight(s);
+        // Letters reach 0.97 above and 0.24 below the line they stand on.
+        double baseline = Math.Floor((double)y + (line - size * 1.21) / 2.0 + size * 0.97 + 0.5);
+        double opacity = s.Dim ? _opacity * 0.65 : _opacity;
+        _p.Text(x, baseline, text, size, color, WindowMetrics.Look(s), opacity);
+        if (!s.Underline && !s.Strike) return;
+        double width = Picture.TextWidth(text, size, WindowMetrics.Look(s));
+        int thick = Math.Max(1, (int)(size / 15.0 + 0.3));
+        if (s.Underline) _p.Fill((int)x, (int)(baseline + size * 0.13 + 0.5), (int)(width + 0.5), thick, color, opacity);
+        if (s.Strike) _p.Fill((int)x, (int)(baseline - size * 0.28), (int)(width + 0.5), thick, color, opacity);
+    }
+
+    private double Radius(double units) => units * _m.Scale;
+
+    /// Background of a control, and its edge when it has a colour.
+    private mut void Shell(Node n, double radius, Color fill, Color edge)
+    {
+        double x = (double)n.X;
+        double y = (double)n.Y;
+        double w = (double)n.W;
+        double h = (double)n.H;
+        _p.Box(x, y, w, h, Radius(radius), fill, _opacity);
+        if (!edge.IsDefault) _p.Outline(x, y, w, h, Radius(radius), (double)_m.BorderSize, edge, _opacity);
+    }
+    private mut void Ring()
+    {
+        if (_ring.IsEmpty) return;
+        Use(_ringView);
+        double gap = Radius(2.0);
+        _p.Outline((double)_ring.Left - 2.0 * gap, (double)_ring.Top - 2.0 * gap, (double)(_ring.Right - _ring.Left) + 4.0 * gap, (double)(_ring.Bottom - _ring.Top) + 4.0 * gap,
+            _ringRadius + 2.0 * gap, gap, Theme(Role.Accent));
+    }
+
+    private mut void Element(Scene scene, int i, Clip outer, Color inherited)
+    {
+        var n = scene.Tree.Nodes[i];
+        var clip = outer.Within(n.X, n.Y, n.W, n.H);
+        if (clip.IsEmpty) return;
+        var s = n.Style;
+        var fg = Resolve(s.Fg, inherited);
+        bool focused = scene.Focused == i;
+        bool hovered = scene.Hovered == i && !n.Disabled;
+        bool pressed = scene.Pressed == i && hovered;
+        _opacity = n.Disabled ? 0.5 : 1.0;
+        if (n.IsContainer)
+        {
+            Use(clip);
+            double radius = s.Border == BorderKind.Rounded ? 10.0 : 0.0;
+            if (!s.Bg.IsDefault) _p.Box((double)n.X, (double)n.Y, (double)n.W, (double)n.H, Radius(radius), Resolve(s.Bg, fg));
+            if (s.Border != BorderKind.None) Border(n);
+            int edge = s.Border == BorderKind.None ? 0 : _m.BorderSize;
+            if (n.Kind != NodeKind.Overlay && n.Extra.Length > 0)
+                Line((double)(n.X + edge + s.Padding.Left * _m.UnitX), n.Y + edge + Math.Max(s.Padding.Top, edge > 0 ? 1 : 0) * _m.UnitY, n.Extra, new Style { Bold = true }, fg);
+            var inside = clip.Within(n.X + edge, n.Y + edge, n.W - 2 * edge, n.H - 2 * edge);
+            var view = _view;
+            if (n.Kind == NodeKind.Scroll) _view = inside;
+            for (int c = i + 1; c < n.End; c = scene.Tree.Next(c))
+                if (scene.Tree.Nodes[c].Kind != NodeKind.Overlay) Element(scene, c, inside, fg);
+            _view = view;
+            _opacity = 1.0;
+            if (n.Kind == NodeKind.Scroll) { Use(inside); Bar(n.X + n.W - edge, n.Y + edge, n.H - 2 * edge, n.Offset, n.ContentHeight, n.H - 2 * edge); }
+            return;
+        }
+        if (focused && _keyboard && !n.IsEditor)
+        {
+            _ring = new Clip(n.X, n.Y, n.X + n.W, n.Y + n.H);
+            _ringView = _view;
+            _ringRadius = Radius(n.Kind == NodeKind.Button || n.Kind == NodeKind.Item ? 6.0 : 4.0);
+        }
+        Use(clip);
+        bool plain = n.Kind == NodeKind.Text || n.Kind == NodeKind.Link || n.Kind == NodeKind.Canvas || n.Kind == NodeKind.Spacer;
+        if (plain && !s.Bg.IsDefault) _p.Box((double)n.X, (double)n.Y, (double)n.W, (double)n.H, Radius(s.Border == BorderKind.Rounded ? 10.0 : 0.0), Resolve(s.Bg, fg), _opacity);
+        if (plain && s.Border != BorderKind.None) Border(n);
+        int rim = s.Border == BorderKind.None ? 0 : _m.BorderSize;
+        int x = n.X + s.Padding.Left * _m.UnitX + rim;
+        int y = n.Y + s.Padding.Top * _m.UnitY + rim;
+        int w = Math.Max(0, n.W - (s.Padding.Left + s.Padding.Right) * _m.UnitX - 2 * rim);
+        int h = Math.Max(0, n.H - (s.Padding.Top + s.Padding.Bottom) * _m.UnitY - 2 * rim);
+        int line = _m.LineHeight(s);
+        int middle = y + (h - line) / 2;
+        switch (n.Kind)
+        {
+            case NodeKind.Text:
+                Use(clip.Within(x, y, w, h));
+                for (int l = 0; l < n.Lines.Count; l++)
+                {
+                    var t = n.Lines[l];
+                    int shift = s.TextAlign == Align.Center ? (w - t.Width) / 2 : s.TextAlign == Align.End ? w - t.Width : 0;
+                    if (t.Width > w) Line((double)x, y + l * line, Shortened(n.Text.Slice(t.Start, t.Length), w, s), s, fg);
+                    else Line((double)(x + Math.Max(0, shift)), y + l * line, n.Text.Slice(t.Start, t.Length), s, fg);
+                }
+                break;
+            case NodeKind.Link: Line((double)x, middle, n.Text, s, fg); break;
+            case NodeKind.Button:
+            {
+                var fill = Resolve(s.Bg, ControlColor);
+                if (hovered) fill = s.Bg.IsDefault ? HoverColor : fill.Mix(Theme(Role.Text), 0.08);
+                if (pressed) fill = fill.Mix(Theme(Role.Text), 0.12);
+                Shell(n, 6.0, fill, s.Border == BorderKind.None ? Color.Default : Resolve(s.BorderColor, Theme(Role.Border)));
+                int width = _m.TextWidth(n.Text, s);
+                Line((double)x + Math.Max(0.0, (double)(w - width) / 2.0), middle, n.Text, s, fg);
+                break;
+            }
+            case NodeKind.Item:
+            {
+                if (n.Checked || hovered) Shell(n, 6.0, n.Checked ? Theme(Role.Accent) : HoverColor, Color.Default);
+                int pad = _m.ControlWidth(NodeKind.Item) / 2;
+                Use(clip.Within(x + pad, y, w - 2 * pad, h));
+                Line((double)(x + pad), middle, n.Text, s, n.Checked ? Theme(Role.OnAccent) : fg);
+                break;
+            }
+            case NodeKind.Checkbox or NodeKind.Radio or NodeKind.Switch:
+                Mark(n, x, y + (h - _m.Px(18.0)) / 2, hovered);
+                Line((double)(x + _m.ControlWidth(n.Kind)), middle, n.Text, s, fg);
+                break;
+            case NodeKind.Input: Input(n, clip, focused, fg); break;
+            case NodeKind.TextArea: TextArea(n, clip, focused, fg); break;
+            case NodeKind.Slider or NodeKind.Progress:
+            {
+                double span = n.Max - n.Min;
+                double part = span <= 0.0 ? 0.0 : (n.Value - n.Min) / span;
+                var on = Resolve(s.Fg, Theme(Role.Accent));
+                bool slider = n.Kind == NodeKind.Slider;
+                double thick = Radius(slider ? 4.0 : 8.0);
+                double top = (double)y + ((double)h - thick) / 2.0;
+                double knob = slider ? Radius(8.0) : 0.0;
+                double at = slider ? (double)x + knob + part * Math.Max(0.0, (double)w - 2.0 * knob) : (double)x + part * (double)w;
+                _p.Box((double)x, top, (double)w, thick, thick / 2.0, ControlColor.Mix(Theme(Role.Border), slider ? 1.0 : 0.3), _opacity);
+                if (at > (double)x) _p.Box((double)x, top, at - (double)x, thick, thick / 2.0, on, _opacity);
+                if (slider)
+                {
+                    _p.Circle(at, (double)y + (double)h / 2.0, knob, on, _opacity);
+                    if (hovered || pressed) _p.Circle(at, (double)y + (double)h / 2.0, knob * 0.4, Theme(Role.OnAccent), _opacity);
+                }
+                break;
+            }
+            case NodeKind.Divider: _p.Fill(n.X, n.Y, n.W, n.H, Resolve(s.Fg, Theme(Role.Border))); break;
+            case NodeKind.Canvas: Use(clip.Within(x, y, w, h)); Canvas(n, x, y, w, h, fg); break;
+            default: break;
+        }
+        _opacity = 1.0;
+    }
+
+    /// The start of a text that does not fit, and three dots.
+    private string Shortened(string text, int width, Style s)
+    {
+        int room = width - _m.TextWidth("…", s);
+        int low = 0;
+        int high = text.Length;
+        while (low < high)
+        {
+            int middle = TextUnits.Align(text, (low + high + 1) / 2);
+            if (middle <= low) { middle = TextUnits.Next(text, low); if (middle > high) break; }
+            if (_m.TextWidth(text.Slice(0, middle), s) <= room) low = middle; else high = TextUnits.Previous(text, middle);
+        }
+        return $"{text.Slice(0, low)}…";
+    }
+
+    private mut void Border(Node n)
+    {
+        var s = n.Style;
+        var color = Resolve(s.BorderColor, Theme(Role.Border));
+        double one = (double)_m.BorderSize;
+        double x = (double)n.X;
+        double y = (double)n.Y;
+        double w = (double)n.W;
+        double h = (double)n.H;
+        _p.Outline(x, y, w, h, s.Border == BorderKind.Rounded ? Radius(10.0) : 0.0, s.Border == BorderKind.Thick ? 2.0 * one : one, color);
+        if (s.Border == BorderKind.Double) _p.Outline(x + 2.0 * one, y + 2.0 * one, w - 4.0 * one, h - 4.0 * one, 0.0, one, color);
+    }
+
+    private mut void Mark(Node n, int left, int top, bool hovered)
+    {
+        double x = (double)left;
+        double y = (double)top;
+        double size = (double)_m.Px(18.0);
+        double u = _m.Scale;
+        var on = Theme(Role.Accent);
+        var off = hovered ? Theme(Role.Text) : Theme(Role.Muted);
+        if (n.Kind == NodeKind.Switch)
+        {
+            double wide = (double)_m.Px(34.0);
+            _p.Box(x, y, wide, size, size / 2.0, n.Checked ? on : off, _opacity);
+            _p.Circle(n.Checked ? x + wide - size / 2.0 : x + size / 2.0, y + size / 2.0, size / 2.0 - 3.0 * u, Color.Hex(0xffffffu), _opacity);
+            return;
+        }
+        if (n.Kind == NodeKind.Radio)
+        {
+            _p.Box(x, y, size, size, size / 2.0, FieldColor, _opacity);
+            _p.Outline(x, y, size, size, size / 2.0, n.Checked ? 5.5 * u : 1.5 * u, n.Checked ? on : off, _opacity);
+            return;
+        }
+        _p.Box(x, y, size, size, 4.0 * u, n.Checked ? on : FieldColor, _opacity);
+        if (!n.Checked) { _p.Outline(x, y, size, size, 4.0 * u, 1.5 * u, off, _opacity); return; }
+        var tick = Theme(Role.OnAccent);
+        _p.Line(x + size * 0.26, y + size * 0.52, x + size * 0.43, y + size * 0.69, 2.0 * u, tick, _opacity);
+        _p.Line(x + size * 0.43, y + size * 0.69, x + size * 0.75, y + size * 0.33, 2.0 * u, tick, _opacity);
+    }
+
+    private mut void Field(Node n, bool focused)
+    {
+        Shell(n, 6.0, Resolve(n.Style.Bg, FieldColor), focused ? Color.Default : Theme(Role.Border));
+        if (focused) _p.Outline((double)n.X, (double)n.Y, (double)n.W, (double)n.H, Radius(6.0), Radius(2.0), Theme(Role.Accent));
+    }
+    private Color Selection => Theme(Role.Accent).Mix(FieldColor, 0.65);
+
+    private mut void Input(Node n, Clip clip, bool focused, Color fg)
+    {
+        Field(n, focused);
+        int left = Scene.TextLeft(_m, n);
+        int line = _m.LineHeight(n.Style);
+        int y = n.Y + (n.H - line) / 2;
+        int room = Scene.TextRoom(_m, n);
+        // The cursor needs one more column at the end.
+        Use(clip.Within(left - 1, n.Y, room + 2, n.H));
+        if (n.Text.Length == 0) Line((double)left, y, n.Extra, n.Style, Theme(Role.Muted));
+        int start = left - n.Offset;
+        int caret = start + Scene.Span(_m, n, 0, n.Caret);
+        int anchor = start + Scene.Span(_m, n, 0, n.Anchor);
+        if (focused && caret != anchor) _p.Fill(Math.Min(caret, anchor), y, Math.Abs(caret - anchor), line, Selection);
+        Line((double)start, y, Scene.Shown(n), n.Style, fg);
+        if (focused) Caret(caret, y, line);
+    }
+    private mut void Caret(int x, int y, int line) => _p.Fill(x, y + _m.Px(1.0), Math.Max(1, _m.Px(1.3)), line - 2 * _m.Px(1.0), Theme(Role.Text));
+
+    private mut void TextArea(Node n, Clip clip, bool focused, Color fg)
+    {
+        Field(n, focused);
+        int left = Scene.TextLeft(_m, n);
+        int top = Scene.TextTop(_m, n);
+        int high = n.H - 2 * (top - n.Y);
+        int line = _m.LineHeight(n.Style);
+        Use(clip.Within(left - 1, top, Scene.TextRoom(_m, n) + 2, high));
+        if (n.Text.Length == 0) Line((double)left, top, n.Extra, n.Style, Theme(Role.Muted));
+        int from = Math.Min(n.Caret, n.Anchor);
+        int to = Math.Max(n.Caret, n.Anchor);
+        for (int l = Math.Max(0, n.Offset / line); l < n.Lines.Count && l * line < n.Offset + high; l++)
+        {
+            var t = n.Lines[l];
+            int y = top + l * line - n.Offset;
+            int end = t.Start + t.Length;
+            if (focused && from != to && to >= t.Start && from <= end)
+            {
+                int a = _m.TextWidth(n.Text.Slice(t.Start, Math.Max(0, Math.Min(from, end) - t.Start)), n.Style);
+                int b = _m.TextWidth(n.Text.Slice(t.Start, Math.Min(to, end) - t.Start), n.Style) + (to > end ? _m.Px(5.0) : 0);
+                _p.Fill(left + a, y, b - a, line, Selection);
+            }
+            Line((double)left, y, n.Text.Slice(t.Start, t.Length), n.Style, fg);
+        }
+        if (focused)
+        {
+            int l = Scene.LineOf(n, n.Caret);
+            int start = n.Lines[l].Start;
+            Caret(left + _m.TextWidth(n.Text.Slice(start, n.Caret - start), n.Style), top + l * line - n.Offset, line);
+        }
+        Use(clip);
+        Bar(n.X + n.W - _m.Px(2.0), top, high, n.Offset, n.ContentHeight, high);
+    }
+
+    private mut void Bar(int right, int y, int h, int offset, int content, int view)
+    {
+        if (content <= view || h <= 0) return;
+        int size = Math.Max(_m.Px(24.0), (int)((long)h * view / content));
+        int at = (int)((long)offset * (h - size) / (content - view));
+        double w = Radius(6.0);
+        _p.Box((double)right - w - Radius(1.0), (double)(y + at), w, (double)size, w / 2.0, Theme(Role.Muted), 0.55);
+    }
+
+    private mut void Canvas(Node n, int x, int y, int w, int h, Color fg)
+    {
+        if (w <= 0 || h <= 0 || n.Max <= 0.0 || n.Step <= 0.0) return;
+        double sx = (double)w / n.Max;
+        double sy = (double)h / n.Step;
+        double left = (double)x;
+        double top = (double)y;
+        foreach (var shape in n.Shapes)
+            switch (shape)
+            {
+                case Line(var x1, var y1, var x2, var y2, var t, var c): _p.Line(left + x1 * sx, top + y1 * sy, left + x2 * sx, top + y2 * sy, t * _m.Scale, Resolve(c, fg)); break;
+                case Box(var bx, var by, var bw, var bh, var c): _p.Box(left + bx * sx, top + by * sy, bw * sx, bh * sy, 0.0, Resolve(c, fg)); break;
+                case Circle(var cx, var cy, var r, var c): _p.Box(left + (cx - r) * sx, top + (cy - r) * sy, 2.0 * r * sx, 2.0 * r * sy, r * Math.Min(sx, sy), Resolve(c, fg)); break;
+                case Label(var lx, var ly, var text, var c): Line(left + lx * sx, (int)(top + ly * sy) - _m.Px(2.0), text, new Style { Scale = 13.0 / 15.0 }, Resolve(c, fg)); break;
+            }
+    }
+}
+
+/// Runs apps in a window of their own.
+public static class WindowApp
+{
+    private const int LineUnits = 4;
+
+    /// Opens a window and returns when the app quits or the person closes it. False when there is no screen to open it on.
+    /// The size is in units of 1/96 inch.
+    public static bool Run<[Owned] M>(move App<M> app, string title, int width = 900, int height = 640)
+    {
+        provide (new SystemWindow()) { return RunOn(move app, title, width, height); }
+    }
+
+    /// Same, on the window provided by the caller.
+    public static bool RunOn<[Owned] M>(move App<M> app, string title, int width = 900, int height = 640) needs Window
+    {
+        if (!Window.Open(title, width, height)) return false;
+        var size = Window.Size();
+        double scale = Window.Scale();
+        bool dark = Window.IsDark();
+        bool keyboard = false;
+        var session = new AppSession<M>(move app, new WindowMetrics(scale), LineUnits, size.Width, size.Height, Window.Now());
+        long drawn = Window.Now();
+        bool changed = true;
+        while (session.IsRunning)
+        {
+            long now = Window.Now();
+            while (session.IsRunning && session.HasEffects) Apply(session.TakeEffect());
+            // Under a flood of events, still draw sixty times a second.
+            bool late = changed && now - drawn > 16;
+            if (!late && session.IsRunning && session.Step(now)) { changed = true; continue; }
+            if (!session.IsRunning) break;
+            var next = late ? Option<WindowEvent>.None : Window.Read(0);
+            if (next.IsNone)
+            {
+                if (changed)
+                {
+                    session.Prepare(now);
+                    Window.Show(new WindowPainter(scale, dark, keyboard).Paint(session.Scene, size.Width, size.Height));
+                    Window.SetPointer(ShapeOf(session.Scene));
+                    changed = false;
+                    drawn = Window.Now();
+                }
+                if (late) continue;
+                next = Window.Read(session.Wait(Window.Now()));
+            }
+            switch (move next)
+            {
+                case Some(var e):
+                    if (e is WindowEvent.Resized)
+                    {
+                        size = Window.Size();
+                        if (Window.Scale() != scale) { scale = Window.Scale(); session.Rescale(new WindowMetrics(scale)); }
+                        session.Resize(size.Width, size.Height);
+                    }
+                    if (e is WindowEvent.ThemeChanged) dark = Window.IsDark();
+                    if (e is WindowEvent.Press) keyboard = true;
+                    if (e is WindowEvent.Mouse(var p) && p.Kind == PointerKind.Down) keyboard = false;
+                    Handle(mut session, move e, now);
+                    changed = true;
+                    break;
+                default: break;
+            }
+        }
+        Window.Close();
+        return true;
+    }
+
+    private static PointerShape ShapeOf(Scene scene)
+    {
+        int at = scene.Hovered;
+        if (at < 0) return PointerShape.Arrow;
+        return scene.Tree.Nodes[at].IsEditor ? PointerShape.Text : scene.Tree.Nodes[at].Kind == NodeKind.Link ? PointerShape.Hand : PointerShape.Arrow;
+    }
+
+    private static void Handle<[Owned] M>(mut AppSession<M> session, move WindowEvent e, long now)
+    {
+        switch (e)
+        {
+            case Press(var key): session.Press(key, now); break;
+            case Paste(var text): session.Paste(text, now); break;
+            // A step of the wheel moves about two lines.
+            case Mouse(var p): session.Point(new Pointer(p.Kind, p.Button, p.X, p.Y, p.WheelX * 2, p.WheelY * 2, p.Mods), now); break;
+            case Closed: session.Stop(); break;
+            default: break;
+        }
+    }
+
+    private static void Apply(move Option<Effect> effect) needs Window
+    {
+        if (effect is not Some(var e)) return;
+        switch (e)
+        {
+            case Title(var text): Window.SetTitle(text); break;
+            case Copy(var text): Window.Copy(text); break;
+            case Open(var address): Window.Browse(address); break;
+            default: break;
+        }
+    }
+}
