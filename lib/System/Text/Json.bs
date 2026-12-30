@@ -183,6 +183,8 @@ public struct JsonWriter : IShapeWriter
         Quote(mut _out, value);
         if (_key) { _key = false; _out.Append(_options.Indented ? ": " : ":"); }
     }
+    /// Base64, as most programs expect.
+    public mut bool Bytes(byte[] value) { Text(Base64.Encode(value)); return true; }
     public mut void Choice(Shape shape, int index, long value)
     {
         if (index < 0) Int(value); else Text(Json.Key(shape, index, JsonNames.Declared));
@@ -487,6 +489,15 @@ public struct JsonReader : IShapeReader<JsonError>
         string text = Quoted()?;
         if (_key) { _key = false; Colon()?; }
         return text;
+    }
+
+    /// Base64; a list of numbers is accepted too.
+    public mut byte[]? ReadBytes() fails JsonError
+    {
+        if (Look() != 34) return null;
+        int at = _at;
+        string text = ReadText()?;
+        try { return Base64.Decode(text)?; } catch (FormatError) { fail Error("this is not base64", at); }
     }
 
     public mut int ReadChoice(Shape shape) fails JsonError

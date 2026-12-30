@@ -47,6 +47,39 @@ provide (new HostNetwork(), new HostClock())
 - A body from `HttpBody.From(stream)` or a `BodySource` goes out in chunks while it is produced. `Flush` sends what there is.
 - Requests that two servers could read differently (repeated `Host` or `Content-Length`, `Content-Length` with `Transfer-Encoding`, folded lines) get an error and lose the connection.
 
+## An API as a service
+
+One declaration gives the server its routes and the client its methods:
+
+```csharp
+@derive(HttpApi)
+[PathPrefix("/api")]
+shareable service Users
+{
+    [Get("/users/{id}")] User Find(long id) fails ApiError;
+    [Get("/users")] List<User> Search(string? name, int limit = 10) fails ApiError;
+    [Post("/users", Status = 201)] User Add(NewUser user, [Header("X-Key")] string? key) fails ApiError;
+}
+
+layer LiveUsers : Users { … }
+
+// Server
+var users = new LiveUsers();
+var api = new HttpApiServer<Users>();
+server.Run(r => api.Handle(users, move r));
+
+// Client
+Users remote = HttpApi.Connect<Users>("https://example.com");
+var ada = remote.Find(1)?;
+```
+
+- A parameter named in the path comes from there. In `POST`, `PUT` and `PATCH` the one that is a record, list or map is the JSON body, and `[Body]` chooses another. The rest are in the query, where a list repeats its name.
+- Methods fail with `ApiError` or do not fail. Its status and message travel as `{"error": "..."}`. An argument that is missing or wrong is a 400 that names it.
+- In the client, `Status` 0 means that the server did not answer or said something else. A failure in a method declared without `fails` ends the program, so declare it on the ones that go over a network.
+- A mistake in the declaration, such as two bodies or the same path twice, ends the program when the server or client is made.
+- To have other routes beside an API, ask `api.Takes(request)`.
+- `HttpApi.Connect<Users>(address, client)` uses an `HttpClient` with your options. Code that needs `Users` can be tested with any layer of it.
+
 ## Tests
 
 `LoopbackHttp` gives the requests to a function, without a network:
