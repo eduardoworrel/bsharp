@@ -196,7 +196,7 @@ test "made sequences"
 
 test "code can take any collection"
 {
-    int Total(IEnumerable<view int> xs) { int t = 0; foreach (var x in xs) t += x; return t; }
+    int Total(IEnumerable<int> xs) { int t = 0; foreach (var x in xs) t += x; return t; }
     Assert.Equal(6, Total(new List<int> { 1, 2, 3 }));
     Assert.Equal(3, Total(new HashSet<int> { 1, 2, 2 }));
     Assert.Equal(9, Total(new Queue<int>()) + 9);
