@@ -1,6 +1,9 @@
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -85,6 +88,14 @@ sealed class Counting : BodySource
 }
 
 /// What every test server here answers.
+@derive(Json, Show, Eq)
+record Parcel(int Id, string Name);
+static HttpResponse Grow(mut HttpRequest r)
+{
+    try { var p = r.ReadJson<Parcel>()?; return HttpResponse.Json(new Parcel(p.Id + 1, p.Name + "!")); }
+    catch (JsonError e) { return HttpResponse.Text(e.ToString(), 400); }
+    catch (IoError) { return HttpResponse.Error(400); }
+}
 static HttpRouter Sample()
 {
     var app = new HttpRouter();
@@ -94,6 +105,7 @@ static HttpRouter Sample()
     app.Get("/files/{*path}", r => HttpResponse.Text(r.Route("path")));
     app.Post("/echo", r => new HttpResponse(200, "application/octet-stream", move r.Body));
     app.Post("/length", r => HttpResponse.Text($"{(r.Body.ReadToEnd() ?? new byte[0]).Length}"));
+    app.Post("/json", r => Grow(mut r));
     app.Post("/ignore", r => HttpResponse.Text("did not look"));
     app.Get("/count/{n}", r => new HttpResponse(200, "text/plain", HttpBody.From(new Counting(int.Parse(r.Route("n")) ?? 0))));
     app.Get("/moved", r => HttpResponse.Redirect("/hello/bob", 301));
@@ -133,7 +145,7 @@ test "routes"
 }
 
 /// The same requests over any network.
-static void Talk(HttpClient http, string b) needs Clock fails IoError
+static void Talk(HttpClient http, string b) needs Clock fails IoError, JsonError
 {
     provide (http)
     {
@@ -172,8 +184,14 @@ static void Talk(HttpClient http, string b) needs Clock fails IoError
         Assert.Equal("kept", Http.Post(b + "/again", "x/y", HttpBody.Of("kept"))?.ReadText()?);
         Assert.Equal("InvalidData", HttpKind(Http.Get(b + "/loop")));
 
-        var a = HttpRequest.Create("GET", b.Replace("http://", "http://u:p%20w@") + "/headers?q=a+b")?;
-        Assert.Equal($"Basic dTpwIHc= {b.Substring(7)} a b", Http.Send(move a)?.ReadText()?);
+        var a = HttpRequest.Create("GET", b.Replace("://", "://u:p%20w@") + "/headers?q=a+b")?;
+        Assert.Equal($"Basic dTpwIHc= {b.Substring(b.IndexOf("://") + 3)} a b", Http.Send(move a)?.ReadText()?);
+
+        var order = HttpRequest.Json("POST", b + "/json", new Parcel(3, "box"))?;
+        Assert.Equal(new Parcel(4, "box!"), Http.Send(move order)?.ReadJson<Parcel>()?);
+        var wrong = Http.Post(b + "/json", "application/json", HttpBody.Of("{\"Id\": 1}"))?;
+        Assert.Equal(400, wrong.Status);
+        Assert.Equal("`Name` is missing in `Parcel` at line 1, column 10", wrong.ReadText()?);
 
         // At the same time
         scope { for (int i = 0; i < 20; i++) fork Greet(b, i); }
@@ -210,6 +228,59 @@ test "client and server on the host"
         var app = Sample();
         var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0))?;
         scope { fork server.Run(r => app.Handle(move r)); Talk(new HttpClient(), $"http://127.0.0.1:{server.Local.Port}")?; server.Stop(); }
+    }
+}
+static HttpClient Trusting(MemoryNetwork net, Certificate root)
+{
+    var roots = new TrustStore();
+    roots.Add(root);
+    var o = new HttpClientOptions();
+    o.Tls = new TlsClientOptions(move roots);
+    return new HttpClient(net.Share(), move o);
+}
+test "client and server over TLS"
+{
+    var net = new MemoryNetwork();
+    net.AddHost("api.test", IpAddress.Loopback);
+    net.AddHost("other.test", IpAddress.Loopback);
+    provide (net, new HostClock(), new HostRandom())
+    {
+        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var wanted = CertificateRequest.For("CN=api.test", TimeSpan.FromHours(10.0));
+        wanted.AddDnsName("api.test");
+        var certificate = wanted.SignSelf(key)?;
+        var chain = new List<Certificate>();
+        chain.Add(move certificate);
+
+        var secure = new HttpServerOptions();
+        secure.Tls = new TlsServerOptions(TlsIdentity.Create(chain, key)?);
+        var app = Sample();
+        app.Get("/address", r => HttpResponse.Text(r.Url.ToString()));
+        var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 443), move secure)?;
+        var plain = HttpServer.Listen(80)?;
+        scope
+        {
+            fork server.Run(r => app.Handle(move r));
+            fork plain.Run(r => HttpResponse.Redirect($"https://api.test{r.Url.Target()}"));
+            var client = Trusting(net, chain[0]);
+            provide (client)
+            {
+                Assert.Equal("https://api.test/address?a=1", Http.Get("https://api.test/address?a=1")?.ReadText()?);
+                Assert.Equal("https://api.test/address", Http.Get("https://api.test/address")?.ReadText()?);
+                Assert.Equal(1, client.IdleConnections);
+                Assert.Equal("https://api.test/address", Http.Get("http://api.test/address")?.ReadText()?);
+                // Someone else's certificate, and a server that does not encrypt
+                Assert.Equal("Security", HttpKind(Http.Get("https://other.test/")));
+                Assert.True(Http.Get("https://api.test:80/").IsError);
+            }
+            // The operating system does not know this authority
+            provide (new HttpClient(net.Share())) { Assert.Equal("Security", HttpKind(Http.Get("https://api.test/"))); }
+            // Plain HTTP on the secure port gets no answer
+            Assert.True(!Raw(new EndPoint(IpAddress.Loopback, 443), "GET / HTTP/1.1\r\nHost: a\r\n\r\n").Contains("home"));
+            Talk(Trusting(net, chain[0]), "https://api.test")?;
+            server.Stop();
+            plain.Stop();
+        }
     }
 }
 
