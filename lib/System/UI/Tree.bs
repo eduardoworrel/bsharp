@@ -42,6 +42,8 @@ public sealed class Node
     public double Min;
     public double Max;
     public double Step;
+    /// Lines of text a TextArea shows.
+    public int Rows;
     public List<Shape> Shapes = new();
     // What to send, as indices kept by the view; -1 is nothing.
     public int Message = -1;
@@ -80,6 +82,8 @@ public interface TextMetrics
     /// Room a control needs around its text.
     int ControlWidth(NodeKind kind);
     int ControlHeight(NodeKind kind);
+    /// Room for the title of a container above its content; 0 when it is written on the border.
+    int TitleHeight { get; }
 }
 
 /// The elements of one view, in the order they were declared: each is followed by its descendants.
@@ -143,9 +147,13 @@ public sealed class Tree
     // ---- layout ----
 
     private int Left(TextMetrics m, int i) => Nodes[i].Style.Padding.Left * m.UnitX + Border(m, i);
-    private int Top(TextMetrics m, int i) => Nodes[i].Style.Padding.Top * m.UnitY + Border(m, i);
+    private int Top(TextMetrics m, int i) => PadY(m, i, Nodes[i].Style.Padding.Top) + Border(m, i) + (HasTitle(i) ? m.TitleHeight : 0);
     private int ChromeX(TextMetrics m, int i) => (Nodes[i].Style.Padding.Left + Nodes[i].Style.Padding.Right) * m.UnitX + 2 * Border(m, i);
-    private int ChromeY(TextMetrics m, int i) => (Nodes[i].Style.Padding.Top + Nodes[i].Style.Padding.Bottom) * m.UnitY + 2 * Border(m, i);
+    private int ChromeY(TextMetrics m, int i) => Top(m, i) + PadY(m, i, Nodes[i].Style.Padding.Bottom) + Border(m, i);
+    private bool HasTitle(int i) => Nodes[i].IsContainer && Nodes[i].Kind != NodeKind.Overlay && Nodes[i].Extra.Length > 0;
+    /// A panel says "one cell at the sides" in a terminal, where a row is as high as two columns; with pixels it needs the same room above and below.
+    private int PadY(TextMetrics m, int i, int units)
+        => Math.Max(units, m.UnitY > 1 && Nodes[i].IsContainer && Nodes[i].Style.Border != BorderKind.None ? 1 : 0) * m.UnitY;
     private int Border(TextMetrics m, int i) => Nodes[i].Style.Border == BorderKind.None ? 0 : m.BorderSize;
 
     public mut void Layout(TextMetrics m, int width, int height)
@@ -213,7 +221,7 @@ public sealed class Tree
                 break;
             case NodeKind.TextArea:
                 w = 40 * ux + m.ControlWidth(kind);
-                h = 5 * m.LineHeight(s) + m.ControlHeight(kind);
+                h = Math.Max(1, Nodes[i].Rows) * m.LineHeight(s) + m.ControlHeight(kind);
                 break;
             case NodeKind.Input or NodeKind.Slider or NodeKind.Progress:
                 w = 20 * ux + m.ControlWidth(kind);
@@ -372,6 +380,8 @@ public sealed class Tree
 
     /// Can become shorter without hiding what others show.
     private bool Yields(int i) => Nodes[i].Style.Height == 0 && (Nodes[i].Kind == NodeKind.Scroll || Nodes[i].Kind == NodeKind.TextArea || Nodes[i].IsContainer && HasScroll(i));
+    /// Text needs two lines to be of any use.
+    private int Least(TextMetrics m, int i) => Nodes[i].Kind == NodeKind.TextArea ? 2 * m.LineHeight(Nodes[i].Style) + m.ControlHeight(NodeKind.TextArea) + ChromeY(m, i) : 0;
     private bool HasScroll(int i)
     {
         for (int c = i + 1; c < Nodes[i].End; c++) if (Nodes[c].Kind == NodeKind.Scroll || Nodes[c].Kind == NodeKind.TextArea) return true;
@@ -412,17 +422,24 @@ public sealed class Tree
         if (spare < 0 && yielding > 0)
         {
             int left2 = -spare;
-            for (int c = column + 1; c < Nodes[column].End; c = Next(c))
+            // In proportion first; what one of them cannot give, the others do.
+            for (int round = 0; round < 2 && left2 > 0; round++)
             {
-                if (!InFlow(c)) continue;
-                if (Yields(c))
+                n = 0;
+                for (int c = column + 1; c < Nodes[column].End; c = Next(c))
                 {
-                    int cut = Math.Min(left2, Math.Min(heights[n], (int)(((long)-spare * heights[n] + yielding - 1) / yielding)));
-                    heights[n] -= cut;
-                    left2 -= cut;
+                    if (!InFlow(c)) continue;
+                    if (Yields(c))
+                    {
+                        int share = round > 0 ? left2 : (int)(((long)-spare * heights[n] + yielding - 1) / yielding);
+                        int cut = Math.Max(0, Math.Min(left2, Math.Min(heights[n] - Least(m, c), share)));
+                        heights[n] -= cut;
+                        left2 -= cut;
+                    }
+                    n++;
                 }
-                n++;
             }
+            n = 0;
         }
         else if (spare > 0 && grow > 0)
         {
@@ -474,34 +491,45 @@ public sealed class Tree
     {
         int whole = m.TextWidth(text.Slice(from, end - from), style);
         if (whole <= width || style.NoWrap) { lines.Add(new TextLine(from, end - from, whole)); return; }
+        // Pieces are measured from the start of the line: in a window, widths do not add up exactly.
         int start = from;
-        int at = from;
-        int used = 0;
-        int space = -1;
-        int spaceWidth = 0;
-        while (at < end)
+        while (start < end)
         {
-            int next = Math.Min(end, TextUnits.Next(text, at));
-            int w = m.TextWidth(text.Slice(at, next - at), style);
-            if (text[at] == 32) { space = at; spaceWidth = used; }
-            if (used + w > width && at > start && text[at] != 32)
+            int fit = start;
+            int width1 = 0;
+            // Whole words first.
+            int at = start;
+            while (at < end)
             {
-                if (space >= start)
-                {
-                    lines.Add(new TextLine(start, space - start, spaceWidth));
-                    start = space + 1;
-                }
-                else
-                {
-                    lines.Add(new TextLine(start, at - start, used));
-                    start = at;
-                }
-                used = at > start ? m.TextWidth(text.Slice(start, at - start), style) : 0;
-                space = -1;
+                int stop = at;
+                while (stop < end && text[stop] == 32) stop++;
+                while (stop < end && text[stop] != 32) stop++;
+                int w = m.TextWidth(text.Slice(start, stop - start), style);
+                if (w > width) break;
+                fit = stop;
+                width1 = w;
+                at = stop;
             }
-            used += w;
-            at = next;
+            if (fit >= end) { lines.Add(new TextLine(start, end - start, width1)); return; }
+            if (fit > start)
+            {
+                lines.Add(new TextLine(start, fit - start, width1));
+                start = fit + 1;
+                continue;
+            }
+            // A word longer than the line: as many characters as fit, and at least one.
+            at = start;
+            while (at < end)
+            {
+                int next = Math.Min(end, TextUnits.Next(text, at));
+                int w = m.TextWidth(text.Slice(start, next - start), style);
+                if (w > width && at > start) break;
+                at = next;
+                width1 = w;
+                if (w > width) break;
+            }
+            lines.Add(new TextLine(start, at - start, width1));
+            start = at;
         }
-        lines.Add(new TextLine(start, end - start, used));
     }
 }

@@ -85,7 +85,7 @@ public static class Driver
         var cfile = target + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", target, "-fno-strict-aliasing"];
+        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c).SelectMany(f => OperatingSystem.IsMacOS() && !o.Wasm && Path.GetFileName(f) == "win.c" ? (string[])["-x", "objective-c", f, "-x", "none"] : [f]), "-o", target, "-fno-strict-aliasing"];
         List<string> platform = o.Wasm ? ["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi"] : [];
         if (UsesVendor(c)) args.AddRange([.. Vendor.Includes(rt), .. Vendor.Objects(rt, platform), .. o.Wasm ? Array.Empty<string>() : [OperatingSystem.IsMacOS() ? "-Wl,-dead_strip" : "-Wl,--gc-sections"]]);
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
@@ -98,6 +98,11 @@ public static class Driver
         // With -O2, clang runs wasm-opt by itself after linking, which would inline the functions that switch stacks before
         // the Asyncify pass sees them. So clang gets -O0, and its two halves get their real level.
         if (fibers && o.Release) args.AddRange(["-O0", "-Xclang", "-O2", "-Wl,-O2,--lto-O2"]);
+        if (!o.Wasm && c.Contains("bs_win_"))
+        {
+            if (OperatingSystem.IsWindows()) args.AddRange(["-lgdi32", "-luser32", "-lshell32", "-ladvapi32"]);
+            if (OperatingSystem.IsMacOS()) args.AddRange(["-framework", "Cocoa"]);
+        }
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();
