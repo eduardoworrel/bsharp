@@ -786,7 +786,8 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
                         {
                             seen = NamespaceParts.TopLevelStatementsAfterTypesAndNamespaces;
 
-                            if (!IsScript)
+                            // B#: statements and declarations mix freely at file level.
+                            if (!IsScript && !BSharpTokenRewriter.IsEnabled(this.Options))
                             {
                                 memberOrStatement = this.AddError(memberOrStatement, ErrorCode.ERR_TopLevelStatementAfterNamespaceOrType);
                             }

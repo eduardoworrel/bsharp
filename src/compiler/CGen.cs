@@ -426,6 +426,13 @@ public sealed partial class CGen
                     var impl = iface is null ? OverrideOf(recv, m.Def.Name, m.Def.Parameters.Length) : Implementation(recv, iface, m.Def);
                     if (impl is null || impl.Def.IsExtern) return Intrinsic(m.Def.Name, recv, [self, .. c.Args.Skip(1).Select(Lvalue)], ret);
                     if (m.Def.TypeParameters.Length > 0) impl = new MethodRef(impl.Def.OriginalDefinition, [.. impl.Args.Take(impl.Args.Length - impl.Def.TypeParameters.Length), .. m.Args.Skip(m.Args.Length - m.Def.TypeParameters.Length)]);
+                    if (impl.Def.ContainingType.TypeKind == TypeKind.Interface)
+                    {
+                        var k = "k" + _tmp++;
+                        _decls.Append($"  {g.Box(recv)} {k};\n");
+                        _sb.Append($"  {k}.h.type = {g.BorrowedBox(recv)}; {k}.v = {self};\n");
+                        return $"{g.Function(impl)}({Join(args.Skip(1).Select(Op).Prepend($"&{k}.h"))})";
+                    }
                     return $"{g.Function(impl)}({Join(args.Skip(1).Select(Op).Prepend(g.Self(impl, self)))})";
                 }
                 kind = m.Def.ContainingType.TypeKind == TypeKind.Interface ? CallKind.Interface : CallKind.Virtual;

@@ -148,11 +148,12 @@ public sealed partial class Lowering
         if (syntax is TypeDeclarationSyntax { ParameterList: not null })
         {
             // Primary constructor: each parameter is an owner and becomes a field or property.
+            var captured = Ty.CapturedPrimaryParameters(type.OriginalDefinition).Select(p => p.Ordinal).ToHashSet();
             foreach (var p in _method.Parameters)
             {
                 string? target = null;
                 if (type.IsRecord && type.OriginalDefinition.GetMembers(p.Name).OfType<IPropertySymbol>().FirstOrDefault() is { } prop && Signature.BackingField(prop) is { } bf) target = Ty.FieldName(bf);
-                else if (!type.IsRecord) target = "p_" + p.Name;
+                else if (captured.Contains(p.Ordinal)) target = Ty.CaptureName(p);
                 if (target is null) continue;
                 var src = LocalPlace(_vars[p]);
                 Assign(self.Field(target, Ty.Of(p.Type)), Operand.Of(src.Ty.IsCopy ? Use.Copy : Use.Move, src), init: true);
@@ -343,7 +344,7 @@ public sealed partial class Lowering
         if (_captures.TryGetValue(s, out int c)) return CapturePlace(c);
         if (s is ILocalSymbol l && (_parent is null || !_parent.Knows(s))) return LocalPlace(DeclareLocal(l));
         if (s is IParameterSymbol p && _this >= 0 && !SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, _method) && p.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.Constructor })
-            return Strip(LocalPlace(_this)).Field("p_" + p.Name, Ty.Of(p.Type));
+            return Strip(LocalPlace(_this)).Field(Ty.CaptureName(p), Ty.Of(p.Type));
         if (_parent != null) return Capture(s);
         return LocalPlace(NewLocal(s.Name, Ty.Error, LocalKind.Var));
     }

@@ -72,7 +72,7 @@ public sealed partial class Lowering
                 return Strip(PlaceOf(p.Instance!, hoist)).Field(Ty.FieldName(bf), Ty.Of(p.Type));
             case IArrayElementReferenceOperation { Indices.Length: 1 } a:
                 var arr = Strip(PlaceOf(a.ArrayReference, hoist));
-                var ix = Hold(new RUse(Eval(a.Indices[0], Ty.Of(a.Indices[0].Type))));
+                var ix = Hold(new RUse(FromEnd(a.Indices[0], () => Operand.Of(Use.Copy, Hold(new RArrayLength(arr))))));
                 return arr.Index(ix.Local, Ty.Of(a.Type));
             case IUnaryOperation { OperatorKind: UnaryOperatorKind.None } u: return Pointee(u.Operand);
             case ISimpleAssignmentOperation a: return AssignTo(a);

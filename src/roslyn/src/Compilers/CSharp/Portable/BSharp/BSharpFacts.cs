@@ -38,6 +38,11 @@ namespace Microsoft.CodeAnalysis.CSharp
         private static bool IsSystemType(TypeSymbol? type, string name, int arity) => type is NamedTypeSymbol n && n.Arity == arity && n.Name == name
             && n.ContainingType is null && n.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
 
+        /// <summary>The type carries `@derive(trait)`.</summary>
+        internal static bool Derives(this NamedTypeSymbol type, string trait) => type.OriginalDefinition.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is MemberDeclarationSyntax m
+            && m.AttributeLists.Any(l => l.Attributes.Any(a => a.Name is IdentifierNameSyntax { Identifier.ValueText: "derive" }
+                && a.ArgumentList?.Arguments.Any(x => x.Expression is TypeOfExpressionSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: var n } } && n == trait) == true)));
+
         internal static bool IsView(this TypeSymbol? type) => IsSystemType(type, "View", 1);
 
         /// <summary>T of Option&lt;T&gt; and Result&lt;T, E&gt;, the types that `??` unwraps.</summary>

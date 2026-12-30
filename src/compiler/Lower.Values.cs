@@ -229,16 +229,7 @@ public sealed partial class Lowering
             return Operand.Of(Use.Copy, Hold(Call(g, ReceiverOf(recv, g), [], KindOf(g, inst), recv.Ty.Bare, i)));
         }
         var len = Len();
-        Operand Offset(IOperation? e, Operand missing)
-        {
-            if (e is null) return missing;
-            e = Unconverted(e);
-            if (e is IUnaryOperation { OperatorKind: UnaryOperatorKind.Hat } h)
-                return Operand.Of(Use.Copy, Hold(new RBin("-", len, Eval(h.Operand, Ty.I32), Ty.I32, true, Ty.I32)));
-            if (Ty.Of(e.Type) == Ty.I32) return Snapshot(Eval(e, Ty.I32), true);
-            var get = ((INamedTypeSymbol)e.Type!).GetMembers("GetOffset").OfType<IMethodSymbol>().First();
-            return Operand.Of(Use.Copy, Hold(new RCall(MethodRef.Of(get), CallKind.Direct, [Operand.Of(Use.RefShare, Strip(PlaceOf(e))), len], null, [], Ty.I32)));
-        }
+        Operand Offset(IOperation? e, Operand missing) => e is null ? missing : FromEnd(e, () => len);
         if (Unconverted(i.Argument) is IRangeOperation r)
         {
             var from = Offset(r.LeftOperand, Operand.Const(0, Ty.I32));
@@ -255,6 +246,16 @@ public sealed partial class Lowering
         }
         var getter = ((IPropertySymbol)i.IndexerSymbol).GetMethod!;
         return Call(getter, ReceiverOf(recv, getter), [at], KindOf(getter, inst), recv.Ty.Bare, i);
+    }
+
+    /// <summary>Position given by an index expression: a number, `^n` or an Index value.</summary>
+    private Operand FromEnd(IOperation e, Func<Operand> len)
+    {
+        e = Unconverted(e);
+        if (e is IUnaryOperation { OperatorKind: UnaryOperatorKind.Hat } h) return Operand.Of(Use.Copy, Hold(new RBin("-", len(), Eval(h.Operand, Ty.I32), Ty.I32, true, Ty.I32)));
+        if (e.Type is not INamedTypeSymbol n || !n.IsSystem("Index", 0)) return Snapshot(Eval(e, Ty.Of(e.Type)), true);
+        var get = n.GetMembers("GetOffset").OfType<IMethodSymbol>().First();
+        return Operand.Of(Use.Copy, Hold(new RCall(MethodRef.Of(get), CallKind.Direct, [Operand.Of(Use.RefShare, Strip(PlaceOf(e))), len()], null, [], Ty.I32)));
     }
 
     // ---- operators ----
@@ -312,7 +313,7 @@ public sealed partial class Lowering
         var r = Borrowed(b.RightOperand, rt);
         if (eq)
         {
-            if (lt.IsObject && b.OperatorMethod is null) return new RBin(BinOp(k), l, r, lt, false, Ty.Bool);
+            if (lt.IsObject && b.OperatorMethod is null && !lt.Derives("Eq")) return new RBin(BinOp(k), l, r, lt, false, Ty.Bool);
             return lt.IsNumeric || lt.Kind is TyKind.Bool or TyKind.Pointer ? new RBin(BinOp(k), l, r, lt, false, Ty.Bool) : Negated(Equal(l, r, lt), k == BinaryOperatorKind.NotEquals);
         }
         return new RBin(BinOp(k), l, r, lt, b.IsChecked, Ty.Of(b.Type));
@@ -558,7 +559,7 @@ public sealed partial class Lowering
         if (op.ConstantValue is { HasValue: true, Value: var k })
         {
             if (k is null) return Operand.Const("", Ty.String);
-            if (k is string or char or int or long) return Operand.Const(System.Convert.ToString(k, System.Globalization.CultureInfo.InvariantCulture), Ty.String);
+            if (k is string or char || k is int or long && op.Type is { TypeKind: not TypeKind.Enum }) return Operand.Const(System.Convert.ToString(k, System.Globalization.CultureInfo.InvariantCulture), Ty.String);
         }
         if (Ty.Of(op.Type).Bare.Kind == TyKind.String) return Snapshot(Borrowed(op, Ty.String), true);
         return Text(Strip(PlaceOf(op)));
@@ -597,6 +598,29 @@ public sealed partial class Lowering
         return Negated(v, i.IsNegated);
     }
 
+    /// <summary>Refined value to its base type, or the checked opposite.</summary>
+    private Rvalue Refine(IConversionOperation c, IMethodSymbol m, Ty from, Ty ty)
+    {
+        if (from.Bare.Def.IsRefinement())
+        {
+            var p = Strip(PlaceOf(c.Operand));
+            return new RUse(Borrow(p.Field("f_Value", ty)));
+        }
+        var v = Hold(new RUse(Eval(c.Operand, from, IsMoved(c))));
+        var check = m.ContainingType.GetMembers("Check").OfType<IMethodSymbol>().First();
+        var ok = Hold(new RCall(MethodRef.Of(check), CallKind.Direct, [Borrow(v)], null, [], Ty.Bool));
+        Block good = NewBlock(), bad = NewBlock();
+        Branch(Operand.Of(Use.Copy, ok), good, bad);
+        _cur = bad;
+        Emit(null, new RNative("bs_panic", [Borrow(Hold(Concat([Text(v), Operand.Const($" does not satisfy `{ty}`", Ty.String)])))], Ty.Void));
+        Terminate(new TUnreachable());
+        _cur = good;
+        var t = Temp(ty);
+        Emit(t, new RDefault(ty));
+        Assign(t.Field("f_Value", from), Take(v), true);
+        return new RUse(Take(t));
+    }
+
     private Rvalue Convert(IConversionOperation c, Ty want)
     {
         var ty = Ty.Of(c.Type);
@@ -621,6 +645,7 @@ public sealed partial class Lowering
                 Assign(t.Field("f_value", ty.Args[0]), Eval(c.Operand, ty.Args[0], implicitMove: true), true);
                 return new RUse(Take(t));
             }
+            if (m.ContainingType.IsRefinement()) return Refine(c, m, from, ty);
             return Call(m, null, [Argument(m.Parameters[0], c.Operand)], CallKind.Direct, null, c);
         }
         if (conv.IsNullable)
@@ -665,7 +690,7 @@ public sealed partial class Lowering
             var v = view ? Borrowed(c.Operand, from) : Eval(c.Operand, from);
             return new RCast(v, !c.IsTryCast, view ? Ty.ViewOf(ty) : ty);
         }
-        if (c.Operand is ITupleOperation or ICollectionExpressionOperation or IInterpolatedStringOperation or IDefaultValueOperation || conv.IsIdentity || conv.IsTupleLiteralConversion || conv.IsDefaultLiteral)
+        if (c.Operand is IObjectCreationOperation or ITupleOperation or ICollectionExpressionOperation or IInterpolatedStringOperation or IDefaultValueOperation || conv.IsIdentity || conv.IsTupleLiteralConversion || conv.IsDefaultLiteral)
         {
             var o = want.Kind == TyKind.View ? Borrowed(c.Operand, ty) : Eval(c.Operand, ty);
             return new RUse(o);

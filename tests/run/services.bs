@@ -1,0 +1,16 @@
+service Clock { long Now(); }
+service Log { void Write(string text); }
+layer SystemClock : Clock { public mut long Now() => 1000; }
+layer FakeClock(long t) : Clock { private long _t = t; public mut long Now() { _t += 1; return _t; } }
+layer ConsoleLog : Log { public mut void Write(string text) => Console.WriteLine("log: " + text); }
+
+static void Tick(string name) needs Clock, Log { Log.Write($"{name} at {Clock.Now()}"); }
+static void Run() needs Clock, Log { Tick("one"); Tick("two"); }
+
+provide (new SystemClock(), new ConsoleLog())
+{
+    Run();
+    var fake = new FakeClock(5);
+    provide (fake) { Run(); }
+    Tick("last");
+}

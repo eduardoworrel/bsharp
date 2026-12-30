@@ -1016,6 +1016,12 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             BinaryOperatorKind resultOperatorKind = signature.Kind;
             bool hasErrors = false;
+            if (!foundOperator && kind is BinaryOperatorKind.Equal or BinaryOperatorKind.NotEqual && BindStructuralEquality(node, kind, left, right, diagnostics) is { } structural)
+            {
+                operatorResolutionForReporting.Free();
+                return structural;
+            }
+
             if (!foundOperator)
             {
                 ReportBinaryOperatorError(node, diagnostics, node.OperatorToken, left, right, resultKind, ref operatorResolutionForReporting);

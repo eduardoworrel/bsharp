@@ -1,0 +1,28 @@
+class NotFound(string key) { public string Key => key; public override string ToString() => $"not found: {key}"; }
+class Denied { public override string ToString() => "denied"; }
+
+static string Find(string key) fails NotFound
+{
+    if (key == "a") return "apple";
+    fail new NotFound(key.Clone());
+}
+static int Length(string key) fails NotFound, Denied
+{
+    if (key == "z") fail new Denied();
+    var v = Find(key)?;
+    return v.Length;
+}
+static void Check(int n) fails Denied { defer { Console.WriteLine("deferred"); } errdefer { Console.WriteLine("on error"); } if (n > 1) fail new Denied(); Console.WriteLine("fine"); }
+
+Console.WriteLine(Length("a") ?? -1);
+Console.WriteLine(Length("b") ?? -1);
+try { Console.WriteLine(Length("q")?); Console.WriteLine("unreachable"); }
+catch (NotFound e) { Console.WriteLine($"caught {e.Key}"); }
+catch (Denied) { Console.WriteLine("denied"); }
+try { Console.WriteLine(Length("z")?); }
+catch (NotFound e) { Console.WriteLine($"caught {e.Key}"); }
+catch (Denied d) { Console.WriteLine($"{d}"); }
+finally { Console.WriteLine("finally"); }
+try { Check(1)?; Check(2)?; } catch (Denied d) { Console.WriteLine($"got {d}"); }
+Console.WriteLine(int.Parse("42") ?? 0);
+Console.WriteLine(int.Parse("4x2") ?? 0);

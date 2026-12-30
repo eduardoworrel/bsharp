@@ -1,0 +1,5 @@
+type Port = int where value > 0 && value < 65536;
+static string Open(Port p) => $"open {p}";
+Port p = 80;
+Console.WriteLine(Open(p));
+Console.WriteLine(p + 1);

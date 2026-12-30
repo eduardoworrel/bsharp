@@ -35,6 +35,15 @@ namespace System.Runtime.CompilerServices
     /// Method implemented in C by the runtime or by a native library.
     public sealed class NativeAttribute : Attribute { public NativeAttribute(string symbol) { } }
     public static class RuntimeHelpers { }
+    /// Tells Roslyn which C# features this runtime has.
+    public static class RuntimeFeature
+    {
+        public const string DefaultImplementationsOfInterfaces = "DefaultImplementationsOfInterfaces";
+        public const string VirtualStaticsInInterfaces = "VirtualStaticsInInterfaces";
+        public const string ByRefFields = "ByRefFields";
+        public const string UnmanagedSignatureCallingConvention = "UnmanagedSignatureCallingConvention";
+        public const string CovariantReturnsOfClasses = "CovariantReturnsOfClasses";
+    }
 }
 
 namespace System.Runtime.InteropServices

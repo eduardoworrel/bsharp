@@ -6212,7 +6212,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             Join(ref whenNotNull);
 
-            var leftResultType = leftResult.Type;
+            var leftResultType = leftResult.Type.CarrierValueType() ?? leftResult.Type; // B#: `??` on Option and Result
             var rightResultType = rightResult.Type;
 
             var (resultType, leftState) = node.OperatorResultKind switch

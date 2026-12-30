@@ -5,14 +5,10 @@ using System.Runtime.CompilerServices;
 public static class Console
 {
     public static void Write(string text) => Rt.Write(1, text);
+    public static void Write<T>(T value) => Rt.Write(1, $"{value}");
+    public static void WriteLine<T>(T value) => WriteLine($"{value}");
     public static void WriteLine() => Rt.Write(1, "\n");
     public static void WriteLine(string text) { Rt.Write(1, text); Rt.Write(1, "\n"); }
-    public static void WriteLine(int value) => WriteLine(value.ToString());
-    public static void WriteLine(long value) => WriteLine(value.ToString());
-    public static void WriteLine(ulong value) => WriteLine(value.ToString());
-    public static void WriteLine(double value) => WriteLine(value.ToString());
-    public static void WriteLine(bool value) => WriteLine(value.ToString());
-    public static void WriteLine(char value) => WriteLine(value.ToString());
 }
 
 public static class Math

@@ -602,7 +602,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             }
 
             // We are in a context where only instance (or only static) methods are permitted. We reject the others.
-            bool keepStatic = isImplicitReceiver && isStaticContext || Binder.IsMemberAccessedThroughType(receiverOpt);
+            bool keepStatic = isImplicitReceiver && isStaticContext || Binder.IsMemberAccessedThroughType(receiverOpt) && !receiverOpt.Type.IsService(); // B#: Service.Method()
 
             RemoveStaticInstanceMismatches(results, keepStatic);
         }

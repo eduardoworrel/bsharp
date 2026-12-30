@@ -184,7 +184,7 @@ public sealed class Ty
             {
                 foreach (var f in Def.GetMembers().OfType<IFieldSymbol>())
                     if (!f.IsStatic && !f.IsConst) b.Add((FieldName(f), Of(f.Type).Subst(Map), f));
-                foreach (var p in CapturedPrimaryParameters(Def)) b.Add(("p_" + p.Name, Of(p.Type).Subst(Map), null));
+                foreach (var p in CapturedPrimaryParameters(Def)) b.Add((CaptureName(p), Of(p.Type).Subst(Map), null));
             }
             return _fields = b.ToImmutable();
         }
@@ -202,12 +202,18 @@ public sealed class Ty
     /// <summary>Primary constructor parameters used by methods become fields (records already have properties).</summary>
     public static IEnumerable<IParameterSymbol> CapturedPrimaryParameters(INamedTypeSymbol def)
     {
-        if (def.IsRecord || def.TypeKind is not (TypeKind.Class or TypeKind.Struct)) return [];
+        if (def.IsRecord || def.TypeKind is not (TypeKind.Class or TypeKind.Struct)) yield break;
         foreach (var c in def.InstanceConstructors)
-            if (c.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax { ParameterList: not null } and not Microsoft.CodeAnalysis.CSharp.Syntax.UnionDeclarationSyntax)
-                return c.Parameters;
-        return [];
+            if (c is Microsoft.CodeAnalysis.CSharp.Symbols.PublicModel.MethodSymbol { UnderlyingMethodSymbol: Microsoft.CodeAnalysis.CSharp.Symbols.SynthesizedPrimaryConstructor pc })
+            {
+                var captured = pc.GetCapturedParameters().Keys.Select(p => p.Ordinal).ToHashSet();
+                foreach (var p in c.Parameters) if (captured.Contains(p.Ordinal)) yield return p;
+            }
     }
+
+    public static string CaptureName(IParameterSymbol p) => "p_" + Names.Safe(p.Name) + "_" + Depth(p.ContainingType);
+
+    private static int Depth(INamedTypeSymbol t) { int n = 0; for (var b = t.BaseType; b != null; b = b.BaseType) n++; return n; }
 
     private ImmutableArray<Ty> _cases;
     public ImmutableArray<Ty> Cases => !_cases.IsDefault ? _cases : _cases = Kind == TyKind.Sum
@@ -261,6 +267,10 @@ public sealed class Ty
             default: return false;
         }
     }
+
+    /// <summary>Declared with `@derive(trait)`.</summary>
+    public bool Derives(string trait) => Def?.GetAttributes().Any(a => a.AttributeClass?.Name == "deriveAttribute"
+        && a.ConstructorArguments is [{ Kind: TypedConstantKind.Array } args] && args.Values.Any(v => (v.Value as ITypeSymbol)?.Name == trait)) == true;
 
     private bool? _recursive;
     /// <summary>The sum contains itself by value: case payloads go to the heap.</summary>

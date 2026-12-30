@@ -259,6 +259,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
 
         private void Annotate()
         {
+            Functions();
             // `view T` first, because other rules copy types.
             for (int i = 0; i < Count; i++) if (IsWord(i, "view")) View(i);
             for (int i = 0; i < Count; i++)
@@ -286,6 +287,85 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             }
         }
 
+        /// <summary>
+        /// File-level functions become members of the global static class `Globals`, visible from every file, type and test.
+        /// Functions without `static` stay local (and may capture) when the file also has top-level statements.
+        /// </summary>
+        private void Functions()
+        {
+            var found = new List<(int start, int end, bool isStatic)>();
+            bool statements = false;
+            for (int i = 0; i < Count && K(i) != SyntaxKind.EndOfFileToken;)
+            {
+                int end = ItemEnd(i);
+                if (FunctionAt(i, out bool isStatic)) found.Add((i, end, isStatic));
+                else if (!IsDeclarationItem(i, end)) statements = true;
+                i = end;
+            }
+            foreach (var (start, end, isStatic) in found)
+            {
+                if (!isStatic && statements) continue;
+                Before(start, Syn(SyntaxKind.InternalKeyword), Syn(SyntaxKind.StaticKeyword), Contextual(SyntaxKind.PartialKeyword), Syn(SyntaxKind.ClassKeyword), Id("Globals"), Syn(SyntaxKind.OpenBraceToken));
+                int m = start;
+                while (K(m) == SyntaxKind.OpenBracketToken && _match[m] > m) m = _match[m] + 1;
+                bool access = SyntaxFacts.IsAccessibilityModifier(K(m)) && K(m) != SyntaxKind.PrivateKeyword;
+                if (!access) Before(m, Syn(SyntaxKind.InternalKeyword));
+                if (!isStatic) { if (access) After(m, Syn(SyntaxKind.StaticKeyword)); else Before(m, Syn(SyntaxKind.StaticKeyword)); }
+                After(end - 1, Syn(SyntaxKind.CloseBraceToken));
+            }
+        }
+
+        /// <summary>End (exclusive) of the file-level item that starts at i.</summary>
+        private int ItemEnd(int i)
+        {
+            bool value = false;
+            for (; i < Count && K(i) != SyntaxKind.EndOfFileToken; i++)
+            {
+                var k = K(i);
+                if (k == SyntaxKind.SemicolonToken) return i + 1;
+                if (k is SyntaxKind.EqualsToken or SyntaxKind.EqualsGreaterThanToken) value = true;
+                if (!IsOpen(k) || _match[i] < 0) continue;
+                bool brace = k == SyntaxKind.OpenBraceToken;
+                i = _match[i];
+                if (brace && !value && K(i + 1) != SyntaxKind.SemicolonToken) return i + 1;
+            }
+            return i;
+        }
+
+        private bool FunctionAt(int i, out bool isStatic)
+        {
+            isStatic = false;
+            while (true)
+            {
+                if (K(i) == SyntaxKind.OpenBracketToken && _match[i] > i) { i = _match[i] + 1; continue; }
+                if (T(i) == "@derive") return false;
+                if (K(i) == SyntaxKind.StaticKeyword) { isStatic = true; i++; continue; }
+                if (SyntaxFacts.IsAccessibilityModifier(K(i)) || K(i) == SyntaxKind.ExternKeyword) { i++; continue; }
+                break;
+            }
+            int e = K(i) == SyntaxKind.VoidKeyword ? i + 1 : ScanType(i);
+            if (e < 0 || !IsId(e) || T(i) is "await" or "fork" or "fail" or "move" or "defer" or "type" or "service" or "layer" or "record" or "union") return false;
+            int p = K(e + 1) == SyntaxKind.LessThanToken ? ScanAngles(e + 1) : e + 1;
+            if (p < 0 || K(p) != SyntaxKind.OpenParenToken || _match[p] < 0) return false;
+            int n = _match[p] + 1;
+            return K(n) is SyntaxKind.OpenBraceToken or SyntaxKind.EqualsGreaterThanToken || K(n) == SyntaxKind.SemicolonToken && isStatic || T(n) is "needs" or "fails" or "where";
+        }
+
+        private bool IsDeclarationItem(int i, int end)
+        {
+            if (K(i) == SyntaxKind.UsingKeyword) return K(i + 1) != SyntaxKind.OpenParenToken && !IsWord(i + 1, "var");
+            if (T(i) is "test" or "global" && IsId(i)) return true;
+            for (int j = i; j < end; j++)
+            {
+                var k = K(j);
+                if (k is SyntaxKind.NamespaceKeyword or SyntaxKind.ClassKeyword or SyntaxKind.StructKeyword or SyntaxKind.InterfaceKeyword or SyntaxKind.EnumKeyword or SyntaxKind.DelegateKeyword) return true;
+                if (T(j) is "record" or "service" or "layer" or "union" or "type" && IsId(j) && IsId(j + 1)) return true;
+                if (IsOpen(k) && _match[j] > j) { j = _match[j]; if (K(j) == SyntaxKind.CloseBracketToken || T(i) == "@derive") continue; return false; }
+                if (k == SyntaxKind.EqualsToken) return false;
+            }
+            return false;
+        }
+
         private void View(int i)
         {
             if (K(i - 1) == SyntaxKind.DotToken || !(IsId(i + 1) || SyntaxFacts.IsPredefinedType(K(i + 1)))) return;
@@ -306,16 +386,19 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             After(end - 1, Syn(SyntaxKind.CloseParenToken));
         }
 
+        /// <summary>`mut` or `move` before a method, not inside a member's initialiser or body.</summary>
+        private bool IsModifier(int i) => RegionOf(i) == Region.Type && (AtItemStart(i) || K(i - 1) is SyntaxKind.OverrideKeyword or SyntaxKind.VirtualKeyword or SyntaxKind.AbstractKeyword or SyntaxKind.SealedKeyword or SyntaxKind.NewKeyword or SyntaxKind.ExternKeyword);
+
         private void Mut(int i)
         {
-            if (RegionOf(i) == Region.Type) _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword);
+            if (IsModifier(i)) _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword);
             else if (K(i - 1) == SyntaxKind.InKeyword) Wrap(i, "mut");
             else _replace[i] = As(_src[i], SyntaxKind.RefKeyword);
         }
 
         private void Move(int i)
         {
-            if (RegionOf(i) == Region.Type) { _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword); return; }
+            if (IsModifier(i)) { _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword); return; }
             if (_parent[i] >= 0 && K(_parent[i]) == SyntaxKind.OpenParenToken && K(i - 1) is SyntaxKind.OpenParenToken or SyntaxKind.CommaToken or SyntaxKind.CloseBracketToken)
             {
                 // Parameter: `move T x` becomes the [move] attribute; `move` comes before this/params.
@@ -513,12 +596,17 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             if (baseEnd < 0 || !IsWord(baseEnd, "where")) return;
             int semi = ExpressionEnd(baseEnd + 1);
             if (K(semi) != SyntaxKind.SemicolonToken) return;
+            // struct Name { public readonly Base Value; conversions; public static bool Check(Base value) => predicate; }
+            // The base type as written is Check's parameter: inserted copies all sit before the body, so
+            // position-based lookups never land inside it.
             var name = Ghost(_src[i + 1]);
             SyntaxToken[] Base() => Ghosts(eq + 1, baseEnd);
             _replace[i] = As(_src[i], SyntaxKind.StructKeyword);
             _replace[eq] = As(_src[eq], SyntaxKind.OpenBraceToken);
-            After(eq, Syn(SyntaxKind.PublicKeyword), Syn(SyntaxKind.ReadOnlyKeyword));
-            var m = new List<SyntaxToken> { Id("Value"), Syn(SyntaxKind.SemicolonToken) };
+            var m = new List<SyntaxToken> { Syn(SyntaxKind.PublicKeyword), Syn(SyntaxKind.ReadOnlyKeyword) };
+            m.AddRange(Base());
+            m.Add(Id("Value"));
+            m.Add(Syn(SyntaxKind.SemicolonToken));
             void Conv(SyntaxToken[] to, SyntaxToken[] from)
             {
                 m.AddRange(new[] { Syn(SyntaxKind.PublicKeyword), Syn(SyntaxKind.StaticKeyword), Syn(SyntaxKind.ExternKeyword), Syn(SyntaxKind.ImplicitKeyword), Syn(SyntaxKind.OperatorKeyword) });
@@ -527,9 +615,8 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             Conv(Base(), new[] { name });
             Conv(new[] { name }, Base());
             m.AddRange(new[] { Syn(SyntaxKind.PublicKeyword), Syn(SyntaxKind.StaticKeyword), Syn(SyntaxKind.BoolKeyword), Id("Check"), Syn(SyntaxKind.OpenParenToken) });
-            m.AddRange(Base());
-            m.AddRange(new[] { Id("value"), Syn(SyntaxKind.CloseParenToken) });
-            Before(baseEnd, m.ToArray());
+            After(eq, m.ToArray());
+            Before(baseEnd, Id("value"), Syn(SyntaxKind.CloseParenToken));
             _replace[baseEnd] = As(_src[baseEnd], SyntaxKind.EqualsGreaterThanToken);
             After(semi, Syn(SyntaxKind.CloseBraceToken));
         }

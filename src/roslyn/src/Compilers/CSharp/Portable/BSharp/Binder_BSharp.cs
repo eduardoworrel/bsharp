@@ -36,8 +36,29 @@ namespace Microsoft.CodeAnalysis.CSharp
             var arguments = AnalyzedArguments.GetInstance();
             BindArgumentsAndNames(node.ArgumentList, diagnostics, arguments, allowArglist: false);
             result = BindClassCreationExpression(node, type.Symbol.Name, node.Expression, (NamedTypeSymbol)type.Symbol, arguments, diagnostics);
+            result = AsSumType(result, diagnostics);
             arguments.Free();
             return true;
+        }
+
+        /// <summary>A case built by name has the type of its enum, so `var s = Shape.Empty` can later hold any case.</summary>
+        private BoundExpression AsSumType(BoundExpression value, BindingDiagnosticBag diagnostics)
+        {
+            if (value.HasAnyErrors || value.Type is not NamedTypeSymbol { ContainingType: { } sum }) return value;
+            var useSiteInfo = GetNewCompoundUseSiteInfo(diagnostics);
+            var conversion = Conversions.ClassifyConversionFromExpression(value, sum, isChecked: false, ref useSiteInfo);
+            diagnostics.Add(value.Syntax, useSiteInfo);
+            return conversion.Exists ? CreateConversion(value, conversion, sum, diagnostics) : value;
+        }
+
+        /// <summary>`==` between two values of an enum with payload or of a type with `@derive(Eq)` compares contents.</summary>
+        private BoundExpression? BindStructuralEquality(BinaryExpressionSyntax node, BinaryOperatorKind kind, BoundExpression left, BoundExpression right, BindingDiagnosticBag diagnostics)
+        {
+            left = UnwrapView(left, diagnostics);
+            right = UnwrapView(right, diagnostics);
+            if (left.Type is not NamedTypeSymbol type || !TypeSymbol.Equals(type, right.Type, TypeCompareKind.AllIgnoreOptions)) return null;
+            if (!type.IsSumType() && !type.Derives("Eq")) return null;
+            return new BoundBinaryOperator(node, kind | BinaryOperatorKind.Object, ConstantValue.NotAvailable, methodOpt: null, constrainedToTypeOpt: null, LookupResultKind.Viable, left, right, GetSpecialType(SpecialType.System_Boolean, diagnostics, node));
         }
 
         private static bool IsTypeLikeName(ExpressionSyntax e) => e switch
@@ -60,7 +81,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                     var arguments = AnalyzedArguments.GetInstance();
                     var result = BindClassCreationExpression(expr.Syntax, type.Name, expr.Syntax, type, arguments, diagnostics);
                     arguments.Free();
-                    return result;
+                    return AsSumType(result, diagnostics);
                 }
             }
 

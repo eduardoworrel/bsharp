@@ -419,6 +419,23 @@ public sealed partial class Lowering
     /// <summary>Takes the error to the nearest catch that accepts it, or to the function's Result.</summary>
     private void Raise(Operand error, IOperation at)
     {
+        if (error.Ty.Kind == TyKind.Sum && SplitsAcrossCatches(error.Ty))
+        {
+            var e = Hold(new RUse(error));
+            for (int i = 0; i < error.Ty.Cases.Length; i++)
+            {
+                Block mine = NewBlock(), next = NewBlock();
+                Branch(Operand.Of(Use.Copy, Hold(new RTag(e, i))), mine, next);
+                _cur = mine;
+                Raise(Take(e.Case(i, error.Ty.Cases[i])), at);
+                Terminate(new TUnreachable());
+                _cur = next;
+            }
+            Terminate(new TUnreachable());
+            _cur = NewBlock();
+            return;
+        }
+
         for (int i = _scopes.Count - 1; i >= 0; i--)
         {
             if (_scopes[i].Catches is not { } cs) continue;
@@ -455,6 +472,18 @@ public sealed partial class Lowering
         CleanupTo(0, true);
         Goto(_exit);
         _cur = NewBlock();
+    }
+
+    /// <summary>No single catch takes the whole error, but one takes part of it.</summary>
+    private bool SplitsAcrossCatches(Ty error)
+    {
+        for (int i = _scopes.Count - 1; i >= 0; i--)
+        {
+            if (_scopes[i].Catches is not { } cs) continue;
+            if (cs.Any(c => c.Var < 0 || Accepts(c.Ty, error))) return false;
+            if (cs.Any(c => error.Cases.Any(x => Accepts(c.Ty, x)))) return true;
+        }
+        return false;
     }
 
     private bool IsRootFunction() => _parent is null && (_method.Name is "<Main>$" or "Main" && _method.IsStatic || _method.HasAttribute("testAttribute"));

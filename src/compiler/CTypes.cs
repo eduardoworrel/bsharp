@@ -233,9 +233,6 @@ public sealed partial class CGen
         return null;
     }
 
-    private static bool Derives(Ty t, string trait) => t.Def?.GetAttributes().Any(a => a.AttributeClass?.Name == "deriveAttribute"
-        && a.ConstructorArguments is [{ Kind: TypedConstantKind.Array } args] && args.Values.Any(v => (v.Value as ITypeSymbol)?.Name == trait)) == true;
-
     // ---- virtual tables ----
 
     private sealed record Slot(IMethodSymbol Root, MethodRef? Impl);
@@ -308,12 +305,13 @@ public sealed partial class CGen
 
     private string BoxShow(Ty t) => Fn("bshow", t, "bs_str $(bs_obj* o)", () => $"  return {Show(t, $"(({Box(t)}*)o)->v")};\n");
 
-    private string ObjectShow(Ty t) => Fn("oshow", t, "bs_str $(bs_obj* o)", () => t.Def!.IsRecord || Derives(t, "Show") ? ShowFields(t, $"(({ObjectStruct(t)}*)o)->", Fields(t)) : $"  return {StrLit(t.ToString())};\n");
+    private string ObjectShow(Ty t) => Fn("oshow", t, "bs_str $(bs_obj* o)", () => t.Def!.IsRecord || t.Derives("Show") ? ShowFields(t, $"(({ObjectStruct(t)}*)o)->", Fields(t)) : $"  return {StrLit(t.ToString())};\n");
 
     /// <summary>Adapts a method of a value type to the object calling convention.</summary>
     private string BoxThunk(Ty t, MethodRef impl)
     {
         var target = Function(impl);
+        if (impl.Def.ContainingType.TypeKind == TypeKind.Interface) return target; // default method: `this` is the box itself
         var (ret, ps) = Shape(impl);
         var name = "bx_" + target;
         if (_made.Add(name))
@@ -358,7 +356,7 @@ public sealed partial class CGen
             if (t.Def!.Name == "ValueTuple") return $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, \"(\");\n{string.Join("  bs_buf_lit(&b, \", \");\n", t.OwnFields.Select(f => $"  bs_buf_take(&b, {Show(f.Type, "p->" + f.Name)});\n"))}  bs_buf_lit(&b, \")\"); return bs_buf_done(&b);\n";
             if (t.Def!.IsSystem("Result", 2)) return $"  return p->f_failed ? {Show(t.Args[1], "p->f_error")} : {Show(t.Args[0], "p->f_value")};\n";
             if (t.Def.IsRefinement()) return $"  return {Show(t.OwnFields[0].Type, "p->" + t.OwnFields[0].Name)};\n";
-            if (t.Def.IsRecord || Derives(t, "Show")) return ShowFields(t, "p->", t.OwnFields.Select(f => (f.Name, f.Type)));
+            if (t.Def.IsRecord || t.Derives("Show")) return ShowFields(t, "p->", t.OwnFields.Select(f => (f.Name, f.Type)));
             return $"  return {StrLit(t.ToString())};\n";
         }) + $"(&{place})";
     }
@@ -373,7 +371,7 @@ public sealed partial class CGen
     private MethodRef? Via(Ty t, Ty iface, string method)
     {
         var m = Implementation(t, iface, iface.Def!.GetMembers(method).OfType<IMethodSymbol>().First());
-        return m is null || m.Def.IsExtern ? null : m;
+        return m is null || m.Def.IsExtern || m.Def.IsImplicitlyDeclared ? null : m;
     }
 
     private string Equal(Ty t, string a, string b)
@@ -391,7 +389,7 @@ public sealed partial class CGen
                 case TyKind.Array: return $"  if (a->len != b->len) return false;\n  for (int64_t i = 0; i < a->len; i++) if (!{Equal(t.Elem!, "a->p[i]", "b->p[i]")}) return false;\n  return true;\n";
                 case TyKind.Sum: return $"  if (a->tag != b->tag) return false;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: return {Equal(c, CaseAt(t, "(*a)", i), CaseAt(t, "(*b)", i))};\n"))}  }}\n  return true;\n";
                 case TyKind.Class:
-                    if (!t.Def!.IsRecord && !Derives(t, "Eq")) return "  return *a == *b;\n";
+                    if (!t.Def!.IsRecord && !t.Derives("Eq")) return "  return *a == *b;\n";
                     var o = ObjectStruct(t);
                     return $"  if (*a == *b) return true; if (!*a || !*b || (*a)->type != (*b)->type) return false;\n" + All(Fields(t), $"(({o}*)*a)->", $"(({o}*)*b)->");
             }
@@ -414,7 +412,7 @@ public sealed partial class CGen
             {
                 TyKind.Array => $"  for (int64_t i = 0; i < a->len; i++) h = bs_mix(h ^ {Hash(t.Elem!, "a->p[i]")});\n",
                 TyKind.Sum => $"  h = bs_mix((uint64_t)a->tag + 1);\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: h ^= {Hash(c, CaseAt(t, "(*a)", i))}; break;\n"))}  }}\n",
-                TyKind.Class => t.Def!.IsRecord || Derives(t, "Eq") ? All(Fields(t), $"(({ObjectStruct(t)}*)*a)->") : "  h = bs_mix((uint64_t)(uintptr_t)*a);\n",
+                TyKind.Class => t.Def!.IsRecord || t.Derives("Eq") ? All(Fields(t), $"(({ObjectStruct(t)}*)*a)->") : "  h = bs_mix((uint64_t)(uintptr_t)*a);\n",
                 _ => All(t.OwnFields.Select(f => (f.Name, f.Type)), "a->"),
             };
             return $"  uint64_t h = 7;\n{body}  return h;\n";
@@ -428,7 +426,7 @@ public sealed partial class CGen
         if (t.Kind == TyKind.String) return $"bs_string_clone({a})";
         if (t.IsObject || t.Kind is TyKind.Struct or TyKind.Sum or TyKind.Case)
             if (Via(t, SystemInterface("ICloneable", t), "Clone") is { } m) return $"{Function(m)}({Self(m, a)})";
-        if (t.Kind is TyKind.Delegate or TyKind.Interface || t.Kind == TyKind.Class && !t.Def!.IsRecord && !Derives(t, "Clone"))
+        if (t.Kind is TyKind.Delegate or TyKind.Interface || t.Kind == TyKind.Class && !t.Def!.IsRecord && !t.Derives("Clone"))
         {
             Errors.Add($"`{t}` cannot be cloned: implement `ICloneable<{t}>` or add `@derive(Clone)`");
             return a;

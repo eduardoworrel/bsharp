@@ -1,0 +1,26 @@
+static int Apply(Func<int, int> f, int x) => f(x);
+static Func<int, int> Adder(int n) => move x => x + n;
+class Button { private List<Action> _handlers = new(); public mut void OnClick(move Action a) { _handlers.Add(move a); } public void Click() { foreach (var h in _handlers) h(); } }
+
+int k = 10;
+Console.WriteLine(Apply(x => x * k, 4));
+var add = Adder(5);
+Console.WriteLine(add(1));
+int count = 0;
+Action inc = () => { count++; };
+inc(); inc();
+Console.WriteLine(count);
+string label = "clicked";
+var b = new Button();
+b.OnClick(move () => Console.WriteLine(label));
+b.Click();
+var xs = new List<int>();
+xs.Add(3); xs.Add(1); xs.Add(2);
+xs.Sort((a, c) => a.CompareTo(c));
+foreach (var x in xs) Console.Write($"{x} ");
+Console.WriteLine();
+int Outer(int n) { int Inner(int m) => m + n + k; return Inner(1); }
+Console.WriteLine(Outer(2));
+int Depth(int n) => n == 0 ? k : Depth(n - 1);
+Console.WriteLine(Depth(5));
+Console.WriteLine(Apply(Math.Abs, -3));

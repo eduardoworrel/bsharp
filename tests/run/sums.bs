@@ -1,0 +1,36 @@
+enum Shape { Circle(double Radius), Rect(double W, double H), Empty }
+
+enum Expr
+{
+    Num(int Value),
+    Add(Expr Left, Expr Right),
+    Mul(Expr Left, Expr Right);
+
+    public int Eval() => this switch
+    {
+        Num(var v) => v,
+        Add(var l, var r) => l.Eval() + r.Eval(),
+        Mul(var l, var r) => l.Eval() * r.Eval(),
+    };
+}
+enum Color { Red, Green = 5, Blue }
+
+static double Area(Shape s) => s switch
+{
+    Circle(var r) => 3.0 * r * r,
+    Rect(var w, var h) => w * h,
+    Empty => 0.0,
+};
+
+Console.WriteLine(Area(Shape.Circle(2.0)));
+Console.WriteLine(Area(Shape.Rect(2.0, 3.5)));
+Console.WriteLine(Area(Shape.Empty));
+Console.WriteLine($"{Shape.Rect(1.0, 2.0)} {Shape.Empty} {Color.Blue}");
+var e = Expr.Add(Expr.Num(2), Expr.Mul(Expr.Num(3), Expr.Num(4)));
+Console.WriteLine(e.Eval());
+Console.WriteLine($"{e}");
+Option<string> o = Option<string>.Some("hi");
+Console.WriteLine(o switch { Some(var x) => x, None => "nothing" });
+Console.WriteLine((Option<int>.None) ?? 9);
+if (o is Some(var y)) Console.WriteLine(y.Length);
+Console.WriteLine(Shape.Circle(1.0) == Shape.Circle(1.0));

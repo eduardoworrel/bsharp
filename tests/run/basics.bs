@@ -1,0 +1,36 @@
+int Fib(int n) => n < 2 ? n : Fib(n - 1) + Fib(n - 2);
+Console.WriteLine(Fib(20));
+int sum = 0;
+for (int i = 0; i < 10; i++) { if (i == 3) continue; if (i == 8) break; sum += i; }
+Console.WriteLine(sum);
+var names = new List<string>();
+names.Add("ana"); names.Add("bob"); names.Add("zoe");
+foreach (var n in names) Console.WriteLine($"{n} has {n.Length} bytes");
+string s = "a" + 1 + 'c' + true + 2.5;
+Console.WriteLine(s);
+s += "!";
+Console.WriteLine(s);
+int[] xs = [5, 3, 9];
+xs[1] += 40;
+int total = 0;
+foreach (var x in xs) total += x;
+Console.WriteLine($"{total} {xs.Length} {xs[^1]}");
+var t = (1, "two");
+Console.WriteLine($"{t.Item1} {t.Item2} {t}");
+var (a, b) = t;
+Console.WriteLine(b + a);
+int? maybe = null;
+Console.WriteLine(maybe ?? 7);
+maybe = 5;
+if (maybe is int v) Console.WriteLine(v + 1);
+long big = int.MaxValue; big++;
+Console.WriteLine(big);
+byte bt = 250; bt += 5; Console.WriteLine(bt.ToString());
+Console.WriteLine($"{3.14159:F2} {255:X4} {1234567:N0} [{"x",5}] [{"y",-5}]");
+int w = 0; while (true) { if (++w > 4) break; } Console.WriteLine(w);
+do { w--; } while (w > 0);
+Console.WriteLine(w);
+switch (total) { case 1: Console.WriteLine("one"); break; case > 50 and < 60: Console.WriteLine("fifties"); break; default: Console.WriteLine("other"); break; }
+Console.WriteLine(string.Join(",", "a-b-c".Replace("-", "+").Split("+").Count == 3 ? names : names));
+foreach (var ch in "olá") Console.Write($"{ch}.");
+Console.WriteLine();

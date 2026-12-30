@@ -1396,7 +1396,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 
         private BoundExpression BindParenthesizedExpression(ExpressionSyntax innerExpression, BindingDiagnosticBag diagnostics)
         {
-            var result = BindExpression(innerExpression, diagnostics);
+            var result = BindSumTypeUnitCase(BindExpression(innerExpression, diagnostics), diagnostics);
 
             // A parenthesized expression may not be a namespace or a type. If it is a parenthesized
             // namespace or type then report the error but let it go; we'll just ignore the
