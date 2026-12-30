@@ -1,0 +1,50 @@
+// Passwords, encryption and signatures. Secrets are erased when their owner's scope ends, and what makes keys says that it needs randomness.
+//   bsharp run examples/cryptography.bs
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+
+/// A note that only the owner of the key can read. `owner` is not secret, but the note does not open for another one.
+static byte[] Hide(Secret key, string owner, string note) needs Random fails CryptoError => SealedBox.Seal(key, Utf8.GetBytes(note), Utf8.GetBytes(owner))?;
+static string Read(Secret key, string owner, byte[] note) fails CryptoError => Utf8.GetString(SealedBox.Open(key, note, Utf8.GetBytes(owner))?);
+
+provide (new HostRandom())
+{
+    var stored = Password.Hash("correct horse");
+    Console.WriteLine($"stored as {stored.Substring(0, 30)}...");
+    Console.WriteLine($"right: {Password.Verify("correct horse", stored)}, wrong: {Password.Verify("battery staple", stored)}");
+
+    var key = SealedBox.NewKey();
+    var note = Hide(key, "ada", "the key is under the mat")?;
+    Console.WriteLine(Read(key, "ada", note)?);
+    Console.WriteLine(Read(key, "bob", note).IsOk ? "bob reads it" : "bob cannot read it");
+    Console.WriteLine($"the key prints as {key}");
+
+    var signer = PrivateKey.Generate(KeyAlgorithm.Ed25519);
+    var signature = signer.Sign(Utf8.GetBytes("pay 10"))?;
+    foreach (var text in new[] { "pay 10", "pay 99" })
+        Console.WriteLine($"{text}: {(signer.PublicKey.Verify(SignatureScheme.Ed25519, Utf8.GetBytes(text), signature) ? "signed" : "not signed")}");
+}
+
+test "a changed note does not open"
+{
+    provide (new SeededRandom(1)) // the same keys in every run
+    {
+        var key = SealedBox.NewKey();
+        var note = Hide(key, "ada", "hello")?;
+        Assert.Equal("hello", Read(key, "ada", note)?);
+        note[note.Length - 1] ^= 1;
+        var opened = Read(key, "ada", note);
+        Assert.True(opened.IsError && opened.Error.Kind == CryptoErrorKind.NotAuthentic);
+    }
+}
+
+test "two sides agree on a key"
+{
+    provide (new SeededRandom(1))
+    {
+        var ada = PrivateKey.Generate(KeyAlgorithm.X25519);
+        var bob = PrivateKey.Generate(KeyAlgorithm.X25519);
+        Assert.True(ada.Agree(bob.PublicKey)?.Equals(bob.Agree(ada.PublicKey)?));
+    }
+}

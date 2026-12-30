@@ -12,6 +12,7 @@ B# is C# with the parts that set [Blood](https://github.com/anomalyco/blood) apa
 | [Tasks](tasks.md) | `fork`, `scope`, `all`, `race`, `any`, time limits, sharing. |
 | [Derived code](derive.md) | JSON, command lines, equality and your own traits. |
 | [Tests](testing.md) | `test` blocks, virtual time, other task orders, leaks. |
+| [Cryptography and TLS](security.md) | Passwords, encryption, signatures, certificates, HTTPS. |
 | [Packages](packages.md) | Projects, dependencies, permissions, versions of B#, rewriting code. |
 | [Targets and speed](building.md) | Native programs, WebAssembly, sanitizers, what is fast. |
 | [Diagnostics](diagnostics.md) | Every error code and how to fix it. |

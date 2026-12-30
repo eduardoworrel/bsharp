@@ -1,105 +1,109 @@
-// An HTTP API with typed JSON, a service behind it and tests that open no socket.
+// An HTTP API declared once: the server gets its routes from the service, and the client its methods.
 //   bsharp run examples/http_api.bs                          then: curl localhost:8080/tasks
 //   bsharp test examples/http_api.bs
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Threading.Tasks;
 using System.Text;
 using System.Threading;
 
-@derive(Json, Show)
-record struct TodoItem(int Id, string Title, bool Done = false);
+@derive(Json, Show, Eq, Clone)
+record TodoItem(int Id, string Title, bool Done = false);
 
 @derive(Json)
 record NewTodo(string Title);
 
-/// What the API needs to remember. Every connection is a task, so the service has to be `shareable`.
+/// Every connection is a task, so the service has to be `shareable`.
+@derive(HttpApi)
+[HoldsBorrows] // lets the test below connect a client that borrows the server
 shareable service Todos
 {
-    List<TodoItem> All();
-    TodoItem Add(string title);
-    bool Finish(int id);
+    [Get("/tasks")] List<TodoItem> All(bool? done) fails ApiError;
+    [Post("/tasks", Status = 201)] TodoItem Add(NewTodo todo) fails ApiError;
+    [Post("/tasks/{id}/done")] TodoItem Finish(int id) fails ApiError;
 }
 
 layer MemoryTodos : Todos
 {
     private readonly Mutex<List<TodoItem>> _items = new(new List<TodoItem>());
 
-    public List<TodoItem> All() => _items.With((mut items) => items.Clone());
-
-    public TodoItem Add(string title) => _items.With((mut items) =>
+    public List<TodoItem> All(bool? done) fails ApiError => _items.With((mut items) =>
     {
-        var item = new TodoItem(items.Count + 1, title.Clone());
-        items.Add(item.Clone());
-        return item;
+        var found = new List<TodoItem>();
+        foreach (var item in items) if (done == null || item.Done == done) found.Add(item.Clone());
+        return found;
     });
 
-    public bool Finish(int id) => _items.With((mut items) =>
+    public TodoItem Add(NewTodo todo) fails ApiError
     {
-        if (id < 1 || id > items.Count) return false;
-        items[id - 1].Done = true;
-        return true;
-    });
-}
-
-static HttpResponse Create(mut HttpRequest request) needs Todos
-{
-    try
-    {
-        var todo = Json.Parse<NewTodo>(request.Body.ReadTextToEnd(65536)?)?;
-        return Reply(Todos.Add(todo.Title), 201);
+        if (todo.Title == "") fail ApiError.BadRequest("a task needs a title");
+        return _items.With((mut items) =>
+        {
+            var item = new TodoItem(items.Count + 1, todo.Title.Clone());
+            items.Add(item.Clone());
+            return item;
+        });
     }
-    catch (IoError) { return HttpResponse.Error(400); }
-    catch (JsonError e) { return new HttpResponse(400, "text/plain", HttpBody.Of(e.ToString())); }
-}
 
-static HttpResponse Reply<[Derives(typeof(Json))] T>(T value, int status = 200) => new HttpResponse(status, "application/json", HttpBody.Of(Json.Write(value)));
-
-/// Answers one request. The router borrows these functions, which borrow the service, so it lives only here.
-static HttpResponse Handle(move HttpRequest request) needs Todos
-{
-    var app = new HttpRouter();
-    app.Get("/tasks", r => Reply(Todos.All()));
-    app.Post("/tasks", r => Create(mut r));
-    app.Post("/tasks/{id}/done", r => Todos.Finish(int.Parse(r.Route("id")) ?? 0) ? HttpResponse.NoContent() : HttpResponse.Error(404));
-    return app.Handle(move request);
+    public TodoItem Finish(int id) fails ApiError
+    {
+        var item = _items.With((mut items) =>
+        {
+            if (id < 1 || id > items.Count) return null;
+            items[id - 1] = items[id - 1] with { Done = true };
+            return items[id - 1].Clone();
+        });
+        return (move item) ?? fail ApiError.NotFound($"no task {id}");
+    }
 }
 
 try
 {
-    provide (new HostNetwork(), new HostClock(), new MemoryTodos())
+    provide (new HostNetwork(), new HostClock())
     {
+        var todos = new MemoryTodos();
+        var api = new HttpApiServer<Todos>();
         var server = HttpServer.Listen(8080)?;
         Console.WriteLine($"listening on http://localhost:{server.Local.Port}");
-        server.Run(r => Handle(move r));
+        server.Run(r => api.Handle(todos, move r));
     }
 }
 catch (IoError e) { Console.WriteLine(e); }
 
-test "create, finish and list"
+/// Works with the service itself and with a client of it, which has the same methods.
+static void Tour(Todos todos) fails ApiError
 {
-    provide (new MemoryTodos())
-    {
-        provide (new LoopbackHttp(r => Handle(move r)))
-        {
-            var made = Http.Post("http://api/tasks", "application/json", HttpBody.Of("""{"Title": "write tests"}"""))?;
-            Assert.Equal(201, made.Status);
-            Assert.Equal(204, Http.Post("http://api/tasks/1/done", "text/plain", new HttpBody())?.Status);
-            Assert.Equal(404, Http.Post("http://api/tasks/9/done", "text/plain", new HttpBody())?.Status);
-            Assert.Equal("""[{"Id":1,"Title":"write tests","Done":true}]""", Http.Get("http://api/tasks")?.ReadText()?);
-        }
-    }
+    Assert.Equal(new TodoItem(1, "write tests"), todos.Add(new NewTodo("write tests"))?);
+    todos.Add(new NewTodo("sleep"))?;
+    Assert.True(todos.Finish(1)?.Done);
+    Assert.Equal(2, todos.All(null)?.Count);
+    Assert.Equal("sleep", todos.All(false)?[0].Title);
+    Assert.Equal("no task 9 (404)", Problem(todos.Finish(9)));
+    Assert.Equal("a task needs a title (400)", Problem(todos.Add(new NewTodo(""))));
+}
+static string Problem<T>(Result<T, ApiError> r) => r.IsOk ? "" : r.Error.ToString();
+
+test "the service" { Tour(new MemoryTodos())?; }
+
+test "a client of the API, without a socket"
+{
+    var todos = new MemoryTodos();
+    var api = new HttpApiServer<Todos>();
+    Tour(HttpApi.Connect<Todos>("http://api", new LoopbackHttp(r => api.Handle(todos, move r))))?;
 }
 
-test "a wrong body is refused with the reason"
+test "what travels"
 {
-    provide (new MemoryTodos())
+    var todos = new MemoryTodos();
+    var api = new HttpApiServer<Todos>();
+    provide (new LoopbackHttp(r => api.Handle(todos, move r)))
     {
-        provide (new LoopbackHttp(r => Handle(move r)))
-        {
-            var r = Http.Post("http://api/tasks", "application/json", HttpBody.Of("""{"Name": 1}"""))?;
-            Assert.Equal(400, r.Status);
-            Assert.Equal("`Title` is missing in `NewTodo` at line 1, column 12", r.ReadText()?);
-        }
+        var made = Http.Post("http://api/tasks", "application/json", HttpBody.Of("""{"Title": "write tests"}"""))?;
+        Assert.Equal(201, made.Status);
+        Assert.Equal("""[{"Id":1,"Title":"write tests","Done":false}]""", Http.Get("http://api/tasks?done=false")?.ReadText()?);
+        var wrong = Http.Post("http://api/tasks", "application/json", HttpBody.Of("""{"Name": 1}"""))?;
+        Assert.Equal(400, wrong.Status);
+        Assert.Equal("""{"error":"the body: `Title` is missing in `NewTodo` at line 1, column 12"}""", wrong.ReadText()?);
     }
 }
