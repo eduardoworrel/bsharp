@@ -106,6 +106,9 @@ public abstract record Term { public SyntaxNode? At; }
 public sealed record TGoto(Block To) : Term;
 public sealed record TBranch(Operand Cond, Block Then, Block Else) : Term;
 public sealed record TReturn : Term;
+/// <summary>Iterators: local 0 holds the item. The next request goes on at Resume; a sequence dropped here goes to Abandon.
+/// The first one, at the entry, has no item: nothing runs before the first request.</summary>
+public sealed record TYield(Block Resume, Block Abandon, bool First) : Term;
 public sealed record TUnreachable : Term;
 
 public sealed class Block(int id)
@@ -113,7 +116,7 @@ public sealed class Block(int id)
     public int Id { get; } = id;
     public List<Stmt> Stmts { get; } = [];
     public Term? Term { get; set; }
-    public IEnumerable<Block> Successors => Term switch { TGoto g => [g.To], TBranch b => [b.Then, b.Else], _ => [] };
+    public IEnumerable<Block> Successors => Term switch { TGoto g => [g.To], TBranch b => [b.Then, b.Else], TYield y => [y.Resume, y.Abandon], _ => [] };
 }
 
 public enum LocalKind { Return, Param, Var, Temp }
@@ -142,6 +145,9 @@ public sealed class MirBody
     /// <summary>Closure captures: name, type in the environment.</summary>
     public List<(ISymbol Symbol, Ty Ty)> Captures = [];
     public bool IsClosure;
+    /// <summary>Iterators: the `Seq&lt;T&gt;` the body feeds. Local 0 is then the item.</summary>
+    public Ty? Sequence;
+    public bool IsIterator => Sequence is not null;
     /// <summary>Runs at most once, so it may move its captures out.</summary>
     public bool Once;
     public Ty ReturnTy => Locals[0].Ty;

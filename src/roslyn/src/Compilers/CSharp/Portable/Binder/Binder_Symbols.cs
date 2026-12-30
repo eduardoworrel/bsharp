@@ -1638,6 +1638,7 @@ namespace Microsoft.CodeAnalysis.CSharp
         {
             Debug.Assert(!typeArguments.IsEmpty);
             type = type.Construct(typeArguments);
+            if (type.IsView() && typeArguments[0].Type is NamedTypeSymbol viewed && viewed.IsPlainView()) return viewed; // B#: `view int` is `int`
 
             if (ShouldCheckConstraints && ConstraintsHelper.RequiresChecking(type))
             {

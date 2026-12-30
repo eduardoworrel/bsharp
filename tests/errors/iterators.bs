@@ -1,0 +1,14 @@
+static Seq<view string> Leaks() { string s = "a" + 1; yield return s; } //! BS1006
+static Seq<view string> LeaksList() { var l = new List<string>(); l.Add("x" + 1); foreach (var s in l) yield return s; } //! BS1006
+static Seq<string> NotOwned(string s) { yield return s; } //! BS1007
+static Seq<view string> Fine(List<string> l) { foreach (var s in l) yield return s; }
+static IEnumerable<int> Many() { yield return 1; } //! BS8001
+static Seq<int> Numbers(List<int> l) { foreach (var x in l) yield return x; }
+static void Changes() { var l = new List<int>(); foreach (var x in Numbers(l)) l.Add(x); } //! BS1004
+static Seq<int> Outlives() { var l = new List<int>(); l.Add(1); return Numbers(l); } //! BS1006
+static Seq<string> Twice() { string s = "a" + 1; yield return s; yield return s; } //! BS1001
+service Clock { mut long Now(); }
+layer Fixed : Clock { public mut long Now() => 1; }
+static Seq<long> Ticks() needs Clock { yield return Clock.Now(); }
+static Seq<long> Escapes() { provide (new Fixed()) { return Ticks(); } } //! BS1006
+static void Inside() { Seq<int> Local(int n) { yield return n; yield return n + 1; } foreach (var x in Local(3)) Console.WriteLine(x); }

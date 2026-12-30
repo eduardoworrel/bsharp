@@ -139,6 +139,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             if (refKind == RefKind.None && returnType.Kind == SymbolKind.NamedType)
             {
                 TypeSymbol originalDefinition = returnType.OriginalDefinition;
+                if (originalDefinition.IsSequence()) return ((NamedTypeSymbol)returnType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0]; // B#
                 switch (originalDefinition.SpecialType)
                 {
                     case SpecialType.System_Collections_IEnumerable:
