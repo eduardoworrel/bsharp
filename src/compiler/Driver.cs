@@ -14,6 +14,7 @@ public static class Driver
     {
         var trees = files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), f)).ToList();
         var program = Analysis.Run(trees, o.Tests);
+        if (o.KeepC && program.Dotnet is { } shown) File.WriteAllText(o.Output + ".dotnet.bs", shown.Tree.ToString());
         foreach (var d in program.Diagnostics) log.WriteLine(Render(d));
         if (program.HasErrors) return false;
         return checkOnly || Emit(program, o, log);
@@ -22,6 +23,7 @@ public static class Driver
     /// <summary>Generates C for a checked program and compiles it.</summary>
     public static bool Emit(Analysis program, BuildOptions o, TextWriter log)
     {
+        if (o.Wasm && program.Dotnet != null) { log.WriteLine("error: .NET libraries need the .NET runtime, which WebAssembly programs cannot host"); return false; }
         var gen = new CGen(program.Body, program.Late, !o.Release || o.Measure >= Measure.Profile);
         string c;
         if (o.Tests) c = gen.Tests(program.Tests);
@@ -38,9 +40,9 @@ public static class Driver
         var target = o.Web ? WebBundle.Program(o.Output) : o.Output;
         var cfile = target + ".c";
         File.WriteAllText(cfile, c);
-        if (NativeToolchain.Compile(cfile, target, o) is { } err) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
+        if (NativeToolchain.Compile(cfile, target, o, program.Dotnet?.Write(o.Output)) is { } err) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
         if (o.Measure >= Measure.Profile) File.WriteAllLines(o.Output + ".names", gen.FunctionNames.Select(n => $"{n.C}\t{n.Name}"));
-        if (!o.KeepC) File.Delete(cfile);
+        if (!o.KeepC) { File.Delete(cfile); if (program.Dotnet != null) File.Delete(Path.Combine(o.Output + ".dotnet", "stubs.c")); }
         if (o.Web) WebBundle.WritePage(o.Output);
         return true;
     }

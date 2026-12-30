@@ -182,6 +182,7 @@ public static partial class Cli
         {
             var allowed = project.Allowed(unit, d);
             var compiled = Projects.Compile(d);
+            if (compiled.SyntaxTrees.Any(BSharp.Dotnet.DotnetBinder.IsUsed)) throw new CliError($"package `{d.Name}` uses .NET libraries; for now only the program itself can", 1);
             var bad = Permissions.Check(d.Name, compiled, allowed, !d.Fetched);
             if (bad.Count == 0 && !CheckedBefore(d)) bad = Analysis.Run(compiled).Diagnostics;
             if (bad.Count == 0) { Remember(d); continue; }

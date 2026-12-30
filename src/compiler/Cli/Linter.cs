@@ -52,7 +52,7 @@ public sealed class Linter
         var l = new Linter(c, program);
         foreach (var d in c.GetDiagnostics())
             if (s_warnings.TryGetValue(d.Id, out var rule) && d.Location.IsInSource) l.Add(rule, d.Location, d.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
-        var trees = c.SyntaxTrees.Where(t => t.FilePath != "<usings>").ToList();
+        var trees = c.SyntaxTrees.Where(t => t.FilePath != "<usings>" && t != program.Dotnet?.Tree).ToList();
         foreach (var t in trees) { l._model = c.GetSemanticModel(t); l.CollectUses(t.GetRoot()); }
         foreach (var t in trees) { l._model = c.GetSemanticModel(t); l.Visit(t); }
         l.Bodies();

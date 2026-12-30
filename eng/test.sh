@@ -12,6 +12,10 @@ suite cli python3 tests/cli/run.py
 [ -e /dev/ptmx ] && [ -f eng/run-tty.py ] && suite tty python3 eng/run-tty.py
 # WebAssembly needs the WASI libraries.
 if [ -d /usr/include/wasm32-wasi ] || [ -n "${WASI_SDK_PATH:-}" ]; then suite wasm eng/run-tests.sh -w; fi
+if dotnet --list-runtimes 2>/dev/null | grep -q '^Microsoft.AspNetCore.App 10'; then
+  suite dotnet eng/run-tests.sh -d tests/dotnet
+  suite dotnet-library ./bsharp test tests/dotnet/tests
+fi
 command -v npm >/dev/null && [ -e "$(npm root -g)/playwright" ] && suite web node eng/run-web.mjs
 bad=0
 for name in "${!jobs[@]}"; do

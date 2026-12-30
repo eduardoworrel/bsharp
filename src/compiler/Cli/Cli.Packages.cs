@@ -115,7 +115,7 @@ public static partial class Cli
             else if (open)
             {
                 if (o.Offline) throw new CliError("write the version when using --offline, for example @1.2.3");
-                var newest = PackageCache.Versions(g.Url).Where(v => v.Pre == "").Cast<Version?>().FirstOrDefault()
+                var newest = PackageCache.Versions(g.Url).Where(v => v.Pre == "").Cast<SemVersion?>().FirstOrDefault()
                     ?? throw new CliError($"{g.Url} has no released version (a tag such as v1.0.0); choose a --branch or a --rev", 1);
                 g = Manifest.MakeGit(g.Url, "version", newest.ToString()!, g.Folder);
             }
@@ -176,7 +176,7 @@ public static partial class Cli
                     foreach (var d in deps)
                     {
                         if (name != null && d.Name != name || d.Source is not GitSource { Version: { } now } g) continue;
-                        var next = PackageCache.Versions(g.Url).Where(v => v.CompareTo(now) > 0 && (v.Pre == "" || now.Pre != "") && (a.Has("--latest") || v.CompatibleWith(now))).Cast<Version?>().FirstOrDefault();
+                        var next = PackageCache.Versions(g.Url).Where(v => v.CompareTo(now) > 0 && (v.Pre == "" || now.Pre != "") && (a.Has("--latest") || v.CompatibleWith(now))).Cast<SemVersion?>().FirstOrDefault();
                         if (next is null) continue;
                         // Only the number changes, so the rest of the entry stays as the author wrote it.
                         var text = File.ReadAllText(m.Path);

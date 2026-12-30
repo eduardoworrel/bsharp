@@ -3,15 +3,15 @@ using System.Text.RegularExpressions;
 namespace BSharp;
 
 /// <summary>Release number: major.minor.patch with an optional pre-release part.</summary>
-public readonly record struct Version(int Major, int Minor, int Patch, string Pre = "") : IComparable<Version>
+public readonly record struct SemVersion(int Major, int Minor, int Patch, string Pre = "") : IComparable<SemVersion>
 {
     private static readonly Regex s_form = new(@"^v?(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$", RegexOptions.CultureInvariant);
 
-    public static Version? TryParse(string s) => s_form.Match(s) is { Success: true } m
+    public static SemVersion? TryParse(string s) => s_form.Match(s) is { Success: true } m
         ? new(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), m.Groups[4].Value) : null;
-    public static Version Parse(string s) => TryParse(s) ?? throw new CliError($"`{s}` is not a version; write it as 1.2.3");
+    public static SemVersion Parse(string s) => TryParse(s) ?? throw new CliError($"`{s}` is not a version; write it as 1.2.3");
 
-    public int CompareTo(Version o)
+    public int CompareTo(SemVersion o)
     {
         int c = (Major, Minor, Patch).CompareTo((o.Major, o.Minor, o.Patch));
         if (c != 0 || Pre == o.Pre) return c;
@@ -26,7 +26,7 @@ public readonly record struct Version(int Major, int Minor, int Patch, string Pr
         return a.Length.CompareTo(b.Length);
     }
     /// <summary>Same major version; before 1.0, same minor version.</summary>
-    public bool CompatibleWith(Version o) => Major == o.Major && (Major > 0 || Minor == o.Minor);
+    public bool CompatibleWith(SemVersion o) => Major == o.Major && (Major > 0 || Minor == o.Minor);
     public override string ToString() => $"{Major}.{Minor}.{Patch}{(Pre == "" ? "" : "-" + Pre)}";
 }
 
@@ -35,7 +35,7 @@ public sealed record PathSource(string Path) : Source;
 /// <summary>Ref is `version 1.2.3`, `tag x`, `branch x` or `rev x`. Folder is the package's place in the repository ("" is the root).</summary>
 public sealed record GitSource(string Url, string Ref, string Folder) : Source
 {
-    public Version? Version => Ref.StartsWith("version ") ? BSharp.Version.Parse(Ref[8..]) : null;
+    public SemVersion? Version => Ref.StartsWith("version ") ? SemVersion.Parse(Ref[8..]) : null;
 }
 
 /// <summary>Services is what the project lets the dependency use; null means it was not written.</summary>
@@ -52,7 +52,7 @@ public sealed class Manifest
     public required TomlTable Root { get; init; }
     /// <summary>Empty when the file only declares a workspace.</summary>
     public string Name { get; private set; } = "";
-    public Version Version { get; private set; }
+    public SemVersion Version { get; private set; }
     public string? Description { get; private set; }
     public string? Toolchain { get; private set; }
     /// <summary>Services this package says it needs.</summary>
@@ -88,7 +88,7 @@ public sealed class Manifest
                 Keys(p, " in [package]", "name", "version", "description", "license", "repository", "toolchain", "services");
                 m.Name = p.Text("name") ?? throw Bad("[package] needs a `name`");
                 CheckName(m.Name);
-                m.Version = Version.Parse(p.Text("version") ?? "0.0.0");
+                m.Version = SemVersion.Parse(p.Text("version") ?? "0.0.0");
                 m.Description = p.Text("description");
                 m.Toolchain = p.Text("toolchain");
                 m.Services = p.Texts("services") ?? [];
@@ -104,7 +104,7 @@ public sealed class Manifest
                 m.Members = w.Texts("members") ?? throw Bad("[workspace] needs `members`");
                 m.Toolchain = w.Text("toolchain") ?? m.Toolchain;
             }
-            if (m.Toolchain != null) Version.Parse(m.Toolchain);
+            if (m.Toolchain != null) SemVersion.Parse(m.Toolchain);
             var g = root.Table("grants");
             m.Grants = g.Keys.ToDictionary(k => k, k => (IReadOnlyList<string>)g.Texts(k)!);
             var l = root.Table("lint");
@@ -155,7 +155,7 @@ public sealed class Manifest
             folder = string.Join('/', parts[2..]);
         }
         else if (!where.Contains("://")) return null;
-        var kind = Version.TryParse(r) != null ? "version" : Regex.IsMatch(r, "^([0-9a-f]{40}|[0-9a-f]{64})$") ? "rev" : "tag";
+        var kind = SemVersion.TryParse(r) != null ? "version" : Regex.IsMatch(r, "^([0-9a-f]{40}|[0-9a-f]{64})$") ? "rev" : "tag";
         return MakeGit(where, kind, r, folder);
     }
 
@@ -163,7 +163,7 @@ public sealed class Manifest
     {
         if (!Regex.IsMatch(url, @"^(https|ssh|file)://[^\s\x00-\x1f]+$")) throw new CliError($"`{url}` is not a repository address; use https://, ssh:// or file://");
         if (Regex.IsMatch(url, @"^https://[^/]*@")) throw new CliError("do not write credentials in a repository address; configure a Git credential helper");
-        if (kind == "version") value = Version.Parse(value).ToString();
+        if (kind == "version") value = SemVersion.Parse(value).ToString();
         else if (kind == "rev" ? !Regex.IsMatch(value, "^([0-9a-f]{40}|[0-9a-f]{64})$") : !Regex.IsMatch(value, @"^[A-Za-z0-9_][A-Za-z0-9_./+-]*$") || value.Contains(".."))
             throw new CliError($"`{value}` is not a valid {kind}{(kind == "rev" ? "; write the full commit id" : "")}");
         folder = folder.Replace('\\', '/').Trim('/');

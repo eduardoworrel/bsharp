@@ -124,7 +124,7 @@ public static partial class Cli
                 if (!Projects.IsProgram(trees)) c = c.WithOptions(c.Options.WithOutputKind(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
                 var p = Analysis.Run(c);
                 if (print) foreach (var d in p.Diagnostics) Console.Error.WriteLine(Driver.Render(d));
-                return p.HasErrors ? null : (c, p);
+                return p.HasErrors ? null : (p.Compilation, p);
             }
         }
     }

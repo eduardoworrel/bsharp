@@ -256,7 +256,7 @@ public static class PackageCache
     }
 
     /// <summary>Released versions of a repository, newest first.</summary>
-    public static List<Version> Versions(string url) => [.. Refs(url).Keys.Where(k => k.StartsWith("refs/tags/") && !k.EndsWith("^{}")).Select(k => Version.TryParse(k[10..])).OfType<Version>().Distinct().OrderDescending()];
+    public static List<SemVersion> Versions(string url) => [.. Refs(url).Keys.Where(k => k.StartsWith("refs/tags/") && !k.EndsWith("^{}")).Select(k => SemVersion.TryParse(k[10..])).OfType<SemVersion>().Distinct().OrderDescending()];
 
     /// <summary>Folder with the files of a commit.</summary>
     public static string Checkout(string url, string rev, bool offline)

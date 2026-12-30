@@ -57,8 +57,8 @@ public static class NativeToolchain
         throw new CliError("WebAssembly builds need the WASI SDK: set WASI_SDK_PATH, or on Debian and Ubuntu install wasi-libc and libclang-rt-18-dev-wasm32", 1);
     }
 
-    /// <summary>Compiles and links. Returns what the compiler printed when it fails.</summary>
-    public static string? Compile(string cfile, string output, BuildOptions o)
+    /// <summary>Compiles and links; `more` are C files of this program alone. Returns what the compiler printed when it fails.</summary>
+    public static string? Compile(string cfile, string output, BuildOptions o, List<string>? more = null)
     {
         var flags = CompileFlags(o);
         // The runtime rarely changes, so its objects are kept between builds.
@@ -70,7 +70,7 @@ public static class NativeToolchain
         // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
         bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_");
 
-        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. objects, "-o", output, .. LinkFlags(o)]);
+        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. more != null && OperatingSystem.IsLinux() ? ["-ldl"] : Array.Empty<string>()]);
         return code == 0 ? null : err;
     }
 
