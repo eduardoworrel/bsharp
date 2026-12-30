@@ -10,8 +10,6 @@ namespace BSharp;
 /// </summary>
 internal static class Reuse
 {
-    public static string Hash(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..32];
-
     private const int Most = 40;
     private static string Folder => Path.Combine(PackageCache.Root, "programs");
 
@@ -39,7 +37,7 @@ internal static class Reuse
         return Convert.ToHexStringLower(h.GetHashAndReset())[..32];
     }
 
-    private static readonly string[] s_parts = ["", ".bsdbg", ".tests"];
+    private static readonly string[] s_parts = ["", ".bsdbg"];
 
     public static bool Checked(string? key) => key != null && Touch(Path.Combine(Folder, key));
 

@@ -1,0 +1,16 @@
+using System.Threading;
+using System.Threading.Tasks;
+// Needs one task switch in the right place, which `--seeds` finds and shrinking isolates.
+test "lost update"
+{
+    var n = new Atomic<int>(0);
+    scope { for (int i = 0; i < 4; i++) fork { int v = n.Load(); n.Store(v + 1); }; }
+    Assert.Equal(4, n.Load());
+}
+test "data and schedule together" (byte extra)
+{
+    var n = new Atomic<int>(0);
+    int k = (int)extra % 4;
+    scope { for (int i = 0; i < k; i++) fork { int v = n.Load(); n.Store(v + 1); }; }
+    Assert.Equal(k, n.Load());
+}

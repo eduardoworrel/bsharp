@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 
 namespace BSharp;
@@ -76,28 +75,6 @@ internal static class Shards
                 if (lookup.TryGetValue(text.AsSpan(start, end - start), out var defs)) foreach (var d in defs) if (d != self) found.Add(d);
             return [.. found];
         }
-    }
-
-    /// <summary>For each function, a text that changes when something it can reach does: its own code, a function it calls, a type or a value.</summary>
-    public static List<string> Fingerprints(string c, IReadOnlyList<string> functions)
-    {
-        var items = Link(c, new());
-        var hashes = new byte[items.Count][];
-        // Where the code is does not matter, only what it does.
-        Parallel.ForEach(items, i => hashes[i.Index] = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', i.Text.Split('\n').Where(l => !l.StartsWith("#line"))))));
-        var byName = items.Where(i => i.Kind == Kind.Function).ToDictionary(i => i.Name);
-        var results = new string[functions.Count];
-        Parallel.For(0, functions.Count, f =>
-        {
-            var first = byName[functions[f]];
-            var seen = new HashSet<Item> { first };
-            var pending = new Stack<Item>([first]);
-            while (pending.TryPop(out var i)) foreach (var u in i.Uses) if (seen.Add(u)) pending.Push(u);
-            using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            foreach (var i in seen.OrderBy(i => i.Name, StringComparer.Ordinal).ThenBy(i => i.Index)) h.AppendData(hashes[i.Index]);
-            results[f] = Convert.ToHexStringLower(h.GetHashAndReset())[..32];
-        });
-        return [.. results];
     }
 
     private static bool InLibrary(string file) => file.StartsWith(Path.Combine(Frontend.Root, "lib") + Path.DirectorySeparatorChar, StringComparison.Ordinal) || file == "<generated>";

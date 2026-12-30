@@ -38,18 +38,6 @@ public sealed partial class CGen
         return Finish(sb.ToString());
     }
 
-    /// <summary>Names in C of the tests, in order.</summary>
-    public IReadOnlyList<string> TestFunctions { get; private set; } = [];
-
-    /// <summary>A program that runs tests chosen by index or all of them.</summary>
-    public string Tests(IReadOnlyList<(string Name, IMethodSymbol Method)> tests)
-    {
-        var fs = tests.Select(t => Function(new MethodRef(t.Method, []))).ToList();
-        TestFunctions = fs;
-        Drain();
-        return Finish($"static const bs_test tests[] = {{ {string.Concat(tests.Select((t, i) => $"{{ {CStr(t.Name)}, (void(*)(void)){fs[i]} }}, "))}{{0, 0}} }};\nint main(int argc, char** argv) {{ bs_start(argc, argv); bs_statics_init(); int r = bs_run_tests(tests, {tests.Count}); bs_statics_drop(); return bs_finish(r); }}\n");
-    }
-
     private void Drain() { while (_work.TryDequeue(out var a)) a(); }
 
     private string Finish(string main)
@@ -588,6 +576,7 @@ public sealed partial class CGen
                 case "$getHashCode": return $"((int32_t){g.Hash(A(0), Lvalue(n.Args[0]))})";
                 case "$show": return g.Show(A(0), Lvalue(n.Args[0]));
                 case "$clone": return ty.Kind == TyKind.View ? Op(n.Args[0]) : g.Clone(A(0), Lvalue(n.Args[0]));
+                case "$arbitrary": return g.Arbitrary(ty);
                 case "$compareTo": return g.Compare(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
             }
             if (n.Name[0] == '$') { g.Errors.Add($"extern method without an implementation: {n.Name[1..]}"); return ZeroValue(ty); }

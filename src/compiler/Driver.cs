@@ -24,7 +24,7 @@ public static class Driver
         s_clock.Restart();
     }
 
-    public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log)
+    public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log, Func<string, IReadOnlyList<(string Row, string Entry)>, bool>? wanted = null)
     {
         var trees = files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), f)).ToList();
         Step("parse");
@@ -32,11 +32,12 @@ public static class Driver
         if (o.KeepC && program.Dotnet is { } shown) File.WriteAllText(o.Output + ".dotnet.bs", shown.Tree.ToString());
         foreach (var d in program.Diagnostics) log.WriteLine(Render(d));
         if (program.HasErrors) return false;
-        return checkOnly || Emit(program, o, log);
+        return checkOnly || Emit(program, o, log, wanted);
     }
 
     /// <summary>Generates C for a checked program and compiles it.</summary>
-    public static bool Emit(Analysis program, BuildOptions o, TextWriter log)
+    /// <param name="wanted">Sees the generated tests before the C compiler runs, and may say it is not needed.</param>
+    public static bool Emit(Analysis program, BuildOptions o, TextWriter log, Func<string, IReadOnlyList<(string Row, string Entry)>, bool>? wanted = null)
     {
         if (o.Windows && !OperatingSystem.IsWindows() && program.Dotnet != null) { log.WriteLine("error: programs that use .NET libraries can be built for Windows only on Windows"); return false; }
         if (o.Wasm && program.Dotnet != null) { log.WriteLine("error: .NET libraries need the .NET runtime, which WebAssembly programs cannot host"); return false; }
@@ -53,12 +54,13 @@ public static class Driver
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
 
+        if (wanted != null && !wanted(c, gen.TestEntries)) return true;
+
         if (o.DebugMap)
         {
             c += gen.LayoutChecks();
             File.WriteAllText(o.Output + ".bsdbg", gen.DebugMap());
         }
-        if (o.Tests) File.WriteAllLines(o.Output + ".tests", Shards.Fingerprints(c, gen.TestFunctions));
         if (o.Web) Directory.CreateDirectory(o.Output);
         var target = o.Web ? WebBundle.Program(o.Output) : o.Output;
         var cfile = target + ".c";

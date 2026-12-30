@@ -1,4 +1,4 @@
-"""What is kept between two commands: checks of functions, finished programs and the tests that passed."""
+"""What is kept between two commands: checks of functions and finished programs."""
 from run import has, lacks
 
 LIB = """class Item { public int N; }
@@ -60,28 +60,3 @@ def test_incremental_packages(b):
     has(b.bsharp("run", cwd="w/app"), "n 2")
     b.write("w/core/src/core.bs", "namespace Core;\npublic static class C { public static string M() => \"\"; }\n")
     for _ in range(2): has(b.bsharp("check", cwd="w/app", code=1), "'N'")
-
-TESTS = """int Double(int x) => x * 2;
-int Triple(int x) => x * 3;
-test "double" { Assert.Equal(4, Double(2)); }
-test "triple" { Assert.Equal(6, Triple(2)); }
-test "list" { var l = new List<int> { 1, 2 }; Assert.Equal(2, l.Count); }
-"""
-
-def test_incremental_affected(b):
-    def run(text, *more, code=0):
-        b.write("a.bs", text)
-        return b.bsharp("test", "--affected", "a.bs", *more, code=code)
-    has(run(TESTS), "3 passed, 0 failed\n")
-    has(run(TESTS), "0 passed, 0 failed, 3 not affected")
-    wrong = TESTS.replace("x * 3", "x * 4")
-    # A failure is repeated until it is right.
-    for _ in range(2): has(run(wrong, code=1), "FAIL triple", "0 passed, 1 failed, 2 not affected")
-    out = run(TESTS.replace("x * 3", "3 * x"))
-    has(out, "ok   triple", "1 passed, 0 failed, 2 not affected"); lacks(out, "double")
-    # Going back, and moving code, change nothing a test can see.
-    has(run("// moved\n\n" + TESTS), "3 not affected")
-    has(run(TESTS.replace('"list"', '"items"')), "3 not affected")
-    # Another way of running them is another result.
-    has(run(TESTS, "--seeds", "2"), "3 passed")
-    has(b.bsharp("test", "a.bs"), "3 passed, 0 failed\n")

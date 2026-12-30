@@ -161,3 +161,17 @@ def test_profile_allocations(b):
     out = b.bsharp("profile", "--alloc", "--lines", "a.bs"); has(out, "a.bs:6  s = s + \"x\";")
     row = next(l for l in out.splitlines() if "a.bs:6" in l).split(); assert row[2] == "100", out
     has(b.bsharp("profile", "--alloc", "--live", "a.bs"), "nothing was allocated")
+
+def test_tests_affected(b):
+    b.write("a/bsharp.toml", '[package]\nname = "a"\nversion = "0.1.0"\n')
+    b.write("a/src/A.bs", "public static class A { public static int Twice(int x) => x * 2; public static int Half(int x) => x / 2; }\n")
+    b.write("a/tests/T.bs", 'test "twice" { Assert.Equal(4, A.Twice(2)); }\ntest "half" (int x) { Assert.True(A.Half(x) < 5); }\n')
+    out = b.bsharp("test", cwd="a", code=1)
+    has(out, "1 passed, 1 failed", "x = 10\n")
+    replay = next(l for l in out.split("\n") if "replay: bsharp " in l).split("replay: bsharp ")[1].replace('"', "").split()
+    has(b.bsharp(*replay, cwd="a", code=1), "FAIL half", "x = 10\n")
+    b.write("a/src/A.bs", "public static class A { public static int Twice(int x) => x * 2; public static int Half(int x) => x > 4 ? 4 : x; }\n")
+    has(b.bsharp("test", cwd="a"), "1 passed, 0 failed, 1 unchanged")
+    has(b.bsharp("test", cwd="a"), "0 passed, 0 failed, 2 unchanged")
+    has(b.bsharp("test", "--all", cwd="a"), "2 passed, 0 failed")
+    has(b.bsharp("test", "--list", cwd="a"), "twice\nhalf\n")

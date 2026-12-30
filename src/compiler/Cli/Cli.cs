@@ -75,11 +75,17 @@ public static partial class Cli
         new("run", "run [FILES] [-- ARGS]", "build and run a program", a => Compile("run", a), TargetHelp),
         new("test", "test [FILES] [-k TEXT]", "run `test` blocks", a => Compile("test", a), TargetHelp + "\n" + """
           -k, --filter TEXT    only tests whose name contains TEXT
-          --affected           leave out tests that passed and that no change since can reach
           --seed N             order in which concurrent tasks run (default 0)
           --seeds N            try N orders
           --explore [N]        try every order with at most N interruptions (default 2)
           --threads            use real threads instead of the deterministic scheduler
+          --all                run every test, not only those a change affects
+          --trials N           cases for each property test (default 100)
+          --for SECONDS        try new cases of each property test for this long
+          --replay TOKEN       repeat one case, as printed when it failed
+          --shrink N           runs spent on simplifying a failed case (default 4000)
+          --timeout SECONDS    time one run may take (default 60)
+          --list               only print the names
         """),
         new("lint", "lint [FILES] [--fix]", "find code that compiles but can be better", Lint, LintHelp),
         new("benchmark", "benchmark [FILES] [-k TEXT]", "time the `[Benchmark]` functions", Benchmark, BenchmarkHelp),
@@ -227,7 +233,7 @@ public static partial class Cli
 
     private static int Compile(string command, string[] args)
     {
-        var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads", "--affected"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds", "--explore?"] : Array.Empty<string>()]);
+        var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads", "--all", "--list"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds?", "--explore?", "--trials", "--for", "--replay", "--shrink", "--timeout"] : Array.Empty<string>()]);
         var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"), Windows: a.Has("--windows"));
         if (o.Windows && o.Wasm) throw new CliError("--windows does not go with --wasm or --web");
         o = o with { DebugMap = command == "build" && !o.Release && !o.Wasm };
@@ -238,11 +244,12 @@ public static partial class Cli
         if (command == "test")
         {
             rest = a.Get("--filter") is { } k ? [k] : [];
-            foreach (var n in new[] { "--seed", "--seeds", "--explore", "--threads" })
+            foreach (var n in new[] { "--seed", "--seeds", "--explore", "--threads", "--trials", "--for", "--replay", "--shrink", "--timeout", "--list" })
                 if (a.Has(n)) rest.AddRange(a.Get(n) is { } v ? [n, v] : [n]);
             rest.AddRange(a.Rest);
         }
-        if (t.Files is { } files) return Loose(command, files, a.Get("--output"), o, rest, a.Has("--affected"));
+        var tests = new TestRun(o, rest, a.Has("--all"), RepeatCommand(a));
+        if (t.Files is { } files) return Loose(command, files, a.Get("--output"), o, rest, tests);
 
         var project = t.Project!;
         int failed = 0, programs = 0;
@@ -252,20 +259,11 @@ public static partial class Cli
             if (command == "test")
             {
                 if (u.Sources.Count + u.Tests.Count == 0) continue;
-                var output = OutputPath(project, u, o, "-tests");
-                var known = Key(project, u, "test " + string.Join('\0', t.Only ?? []), o, [.. u.Sources, .. u.Tests]);
-                if (Reuse.Find(known, output))
-                {
-                    if (t.Units.Count > 1) Console.WriteLine($"{u.Name}:");
-                    failed |= LaunchTests(output, o, rest, a.Has("--affected"), [u.Dir]);
-                    continue;
-                }
                 if (Check(project, u, [.. u.Sources, .. u.Tests], true) is not { } p) { failed = 1; continue; }
                 if (t.Only != null) p.Tests.RemoveAll(x => !t.Only.Contains(Path.GetFullPath(x.Method.Locations[0].SourceTree!.FilePath)));
                 if (t.Units.Count > 1) Console.WriteLine($"{u.Name}:");
-                if (!Driver.Emit(p, o with { Output = output }, Console.Error)) { failed = 1; continue; }
-                Reuse.Keep(known, output);
-                failed |= LaunchTests(output, o, rest, a.Has("--affected"), [u.Dir]);
+                var output = OutputPath(project, u, o, "-tests");
+                failed |= tests.Run(u.Name, output, wanted => Driver.Emit(p, o with { Output = output }, Console.Error, wanted));
                 continue;
             }
             var key = Key(project, u, command == "check" ? "check" : "", o, command == "check" ? u.Files : u.Sources);
@@ -321,7 +319,7 @@ public static partial class Cli
         return o.Web ? Path.Combine(dir, u.Name + "-web") : NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o);
     }
 
-    private static int Loose(string command, List<string> files, string? output, BuildOptions o, IReadOnlyList<string> rest, bool affected)
+    private static int Loose(string command, List<string> files, string? output, BuildOptions o, IReadOnlyList<string> rest, TestRun tests)
     {
         string? temp = null;
         if (output is null) output = command == "build" ? o.Web ? Path.GetFileNameWithoutExtension(files[0]) + "-web" : NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o)
@@ -329,6 +327,7 @@ public static partial class Cli
         o = o with { Output = Path.GetFullPath(output) };
         try
         {
+            if (command == "test") return tests.Run("", o.Output, wanted => Driver.Build(files, o, false, Console.Error, wanted));
             bool check = command == "check";
             var key = Reuse.Key(check ? "check" : "", o, files);
             if (!(check ? Reuse.Checked(key) : Reuse.Find(key, o.Output)))
@@ -336,37 +335,30 @@ public static partial class Cli
                 if (!Driver.Build(files, o, check, Console.Error)) return 1;
                 Reuse.Keep(key, check ? null : o.Output);
             }
-            return command == "test" ? LaunchTests(o.Output, o, rest, affected, files.Select(Path.GetFullPath)) : command == "run" ? Launch(o.Output, o, rest) : 0;
+            return command == "run" ? Launch(o.Output, o, rest) : 0;
         }
         finally { if (temp != null) Directory.Delete(temp, true); }
     }
 
-    /// <summary>
-    /// Runs tests and remembers those that passed, by a fingerprint of all the code each can reach. With `affected`, those are left out
-    /// while the fingerprint is the same.
-    /// </summary>
-    private static int LaunchTests(string program, BuildOptions o, IReadOnlyList<string> args, bool affected, IEnumerable<string> where)
+    /// <summary>Runs the tests that something changed for.</summary>
+    private sealed record TestRun(BuildOptions Options, IReadOnlyList<string> Args, bool All, string Repeat)
     {
-        if (!File.Exists(program + ".tests")) return Launch(program, o, args);
-        // The way of running them counts, but not which were asked for.
-        var how = $"{NativeToolchain.Stamp}\n{o with { Output = "" }}\n{string.Join(' ', args.SkipWhile(x => !x.StartsWith("--")))}\n";
-        var prints = File.ReadAllLines(program + ".tests").Select(l => Reuse.Hash(how + l)).ToList();
-        var file = Path.Combine(PackageCache.Root, "passed", Reuse.Hash(string.Join('\n', where)));
-        var before = File.Exists(file) ? File.ReadAllLines(file) : [];
-        var known = before.ToHashSet();
-        var log = Path.GetTempFileName();
-        try
+        public int Run(string package, string program, Func<Func<string, IReadOnlyList<(string Row, string Entry)>, bool>, bool> build)
         {
-            var env = new Dictionary<string, string> { ["BSHARP_TESTS_LOG"] = log };
-            if (affected) env["BSHARP_TESTS_SKIP"] = string.Join(',', Enumerable.Range(0, prints.Count).Where(i => known.Contains(prints[i])));
-            int code = Launch(program, o, args, env);
-            var passed = File.ReadAllLines(log).Select(l => int.TryParse(l, out var i) && i >= 0 && i < prints.Count ? prints[i] : "").Where(p => p != "").ToHashSet();
-            // Newest first, so that going back to an earlier version of the code finds its tests.
-            Incremental.Write(file, string.Concat(passed.Concat(before.Where(b => !passed.Contains(b))).Take(20000).Select(p => p + "\n")));
+            TestPlan? plan = null;
+            if (!build((c, tests) => { plan = new TestPlan(package, c, tests, Options, Args, All); return !plan.Nothing; })) return 1;
+            if (plan!.Nothing) { Console.WriteLine($"0 passed, 0 failed, {plan.Unchanged} unchanged"); return 0; }
+            var report = program + ".passed";
+            int code = Launch(program, Options, [.. Args, "--command", Repeat, .. plan.Arguments(report)]);
+            plan.Finish(report);
+            File.Delete(report);
             return code;
         }
-        finally { File.Delete(log); }
     }
+
+    /// <summary>The start of a command that runs one test again; its name follows.</summary>
+    private static string RepeatCommand(Arguments a) => string.Join(' ', [.. new[] { "bsharp", "test" }, .. a.Positional,
+        .. a.Get("--package") is { } p ? new[] { "-p", p } : [], .. new[] { "--release", "--wasm", "--windows", "--sanitize", "--sanitize-threads" }.Where(a.Has), "-k"]);
 
     internal static int Launch(string program, BuildOptions o, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null) => o.Web ? WebBundle.Serve(program) : o.Wasm
         ? Processes.Run("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), program, .. args], env)

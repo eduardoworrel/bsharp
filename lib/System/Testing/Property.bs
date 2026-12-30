@@ -1,0 +1,128 @@
+namespace System.Testing;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
+
+/// Source of the random choices of a property test. A `test` with parameters runs many times, with other values each
+/// time; a parameter `mut Tape t` lets the body draw its own. When a case fails, the runner looks for a simpler tape
+/// that still fails, so a value drawn from small choices is reduced without any code for it.
+public sealed class Tape
+{
+    internal Tape() { }
+
+    /// Any value of the type.
+    public mut T Draw<T>() => Show(Draws.Arbitrary<T>());
+    /// From `min` to `max`, both included. The closest to zero is the simplest.
+    public mut int Int(int min, int max) => Show((int)Draws.Int((long)min, (long)max));
+    public mut long Long(long min, long max) => Show(Draws.Int(min, max));
+    /// Finite, from `min` to `max`.
+    public mut double Double(double min, double max)
+    {
+        double part = (double)Draws.UInt(0UL, 1UL << 53) / 9007199254740992.0;
+        return Show(Math.Min(max, min + part * (max - min)));
+    }
+    public mut bool Bool() => Show(Draws.Bool());
+    /// Index from 0 to `count - 1`. Zero is the simplest.
+    public mut int Pick(int count)
+    {
+        if (count <= 0) Rt.Panic("Pick needs at least one option");
+        return Show((int)Draws.UInt(0UL, (ulong)(count - 1)));
+    }
+    /// One of the items, borrowed. The first is the simplest.
+    public mut view T OneOf<T>(List<T> items)
+    {
+        if (items.Count == 0) Rt.Panic("OneOf needs at least one item");
+        return items[(int)Draws.UInt(0UL, (ulong)(items.Count - 1))];
+    }
+    /// A list with up to `max` items, each made by `item`.
+    public mut List<T> List<[Owned] T>(int max, MutFunc<Tape, T> item)
+    {
+        var r = new List<T>();
+        var tape = new Tape();
+        Draws.SpanBegin(4);
+        while (r.Count < max)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(max < 12 ? max / 2 : 6);
+            if (more) r.Add(item(mut tape));
+            Draws.SpanEnd(2);
+            if (!more) break;
+        }
+        Draws.SpanEnd(4);
+        return r;
+    }
+
+    // While a failure is explained, the values the body draws are printed.
+    private T Show<T>(move T value)
+    {
+        if (Draws.Outermost()) Draws.Print("drew", $"{value}");
+        return value;
+    }
+}
+
+/// How to draw a value of a type that is not plain data: one with private fields or rules of its own.
+public interface IArbitrary<T> { static abstract T Arbitrary(mut Tape t); }
+
+/// What a property test says about its cases.
+public static class Property
+{
+    /// Discards the case unless the condition holds.
+    public static void Assume(bool condition) { if (!condition) Draws.Reject(); }
+    /// The test fails if this is not true in at least one case: it shows that the cases reach what matters.
+    public static void Sometimes(string name, bool condition) => Draws.Reach(name, condition);
+    /// Text shown only with the case that failed.
+    public static void Note(string text) { if (Draws.Showing()) Draws.Print("note", text); }
+    /// Fails unless both functions give the same answer: a fast version against an obvious one.
+    public static void Same<T, [Owned] R>(T input, Func<T, R> actual, Func<T, R> expected)
+    {
+        R a = actual(input);
+        R b = expected(input);
+        if (!Draws.Equal(a, b)) Rt.Panic($"expected {b}, got {a}");
+    }
+}
+
+internal static class Draws
+{
+    internal static extern T Arbitrary<T>();
+    internal static extern bool Same<T>(T a, T b);
+    internal static bool Equal<T>(T a, T b) => Same(a, b);
+    [Native("bs_test_draw_int")] internal static extern long Int(long min, long max);
+    [Native("bs_test_draw_uint")] internal static extern ulong UInt(ulong min, ulong max);
+    [Native("bs_test_draw_bool")] internal static extern bool Bool();
+    [Native("bs_test_draw_more")] internal static extern bool More(int mean);
+    [Native("bs_test_span_begin")] internal static extern void SpanBegin(int kind);
+    [Native("bs_test_span_end")] internal static extern void SpanEnd(int kind);
+    [Native("bs_test_reject")] internal static extern void Reject();
+    [Native("bs_test_showing")] internal static extern bool Showing();
+    [Native("bs_test_outermost")] internal static extern bool Outermost();
+    [Native("bs_test_show")] internal static extern void Print(string name, string value);
+    [Native("bs_test_reach")] internal static extern void Reach(string name, bool condition);
+}
+
+/// Drawing for the library's own types: the compiler finds the method by the type it returns.
+internal static class Generators
+{
+    internal static List<T> List<T>()
+    {
+        var r = new List<T>();
+        while (true)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(6);
+            if (more) r.Add(Draws.Arbitrary<T>());
+            Draws.SpanEnd(2);
+            if (!more) return r;
+        }
+    }
+    internal static Option<T> Option<T>() => Draws.Bool() ? System.Option.Some(Draws.Arbitrary<T>()) : System.Option.None<T>();
+    internal static TimeSpan TimeSpan() => System.TimeSpan.FromMilliseconds(Draws.Int(0L, 86400000L));
+}
+
+/// Before a `test`: how many cases a property runs (100 without it).
+public sealed class TrialsAttribute : Attribute { public TrialsAttribute(int count) { } }
+/// Before a `test`: cases that failed once, as printed after `--replay`. They run before the others.
+[AttributeUsage(AttributeTargets.All, AllowMultiple = true)]
+public sealed class ReplayAttribute : Attribute { public ReplayAttribute(string token) { } }
+/// Before a `test`: milliseconds one run may take (60 seconds without it).
+public sealed class TimeoutAttribute : Attribute { public TimeoutAttribute(int milliseconds) { } }
