@@ -2,12 +2,25 @@
 #include "bscrypto.h"
 #include <mbedtls/error.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/ssl_ticket.h>
+#include <mbedtls/threading.h>
 #include <stdio.h>
 
 typedef struct identity { struct identity* next; crypto_certs* chain; mbedtls_pk_context key; } identity;
-typedef struct { mbedtls_ssl_config ssl; identity* ids; char** protocols; int32_t protocol_count; bool server; } config;
+// What a client keeps from a connection to make the next one to the same server faster. `peers` has the certificates that the server
+// showed, each after its length in four bytes: a resumed TLS 1.3 connection does not show them again.
+typedef struct saved { struct saved* next; bs_str host; mbedtls_ssl_session session; bsio_bytes peers; } saved;
+typedef struct {
+    mbedtls_ssl_config ssl; identity* ids; char** protocols; int32_t protocol_count; bool server, resume;
+#ifdef MBEDTLS_THREADING_C
+    mbedtls_threading_mutex_t lock;     // of what follows
+#endif
+    saved* sessions;                    // the newest first
+    bool ready;                         // `tickets` has its keys
+    mbedtls_ssl_ticket_context tickets; // servers: the state goes to the client, encrypted
+} config;
 typedef struct { uint8_t* p; size_t at, len, cap; } queue;
-typedef struct { mbedtls_ssl_context ssl; config* conf; crypto_rng rng; queue in, out; int64_t now_ms; bool ended, closed; int error; uint8_t address[16]; int address_len; } conn;
+typedef struct { mbedtls_ssl_context ssl; config* conf; crypto_rng rng; queue in, out; int64_t now_ms; bool ended, closed; int error; uint8_t address[16]; int address_len; bs_str host; bsio_bytes peers; bool full; } conn;
 
 static config* C(int64_t h) { return (config*)(intptr_t)h; }
 static conn* K(int64_t h) { return (conn*)(intptr_t)h; }
@@ -33,6 +46,75 @@ static int bio_recv(void* c, unsigned char* p, size_t n) {
     memcpy(p, k->in.p + k->in.at, n);
     k->in.at += n;
     return (int)n;
+}
+
+// ---- sessions kept by clients ----
+
+#ifdef MBEDTLS_THREADING_C
+#define LOCK(c) do { if (mbedtls_mutex_lock(&(c)->lock)) bs_fail("a lock failed"); } while (0)
+#define UNLOCK(c) mbedtls_mutex_unlock(&(c)->lock)
+#else
+#define LOCK(c) ((void)0)
+#define UNLOCK(c) ((void)0)
+#endif
+enum { PER_HOST = 4, HOSTS = 256 };
+
+static void saved_free(saved* s) { bs_str_drop(&s->host); mbedtls_ssl_session_free(&s->session); bs_free(s->peers.p); bs_free(s); }
+static bool same_host(bs_str a, bs_str b) { return a.len == b.len && (!a.len || !memcmp(a.p, b.p, (size_t)a.len)); }
+static bsio_bytes pack_peers(const mbedtls_x509_crt* c) {
+    int64_t n = 0, at = 0;
+    for (const mbedtls_x509_crt* i = c; i; i = i->next) n += 4 + (int64_t)i->raw.len;
+    bsio_bytes r = { n ? bs_alloc_raw(n) : NULL, n };
+    for (const mbedtls_x509_crt* i = c; i; i = i->next) {
+        for (int k = 0; k < 4; k++) r.p[at++] = (uint8_t)(i->raw.len >> (24 - 8 * k));
+        memcpy(r.p + at, i->raw.p, i->raw.len);
+        at += (int64_t)i->raw.len;
+    }
+    return r;
+}
+static void keep(conn* k) {
+    config* c = k->conf;
+    if (!c->resume || c->server) return;
+    saved* s = bs_alloc(sizeof *s);
+    mbedtls_ssl_session_init(&s->session);
+    const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&k->ssl);
+    if (mbedtls_ssl_get_session(&k->ssl, &s->session)
+        || (s->session.MBEDTLS_PRIVATE(ticket_len) == 0 && s->session.MBEDTLS_PRIVATE(id_len) == 0)) { saved_free(s); return; }
+    s->host = bs_string_new(k->host.p, k->host.len);
+    // The certificates count from the exchange that checked them, however many times it is resumed.
+    s->peers = peer ? pack_peers(peer) : k->peers.p ? crypto_bytes(k->peers.p, (size_t)k->peers.len) : (bsio_bytes){0};
+    LOCK(c);
+    s->next = c->sessions;
+    c->sessions = s;
+    int same = 0, all = 0;
+    for (saved** at = &c->sessions; *at;) {
+        saved* i = *at;
+        if (++all > HOSTS || (same_host(i->host, s->host) && ++same > PER_HOST)) { *at = i->next; saved_free(i); } else at = &i->next;
+    }
+    UNLOCK(c);
+}
+// Whether the certificate that was checked back then would still pass by its dates.
+static bool still_valid(const saved* s) {
+    if (s->peers.len < 4) return false;
+    mbedtls_x509_crt c;
+    mbedtls_x509_crt_init(&c);
+    size_t n = (size_t)s->peers.p[0] << 24 | (size_t)s->peers.p[1] << 16 | (size_t)s->peers.p[2] << 8 | s->peers.p[3];
+    bool ok = !mbedtls_x509_crt_parse_der(&c, s->peers.p + 4, n) && !mbedtls_x509_time_is_past(&c.valid_to) && !mbedtls_x509_time_is_future(&c.valid_from);
+    mbedtls_x509_crt_free(&c);
+    return ok;
+}
+static void resume(conn* k) {
+    config* c = k->conf;
+    LOCK(c);
+    saved** at = &c->sessions;
+    while (*at && !same_host((*at)->host, k->host)) at = &(*at)->next;
+    saved* s = *at;
+    // Used once: a ticket seen twice would let others on the way tell that both connections are of the same client.
+    if (s) *at = s->next;
+    UNLOCK(c);
+    if (!s) return;
+    if (still_valid(s) && !mbedtls_ssl_set_session(&k->ssl, &s->session)) { k->peers = s->peers; s->peers = (bsio_bytes){0}; }
+    saved_free(s);
 }
 
 // ---- configuration, shared by many connections ----
@@ -66,11 +148,20 @@ int64_t bstls_config_new(bool server) {
     mbedtls_ssl_config_init(&c->ssl);
     if (mbedtls_ssl_config_defaults(&c->ssl, server ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) bs_fail("out of memory");
     if (server) mbedtls_ssl_conf_sni(&c->ssl, choose, c);
+    mbedtls_ssl_ticket_init(&c->tickets);
+#ifdef MBEDTLS_THREADING_C
+    mbedtls_mutex_init(&c->lock);
+#endif
     return (int64_t)(intptr_t)c;
 }
 void bstls_config_free(int64_t h) {
     config* c = C(h);
     mbedtls_ssl_config_free(&c->ssl);
+    mbedtls_ssl_ticket_free(&c->tickets);
+    for (saved* s = c->sessions; s;) { saved* n = s->next; saved_free(s); s = n; }
+#ifdef MBEDTLS_THREADING_C
+    mbedtls_mutex_free(&c->lock);
+#endif
     for (identity* i = c->ids; i;) { identity* n = i->next; mbedtls_pk_free(&i->key); bs_free(i); i = n; }
     for (int32_t i = 0; i < c->protocol_count; i++) bs_free(c->protocols[i]);
     bs_free(c->protocols);
@@ -115,6 +206,19 @@ int32_t bstls_config_protocols(int64_t h, bsio_bytes packed) {
     return crypto_error(mbedtls_ssl_conf_alpn_protocols(&c->ssl, (const char* const*)c->protocols));
 }
 
+void bstls_config_resume(int64_t h) { C(h)->resume = true; }
+// The keys need randomness, which only a connection has; they change by themselves with time.
+static void prepare_tickets(config* c) {
+    LOCK(c);
+    if (!c->ready) {
+        if (mbedtls_ssl_ticket_setup(&c->tickets, PSA_ALG_GCM, PSA_KEY_TYPE_AES, 256, 86400)) bs_fail("no key for TLS sessions");
+        mbedtls_ssl_conf_session_tickets_cb(&c->ssl, mbedtls_ssl_ticket_write, mbedtls_ssl_ticket_parse, &c->tickets);
+        mbedtls_ssl_conf_new_session_tickets(&c->ssl, 2);
+        c->ready = true;
+    }
+    UNLOCK(c);
+}
+
 // ---- connections ----
 
 // Randomness and time belong to the connection; they are lent to the thread during each call.
@@ -139,8 +243,9 @@ int64_t bstls_open(int64_t h, bs_str host, bsio_bytes address, int64_t now, bsio
     name[host.len] = 0;
     conn* k = bs_alloc(sizeof *k);
     k->conf = C(h);
-    k->now_ms = now * 1000;
+    k->now_ms = t_clock_ms = now * 1000;
     crypto_seed(seed);
+    if (k->conf->server && k->conf->resume) prepare_tickets(k->conf);
     mbedtls_ssl_init(&k->ssl);
     if (mbedtls_ssl_setup(&k->ssl, &k->conf->ssl)) bs_fail("out of memory");
     if (!k->conf->server) {
@@ -148,6 +253,8 @@ int64_t bstls_open(int64_t h, bs_str host, bsio_bytes address, int64_t now, bsio
         if (address.len) memcpy(k->address, address.p, (size_t)address.len);
         if (mbedtls_ssl_set_hostname(&k->ssl, host.len ? name : NULL)) bs_fail("out of memory");
         mbedtls_ssl_set_verify(&k->ssl, check_address, k);
+        k->host = address.len ? bs_string_new((char*)address.p, address.len) : bs_string_new(host.p, host.len);
+        if (k->conf->resume) resume(k);
     }
     mbedtls_ssl_set_bio(&k->ssl, k, bio_send, bio_recv, NULL);
     leave(k);
@@ -158,6 +265,8 @@ void bstls_free(int64_t h) {
     mbedtls_ssl_free(&k->ssl);
     bs_free(k->in.p);
     bs_free(k->out.p);
+    bs_free(k->peers.p);
+    bs_str_drop(&k->host);
     crypto_wipe(k, sizeof *k);
     bs_free(k);
 }
@@ -182,18 +291,31 @@ static int32_t outcome(conn* k, int e) {
 }
 int32_t bstls_handshake(int64_t h) {
     conn* k = enter(h);
-    int e;
-    do e = mbedtls_ssl_handshake(&k->ssl); while (e == MBEDTLS_ERR_SSL_WANT_WRITE || e == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
+    int e = 0;
+    while (!mbedtls_ssl_is_handshake_over(&k->ssl)) {
+        e = mbedtls_ssl_handshake_step(&k->ssl);
+        // A resumed session never gets to this step.
+        if (k->ssl.MBEDTLS_PRIVATE(state) == MBEDTLS_SSL_SERVER_CERTIFICATE) k->full = true;
+        if (e && e != MBEDTLS_ERR_SSL_WANT_WRITE) break;
+        e = 0;
+    }
+    // TLS 1.3 servers send what is needed to resume later on, as part of what is read.
+    if (!e && mbedtls_ssl_get_version_number(&k->ssl) == MBEDTLS_SSL_VERSION_TLS1_2) keep(k);
     leave(k);
     return e ? outcome(k, e) : DONE;
 }
+// Mbed TLS also wants to be called again, without anything new from the other side, between one message of the protocol and the next.
+static bool more(conn* k) { return k->in.at < k->in.len || !mbedtls_ssl_is_handshake_over(&k->ssl); }
 // Bytes read (at least one) or one of the outcomes above.
 int32_t bstls_read(int64_t h, bsio_bytes* to, int32_t at, int32_t n) {
     if (at < 0 || n < 0 || at > to->len - n) bs_index_fail(at < 0 ? at : (int64_t)at + n, to->len);
     if (K(h)->closed) return CLOSED;
     conn* k = enter(h);
     int e;
-    do e = mbedtls_ssl_read(&k->ssl, to->p + at, (size_t)n); while (e == MBEDTLS_ERR_SSL_WANT_WRITE || e == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
+    do {
+        e = mbedtls_ssl_read(&k->ssl, to->p + at, (size_t)n);
+        if (e == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) keep(k);
+    } while (e == MBEDTLS_ERR_SSL_WANT_WRITE || e == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET || (e == MBEDTLS_ERR_SSL_WANT_READ && more(k)));
     leave(k);
     return e > 0 ? e : e == 0 ? outcome(k, MBEDTLS_ERR_SSL_CONN_EOF) : outcome(k, e);
 }
@@ -203,7 +325,8 @@ int32_t bstls_write(int64_t h, bsio_bytes data, int32_t at, int32_t n) {
     int e = 0;
     while (n > 0) {
         e = mbedtls_ssl_write(&k->ssl, data.p + at, (size_t)n);
-        if (e == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+        if (e == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) { keep(k); e = 0; continue; }
+        if (e == MBEDTLS_ERR_SSL_WANT_WRITE) { e = 0; continue; }
         if (e < 0) break;
         at += e;
         n -= e;
@@ -255,9 +378,18 @@ bs_str bstls_text(int64_t h, bool protocol) {
     const char* s = protocol ? mbedtls_ssl_get_alpn_protocol(&K(h)->ssl) : mbedtls_ssl_get_ciphersuite(&K(h)->ssl);
     return bs_string_new(s ? s : "", s ? (int64_t)strlen(s) : 0);
 }
-// Certificate number `i` that the other side sent, or nothing.
+bool bstls_resumed(int64_t h) { return !K(h)->full; }
+// Certificate number `i` that the other side sent, now or in the exchange that this connection resumes, or nothing.
 bsio_bytes bstls_peer(int64_t h, int32_t i) {
-    const mbedtls_x509_crt* c = mbedtls_ssl_get_peer_cert(&K(h)->ssl);
+    conn* k = K(h);
+    const mbedtls_x509_crt* c = mbedtls_ssl_get_peer_cert(&k->ssl);
+    if (!c && !k->full)
+        for (int64_t at = 0; at < k->peers.len;) {
+            const uint8_t* p = k->peers.p + at;
+            size_t n = (size_t)p[0] << 24 | (size_t)p[1] << 16 | (size_t)p[2] << 8 | p[3];
+            if (i-- == 0) return crypto_bytes(p + 4, n);
+            at += 4 + (int64_t)n;
+        }
     while (c && i-- > 0) c = c->next;
     return c ? crypto_bytes(c->raw.p, c->raw.len) : crypto_bytes(NULL, 0);
 }

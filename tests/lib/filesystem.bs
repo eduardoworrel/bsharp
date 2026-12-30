@@ -3,8 +3,8 @@ using System.IO;
 // The same checks run on the real disk and on the one in memory, so the double cannot drift from the real thing.
 static string Say(Result<Unit, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
 
-// `posix` is false on WebAssembly, which has no locks, permissions or real paths.
-static void Contract(string root, bool posix) needs FileSystem, Random fails IoError
+// `posix` is false on WebAssembly, which has no locks, permissions or real paths. Windows keeps one bit of the permissions.
+static void Contract(string root, bool posix, bool windows) needs FileSystem, Random fails IoError
 {
     var deep = Path.Join(root, "a/b/c");
     Assert.Equal("NotFound", Say(FileSystem.CreateDirectory(deep)));
@@ -79,19 +79,29 @@ static void Contract(string root, bool posix) needs FileSystem, Random fails IoE
         Assert.Equal(14, open.ReadToEnd()? is var all ? all.Length : 0);
     }
 
-    // Links
+    // Links. Windows gives them only to administrators and in developer mode, and Wine has none.
     File.WriteAllText(Path.Join(deep, "real"), "content")?;
     var link = Path.Join(root, "link");
-    FileSystem.CreateLink(link, "a/b/c/real")?;
-    Assert.Equal("content", File.ReadAllText(link)?);
-    Assert.Equal("a/b/c/real", FileSystem.ReadLink(link)?);
-    Assert.Equal(FileKind.SymbolicLink, FileSystem.GetLinkInfo(link) is { IsOk: true } l ? l.Value.Kind : FileKind.Other);
-    if (posix) Assert.Equal(FileSystem.GetRealPath(Path.Join(deep, "real"))?, FileSystem.GetRealPath(link)?);
-    FileSystem.CreateLink(Path.Join(root, "loop"), "loop")?;
-    Assert.True(File.ReadAllText(Path.Join(root, "loop")) is { IsError: true } e && e.Error.Kind == IoErrorKind.InvalidInput);
-    FileSystem.CreateLink(Path.Join(root, "dir"), "a/b")?;
-    Assert.Equal("content", File.ReadAllText(Path.Join(root, "dir/c/real"))?);
-    FileSystem.Remove(Path.Join(root, "loop"))?;
+    bool links = !windows || Say(FileSystem.CreateLink(link, "a/b/c/real")) is not ("PermissionDenied" or "Unsupported");
+    if (links)
+    {
+        if (!windows) FileSystem.CreateLink(link, "a/b/c/real")?;
+        Assert.Equal("content", File.ReadAllText(link)?);
+        Assert.Equal("a/b/c/real", FileSystem.ReadLink(link)?);
+        Assert.Equal(FileKind.SymbolicLink, FileSystem.GetLinkInfo(link) is { IsOk: true } l ? l.Value.Kind : FileKind.Other);
+        if (posix) Assert.Equal(FileSystem.GetRealPath(Path.Join(deep, "real"))?, FileSystem.GetRealPath(link)?);
+        FileSystem.CreateLink(Path.Join(root, "loop"), "loop")?;
+        Assert.True(File.ReadAllText(Path.Join(root, "loop")) is { IsError: true } e && e.Error.Kind == IoErrorKind.InvalidInput);
+        FileSystem.CreateLink(Path.Join(root, "dir"), "a/b")?;
+        Assert.Equal("content", File.ReadAllText(Path.Join(root, "dir/c/real"))?);
+        FileSystem.Remove(Path.Join(root, "loop"))?;
+    }
+    else
+    {
+        Console.WriteLine("  this system gives no links; copies stand for them");
+        FileSystem.Copy(Path.Join(deep, "real"), link)?;
+        File.WriteAllText(Path.Join(root, "dir"), "")?;
+    }
 
     // Rename and copy
     var y = Path.Join(root, "y");
@@ -124,7 +134,13 @@ static void Contract(string root, bool posix) needs FileSystem, Random fails IoE
     var when = new DateTime(2020, 2, 29, 12, 30, 15);
     FileSystem.SetModified(y, when)?;
     var after = FileSystem.GetInfo(y)?;
-    if (posix) Assert.Equal(384, after.Permissions);
+    if (posix) Assert.Equal(windows ? 438 : 384, after.Permissions);
+    if (posix)
+    {
+        FileSystem.SetPermissions(y, 256)?;
+        Assert.Equal(windows ? 292 : 256, FileSystem.GetInfo(y)?.Permissions);
+        FileSystem.SetPermissions(y, 384)?;
+    }
     Assert.Equal(when, after.Modified);
 
     // Bad data and bad names
@@ -142,7 +158,7 @@ static string Names(string root, List<string> paths)
 
 test "file system contract in memory"
 {
-    provide (new MemoryFileSystem(), new SeededRandom(1)) { Contract("/", true)?; }
+    provide (new MemoryFileSystem(), new SeededRandom(1)) { Contract("/", true, false)?; }
 }
 test "file system contract on disk"
 {
@@ -150,7 +166,7 @@ test "file system contract on disk"
     {
         var root = Directory.CreateTemp("bsharp-test-")?;
         defer { _ = Directory.Delete(root); }
-        Contract(root, Environment.Platform() != Platform.WebAssembly)?;
+        Contract(root, Environment.Platform() != Platform.WebAssembly, Environment.Platform() == Platform.Windows)?;
     }
 }
 test "failures can be injected"
@@ -182,7 +198,7 @@ test "paths"
     Assert.Equal<string>("", Path.GetExtension("/a.b/.profile"));
     Assert.Equal<string>("c.tar", Path.GetFileNameWithoutExtension("c.tar.gz"));
     Assert.Equal<string>("/a/x.md", Path.ChangeExtension("/a/x.txt", ".md"));
-    Assert.Equal<string>("/a/c", Path.Normalize("//a/./b/../c/"));
+    Assert.Equal<string>("/a/c", Path.Normalize("/a//./b/../c/"));
     Assert.Equal<string>("../x", Path.Normalize("a/../../x"));
     Assert.Equal<string>("/", Path.Normalize("/.."));
     Assert.Equal<string>(".", Path.Normalize("a/.."));
@@ -194,4 +210,13 @@ test "paths"
     Assert.True(Path.GetDirectoryName("/") is null);
     Assert.True(Path.GetDirectoryName("/x") is string r && r == "/");
     Assert.True(Path.GetDirectoryName("/a/x") is string s && s == "/a");
+    provide (new HostEnvironment())
+    {
+        bool windows = Environment.Platform() == Platform.Windows;
+        Assert.Equal(windows, Path.IsAbsolute("C:\\a"));
+        Assert.Equal(!windows, Path.IsAbsolute("/a"));
+        Assert.Equal<string>(windows ? "C:/a/c" : "C:\\a\\.\\b\\..\\c", Path.Normalize("C:\\a\\.\\b\\..\\c"));
+        Assert.Equal<string>(windows ? "//server/share/c" : "/server/share/c", Path.Normalize("//server/share/b/../c"));
+        Assert.Equal<string>(windows ? "x.txt" : "C:\\a\\x.txt", Path.GetFileName("C:\\a\\x.txt"));
+    }
 }

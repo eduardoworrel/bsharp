@@ -1,0 +1,28 @@
+// Refinements: a type can carry a condition. Constants are checked when compiling, everything else once, on the way in.
+//   bsharp run examples/refinements.bs
+
+type Port = int where value > 0 && value < 65536;
+type Percent = int where value >= 0 && value <= 100;
+type Name = string where value.Length > 0 && value.Length <= 20;
+
+record Server(Name Name, Port Port, Percent Load);
+
+// No check is needed inside: a `Percent` is always between 0 and 100.
+static Percent Rest(Percent p) => 100 - p;
+
+static string Describe(Server s) => $"{s.Name} on port {s.Port}, {Rest(s.Load)}% free";
+
+Console.WriteLine(Describe(new Server("web", 8080, 35)));
+foreach (var text in new[] { "443", "70000", "http" })
+{
+    int number = int.Parse(text) ?? 0;
+    if (!Port.Check(number)) { Console.WriteLine($"{text} is not a port"); continue; }
+    Port port = number;                       // checked here; a wrong value would end the program
+    Console.WriteLine($"{port} is a port");
+}
+
+test "the limits belong to the type"
+{
+    Assert.True(Percent.Check(0) && Percent.Check(100));
+    Assert.False(Percent.Check(-1) || Percent.Check(101));
+}

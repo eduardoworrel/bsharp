@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -23,7 +24,7 @@ public static class NativeToolchain
     public static string Compiler => s_cc.Value;
 
     /// <summary>Name of the finished program for the target.</summary>
-    public static string Executable(string path, bool wasm) => wasm ? path + ".wasm" : OperatingSystem.IsWindows() ? path + ".exe" : path;
+    public static string Executable(string path, BuildOptions? o = null) => o is { Wasm: true, Web: false } ? path + ".wasm" : o?.ForWindows ?? OperatingSystem.IsWindows() ? path + ".exe" : path;
 
     private static List<string> CompileFlags(BuildOptions o)
     {
@@ -33,20 +34,33 @@ public static class NativeToolchain
         // The sampler walks frame pointers and reads line tables.
         if (o.Measure >= Measure.Profile) a.AddRange(["-g", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls"]);
         if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup", "-D_Exit=bs_perf_exit"]);
-        if (o.Wasm) a.AddRange(Wasi());
-        else if (OperatingSystem.IsWindows()) a.AddRange(["-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS"]);
+        a.AddRange(Platform(o));
         return a;
     }
 
     private static List<string> LinkFlags(BuildOptions o)
     {
         if (o.Wasm) return ["-Wl,--gc-sections", "-Wl,-z,stack-size=1048576"];
+        // Windows gives 1 MiB of stack unless the program says otherwise. Without libraries of MinGW beside it, the program runs anywhere.
+        if (o.ForWindows) return ["-fuse-ld=lld", "-static", "-Wl,--gc-sections", "-Wl,--stack,8388608"];
         if (OperatingSystem.IsMacOS()) return ["-Wl,-dead_strip"];
-        if (OperatingSystem.IsWindows()) return ["-fuse-ld=lld", "-Wl,/OPT:REF"];
         List<string> a = ["-lm", "-pthread", "-Wl,--gc-sections"];
         // Link-time optimisation needs a linker that reads LLVM's format; without lld, GNU ld uses its plugin.
         if (Processes.Which("ld.lld") != null) a.Add("-fuse-ld=lld");
         return a;
+    }
+
+    /// <summary>The flags that choose a platform other than this one.</summary>
+    private static List<string> Platform(BuildOptions o) => o.Wasm ? Wasi() : o.ForWindows ? MinGW(o) : [];
+
+    // The same headers and libraries on every system: those of MinGW-w64, which need no Visual Studio.
+    private static List<string> MinGW(BuildOptions o)
+    {
+        var arch = OperatingSystem.IsWindows() && RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "aarch64" : "x86_64";
+        if (!OperatingSystem.IsWindows() && Processes.Which(arch + "-w64-mingw32-gcc") == null && !Directory.Exists($"/usr/{arch}-w64-mingw32"))
+            throw new CliError("builds for Windows need MinGW-w64: " + (OperatingSystem.IsMacOS() ? "brew install mingw-w64" : "on Debian and Ubuntu, sudo apt install mingw-w64 lld"), 1);
+        if (o.Sanitize != null && !OperatingSystem.IsWindows()) throw new CliError("the sanitizers cannot check a Windows program from another system");
+        return [$"--target={arch}-w64-mingw32"];
     }
 
     private static List<string> Wasi()
@@ -68,23 +82,27 @@ public static class NativeToolchain
         if (fibers) flags.AddRange(["-DBS_FIBERS", .. o.Release ? ["-O0", "-Xclang", "-O2"] : Array.Empty<string>()]);
         var vendor = c.Contains("bscrypto_") || c.Contains("bstls_");
         if (vendor) flags.AddRange(Vendor.Includes(RuntimeDir));
+        var sqlite = c.Contains("bsql_");
+        if (sqlite) flags.Add("-I" + Path.Combine(RuntimeDir, "vendor", "sqlite"));
         var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
         var (objects, error) = Runtime(flags, sources);
         if (error != null) return error;
-        if (vendor) objects.AddRange(Vendor.Objects(RuntimeDir, o.Wasm ? Wasi() : []));
+        if (vendor) objects.AddRange(Vendor.Objects(RuntimeDir, Platform(o)));
+
+        if (sqlite) objects.AddRange(Vendor.Sqlite(RuntimeDir, Platform(o)));
 
         // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
-        // TLS builds on cryptography, and cryptography on bsio.
-        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio");
+        // TLS builds on cryptography; that and SQLite build on bsio.
+        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio") || sqlite && name == "bsio";
 
         var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. fibers && o.Release ? ["-Wl,-O2,--lto-O2"] : Array.Empty<string>(), .. Libraries()]);
         return code != 0 ? err : fibers ? Asyncify(output, o.Release) : null;
 
         IEnumerable<string> Libraries()
         {
+            if (o.ForWindows) foreach (var l in new[] { "ws2_32", "bcrypt", "userenv", "shell32", "advapi32", "user32", "gdi32" }) yield return "-l" + l;
             if (more != null && OperatingSystem.IsLinux()) yield return "-ldl";
-            if (o.Wasm || !c.Contains("bs_win_")) yield break;
-            if (OperatingSystem.IsWindows()) foreach (var l in new[] { "-lgdi32", "-luser32", "-lshell32", "-ladvapi32" }) yield return l;
+            if (o.Wasm || o.ForWindows || !c.Contains("bs_win_")) yield break;
             if (OperatingSystem.IsMacOS()) { yield return "-framework"; yield return "Cocoa"; }
         }
     }
@@ -114,7 +132,7 @@ public static class NativeToolchain
             objects[i] = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(sources[i])}-{key}.o");
             if (File.Exists(objects[i])) return;
             var temp = objects[i] + "." + Guid.NewGuid().ToString("N")[..8];
-            var cocoa = OperatingSystem.IsMacOS() && Path.GetFileName(sources[i]) == "win.c";
+            var cocoa = OperatingSystem.IsMacOS() && !flags.Any(f => f.StartsWith("--target=")) && Path.GetFileName(sources[i]) == "win.c";
             var (code, _, err) = Processes.Capture(Compiler, [.. flags, "-ffunction-sections", .. cocoa ? ["-x", "objective-c"] : Array.Empty<string>(), "-c", sources[i], "-o", temp]);
             if (code != 0) { errors[i] = err; return; }
             File.Move(temp, objects[i], true);
