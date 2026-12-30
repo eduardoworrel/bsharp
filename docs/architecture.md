@@ -7,7 +7,7 @@
   → IOperation tree → MIR (src/compiler/Lower*.cs)                   explicit places, moves, borrows, drops, services
   → checker (src/compiler/Checker.cs)                                ownership, loans, return and store summaries
   → monomorphisation and C (src/compiler/CGen.cs, CTypes.cs)
-  → clang: native, or wasm32-wasi; linked with runtime/bsrt.c
+  → clang: native, or wasm32-wasi; linked with runtime/bsrt.c; wasm-opt when tasks need fibers
 ```
 
 There is no IL and no garbage collector. `lib/` is the base library, written in B# and compiled with every program (only what is reachable is generated).
@@ -64,9 +64,15 @@ Each borrow is a loan on a place. Each local carries the loans its value may hol
 
 Library attributes the compiler knows: `[Task]` parameter (closure runs once on another task and may borrow), `[Concurrent]` parameter (called by several tasks, so no `mut` captures), `[Shareable]` type (safe to share), `[HoldsBorrows]` type (keeps borrows its fields do not show, used until freed), `[Owned]` type parameter (cannot hold borrows). `CGen.Shared` checks captures after monomorphisation.
 
+On WebAssembly tasks are fibers (`BS_FIBERS`, set only for programs that create tasks). Each has a 256 KB stack for what needs an address, and a record where the `--asyncify` pass of wasm-opt saves its frames. `bs_run_fibers` is the one function that calls fibers and that all of them return to; it must not be inlined, so in release builds clang gets no chance to run wasm-opt before that pass. The deterministic scheduler is the same as on native, and outside tests the next runnable task goes on.
+
 ## Tests
 
 `runtime/test.c` runs each test in a child process that shares one block of state with the runner. Everything a run decides comes from two tapes: the values a property draws and the task that runs next. Replay imposes the tapes; shrinking edits them (removes spans, lowers numbers) and keeps any edit that fails in the same way, so it knows nothing about types. `CGen.Arbitrary.cs` generates the drawing of each type from those numbers. `Affected.cs` hashes the C that each test reaches to decide what has to run.
+
+## Iterators
+
+An iterator is lowered as one MIR body with `TYield` ends: where to resume, where to go when abandoned, and whether it is the start. CGen turns it into a heap object that extends `Seq<T>`, with the variables as fields and `X_next(self, slot)` as the body; a null slot means abandon. The checker treats variables as in any body, and items as leaving it.
 
 ## Generated intrinsics
 

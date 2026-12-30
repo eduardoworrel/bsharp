@@ -2,8 +2,11 @@
 // Tests run in instances of their own (test.c), because a panic ends the instance.
 import { openSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { setFlagsFromString } from 'node:v8';
 import { WASI } from 'node:wasi';
 
+// Node 22 crashes when WASI allocates inside one of V8's fast calls, as poll_oneoff does.
+setFlagsFromString('--no-turbo-fast-api-calls');
 const [file, ...args] = process.argv.slice(2);
 const module = await WebAssembly.compile(await readFile(file));
 let nothing;

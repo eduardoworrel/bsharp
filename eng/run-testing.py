@@ -51,7 +51,7 @@ class Table { public static readonly int Three = 3; }
     shutil.rmtree(d)
     return "affected", bad
 
-jobs = [lambda n=n: expected(n) for n in sorted(f[:-3] for f in os.listdir(here) if f.endswith(".bs")) if (not names or n in names) and not (wasm and n == "schedules")]
+jobs = [lambda n=n: expected(n) for n in sorted(f[:-3] for f in os.listdir(here) if f.endswith(".bs")) if (not names or n in names)]
 if not names or "affected" in names: jobs.append(affected)
 failed = False
 with concurrent.futures.ThreadPoolExecutor(4) as pool:

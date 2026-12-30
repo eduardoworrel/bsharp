@@ -278,6 +278,11 @@ int32_t bs_win_read(int32_t timeout, int32_t* code, int32_t* c, int32_t* mods, i
 typedef struct { int len, prefix; bool random; uint8_t pick[BS_TRACE_MAX], options[BS_TRACE_MAX]; } bs_trace;
 void bs_deterministic(uint64_t seed, int bound, bs_trace* trace);
 void bs_yield(void);
+void bs_task_yield(void);
+#ifdef __wasm__
+#define main bs_main // the real one, in bstask.c, runs it as the first fiber
+void bs_run_fibers(void (*body)(void*), void* arg);
+#endif
 void bs_block_enter(void);
 void bs_block_exit(void);
 int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline);

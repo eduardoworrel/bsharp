@@ -97,6 +97,14 @@ var r = Task.WithTimeout(TimeSpan.FromSeconds(2.0), () => Fetch(u))?;
 - A `service` belongs to one task at a time. A `shareable service` has no `mut` methods and can be used by many.
 - A `static` must be `readonly` and safe to share.
 - Cancelling is cooperative: waits (`Sleep`, `Receive`, `Send`, sockets) end early, and `Task.IsCancelled` tells the rest.
-- On WebAssembly a task runs to its end when it is created.
+- WebAssembly has one thread: tasks take turns, and switch where they wait, start or touch an `Atomic` or a lock. A task that only computes keeps the turn. `Task.Yield()` gives it away.
 
 `test` blocks run under a deterministic scheduler with virtual time. A `test` with parameters is a property test. See [testing.md](testing.md).
+
+## Iterators
+
+`yield return` and `yield break` work in functions, methods and local functions that return `Seq<T>`. Another return type is BS8001; code that needs `IEnumerable<T>` calls `Iter()` on what it has.
+
+- Nothing runs until the first item is asked for, and the sequence is walked once.
+- An item cannot borrow the iterator's own variables: they change when it goes on. What the iterator borrows from its caller stays protected while the sequence lives.
+- A sequence dropped halfway frees everything that was alive inside, in the usual order.

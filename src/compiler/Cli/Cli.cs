@@ -311,10 +311,7 @@ public static partial class Cli
     private static string RepeatCommand(Arguments a) => string.Join(' ', [.. new[] { "bsharp", "test" }, .. a.Positional,
         .. a.Get("--package") is { } p ? new[] { "-p", p } : [], .. new[] { "--release", "--wasm", "--sanitize", "--sanitize-threads" }.Where(a.Has), "-k"]);
 
-    // V8 calls Node's WASI functions from optimised code as if they never allocated. They do, and a collection there crashes the process.
-    private static readonly string[] s_node = ["--no-warnings", "--no-turbo-fast-api-calls"];
-
     internal static int Launch(string program, BuildOptions o, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null) => o.Web ? WebBundle.Serve(program) : o.Wasm
-        ? Processes.Run("node", [.. s_node, Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), program, .. args], env)
+        ? Processes.Run("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), program, .. args], env)
         : Processes.Run(program, args, env);
 }
