@@ -49,6 +49,30 @@ public static class SqlRow
     }
 }
 
+/// A statement written as `$"select * from t where id = {id}"`: the values are kept apart from the text and never become part of it.
+/// `{Sql.Name(table)}` and `{Sql.Raw(text)}` are the exceptions.
+[InterpolatedStringHandler]
+public sealed class SqlText
+{
+    private readonly StringBuilder _text = new();
+    private readonly List<SqlValue> _values = new();
+    public SqlText(int literalLength, int formattedCount) { }
+    public mut void AppendLiteral(string text) => _text.Append(text);
+    public mut void AppendFormatted(move SqlValue value) { _text.Append('?'); _values.Add(move value); }
+    public mut void AppendFormatted(SqlRaw text) => _text.Append(text.Text);
+    /// The statement with `?` for each value.
+    public override string ToString() => _text.ToString();
+    internal mut SqlValue[] Take()
+    {
+        var all = new SqlValue[_values.Count];
+        for (int i = 0; i < all.Length; i++) all[i] = Memory.Replace(mut _values[i], SqlValue.Null);
+        _values.Clear();
+        return all;
+    }
+}
+/// Text that goes into a statement as it is.
+public sealed class SqlRaw { public readonly string Text; internal SqlRaw(move string text) { Text = move text; } }
+
 /// Statements on the provided `Database`. Values go in place of each `?` and never become part of the statement's text.
 public static class Sql
 {
@@ -70,6 +94,16 @@ public static class Sql
     public static SqlDone Execute(string text, params SqlValue[] args) needs Database fails SqlError => Database.Execute(text, args)?;
     /// Runs several statements separated by `;`.
     public static void Script(string text) needs Database fails SqlError => Database.Script(text)?;
+
+    public static List<T> Query<[Derives(typeof(SqlRow))] T>(move SqlText text) needs Database fails SqlError => Query<T>(text.ToString(), text.Take())?;
+    public static Option<T> First<[Derives(typeof(SqlRow))] T>(move SqlText text) needs Database fails SqlError => First<T>(text.ToString(), text.Take())?;
+    public static SqlRows<T> Rows<[Derives(typeof(SqlRow))] T>(move SqlText text) needs Database fails SqlError => Rows<T>(text.ToString(), text.Take())?;
+    public static SqlDone Execute(move SqlText text) needs Database fails SqlError => Execute(text.ToString(), text.Take())?;
+
+    /// The name of a table or column, inside an interpolated statement.
+    public static SqlRaw Name(string name) => new SqlRaw(Quote(name));
+    /// Text that is part of the statement itself. It must never come from outside the program.
+    public static SqlRaw Raw(string text) => new SqlRaw(text.Clone());
 
     /// Starts a transaction: `var t = Sql.Begin()?; provide (t) { … } (move t).Commit()?;`.
     public static SqlTransaction Begin() needs Database fails SqlError => Database.Begin()?;
@@ -258,6 +292,13 @@ public sealed class SqlRowReader : IShapeReader<SqlError>
         fail Wrong(v, $"a `{shape.Name}`");
     }
 
+    public mut byte[]? ReadBytes() fails SqlError
+    {
+        if (_item >= 0 || _at >= _row.Count || !(_row[_at] is Blob(var b))) return null;
+        var copy = b.Clone();
+        _ = Take()?;
+        return copy;
+    }
     public mut void BeginSequence() fails SqlError
     {
         if (_item >= 0) fail Error("lists of lists are not supported");
@@ -310,10 +351,8 @@ public sealed class SqlRowWriter : IShapeWriter
     public List<SqlValue> Values = new();
     public string Problem = "";
     private string _name = "";
-    private ByteBuffer _bytes = new();
-    // Lists of bytes are one value; others become the text of a PostgreSQL array, which `SqlRowReader` reads from any database.
+    // Lists become the text of a PostgreSQL array, which `SqlRowReader` reads from any database.
     private StringBuilder _list = new();
-    private bool _blob;
     private bool _inside;
     private bool _open;
     public SqlRowWriter() { }
@@ -326,7 +365,7 @@ public sealed class SqlRowWriter : IShapeWriter
     public mut void Int(long value) { if (_inside) _list.Append(value); else Put(SqlValue.Int(value)); }
     public mut void UInt(ulong value)
     {
-        if (_inside) { if (_blob) _bytes.Add((byte)value); else _list.Append(value.ToString()); }
+        if (_inside) { _list.Append(value.ToString()); }
         else if (value > (ulong)long.MaxValue) Put(SqlValue.Text(value.ToString()));
         else Put(SqlValue.Int((long)value));
     }
@@ -339,26 +378,22 @@ public sealed class SqlRowWriter : IShapeWriter
         for (int i = 0; i < value.Length; i++) { if (value[i] == '"' || value[i] == '\\') _list.Append('\\'); _list.AppendByte(value[i]); }
         _list.Append('"');
     }
+    public mut bool Bytes(byte[] value) { if (_inside) Refuse("a list of lists"); else Put(SqlValue.Blob(value.Clone())); return true; }
     public mut void Choice(Shape shape, int index, long value) { if (index < 0) Int(value); else Text(shape.MemberName(index)); }
-    public mut void BeginSequence(int count) { if (_inside) Refuse("a list of lists"); _inside = true; _bytes.Clear(); _list.Clear(); _list.Append('{'); }
+    public mut void BeginSequence(int count) { if (_inside) Refuse("a list of lists"); _inside = true; _list.Clear(); _list.Append('{'); }
     public mut void Item() { if (_list.Length > 1) _list.Append(','); }
     public mut void EndSequence()
     {
         _inside = false;
         _list.Append('}');
-        if (_blob) Put(SqlValue.Blob(_bytes.Take())); else Put(SqlValue.Text(_list.ToString()));
+        Put(SqlValue.Text(_list.ToString()));
     }
     public mut void BeginMap(int count) => Refuse("a map");
     public mut void Entry() { }
     public mut void EndMap() { }
     public mut void BeginRecord(Shape shape) { if (_open) Refuse("a record"); _open = true; }
     public mut void Member(Shape shape, int index) 
-    {
-        if (Problem.Length == 0) _name = SqlRow.ColumnOf(shape, index);
-        var of = shape.MemberShape(index);
-        if (of.Kind == ShapeKind.Optional) of = of.Element;
-        _blob = of.Kind == ShapeKind.Sequence && of.Element.Kind == ShapeKind.UInt && of.Element.Bits == 8;
-    }
+    { if (Problem.Length == 0) _name = SqlRow.ColumnOf(shape, index); }
     public mut void EndRecord() { }
     public mut void BeginCase(Shape sum, int index) => Refuse($"a `{sum.Name}`");
     public mut void EndCase(Shape sum, int index) { }

@@ -13,7 +13,8 @@ using System.Threading.Tasks;
 [Shareable]
 public sealed class HttpRouter
 {
-    private readonly List<Route> _routes = new();
+    private readonly RouteTable _table = new();
+    private readonly List<RouteTarget> _targets = new();
     public HttpRouter() { }
 
     public mut void Get(string pattern, [Concurrent] HttpHandler handler) => Map("GET", pattern, handler);
@@ -25,7 +26,38 @@ public sealed class HttpRouter
     /// Adds a route. A mistake in the pattern, or two routes for the same requests, ends the program.
     public mut void Map(string method, string pattern, [Concurrent] HttpHandler handler)
     {
-        var route = new Route(method.Clone(), pattern.Clone(), handler);
+        _table.Add(method, pattern, _targets.Count);
+        _targets.Add(new RouteTarget(handler));
+    }
+
+    /// Answers a request: 404 when no pattern matches, 405 when only the method is wrong. `HEAD` uses the `GET` route
+    /// and `OPTIONS` tells the methods, unless there are routes for them.
+    public HttpResponse Handle(move HttpRequest request)
+    {
+        int found = _table.Find(mut request);
+        if (found < 0) return _table.Refuse(request);
+        HttpHandler handler = _targets[found].Handler;
+        return handler(move request);
+    }
+}
+
+// The functions come in through `[Concurrent]` parameters, which already checks that tasks can share them.
+[Shareable]
+internal sealed class RouteTarget
+{
+    public readonly view HttpHandler Handler;
+    public RouteTarget(view HttpHandler handler) { Handler = handler; }
+}
+
+/// Patterns in the order in which they are tried, each with the number given when it was added.
+internal sealed class RouteTable
+{
+    private readonly List<Route> _routes = new();
+    public RouteTable() { }
+
+    public mut void Add(string method, string pattern, int target)
+    {
+        var route = new Route(method.Clone(), pattern.Clone(), target);
         for (int i = 0; i < _routes.Count; i++)
             if (_routes[i].Method == method && _routes[i].SameAs(route)) Rt.Panic($"the routes \"{_routes[i].Pattern}\" and \"{pattern}\" take the same requests");
         int at = 0;
@@ -33,33 +65,34 @@ public sealed class HttpRouter
         _routes.Insert(at, move route);
     }
 
-    /// Answers a request: 404 when no pattern matches, 405 when only the method is wrong. `HEAD` uses the `GET` route
-    /// and `OPTIONS` tells the methods, unless there are routes for them.
-    public HttpResponse Handle(move HttpRequest request)
+    /// The number of the route that takes the request, whose values go into it, or -1.
+    public int Find(mut HttpRequest request)
     {
         var parts = request.Url.Segments();
         int found = Find(request.Method, parts);
         if (found < 0 && request.Method == "HEAD") found = Find("GET", parts);
-        if (found >= 0)
-        {
-            request.Values = _routes[found].Values(parts);
-            HttpHandler handler = _routes[found].Handler;
-            return handler(move request);
-        }
+        if (found < 0) return -1;
+        request.Values = _routes[found].Values(parts);
+        return _routes[found].Target;
+    }
+    /// The answer to a request that no route takes.
+    public HttpResponse Refuse(HttpRequest request)
+    {
+        var parts = request.Url.Segments();
         var allowed = new List<string>();
         for (int i = 0; i < _routes.Count; i++)
             if (_routes[i].Matches(parts))
             {
-                Add(mut allowed, _routes[i].Method);
-                if (_routes[i].Method == "GET") Add(mut allowed, "HEAD");
+                Allow(mut allowed, _routes[i].Method);
+                if (_routes[i].Method == "GET") Allow(mut allowed, "HEAD");
             }
         if (allowed.Count == 0) return HttpResponse.NotFound();
-        Add(mut allowed, "OPTIONS");
+        Allow(mut allowed, "OPTIONS");
         var answer = request.Method == "OPTIONS" ? HttpResponse.NoContent() : HttpResponse.Error(405);
         answer.Headers.Set("Allow", string.Join(", ", allowed));
         return answer;
     }
-    private static void Add(mut List<string> methods, string method)
+    private static void Allow(mut List<string> methods, string method)
     {
         for (int i = 0; i < methods.Count; i++) if (methods[i] == method) return;
         methods.Add(method.Clone());
@@ -73,16 +106,14 @@ public sealed class HttpRouter
 
 internal enum PartKind { Text, Value, Rest }
 
-// The functions come in through `[Concurrent]` parameters, which already checks that tasks can share them.
-[Shareable]
 internal sealed class Route
 {
     public readonly string Method;
     public readonly string Pattern;
-    public readonly view HttpHandler Handler;
+    public readonly int Target;
     private readonly List<(PartKind Kind, string Text)> _parts = new();
 
-    public Route(move string method, move string pattern, view HttpHandler handler)
+    public Route(move string method, move string pattern, int target)
     {
         if (pattern.Length == 0 || pattern[0] != '/') Rt.Panic($"the route \"{pattern}\" must start with /");
         if (pattern.Length > 1)
@@ -97,7 +128,7 @@ internal sealed class Route
                 else _parts.Add((PartKind.Text, Url.Decode(p)));
             }
         }
-        Method = move method; Pattern = move pattern; Handler = handler;
+        Method = move method; Pattern = move pattern; Target = target;
     }
 
     public bool Matches(List<string> path)
@@ -125,6 +156,28 @@ internal sealed class Route
             }
         }
         return all;
+    }
+    /// How many names the pattern has.
+    public int Named { get { int n = 0; for (int i = 0; i < _parts.Count; i++) if (_parts[i].Kind != PartKind.Text) n++; return n; } }
+    /// Whether the pattern has `{name}` or `{*name}`.
+    public bool Names(string name, out bool rest)
+    {
+        rest = false;
+        for (int i = 0; i < _parts.Count; i++) if (_parts[i].Kind != PartKind.Text && _parts[i].Text == name) { rest = _parts[i].Kind == PartKind.Rest; return true; }
+        return false;
+    }
+    /// The path with these values, already encoded, in the place of the names.
+    public string Fill(List<(string Name, string Value)> values)
+    {
+        if (_parts.Count == 0) return "/";
+        var sb = new StringBuilder();
+        for (int i = 0; i < _parts.Count; i++)
+        {
+            sb.Append('/');
+            if (_parts[i].Kind == PartKind.Text) sb.Append(Url.Encode(_parts[i].Text));
+            else foreach (var v in values) if (v.Name == _parts[i].Text) sb.Append(v.Value);
+        }
+        return sb.ToString();
     }
     /// More specific, comparing part by part.
     public bool Before(Route other)

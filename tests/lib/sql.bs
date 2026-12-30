@@ -49,13 +49,13 @@ test "rows go to records, tuples and simple values"
     }
 }
 @derive(SqlRow)
-class Mixed { public double Real { get; set; } public byte[] Data { get; set; } = []; public DateTime At { get; set; } public string? Missing { get; set; } public char Mark { get; set; } public ulong Big { get; set; } public List<int?> Numbers { get; set; } = []; public List<string> Words { get; set; } = []; }
+class Mixed { public double Real { get; set; } public byte[] Data { get; set; } = []; public byte[] Hollow { get; set; } = []; public DateTime At { get; set; } public string? Missing { get; set; } public char Mark { get; set; } public ulong Big { get; set; } public List<int?> Numbers { get; set; } = []; public List<string> Words { get; set; } = []; }
 test "every kind of value survives"
 {
     provide (Sqlite.Memory()?)
     {
-        Sql.Script("create table mixed (real real, data blob, at text, missing text, mark text, big integer, numbers text, words text)")?;
-        var m = new Mixed { Real = 1.5, Data = new byte[] { 0, 255, 7 }, At = new DateTime(2026, 12, 30, 16, 46), Mark = 'é', Big = 5UL, Words = ["a\\,\"b", "", "NULL"] };
+        Sql.Script("create table mixed (real real, data blob, hollow blob, at text, missing text, mark text, big integer, numbers text, words text)")?;
+        var m = new Mixed { Real = 1.5, Data = new byte[] { 0, 255, 7 }, Hollow = new byte[0], At = new DateTime(2026, 12, 30, 16, 46), Mark = 'é', Big = 5UL, Words = ["a\\,\"b", "", "NULL"] };
         m.Numbers.Add(7);
         m.Numbers.Add(null);
         Sql.Insert("mixed", m)?;
@@ -72,6 +72,25 @@ test "every kind of value survives"
         Assert.Equal(1, Sql.Query<Mixed>("select * from mixed where at < ?", new DateTime(2027, 1, 1))?.Count);
         Assert.Equal("a\0b", Sql.First<string>("select ?", "a\0b")? is Some(var z) ? z : "");
         Assert.Equal("", Sql.First<string>("select ?", "")? is Some(var y) ? y : "none");
+    }
+}
+test "values in interpolated statements stay values"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Sql.Script(Tables.People)?;
+        var evil = "x'); drop table people; --";
+        int? none = null;
+        var done = Sql.Execute($"insert into people (name, age, e_mail) values ({evil}, {none}, {"a@x"})")?;
+        Assert.Equal(1L, done.Changes);
+        Assert.Equal(evil, Sql.First<string>($"select name from people where id = {done.LastId}")? is Some(var s) ? s : "");
+        Assert.Equal(1, Sql.Query<Member>($"select * from people where e_mail = {"a@x"} and id < {5}")?.Count);
+        var column = "e_mail";
+        Assert.Equal("a@x", Sql.First<string>($"select {Sql.Name(column)} from people {Sql.Raw("limit 1")}")? is Some(var m) ? m : "");
+        var rows = Sql.Rows<long>($"select id from people where name <> {column}")?;
+        Assert.True(rows.Next()?.IsSome);
+        Assert.Equal(0L, Sql.Execute($"delete from people where id = {99}")?.Changes);
+        Assert.Equal(1L, HowMany()?);
     }
 }
 test "errors say what happened"
