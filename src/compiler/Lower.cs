@@ -287,7 +287,7 @@ public sealed partial class Lowering
 
     private Place Hold(Rvalue v, bool block = false) { var t = Temp(v.Ty, block); Emit(t, v); return t; }
 
-    private Location Loc(IOperation op) => op.Syntax.GetLocation();
+    private Location Loc(IOperation op) => op.Syntax.Where();
     private void Report(string id, IOperation op, params object?[] args) => _diags.Add(Diag.Create(id, Loc(op), args));
 
     /// <summary>Removes references: the place it points to.</summary>
@@ -543,6 +543,15 @@ public static class Models
             for (var b = x.BaseType; b != null && !derived; b = b.BaseType) derived = SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, t.OriginalDefinition);
             if (derived) yield return x;
         }
+    }
+
+    /// <summary>Every class that some other class extends.</summary>
+    public static HashSet<INamedTypeSymbol> Extended()
+    {
+        static IEnumerable<INamedTypeSymbol> All(INamespaceOrTypeSymbol s) => s.GetMembers().SelectMany(m => m switch { INamespaceSymbol n => All(n), INamedTypeSymbol x => All(x).Prepend(x), _ => [] });
+        List<CSharpCompilation> cs;
+        lock (s_compilations) cs = [.. s_compilations];
+        return cs.SelectMany(c => All(((Compilation)c).Assembly.GlobalNamespace)).Select(x => x.BaseType?.OriginalDefinition).OfType<INamedTypeSymbol>().ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
     }
 
     public static SemanticModel For(SyntaxTree tree) => s_models.GetOrAdd(tree, static t =>

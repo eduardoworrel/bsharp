@@ -70,3 +70,9 @@ test "leaving a scope with an error cancels its tasks"
     Assert.Equal(0, Leaving(n) ?? 0);
     Assert.Equal(1, n.Load());
 }
+test "a mutex gives its value back"
+{
+    var m = new Mutex<List<int>>(new List<int> { 1, 2 });
+    m.Lock().Value.Add(3);
+    Assert.Equal(6, (move m).IntoInner().Sum());
+}

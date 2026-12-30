@@ -69,6 +69,14 @@ Calling a function whose service is neither declared nor provided does not compi
 When a value is read, `T?` and `Option<T>` members, parameters with a default and members with an initializer may be absent. `[Skip]` leaves a member out.
 Values are built by the constructor whose parameters match the members, and refinements are checked.
 
+## Refinements
+
+`type Port = int where value > 0 && value < 65536;` declares a type whose values meet a condition. A `Port` converts to `int` freely. The other way:
+
+- An implicit conversion compiles only when the condition is proved (`BS4002`). The compiler follows whole numbers through constants, `+ - * / % & >>`, casts, `Math.Min`, `Max`, `Clamp` and `Abs`, loops and comparisons; the length of texts; and any call that also appears in the condition, such as `value.Contains("@")` or `IsDigit(value)`. A value that came out of a refined type obeys that type. A `mut` borrow, or a call that may change the variable, forgets what was known.
+- A conversion written out, `(Port)x`, is checked while the program runs. One that can never succeed does not compile (`BS4001`).
+- `Port.Check(x)` answers whether the value fits, and proves it where the answer is true.
+
 ## Programs and tests
 
 File-level functions are visible everywhere. `static` ones never capture; others in a file with top-level statements are local functions. `test "name" { }` can appear at file level or inside a type.

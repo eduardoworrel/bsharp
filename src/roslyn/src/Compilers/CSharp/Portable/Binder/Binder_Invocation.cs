@@ -216,11 +216,13 @@ namespace Microsoft.CodeAnalysis.CSharp
                     node = nested;
                 }
 
-                BoundExpression boundExpression = BindMethodGroup(node.Expression, invoked: true, indexed: false, diagnostics: diagnostics);
+                // B#: the chain may start with an enum case, `Shape.Rect(2, 3).Area()`.
+                bool startsWithCase = TryBindSumTypeCase(node, diagnostics, out BoundExpression sumCase);
+                BoundExpression boundExpression = startsWithCase ? null : BindMethodGroup(node.Expression, invoked: true, indexed: false, diagnostics: diagnostics);
 
                 while (true)
                 {
-                    result = bindArgumentsAndInvocation(node, boundExpression, analyzedArguments, diagnostics);
+                    result = boundExpression is null ? sumCase : bindArgumentsAndInvocation(node, boundExpression, analyzedArguments, diagnostics);
                     nested = node;
 
                     if (!invocations.TryPop(out node))
@@ -351,6 +353,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             BoundExpression result;
             NamedTypeSymbol delegateType;
+            if (boundExpression.Kind != BoundKind.MethodGroup && boundExpression.Syntax.IsBSharp()) boundExpression = UnwrapView(boundExpression, diagnostics); // B#: calls a borrowed function
 
             if ((object)boundExpression.Type != null && boundExpression.Type.IsDynamic())
             {

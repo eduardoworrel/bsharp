@@ -58,6 +58,10 @@ A plain parameter is a read-only borrow. `mut` is an exclusive borrow, repeated 
 
 Each borrow is a loan on a place. Each local carries the loans its value may hold, split in *outer* (the borrow itself) and *inner* (borrows stored inside the value). A loan matters only while a live local holds it. Calls apply a summary computed by the same analysis on the callee: which parameters flow to the result and which are stored in other parameters. Virtual calls, closures and native code use a conservative summary based on types.
 
+## Refinements
+
+`Refinements.cs` walks each body that converts to a refined type (`SRefine` marks the place). The state has a range for each number, the length of each text, calls known to be true or false, and which variables are equal; both sides of a branch narrow it. In loops, ends that keep growing jump to the next constant of the function.
+
 ## Tasks
 
 `runtime/bstask.c` runs each task on a reused OS thread. In tests the same threads pass a baton: one runs at a time, every wait or lock is a scheduling point, and the next task comes from a seed or from the prefix being explored. C code that blocks must use `bs_wait_fd`, `bs_sleep` or `bs_block_enter`/`bs_block_exit`.
@@ -84,6 +88,13 @@ The generator writes display, equality, hashing, cloning and comparison for any 
 `IShapeWriter`, the other builds it from an `IShapeReader`. The visitor is known at compile time, so there is no dispatch and nothing is boxed.
 `Deriving.cs` decides which members count, which constructor builds the value and why a trait does not fit (BS7001 to BS7003). A type that needs
 its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `List<T>` does.
+
+## Optimised programs
+
+- `CGen.Loops.cs` writes an innermost counted loop twice when it indexes arrays. A guard tries the first and the last value of the counter in every index and sum that moves in a straight line with it; when both ends are right, the copy without checks runs, which clang can turn into vector instructions. Otherwise the usual loop runs and stops at the exact step.
+- Blocks up to 512 bytes come from an allocator in `bsrt.c`: spans of 64 KB of one size, a free list per thread, and batches shared between threads. Debug builds, sanitizers, the profiler and WebAssembly use malloc.
+- A class that no other extends is freed, and its virtual methods called, without its type table (`IsExact`).
+- `runtime/pow10.h`, written by `eng/pow10.py`, has the powers of ten that writing and reading floating-point numbers need.
 
 ## User interfaces
 

@@ -7648,7 +7648,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             if (node.Kind() == SyntaxKind.SimpleMemberAccessExpression)
             {
                 // NOTE: CheckValue will be called explicitly in BindMemberAccessWithBoundLeft.
-                boundLeft = BindLeftOfPotentialColorColorMemberAccess(exprSyntax, diagnostics);
+                boundLeft = BindSumTypeUnitCase(BindLeftOfPotentialColorColorMemberAccess(exprSyntax, diagnostics), diagnostics);
             }
             else
             {

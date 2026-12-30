@@ -1,0 +1,104 @@
+// What a library needs to publish a service and to call one from outside: `Shape.Of`, `Shape.Invoke` and `Shape.Proxy`.
+using System.Text;
+
+@derive(Json, Clone)
+record User(long Id, string Name);
+
+[ShapeTrait] static class Api { }
+sealed class GetAttribute : Attribute { public GetAttribute(string path) { } }
+
+@derive(Api)
+shareable service Users
+{
+    /// Finds a user.
+    [Get("/users/{id}")] User Find(long id) fails JsonError;
+    [Get("/users")] List<User> Search(string? name, int limit = 10) fails JsonError;
+    void Forget(long id);
+    long Add(move User user, string[] tags);
+}
+
+layer LiveUsers : Users
+{
+    public User Find(long id) fails JsonError
+    {
+        if (id < 0L) fail new JsonError($"no user {id}", 0, 0);
+        return new User(id, "Ada");
+    }
+    public List<User> Search(string? name, int limit) fails JsonError
+    {
+        var r = new List<User>();
+        for (int i = 0; i < limit && i < 3; i++) r.Add(new User((long)i, (name ?? "anyone").Clone()));
+        return r;
+    }
+    public void Forget(long id) => Console.WriteLine($"forgot {id}");
+    public long Add(move User user, string[] tags) { var kept = move user; return kept.Id + (long)tags.Length; }
+}
+
+// ---- a tiny protocol: the method's name and its arguments, as JSON ----
+
+static string Handle<[Derives(typeof(Api))] S>(S service, string method, string body) fails JsonError
+{
+    var options = new JsonOptions();
+    var reader = new JsonReader(body, options);
+    var writer = new JsonWriter(options);
+    Shape.Invoke<S, JsonReader, JsonWriter, JsonError>(service, Shape.Of<S>().Find(method), mut reader, mut writer)?;
+    return writer.Finish();
+}
+
+// ---- the other side ----
+
+class Remote : IProxy<JsonError>
+{
+    private readonly LiveUsers _server;
+    public Remote(move LiveUsers server) { _server = move server; }
+
+    public T Call<T, A>(int method, A arguments) fails JsonError
+    {
+        var options = new JsonOptions();
+        var writer = new JsonWriter(options);
+        Shape.Write(arguments, mut writer);
+        var name = Shape.Of<Users>().MemberName(method);
+        var body = writer.Finish();
+        var answer = Handle<Users>(_server, name, body)?;
+        Console.WriteLine($"  {name} {body} -> {answer}");
+        var reader = new JsonReader(answer, options);
+        return Shape.Read<T, JsonReader, JsonError>(mut reader)?;
+    }
+}
+
+var live = new LiveUsers();
+var shape = Shape.Of<Users>();
+Console.WriteLine($"{shape.Kind} {shape.Name} {shape.Count}");
+for (int i = 0; i < shape.Count; i++)
+{
+    var m = shape.MemberShape(i);
+    Console.Write($"{m.Name} [{shape.Attribute(i, "Get") ?? "-"}] {shape.MemberDoc(i)}(");
+    for (int j = 0; j < m.Count; j++) Console.Write($"{m.MemberName(j)}: {m.MemberShape(j).Kind}{(m.IsRequired(j) ? "" : "?")} ");
+    Console.WriteLine($") -> {(m.HasElement ? $"{m.Element.Kind}" : "nothing")}");
+}
+
+static void Serve(LiveUsers live, string method, string body)
+{
+    try { Console.WriteLine(Handle<Users>(live, method, body)?); }
+    catch (JsonError e) { Console.WriteLine($"error: {e.Message}"); }
+}
+Serve(live, "Find", """{"id": 7}""");
+Serve(live, "Find", """{"id": -7}""");
+Serve(live, "Find", "{}");
+Serve(live, "Search", "{}");
+Serve(live, "Search", """{"name": "Bo", "limit": 1}""");
+Serve(live, "Forget", """{"id": 1}""");
+Serve(live, "Add", """{"user": {"Id": 40, "Name": "Cy"}, "tags": ["a", "b"]}""");
+
+Users users = Shape.Proxy<Users, Remote, JsonError>(new Remote(move live));
+Console.WriteLine(users);
+try
+{
+    Console.WriteLine(users.Find(3)?);
+    Console.WriteLine(users.Search(null)?.Count);
+    Console.WriteLine(users.Search("Di", 2)?[1]);
+    users.Forget(9);
+    Console.WriteLine(users.Add(new User(5, "Ed"), new string[] { "x" }));
+    Console.WriteLine(users.Find(-1)?);
+}
+catch (JsonError e) { Console.WriteLine($"error: {e.Message}"); }

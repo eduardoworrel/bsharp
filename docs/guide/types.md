@@ -66,7 +66,7 @@ static int Length(string? text) => text.Length;   //! CS8602
 
 ## Refinements
 
-A refinement is a type with a condition. A constant is checked at compile time and any other value when it is converted, so a function that takes a `Port` never checks it again.
+A refinement is a type with a condition. A value becomes a `Port` only when the compiler can prove the condition, from constants, comparisons, arithmetic or a call to `Check`, so a function that takes a `Port` never checks it again.
 
 ```csharp
 type Port = int where value > 0 && value < 65536;
@@ -86,10 +86,15 @@ open 8080
 ```csharp
 type Port = int where value > 0 && value < 65536;
 
-static void Wrong() { Port port = 70000; }   //! BS4001
+static void Open(Port port) { }
+
+static void Wrong() { Port port = 70000; }                      //! BS4001
+static void Unknown(int x) { Open(x); }                         //! BS4002
+static void Proved(int x) { if (x > 0 && x < 65536) Open(x); }
+static void WhileRunning(int x) { Open((Port)x); }
 ```
 
-A value that breaks the condition while the program runs ends the program. Call `Check` first on anything that comes from outside.
+`(Port)x` is checked while the program runs, and a value that breaks the condition ends it. Call `Port.Check` first on anything that comes from outside.
 
 ## Numbers
 
