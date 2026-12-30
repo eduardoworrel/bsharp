@@ -79,6 +79,14 @@ class AppTester<[Owned] M>
 }
 ```
 
+## Area
+
+A rectangle of the window, in pixels.
+
+```csharp
+record struct Area(int X, int Y, int Width, int Height);
+```
+
 ## BorderKind
 
 ```csharp
@@ -185,6 +193,21 @@ class Commands<[Owned] M>
 }
 ```
 
+## Composition
+
+Text that an input method is still building. Positions count bytes of the text.
+
+```csharp
+struct Composition
+{
+    string Text;
+    int Caret;
+    /// The part being converted; empty when there is none.
+    int From;
+    int To;
+}
+```
+
 ## Content<M>
 
 ```csharp
@@ -252,6 +275,8 @@ layer FakeWindow : Window
     string Clipboard;
     string Opened;
     PointerShape Shape { get; }
+    /// Where the program says that the person types.
+    Option<Area> Caret { get; }
     /// How many pictures the program showed.
     int Shown { get; }
     FakeWindow(int width = 800, int height = 600, double scale = 1.0);
@@ -260,6 +285,8 @@ layer FakeWindow : Window
     mut void Send(Key key);
     mut void Type(string text);
     mut void Send(move WindowEvent e);
+    /// An input method shows text that is not finished, with the cursor after it.
+    mut void Compose(string text);
     mut void Click(int x, int y);
     /// Nothing happens for a while: the program can draw and work.
     mut void Pause(int milliseconds);
@@ -273,6 +300,7 @@ layer FakeWindow : Window
     mut void Copy(string text);
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
+    mut void SetCaret(Option<Area> caret);
     long Now();
     mut Option<WindowEvent> Read(int timeout);
 }
@@ -376,6 +404,11 @@ class Node
     int Offset;
     int Caret;
     int Anchor;
+    /// Part of the text that an input method is still building, and the part of it being converted.
+    int ComposedFrom;
+    int ComposedTo;
+    int ConvertedFrom;
+    int ConvertedTo;
     bool IsContainer { get; }
     bool IsEditor { get; }
     bool CanFocus { get; }
@@ -438,6 +471,15 @@ class Picture
     /// `y` is the line the letters stand on.
     mut void Text(double x, double y, string text, double size, Color color, TextLook look = TextLook.None, double opacity = 1.0);
     static double TextWidth(string text, double size, TextLook look = TextLook.None);
+    /// Whether the text goes from right to left: its first letter decides.
+    static bool FromRight(string text);
+    /// How far from the left of a line of text the caret stands before the character at `at`.
+    static double CaretX(string text, int at, double size, TextLook look = TextLook.None);
+    /// The place in a line of text nearest to `x`.
+    static int OffsetAt(string text, double x, double size, TextLook look = TextLook.None);
+    /// The `index`th stretch that a part of a line covers, from the left; false when there are no more.
+    /// A part has several when the line mixes directions.
+    static bool TextSpan(string text, int from, int to, int index, double size, TextLook look, mut double left, mut double right);
     Color At(int x, int y);
     /// Writes a PNG file. False when it could not.
     bool Save(string path);
@@ -586,6 +628,7 @@ layer SystemWindow : Window
     mut void Copy(string text);
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
+    mut void SetCaret(Option<Area> caret);
     long Now();
     mut Option<WindowEvent> Read(int timeout);
 }
@@ -608,15 +651,18 @@ static class TerminalApp
 ## TextLine
 
 Bytes [Start, Start + Length) of a text, shown on one line `Width` wide.
+`Right`: the line belongs to a text that goes from right to left.
 
 ```csharp
-record struct TextLine(int Start, int Length, int Width);
+record struct TextLine(int Start, int Length, int Width, bool Right = false);
 ```
 
 ## TextLook
 
+`FromRight` and `FromLeft` give the direction of a line; without them its first letter decides.
+
 ```csharp
-enum TextLook { None = 0, Bold = 1, Italic = 2, Mono = 4 }
+enum TextLook { None = 0, Bold = 1, Italic = 2, Mono = 4, FromRight = 8, FromLeft = 16 }
 ```
 
 ## TextMessage<M>
@@ -637,6 +683,12 @@ interface TextMetrics
     int BorderSize { get; }
     int TextWidth(string text, Style style);
     int LineHeight(Style style);
+    /// Whether the text goes from right to left.
+    bool FromRight(string text);
+    /// How far from the left the caret stands before the character at `at` of a line. `right`: the direction of the line.
+    int CaretX(string line, int at, Style style, bool right);
+    /// The place in a line nearest to `x`.
+    int OffsetAt(string line, int x, Style style, bool right);
     /// Room a control needs around its text.
     int ControlWidth(NodeKind kind);
     int ControlHeight(NodeKind kind);
@@ -810,6 +862,8 @@ service Window
     /// Opens an address in the program that the system uses for it.
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
+    /// Where the person types, so that input methods show their candidates beside it. None when no field takes text: the keys are commands then.
+    mut void SetCaret(Option<Area> caret);
     /// Next event, or none after `timeout` milliseconds (-1 waits forever).
     mut Option<WindowEvent> Read(int timeout);
     /// Milliseconds of a clock that only moves forward.
@@ -841,6 +895,8 @@ enum WindowEvent
     Paste(string Text),
     Mouse(Pointer Pointer),
     Resized,
+    /// An input method is building text, as people do to write Chinese or Japanese: it shows at the cursor and is not part of the field yet. Empty when it ends.
+    Compose(Composition Text),
     /// The system changed between light and dark.
     ThemeChanged,
     /// The person asked to close the window.

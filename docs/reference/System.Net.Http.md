@@ -1,5 +1,33 @@
 # System.Net.Http
 
+## ApiError
+
+Failure of a method of an API: the status and a message for whoever called it. In a client, `Status` 0 means that
+there was no answer, or that it could not be understood.
+
+```csharp
+class ApiError
+{
+    readonly int Status;
+    readonly string Message;
+    ApiError(int status, string message);
+    static ApiError BadRequest(string message);
+    static ApiError Unauthorized(string message);
+    static ApiError Forbidden(string message);
+    static ApiError NotFound(string message);
+    static ApiError Conflict(string message);
+    string ToString();
+}
+```
+
+## BodyAttribute
+
+The parameter that is the body, where its type does not say it already.
+
+```csharp
+class BodyAttribute : Attribute { }
+```
+
 ## BodySource
 
 Content produced while it is sent, for bodies that are long or never end.
@@ -36,6 +64,16 @@ class Cookie
 }
 ```
 
+## DeleteAttribute
+
+```csharp
+class DeleteAttribute : Attribute
+{
+    DeleteAttribute(string path);
+    int Status { get; set; }
+}
+```
+
 ## FallibleHandler<E>
 
 ```csharp
@@ -51,6 +89,29 @@ static class FormData
 {
     static List<(string Name, string Value)> Read(string text);
     static string Write(List<(string Name, string Value)> values);
+}
+```
+
+## GetAttribute
+
+Path of a method of an API, with `{name}` for the parameters in it. `Status` is the one of a good answer.
+
+```csharp
+class GetAttribute : Attribute
+{
+    GetAttribute(string path);
+    int Status { get; set; }
+}
+```
+
+## HeaderAttribute
+
+A parameter that travels in a header.
+
+```csharp
+class HeaderAttribute : Attribute
+{
+    HeaderAttribute(string name);
 }
 ```
 
@@ -71,6 +132,36 @@ shareable service Http
         HttpResponse Post(string url, string type, move HttpBody body) fails IoError;
         HttpResponse Put(string url, string type, move HttpBody body) fails IoError;
         HttpResponse Send(string method, string url, string type, move HttpBody body) fails IoError;
+}
+```
+
+## HttpApi
+
+An HTTP API written as a service with `@derive(HttpApi)`. `HttpApiServer` answers requests with an implementation of
+it, and `HttpApi.Connect` gives a client with the same methods. Its methods fail with `ApiError` or do not fail.
+
+```csharp
+static class HttpApi
+{
+    /// The API at an address, with the options and the network of this client.
+    static S Connect<[Derives(typeof(HttpApi))] S>(string address, move HttpClient http);
+    /// The same, over the network.
+    static S Connect<[Derives(typeof(HttpApi))] S>(string address);
+}
+```
+
+## HttpApiServer<S>
+
+Answers the requests of the API `S`.
+
+```csharp
+class HttpApiServer<[Derives(typeof(HttpApi))] S>
+{
+    /// `maxBody` is the largest body in bytes. A mistake in the declaration, such as two methods with the same path, ends the program.
+    HttpApiServer(int maxBody = 16777216);
+    /// Whether the request is for this API.
+    bool Takes(HttpRequest request);
+    HttpResponse Handle(S service, move HttpRequest request);
 }
 ```
 
@@ -362,6 +453,47 @@ layer LoopbackHttp : Http
 {
     LoopbackHttp([Concurrent] HttpHandler handler);
     HttpResponse Send(move HttpRequest request) fails IoError;
+}
+```
+
+## PatchAttribute
+
+```csharp
+class PatchAttribute : Attribute
+{
+    PatchAttribute(string path);
+    int Status { get; set; }
+}
+```
+
+## PathPrefixAttribute
+
+Start of every path of an API.
+
+```csharp
+class PathPrefixAttribute : Attribute
+{
+    PathPrefixAttribute(string path);
+}
+```
+
+## PostAttribute
+
+```csharp
+class PostAttribute : Attribute
+{
+    PostAttribute(string path);
+    int Status { get; set; }
+}
+```
+
+## PutAttribute
+
+```csharp
+class PutAttribute : Attribute
+{
+    PutAttribute(string path);
+    int Status { get; set; }
 }
 ```
 
