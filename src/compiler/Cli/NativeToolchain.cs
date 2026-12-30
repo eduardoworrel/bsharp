@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace BSharp;
@@ -127,11 +126,11 @@ public static class NativeToolchain
     /// <summary>Compiles C files, or C texts, to objects that later builds find in the cache.</summary>
     private static (List<string> Objects, string? Error) Objects(List<string> flags, List<(string Name, string? Text)> sources)
     {
-        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var h = new Sha256();
         var cc = new FileInfo(Compiler);
         h.AppendData(Encoding.UTF8.GetBytes(string.Join('\0', flags) + $"\0{cc.FullName}\0{(cc.ResolveLinkTarget(true) ?? cc).LastWriteTimeUtc.Ticks}"));
         foreach (var f in Directory.EnumerateFiles(RuntimeDir, "*", SearchOption.AllDirectories).Where(f => Path.GetRelativePath(RuntimeDir, f).Replace('\\', '/') is var r && !r.StartsWith("vendor/") && !r.StartsWith("dotnet/") && (r.Contains('/') || !r.EndsWith(".c"))).Order(StringComparer.Ordinal)) h.AppendData(File.ReadAllBytes(f));
-        var common = h.GetHashAndReset();
+        var common = h.Finish();
         var runtime = Folder("runtime");
         var program = Folder("objects");
         var errors = new string?[sources.Count];
@@ -139,7 +138,7 @@ public static class NativeToolchain
         Parallel.For(0, sources.Count, i =>
         {
             var (source, text) = sources[i];
-            var key = Convert.ToHexStringLower(SHA256.HashData([.. common, .. text is null ? File.ReadAllBytes(source) : Encoding.UTF8.GetBytes(text)]))[..24];
+            var key = Convert.ToHexStringLower(Sha256.HashData([.. common, .. text is null ? File.ReadAllBytes(source) : Encoding.UTF8.GetBytes(text)]))[..24];
             objects[i] = Path.Combine(text is null ? runtime : program, $"{Path.GetFileNameWithoutExtension(source)}-{key}.o");
             if (File.Exists(objects[i])) { if (text != null) Touch(objects[i]); return; }
             var temp = objects[i] + "." + Guid.NewGuid().ToString("N")[..8];

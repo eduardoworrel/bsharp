@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -22,7 +21,7 @@ internal sealed class Incremental
     /// <summary>Functions to check, or null for all.</summary>
     public HashSet<IMethodSymbol>? Dirty { get; private set; }
 
-    private static string Hash(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..32];
+    private static string Hash(string s) => Convert.ToHexStringLower(Sha256.HashData(Encoding.UTF8.GetBytes(s)))[..32];
 
     public static readonly Lazy<string> Tool = new(() => Hash(string.Join(';',
         Directory.EnumerateFiles(AppContext.BaseDirectory, "*").Concat(Directory.EnumerateFiles(Path.Combine(Frontend.Root, "lib"), "*.bs", SearchOption.AllDirectories))

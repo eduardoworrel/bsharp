@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 
 namespace BSharp;
@@ -228,7 +227,7 @@ public static class PackageCache
         : OperatingSystem.IsWindows() ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "bsharp", "cache")
         : Path.Combine(Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } x ? x : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"), "bsharp");
 
-    private static string Key(string url) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16];
+    private static string Key(string url) => Convert.ToHexStringLower(Sha256.HashData(Encoding.UTF8.GetBytes(url)))[..16];
     private static string Repo(string url) => Path.Combine(Root, "git", Key(url));
 
     /// <summary>The commit a version, tag or branch names now.</summary>
@@ -302,13 +301,13 @@ public static class PackageCache
     /// <summary>Digest of the names and contents of a package's files.</summary>
     public static string Checksum(string dir)
     {
-        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var h = new Sha256();
         foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f).Replace('\\', '/')).Order(StringComparer.Ordinal))
         {
             h.AppendData(Encoding.UTF8.GetBytes(f + "\0"));
-            h.AppendData(SHA256.HashData(File.ReadAllBytes(Path.Combine(dir, f))));
+            h.AppendData(Sha256.HashData(File.ReadAllBytes(Path.Combine(dir, f))));
         }
-        return "sha256:" + Convert.ToHexStringLower(h.GetHashAndReset());
+        return "sha256:" + Convert.ToHexStringLower(h.Finish());
     }
 
     private static string Git(string? repo, params string[] args) => GitWith(repo, [], args);

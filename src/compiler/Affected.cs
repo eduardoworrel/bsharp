@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 
 namespace BSharp;
@@ -125,7 +124,7 @@ public sealed class Affected
             text.Append("\n@@");
             foreach (var (s, name) in c.Tokens ??= Tokens(c)) if (name) { if (!Write(s)) return null; } else text.Append(s);
         }
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())), 0, 16);
+        return Convert.ToHexString(Sha256.HashData(Encoding.UTF8.GetBytes(text.ToString())), 0, 16);
     }
     private static bool IsStatic(string s) => s.Length > 1 && s[0] == 's' && char.IsAsciiDigit(s[1]);
 
@@ -157,9 +156,9 @@ public sealed class Affected
     /// <summary>Everything outside the generated C that changes what a test does: the runtime, how it is compiled and the options of the run.</summary>
     public static string Setup(BuildOptions o, IEnumerable<string> options)
     {
-        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var h = new Sha256();
         foreach (var f in Directory.EnumerateFiles(Path.Combine(Frontend.Root, "runtime")).Order(StringComparer.Ordinal)) h.AppendData(File.ReadAllBytes(f));
-        return $"{Convert.ToHexString(h.GetHashAndReset())} {o.Release} {o.Wasm} {o.Windows} {o.Sanitize} {string.Join(' ', options)}\n";
+        return $"{Convert.ToHexString(h.Finish())} {o.Release} {o.Wasm} {o.Windows} {o.Sanitize} {string.Join(' ', options)}\n";
     }
 }
 

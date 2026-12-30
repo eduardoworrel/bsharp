@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -19,6 +20,9 @@ public static class Http
 
     private static HttpResponseMessage Send(string url, string accept)
     {
+        // Without it .NET ends the process instead of throwing.
+        if (OperatingSystem.IsLinux() && url.StartsWith("https:") && !new[] { "3", "1.1", "1.0.2", "10" }.Any(v => NativeLibrary.TryLoad("libssl.so." + v, out _)))
+            throw new CliError("downloads need OpenSSL; install it with your system's package manager (the package is called libssl3 or openssl-libs)", 1);
         var r = new HttpRequestMessage(HttpMethod.Get, url);
         r.Headers.Accept.ParseAdd(accept);
         if (url.StartsWith(Api + "/") && (Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? Environment.GetEnvironmentVariable("GH_TOKEN")) is { Length: > 0 } token)
