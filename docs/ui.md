@@ -109,6 +109,8 @@ Focus, scroll position and cursor belong to an element. Without a key, an elemen
 
 The interface goes on while tasks and requests run. When the app ends, tasks that still run are cancelled.
 
+A page has one thread, so its tasks take turns with the interface: they give their turn when they wait, use a channel or call `Task.Yield()`. A long calculation that does none of these holds the page until it ends.
+
 A function given to `Run` must own what it uses, because it runs on another task: the compiler refuses one that borrows the app's state.
 
 ## Testing

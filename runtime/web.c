@@ -23,13 +23,17 @@ static bs_fn* s_handler;
 
 // The page unwinds the stack of `main` without running it to the end, so everything the program owns stays alive
 // and events run above it. bs_web_loop never returns.
-void bs_web_loop(bs_fn* handler) { s_handler = handler; bs_flush(); js_loop(); }
+void bs_web_loop(bs_fn* handler) { s_handler = handler; bs_in_page = true; bs_flush(); js_loop(); }
 
 __attribute__((export_name("bs_web_alloc"))) char* alloc_text(int32_t len) { return malloc(len ? (size_t)len : 1); }
 typedef struct { int32_t kind, target, mods, result; double number; bs_str text; } event_call;
 static void run_event(void* p) {
     event_call* c = p;
+    enum { TICK = 7, WAIT = 8 }; // as in WebApp.bs
+    // Tasks go on between events, a little at a time, so the page keeps answering.
+    if (c->kind == TICK) bs_run_pending(8000000);
     c->result = ((event_fn)s_handler->code)(s_handler, c->kind, c->target, c->text, c->number, c->mods);
+    if (c->kind == WAIT && c->result > 0 && bs_run_pending(0)) c->result = 0;
 }
 __attribute__((export_name("bs_web_event"))) int32_t event(int32_t kind, int32_t target, char* text, int32_t len, double number, int32_t mods) {
     if (!s_handler) return 0;
