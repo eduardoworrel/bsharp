@@ -17,7 +17,7 @@ public sealed partial class Lowering
     private readonly List<Diag> _diags;
     private readonly Lowering? _parent;
     private readonly ClosureMode _mode;
-    private bool _owned => _mode == ClosureMode.Owned; // closure that stores its captures
+    private bool _owned => _mode == ClosureMode.Owned; // `move`: takes its captures
     private Block _cur;
     private Block _exit = null!;
     private readonly Dictionary<ISymbol, int> _vars = new(SymbolEqualityComparer.Default);
@@ -237,7 +237,7 @@ public sealed partial class Lowering
                 case DisposeLocal d:
                     var m = MethodRef.Of(d.Method);
                     var self = Strip(LocalPlace(d.Local));
-                    Emit(null, new RCall(m, CallKind.Constrained, [Operand.Of(Use.RefMut, self)], self.Ty.Bare, [], Ty.Void));
+                    Emit(null, new RCall(m, KindOf(d.Method, self.Ty.Bare), [ReceiverOf(self, d.Method, true)], self.Ty.Bare, [], Ty.Void));
                     break;
             }
         }

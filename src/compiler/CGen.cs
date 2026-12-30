@@ -525,7 +525,7 @@ public sealed partial class CGen
                 case "Take": return $"(*{A(0)})";
                 case "Put": return $"(*{A(0)} = {A(1)})";
                 case "Drop": return e.NeedsDrop ? g.Drop(e, A(0)) : $"((void){A(0)})";
-                case "Move": return $"memmove({A(0)}, {A(1)}, (size_t)({A(2)}) * sizeof({c}))";
+                case "Move": return $"({{ size_t n_ = (size_t)({A(2)}); if (n_) memmove({A(0)}, {A(1)}, n_ * sizeof({c})); }})";
                 case "NeedsDrop": return e.NeedsDrop ? "true" : "false";
                 case "AddressOf": return A(0);
                 case "AtomicLoad": return $"({{ {c} v_; __atomic_load({A(0)}, &v_, __ATOMIC_SEQ_CST); v_; }})";

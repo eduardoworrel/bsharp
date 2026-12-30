@@ -117,8 +117,30 @@ public sealed class Checker
 
     public static void Check(MirBody body, Summaries summaries, List<Diag> diags)
     {
-        new Checker(body, summaries, diags).Run();
+        var c0 = new Checker(body, summaries, diags);
+        c0.Conforms(c0.Run());
         foreach (var c in body.Closures) Check(c, summaries, diags);
+    }
+
+    /// <summary>Callers of a virtual method only see its declaration, so an implementation cannot do more with the borrows.</summary>
+    private void Conforms(Summary s)
+    {
+        var m = _b.Method;
+        if (m is null || _b.IsClosure || m.IsStatic || m.MethodKind is MethodKind.Constructor or MethodKind.LocalFunction || SymbolFacts.Syntax(m) is not { } at) return;
+        var bases = m.OverriddenMethod is { } o ? [o] : m.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>()).Where(x => SymbolEqualityComparer.Default.Equals(m.ContainingType.FindImplementationForInterfaceMember(x), m)).ToArray();
+        _reporting = true;
+        foreach (var b in bases)
+        {
+            var allowed = Declared(b.OriginalDefinition);
+            if (s.Returns.Any(f => !f.FromInner && !allowed.Return(f.From)) || s.Stores.Any(f => !f.FromInner && !allowed.Store(f.From))) { Report("BS1014", at, null, m.Name); return; }
+        }
+    }
+
+    /// <summary>Which borrows a virtual method may return or store, read from its declaration.</summary>
+    private static (Func<int, bool> Return, Func<int, bool> Store) Declared(IMethodSymbol def)
+    {
+        bool shows = Signature.ReturnTy(def).ShowsBorrow;
+        return (i => i > 0 || shows, i => i > 0 && i <= def.Parameters.Length && (def.Parameters[i - 1].RefKind != RefKind.None || def.Parameters[i - 1].Type is INamedTypeSymbol n && n.IsSystem("View", 1)));
     }
 
     // ---- driver ----
@@ -280,7 +302,13 @@ public sealed class Checker
         switch (a.Value)
         {
             case RCall or RInvoke or RNative or RRaw: result = Call(a.Value, ops, held); break;
-            case RClosure or RMethodGroup or RSum or RBox: foreach (var h in held) result = result.Union(h.Sunk); break;
+            case RClosure or RMethodGroup or RSum or RBox: foreach (var h in held) result = result.Union(h.Sunk);
+                if (a.Value is RClosure { Frame: { } frame })
+                {
+                    Write(frame);
+                    result.Outer = result.Outer.Add(LoanId(frame, false, 1000));
+                }
+                break;
             case RUse or RCast: result = held[0]; break;
         }
         if (a.To is null) return;
@@ -362,10 +390,15 @@ public sealed class Checker
                 s = ByTypes(args, v.Ty);
                 s = s with { Returns = [.. s.Returns.Where(f => f.From != 0 || f.FromInner)] };
                 break;
+            case RCall { Method.Def: var def }:
+                s = ByTypes(args, v.Ty);
+                var allowed = Declared(def);
+                s = new([.. s.Returns.Where(f => f.FromInner || allowed.Return(f.From))], [.. s.Stores.Where(f => f.FromInner || allowed.Store(f.From))]);
+                break;
             default: s = ByTypes(args, v.Ty); break;
         }
         foreach (var (from, inner, to) in s.Stores)
-            if (from < held.Length && to < held.Length && ops[to].Place is { } p)
+            if (from < held.Length && to < held.Length && ops[to].Place is { } p && ops[to].Ty.Bare.HoldsViews)
             {
                 var loans = inner ? held[from].Inner : held[from].Outer;
                 if (loans.Count > 0) Store(p, loans);
@@ -619,6 +652,7 @@ public sealed class Checker
     {
         if (p.Static != null) return p.Static.Name;
         var l = _b.Locals[p.Local];
+        if (l.Name == "$frame") return "the function written here";
         var s = l.Kind == LocalKind.Temp ? "" : l.Name;
         foreach (var x in p.Projs)
             switch (x.Kind)
