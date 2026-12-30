@@ -1,0 +1,79 @@
+// HTTPS with a private authority: the client accepts only servers whose certificate that authority signed.
+// Client and server talk over a network in memory, so this runs anywhere. With `HostNetwork` the same code uses sockets.
+//   bsharp run examples/https.bs
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Security;
+using System.Security.Cryptography;
+
+/// Signs certificates for the servers of one organization.
+class Authority
+{
+    private readonly PrivateKey _key;
+    private readonly Certificate _root;
+    private Authority(move PrivateKey key, move Certificate root) { _key = move key; _root = move root; }
+
+    public static Authority Create(string name) needs Clock, Random fails CryptoError
+    {
+        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var request = CertificateRequest.For($"CN={name}", TimeSpan.FromDays(3650.0));
+        request.IsAuthority = true;
+        var root = request.SignSelf(key)?;
+        return new Authority(move key, move root);
+    }
+
+    public TlsIdentity Vouch(string host) needs Clock, Random fails CryptoError
+    {
+        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var request = CertificateRequest.For($"CN={host}", TimeSpan.FromDays(90.0));
+        request.AddDnsName(host);
+        return TlsIdentity.Create([request.Sign(key.PublicKey, _root, _key)?], key)?;
+    }
+
+    public TrustStore Trust() { var roots = new TrustStore(); roots.Add(_root); return roots; }
+}
+
+static string Ask(MemoryNetwork network, Authority trusted, string url) needs Clock, Random
+{
+    var client = new HttpClient(network.Share(), new HttpClientOptions { Tls = new TlsClientOptions(trusted.Trust()) });
+    provide (client)
+    {
+        try { return Http.Get(url)?.ReadText()?; }
+        catch (IoError e) { return $"refused: {e.Detail}"; }
+    }
+}
+
+/// What clients that trust each authority get from a server that `ours` vouches for.
+static (string Ours, string Theirs) Try(MemoryNetwork network) needs Clock, Random, Network fails CryptoError, IoError
+{
+    var ours = Authority.Create("Example")?;
+    var theirs = Authority.Create("Somebody else")?;
+    var options = new HttpServerOptions { Tls = new TlsServerOptions(ours.Vouch("localhost")?) };
+    var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 443), move options)?;
+    scope
+    {
+        fork server.Run(r => HttpResponse.Text("hello over TLS"));
+        defer server.Stop();
+        return (Ask(network, ours, "https://localhost/"), Ask(network, theirs, "https://localhost/"));
+    }
+}
+
+var network = new MemoryNetwork();
+provide (network, new HostClock(), new HostRandom())
+{
+    var (ours, theirs) = Try(network)?;
+    Console.WriteLine(ours);
+    Console.WriteLine(theirs);
+}
+
+test "only the authority's friends are served"
+{
+    var net = new MemoryNetwork();
+    provide (net, new HostClock(), new HostRandom())
+    {
+        var (ours, theirs) = Try(net)?;
+        Assert.Equal("hello over TLS", ours);
+        Assert.Equal("refused: no trusted authority signed the certificate", theirs);
+    }
+}

@@ -675,28 +675,38 @@ delegate R Func<in T1, in T2, in T3, in T4, in T5, in T6, in T7, in T8, out R>(T
 
 ## Guid
 
-A 128-bit identifier, written as `0f8fad5b-d9cb-469f-a165-70867728950e`.
+Identifier of 128 bits, such as `0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e`. Order is that of the text.
 
 ```csharp
-readonly struct Guid : IEquatable<Guid>, IHashable, IComparable<Guid>, IFormattable, IShaped<Guid>
+readonly struct Guid : IEquatable<Guid>, IComparable<Guid>, IHashable, IFormattable, IShaped<Guid>
 {
-    Guid(ulong high, ulong low);
-    static readonly Guid Empty;
-    /// Random (version 4).
+    static Guid Empty { get; }
+    /// All bits set: comes after every other.
+    static Guid AllBitsSet { get; }
+    /// Random (version 4). With `SeededRandom` in tests, always the same ones.
     static Guid NewGuid() needs Random;
-    /// Starts with the time, so later ones sort after earlier ones (version 7).
-    static Guid CreateVersion7() needs Random, Clock;
+    /// Starts with the time in milliseconds (version 7), so new ones come after old ones, which databases store better.
+    static Guid CreateVersion7() needs Clock, Random;
+    static Guid CreateVersion7(DateTime time) needs Random;
     int Version { get; }
-    /// With or without hyphens, with or without braces.
+    /// The 16 bytes in the order of the text, as in RFC 9562. `ToByteArray()` of .NET swaps some of them.
+    byte[] ToBytes();
+    /// null unless there are 16 bytes.
+    static Guid? FromBytes(byte[] bytes);
+    string ToString();
+    /// `D` with hyphens, `N` without, `B` in braces, `P` in parentheses.
+    string ToString(string format);
+    /// Reads the formats of `ToString`, in upper or lower case.
     static Guid Parse(string text) fails FormatError;
-    bool Equals(Guid other);
-    ulong Hash();
-    int CompareTo(Guid other);
     static bool operator ==(Guid a, Guid b);
     static bool operator !=(Guid a, Guid b);
-    string ToString();
-    /// `D` with hyphens, `N` without, `B` with braces.
-    string ToString(string format);
+    static bool operator <(Guid a, Guid b);
+    static bool operator >(Guid a, Guid b);
+    static bool operator <=(Guid a, Guid b);
+    static bool operator >=(Guid a, Guid b);
+    bool Equals(Guid other);
+    int CompareTo(Guid other);
+    ulong Hash();
 }
 ```
 

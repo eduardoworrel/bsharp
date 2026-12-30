@@ -2045,6 +2045,12 @@ namespace Microsoft.CodeAnalysis.CSharp
                             symbols[i] = UnwrapAlias(symbols[i], diagnostics, where);
                         }
 
+                        // B#: `using Dotnet.System.IO` is written on purpose; `using System.IO` is there for every file.
+                        if (symbols.ToImmutable().PreferDotnet() is { } chosen)
+                        {
+                            return chosen;
+                        }
+
                         BestSymbolInfo secondBest;
                         BestSymbolInfo best = GetBestSymbolInfo(symbols, out secondBest);
 

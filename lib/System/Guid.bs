@@ -2,71 +2,122 @@ namespace System;
 
 using System.Runtime.CompilerServices;
 
-/// A 128-bit identifier, written as `0f8fad5b-d9cb-469f-a165-70867728950e`.
+/// Identifier of 128 bits, such as `0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e`. Order is that of the text.
 [Shape(ShapeKind.Text)]
-public readonly struct Guid : IEquatable<Guid>, IHashable, IComparable<Guid>, IFormattable, IShaped<Guid>
+public readonly struct Guid : IEquatable<Guid>, IComparable<Guid>, IHashable, IFormattable, IShaped<Guid>
 {
-    void IShaped<Guid>.WriteShape<W>(mut W writer) => writer.Text(ToString());
-    static Guid IShaped<Guid>.ReadShape<R, E>(mut R reader) fails E
-    {
-        string text = reader.ReadText()?;
-        var id = Parse(text);
-        if (id.IsOk) return id.Value;
-        fail reader.Invalid(Shape.Of<Guid>(), "expected a GUID such as 0f8fad5b-d9cb-469f-a165-70867728950e");
-    }
+    private readonly ulong _high;
+    private readonly ulong _low;
+    private Guid(ulong high, ulong low) { _high = high; _low = low; }
 
-    private readonly ulong _high, _low;
-    public Guid(ulong high, ulong low) { _high = high; _low = low; }
-    public static readonly Guid Empty = new(0UL, 0UL);
+    public static Guid Empty => new Guid(0UL, 0UL);
+    /// All bits set: comes after every other.
+    public static Guid AllBitsSet => new Guid(ulong.MaxValue, ulong.MaxValue);
 
-    /// Random (version 4).
+    /// Random (version 4). With `SeededRandom` in tests, always the same ones.
     public static Guid NewGuid() needs Random => Marked(Random.NextUInt64(), Random.NextUInt64(), 4UL);
-    /// Starts with the time, so later ones sort after earlier ones (version 7).
-    public static Guid CreateVersion7() needs Random, Clock
+    /// Starts with the time in milliseconds (version 7), so new ones come after old ones, which databases store better.
+    public static Guid CreateVersion7() needs Clock, Random => CreateVersion7(Clock.Now());
+    public static Guid CreateVersion7(DateTime time) needs Random
     {
-        ulong time = (ulong)((Clock.Now() - DateTime.UnixEpoch).Nanoseconds / 1000000L);
-        return Marked(time << 16 | Random.NextUInt64() >> 48, Random.NextUInt64(), 7UL);
+        long ms = time.ToUnixTimeMilliseconds();
+        if (ms < 0L) Rt.Panic("a version 7 identifier needs a time after 1970");
+        return Marked((ulong)ms << 16 | Random.NextUInt64() >> 48, Random.NextUInt64(), 7UL);
     }
-    private static Guid Marked(ulong high, ulong low, ulong version) => new(high & ~0xF000UL | version << 12, low & 0x3FFFFFFFFFFFFFFFUL | 0x8000000000000000UL);
+    private static Guid Marked(ulong high, ulong low, ulong version)
+        => new Guid(high & ~0xf000UL | version << 12, low & 0x3fffffffffffffffUL | 0x8000000000000000UL);
+
     public int Version => (int)(_high >> 12 & 15UL);
 
-    /// With or without hyphens, with or without braces.
-    public static Guid Parse(string text) fails FormatError
+    /// The 16 bytes in the order of the text, as in RFC 9562. `ToByteArray()` of .NET swaps some of them.
+    public byte[] ToBytes()
     {
-        view string digits = text.StartsWith("{") && text.EndsWith("}") ? text[1..^1] : text;
-        bool plain = digits.Length == 32;
-        if (!plain && digits.Length != 36) throw new FormatError(text.Clone(), "GUID");
+        var bytes = new byte[16];
+        for (int i = 0; i < 8; i++) { bytes[i] = (byte)(_high >> (56 - 8 * i) & 255UL); bytes[i + 8] = (byte)(_low >> (56 - 8 * i) & 255UL); }
+        return bytes;
+    }
+    /// null unless there are 16 bytes.
+    public static Guid? FromBytes(byte[] bytes)
+    {
+        if (bytes.Length != 16) return null;
         ulong high = 0UL;
         ulong low = 0UL;
-        int count = 0;
-        for (int i = 0; i < digits.Length; i++)
+        for (int i = 0; i < 8; i++) { high = high << 8 | (ulong)bytes[i]; low = low << 8 | (ulong)bytes[i + 8]; }
+        return new Guid(high, low);
+    }
+
+    public override string ToString() => Write(true);
+    /// `D` with hyphens, `N` without, `B` in braces, `P` in parentheses.
+    public string ToString(string format)
+    {
+        switch (format)
         {
-            byte c = digits[i];
-            if (!plain && (i == 8 || i == 13 || i == 18 || i == 23))
-            {
-                if (c != '-') throw new FormatError(text.Clone(), "GUID");
-                continue;
-            }
-            int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-            if (digit < 0) throw new FormatError(text.Clone(), "GUID");
-            if (count < 16) high = high << 4 | (ulong)digit; else low = low << 4 | (ulong)digit;
-            count++;
+            case "" or "D" or "d": return Write(true);
+            case "N" or "n": return Write(false);
+            case "B" or "b": return $"{{{Write(true)}}}";
+            case "P" or "p": return $"({Write(true)})";
+        }
+        Rt.Panic($"`{format}` is not a format for an identifier");
+        return "";
+    }
+    private string Write(bool hyphens)
+    {
+        var text = new System.Text.StringBuilder();
+        for (int i = 0; i < 32; i++)
+        {
+            if (hyphens && (i == 8 || i == 12 || i == 16 || i == 20)) text.Append('-');
+            int digit = (int)((i < 16 ? _high : _low) >> (60 - 4 * (i % 16)) & 15UL);
+            text.Append((char)(digit < 10 ? '0' + digit : 'a' + digit - 10));
+        }
+        return text.ToString();
+    }
+
+    /// Reads the formats of `ToString`, in upper or lower case.
+    public static Guid Parse(string text) fails FormatError
+    {
+        if (Read(text) is Guid g) return g;
+        fail new FormatError(text.Clone(), "identifier such as 0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e");
+    }
+    private static Guid? Read(string text)
+    {
+        int from = 0;
+        int length = text.Length;
+        if (length == 38)
+        {
+            if (!(text[0] == '{' && text[37] == '}' || text[0] == '(' && text[37] == ')')) return null;
+            from = 1;
+            length = 36;
+        }
+        if (length != 36 && length != 32) return null;
+        ulong high = 0UL;
+        ulong low = 0UL;
+        int digits = 0;
+        for (int i = 0; i < length; i++)
+        {
+            int c = (int)text[from + i];
+            if (length == 36 && (i == 8 || i == 13 || i == 18 || i == 23)) { if (c != '-') return null; continue; }
+            int digit = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+            if (digit < 0) return null;
+            if (digits < 16) high = high << 4 | (ulong)digit; else low = low << 4 | (ulong)digit;
+            digits++;
         }
         return new Guid(high, low);
     }
 
-    public bool Equals(Guid other) => _high == other._high && _low == other._low;
-    public ulong Hash() => _high * 0x9E3779B97F4A7C15UL ^ _low;
-    public int CompareTo(Guid other) => _high != other._high ? _high.CompareTo(other._high) : _low.CompareTo(other._low);
-    public static bool operator ==(Guid a, Guid b) => a.Equals(b);
-    public static bool operator !=(Guid a, Guid b) => !a.Equals(b);
-    public override string ToString() => ToString("D");
-    /// `D` with hyphens, `N` without, `B` with braces.
-    public string ToString(string format)
+    void IShaped<Guid>.WriteShape<W>(mut W writer) => writer.Text(ToString());
+    static Guid IShaped<Guid>.ReadShape<R, E>(mut R reader) fails E
     {
-        string digits = _high.ToString("x16") + _low.ToString("x16");
-        if (format == "N") return digits;
-        string text = $"{digits[..8]}-{digits[8..12]}-{digits[12..16]}-{digits[16..20]}-{digits[20..]}";
-        return format == "B" ? "{" + text + "}" : move text;
+        if (Read(reader.ReadText()?) is Guid g) return g;
+        fail reader.Invalid(Shape.Of<Guid>(), "expected an identifier such as 0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e");
     }
+
+    public static bool operator ==(Guid a, Guid b) => a._high == b._high && a._low == b._low;
+    public static bool operator !=(Guid a, Guid b) => !(a == b);
+    public static bool operator <(Guid a, Guid b) => a.CompareTo(b) < 0;
+    public static bool operator >(Guid a, Guid b) => a.CompareTo(b) > 0;
+    public static bool operator <=(Guid a, Guid b) => a.CompareTo(b) <= 0;
+    public static bool operator >=(Guid a, Guid b) => a.CompareTo(b) >= 0;
+    public bool Equals(Guid other) => this == other;
+    public int CompareTo(Guid other) => _high != other._high ? _high.CompareTo(other._high) : _low.CompareTo(other._low);
+    public ulong Hash() => Rt.Mix(unchecked(_high * 31UL + _low));
 }

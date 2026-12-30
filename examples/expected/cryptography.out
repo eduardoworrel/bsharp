@@ -1,0 +1,7 @@
+stored as $argon2id$v=19$m=19456,t=2,p=1...
+right: true, wrong: false
+the key is under the mat
+bob cannot read it
+the key prints as [secret]
+pay 10: signed
+pay 99: not signed

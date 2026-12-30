@@ -21,7 +21,7 @@ provide (new HttpClient()) { Console.WriteLine(Title("http://example.com")?); }
 - `Send` returns when the headers arrive; the body comes while it is read. Any status is a normal answer until `EnsureSuccess`.
 - One client serves every task and keeps connections open for reuse. `HttpClientOptions` has the time limits, redirects and header size. To limit a whole exchange use `Task.WithTimeout`.
 - `Authorization` and `Cookie` headers do not follow a redirect to another server.
-- `https` addresses need a certificate that the operating system trusts. `HttpClientOptions.Tls` changes that, for a private authority for example.
+- `https` addresses need a certificate that the operating system trusts. `HttpClientOptions.Tls` changes that, for a private authority for example. See [TLS](guide/security.md#tls).
 - `new HttpClient(network)` uses another network, such as `MemoryNetwork.Share()`.
 
 ## Server
@@ -80,6 +80,8 @@ var ada = remote.Find(1)?;
 - To have other routes beside an API, ask `api.Takes(request)`.
 - `HttpApi.Connect<Users>(address, client)` uses an `HttpClient` with your options. Code that needs `Users` can be tested with any layer of it.
 - To test the client and the server together without a network, mark the service `[HoldsBorrows]` and connect with `new LoopbackHttp(r => api.Handle(users, move r))`.
+
+[examples/http_api.bs](../examples/http_api.bs) is a whole program with such an API.
 
 ## Tests
 

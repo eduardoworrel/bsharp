@@ -50,6 +50,32 @@ Run `copy --help` for the options.
 
 A `bool` is a flag, a list can repeat, and an enum with payload is a set of commands. The `///` texts become the `--help` page. [json_tool.bs](../../examples/json_tool.bs) puts `Args` and `Json` together.
 
+## HTTP APIs
+
+`@derive(HttpApi)` turns the methods of a service into routes for a server, and into a client with the same methods:
+
+```csharp
+using System.Net.Http;
+
+@derive(HttpApi)
+shareable service Sums { [Get("/sum/{a}")] int Add(int a, int b) fails ApiError; }
+
+layer RealSums : Sums { public int Add(int a, int b) fails ApiError => a + b; }
+
+var sums = new RealSums();
+var api = new HttpApiServer<Sums>();
+provide (new LoopbackHttp(r => api.Handle(sums, move r)))
+{
+    Console.WriteLine(Http.Get("http://api/sum/2?b=3")?.ReadText()?);
+}
+```
+
+```output
+5
+```
+
+`HttpApi.Connect<Sums>(address)` gives the client. [HTTP](../http.md#an-api-as-a-service) has the rules, and [http_api.bs](../../examples/http_api.bs) a whole program.
+
 ## The basic traits
 
 | | |

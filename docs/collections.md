@@ -39,7 +39,7 @@ var names = people.Where(p => p.Age > 20)
 - A query borrows its source. Changing the collection while the query or its views are in use does not compile.
 - `Select(p => p.Name)` needs an owned result: write `p.Name.Clone()`, or `(view string)p.Name` to keep a view.
 - `First`, `Last`, `Single`, `Min`, `Max` and `ElementAt` return `Option<T>`; `Average` returns `double?`.
-- There is no query syntax (`from x in xs`).
+- Query syntax works too: `from p in people where p.Age > 30 select p.Age`. A query kept in a variable is moved into the method that reads it: `string.Join(",", move q)`.
 
 `Seq<T>` is one walk, read once. Methods that return a sequence consume it, so a sequence kept in a variable is moved: `(move q).Take(3)`. Methods that produce a result (`ToList`, `Count`, `First`) read from it in place, and reading can continue afterwards.
 
@@ -50,5 +50,7 @@ var names = people.Where(p => p.Age > 20)
 | Computed values | `Enumerable.Range`, `Repeat`, `Empty`, `One`, `Unfold` |
 
 A type of your own gets all the methods by implementing `IEnumerable<T>`, whose only required member is `Seq<T> Iter()`. A parameter `IEnumerable<int>` accepts any collection of `int`.
+
+`Array.Sort(mut xs)` sorts an array in place, and `Array.Reverse`, `Fill` and `BinarySearch` complete it. `List<T>` has them as methods.
 
 `Structural.Same`, `Hash`, `CompareTo` and `Clone` do for any type what the collections do for their items.

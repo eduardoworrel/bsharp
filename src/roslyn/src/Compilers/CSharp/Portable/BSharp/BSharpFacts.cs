@@ -49,6 +49,15 @@ namespace Microsoft.CodeAnalysis.CSharp
         internal static bool IsSequence(this TypeSymbol? type) => type is NamedTypeSymbol { Name: "Seq", Arity: 1, ContainingType: null } n
             && n.ContainingNamespace is { Name: "Generic", ContainingNamespace: { Name: "Collections", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } };
 
+        /// <summary>The .NET type, where the other type of that name comes from a namespace that every file opens beyond `System` and the collections.</summary>
+        internal static Symbol? PreferDotnet(this ImmutableArray<Symbol> found)
+        {
+            if (found.Length != 2) return null;
+            string a = found[0].ContainingNamespace?.ToDisplayString() ?? "", b = found[1].ContainingNamespace?.ToDisplayString() ?? "";
+            return a == "Dotnet." + b && Yields(b) ? found[0] : b == "Dotnet." + a && Yields(a) ? found[1] : null;
+            static bool Yields(string ns) => ns is "System.IO" or "System.Linq" or "System.Threading" or "System.Threading.Tasks";
+        }
+
         internal static bool IsView(this TypeSymbol? type) => IsSystemType(type, "View", 1);
 
         /// <summary>`view T` adds nothing to these types: they already borrow, or copying them costs the same.</summary>

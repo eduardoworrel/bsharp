@@ -183,6 +183,15 @@ public sealed partial class LanguageServer
             foreach (var i in named is INamespaceSymbol x ? DotnetIn(x) : DotnetMembers(c, net, (INamedTypeSymbol)named, true)) yield return i;
             yield break;
         }
+        // `using Dotnet.System.IO` wins over the `System.IO` that every file opens. The binding only has the .NET types that the program already uses.
+        if (net != null && left is IdentifierNameSyntax { Identifier.ValueText: var simple } && c.Model.GetSymbolInfo(left).Symbol is INamedTypeSymbol { ContainingNamespace: { } home }
+            && home.ToDisplayString() is ("System.IO" or "System.Linq" or "System.Threading" or "System.Threading.Tasks")
+            && c.Root.DescendantNodes(x => x is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<UsingDirectiveSyntax>().FirstOrDefault(u => u.Alias is null && u.NamespaceOrType.ToString() == "Dotnet." + home.ToDisplayString()) is { } opened
+            && DotnetNamed(c, net, opened.NamespaceOrType) is INamespaceSymbol space && space.GetTypeMembers(simple).FirstOrDefault(IsVisible) is { } wins)
+        {
+            foreach (var i in DotnetMembers(c, net, wins, true)) yield return i;
+            yield break;
+        }
         var symbol = c.Model.GetSymbolInfo(left).Symbol ?? c.Model.GetSymbolInfo(left).CandidateSymbols.FirstOrDefault();
         if (symbol is null && c.Model.GetTypeInfo(left).Type is null) symbol = TypeNamed(c, left);
         if (symbol is INamespaceSymbol ns)

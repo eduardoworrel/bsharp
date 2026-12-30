@@ -38,7 +38,7 @@ The packages of a program may use .NET too, each with its own directives. The wh
 
 ## Names
 
-Every .NET namespace is under `Dotnet`: `System.IO.File` is `Dotnet.System.IO.File`. `using Dotnet.System.IO;` opens it. Where B# already shows a type of the same name, such as `List` or `Console`, the short name stays with B#. Give the .NET namespace an alias instead:
+Every .NET namespace is under `Dotnet`: `System.IO.File` is `Dotnet.System.IO.File`. `using Dotnet.System.IO;` opens it. Where B# already shows a type of the same name, such as `List` or `Console`, the short name stays with B#. (`System.IO`, `System.Linq` and `System.Threading` are open in every file, but give way to a `using Dotnet…` of the same name.) Give the .NET namespace an alias instead:
 
 ```csharp
 using Net = Dotnet.System.Collections.Generic;
