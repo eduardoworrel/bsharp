@@ -683,6 +683,8 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             {
                 int e = ExpressionEnd(j);
                 Before(j, Syn(SyntaxKind.TypeOfKeyword), Syn(SyntaxKind.OpenParenToken));
+                // The language's own traits are not in scope by name, so `Hash` or `Show` stay free for programs.
+                if (e == j + 1 && T(j) is "Eq" or "Ord" or "Hash" or "Show" or "Clone") Before(j, Qualified("Traits").Append(Syn(SyntaxKind.DotToken)).ToArray());
                 After(e - 1, Syn(SyntaxKind.CloseParenToken));
                 j = e;
             }

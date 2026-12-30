@@ -1,0 +1,229 @@
+namespace System.Security.Cryptography;
+
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading.Tasks;
+
+/// The numbers are shared with runtime/bscrypto.h.
+public enum KeyAlgorithm
+{
+    /// Signatures. The best choice when nothing else is asked for.
+    Ed25519 = 1,
+    /// Key agreement. The best choice when nothing else is asked for.
+    X25519,
+    /// Signatures (ECDSA) and key agreement (ECDH) on the NIST curves.
+    P256, P384, P521,
+    /// The curve of Bitcoin and Ethereum.
+    Secp256k1,
+    /// Signatures and encryption of short texts.
+    Rsa,
+}
+
+/// Algorithm of a signature. The numbers are shared with runtime/bscrypto.c.
+public enum SignatureScheme
+{
+    Ed25519 = 10,
+    /// Any curve except the 25519 ones. The signature is `r` and `s` side by side, as in JWT; see `EcdsaSignature` for the form of X.509.
+    EcdsaSha256 = 20, EcdsaSha384, EcdsaSha512,
+    RsaPssSha256 = 30, RsaPssSha384, RsaPssSha512,
+    /// The older RSA signature, for protocols that ask for it.
+    RsaPkcs1Sha256 = 40, RsaPkcs1Sha384, RsaPkcs1Sha512,
+}
+
+/// The half of a key pair that anyone may see. Safe to use from several tasks.
+[Shareable]
+public sealed class PublicKey
+{
+    public readonly KeyAlgorithm Algorithm;
+    private readonly byte[] _data;
+    internal PublicKey(KeyAlgorithm algorithm, move byte[] data) { Algorithm = algorithm; _data = move data; }
+
+    /// The bare key: 32 bytes for the 25519 curves, 04, x and y for the others, PKCS #1 for RSA.
+    public view byte[] Raw => _data;
+    public static PublicKey FromRaw(KeyAlgorithm algorithm, byte[] data) fails CryptoError
+    {
+        CryptoError.Check(KeyNative.Check((int)algorithm, false, data), "read public key")?;
+        return new PublicKey(algorithm, Bytes.Clone(data));
+    }
+    /// Reads SubjectPublicKeyInfo, the usual binary form, or PKCS #1.
+    public static PublicKey FromDer(byte[] der) fails CryptoError
+    {
+        int algorithm = 0;
+        int error = 0;
+        var data = KeyNative.Read(false, der, new byte[0], mut algorithm, mut error);
+        CryptoError.Check(error, "read public key")?;
+        return new PublicKey((KeyAlgorithm)algorithm, move data);
+    }
+    /// Reads the first public key of a PEM text.
+    public static PublicKey FromPem(string pem) fails CryptoError
+    {
+        var blocks = Pem.Read(pem);
+        if (blocks.IsOk)
+            foreach (var b in blocks.Value) if (b.Label == "PUBLIC KEY" || b.Label == "RSA PUBLIC KEY") return FromDer(b.Data)?;
+        fail new CryptoError(CryptoErrorKind.InvalidData, "read public key");
+    }
+    public byte[] ToDer() => KeyNative.Write((int)Algorithm, new byte[0], _data);
+    public string ToPem() => Pem.Write("PUBLIC KEY", ToDer());
+    /// Size of the key in bits.
+    public int Bits => KeyNative.Bits((int)Algorithm, _data);
+
+    /// False for a wrong signature and for a scheme that this kind of key does not have.
+    public bool Verify(SignatureScheme scheme, byte[] data, byte[] signature) => KeyNative.Verify((int)Algorithm, (int)scheme, _data, data, signature);
+
+    /// RSA-OAEP: only the owner of the private key can read the text, which must be short (190 bytes for a key of 2048 bits and SHA-256).
+    public byte[] Encrypt(byte[] text, HashAlgorithm hash = HashAlgorithm.SHA256) fails CryptoError needs Random
+    {
+        if (Algorithm != KeyAlgorithm.Rsa) fail new CryptoError(CryptoErrorKind.Unsupported, "encrypt");
+        int error = 0;
+        var result = KeyNative.Rsa(true, PrivateKey.Oaep(hash), _data, text, new byte[0], Random.NextBytes(32), mut error);
+        CryptoError.Check(error, "encrypt")?;
+        return result;
+    }
+    public bool Equals(PublicKey other) => Algorithm == other.Algorithm && Bytes.Equal(_data, other._data);
+    public PublicKey Clone() => new PublicKey(Algorithm, Bytes.Clone(_data));
+}
+
+/// A key pair. The secret half is erased when the owner's scope ends. Safe to use from several tasks.
+[Shareable]
+public sealed class PrivateKey
+{
+    public readonly KeyAlgorithm Algorithm;
+    private byte[] _secret;
+    private readonly PublicKey _public;
+    private PrivateKey(KeyAlgorithm algorithm, move byte[] secret, move PublicKey open) { Algorithm = algorithm; _secret = move secret; _public = move open; }
+    ~PrivateKey() { Secret.Wipe(mut _secret); }
+    private static PrivateKey Create(KeyAlgorithm algorithm, move byte[] secret, string operation) fails CryptoError
+    {
+        int error = 0;
+        var open = KeyNative.Public((int)algorithm, secret, mut error);
+        CryptoError.Check(error, operation)?;
+        return new PrivateKey(algorithm, move secret, new PublicKey(algorithm, move open));
+    }
+
+    /// A new key. `bits` is only for RSA: 2048, 3072 or 4096.
+    public static PrivateKey Generate(KeyAlgorithm algorithm, int bits = 3072) needs Random
+    {
+        if (algorithm == KeyAlgorithm.Rsa && bits != 2048 && bits != 3072 && bits != 4096) Rt.Panic($"RSA keys have 2048, 3072 or 4096 bits, not {bits}");
+        var seed = Random.NextBytes(32);
+        int error = 0;
+        var secret = KeyNative.New((int)algorithm, bits, seed, mut error);
+        Secret.Wipe(mut seed);
+        var made = Create(algorithm, move secret, "generate key");
+        if (error != 0 || !made.IsOk) Rt.Panic("the cryptography library cannot generate keys");
+        return Taken(move made);
+    }
+    private static PrivateKey Taken(move Result<PrivateKey, CryptoError> r) => r.Value.Clone();
+
+    /// The bare secret: the seed for Ed25519, the scalar for the other curves, PKCS #1 for RSA.
+    public view byte[] RevealRaw() => _secret;
+    public static PrivateKey FromRaw(KeyAlgorithm algorithm, byte[] secret) fails CryptoError
+    {
+        CryptoError.Check(KeyNative.Check((int)algorithm, true, secret), "read private key")?;
+        return Create(algorithm, Bytes.Clone(secret), "read private key")?;
+    }
+    /// Reads PKCS #8, also encrypted with a password, SEC 1 or PKCS #1. A wrong password gives `NotAuthentic`.
+    public static PrivateKey FromDer(byte[] der, string password = "") fails CryptoError
+    {
+        int algorithm = 0;
+        int error = 0;
+        var secret = KeyNative.Read(true, der, Utf8.View(password), mut algorithm, mut error);
+        CryptoError.Check(error, "read private key")?;
+        return Create((KeyAlgorithm)algorithm, move secret, "read private key")?;
+    }
+    /// Reads the first private key of a PEM text.
+    public static PrivateKey FromPem(string pem, string password = "") fails CryptoError
+    {
+        var blocks = Pem.Read(pem);
+        if (blocks.IsOk)
+            foreach (var b in blocks.Value) if (b.Label.EndsWith("PRIVATE KEY")) return FromDer(b.Data, password)?;
+        fail new CryptoError(CryptoErrorKind.InvalidData, "read private key");
+    }
+    /// PKCS #8, not encrypted. Whoever reads it owns the key.
+    public Secret RevealDer() => new Secret(KeyNative.Write((int)Algorithm, _secret, _public.Raw));
+    public string RevealPem() => Pem.Write("PRIVATE KEY", RevealDer().Reveal());
+
+    public view PublicKey PublicKey => _public;
+    public PrivateKey Clone() => new PrivateKey(Algorithm, Bytes.Clone(_secret), _public.Clone());
+    public override string ToString() => $"[{Algorithm} private key]";
+
+    /// The same data and key always give the same signature, so no randomness is needed.
+    public byte[] Sign(SignatureScheme scheme, byte[] data) fails CryptoError
+    {
+        int error = 0;
+        var signature = KeyNative.Sign((int)Algorithm, (int)scheme, _secret, data, mut error);
+        CryptoError.Check(error, "sign")?;
+        return signature;
+    }
+    /// Signs with the usual scheme for this kind of key.
+    public byte[] Sign(byte[] data) fails CryptoError => Sign(DefaultScheme(Algorithm), data)?;
+    public static SignatureScheme DefaultScheme(KeyAlgorithm algorithm) => algorithm switch
+    {
+        KeyAlgorithm.Ed25519 => SignatureScheme.Ed25519,
+        KeyAlgorithm.P384 => SignatureScheme.EcdsaSha384,
+        KeyAlgorithm.P521 => SignatureScheme.EcdsaSha512,
+        KeyAlgorithm.Rsa => SignatureScheme.RsaPssSha256,
+        _ => SignatureScheme.EcdsaSha256,
+    };
+
+    /// The secret that both sides reach, each with its private key and the other's public one. Pass it through `Kdf.Hkdf` before using it as a key.
+    public Secret Agree(PublicKey other) fails CryptoError
+    {
+        if (other.Algorithm != Algorithm) fail new CryptoError(CryptoErrorKind.InvalidKey, "agree on a key");
+        int error = 0;
+        var shared = KeyNative.Agree((int)Algorithm, _secret, other.Raw, mut error);
+        CryptoError.Check(error, "agree on a key")?;
+        return new Secret(move shared);
+    }
+    /// Reads what `PublicKey.Encrypt` made.
+    public byte[] Decrypt(byte[] text, HashAlgorithm hash = HashAlgorithm.SHA256) fails CryptoError
+    {
+        if (Algorithm != KeyAlgorithm.Rsa) fail new CryptoError(CryptoErrorKind.Unsupported, "decrypt");
+        int error = 0;
+        var result = KeyNative.Rsa(false, Oaep(hash), _secret, text, new byte[0], new byte[0], mut error);
+        CryptoError.Check(error, "decrypt")?;
+        return result;
+    }
+    internal static int Oaep(HashAlgorithm hash)
+    {
+        switch (hash)
+        {
+            case HashAlgorithm.SHA256: return 0;
+            case HashAlgorithm.SHA384: return 1;
+            case HashAlgorithm.SHA512: return 2;
+            case HashAlgorithm.SHA1: return 3;
+        }
+        Rt.Panic("RSA encryption takes SHA-1, SHA-256, SHA-384 or SHA-512");
+        return 0;
+    }
+}
+
+/// The two ways to write an ECDSA signature.
+public static class EcdsaSignature
+{
+    [Native("bscrypto_ecdsa_form")] private static extern byte[] Form(int algorithm, bool toDer, byte[] input, mut int error);
+    /// From `r` and `s` side by side to the ASN.1 form of X.509 and TLS.
+    public static byte[] ToDer(KeyAlgorithm curve, byte[] raw) fails CryptoError => Run(curve, true, raw)?;
+    public static byte[] FromDer(KeyAlgorithm curve, byte[] der) fails CryptoError => Run(curve, false, der)?;
+    private static byte[] Run(KeyAlgorithm curve, bool toDer, byte[] input) fails CryptoError
+    {
+        if (curve < KeyAlgorithm.P256 || curve > KeyAlgorithm.Secp256k1) fail new CryptoError(CryptoErrorKind.Unsupported, "convert signature");
+        int error = 0;
+        var result = Form((int)curve, toDer, input, mut error);
+        CryptoError.Check(error, "convert signature")?;
+        return result;
+    }
+}
+
+internal static class KeyNative
+{
+    [Native("bscrypto_key_new")] internal static extern byte[] New(int algorithm, int bits, byte[] seed, mut int error);
+    [Native("bscrypto_key_public")] internal static extern byte[] Public(int algorithm, byte[] secret, mut int error);
+    [Native("bscrypto_key_check")] internal static extern int Check(int algorithm, bool secret, byte[] key);
+    [Native("bscrypto_key_bits")] internal static extern int Bits(int algorithm, byte[] open);
+    [Native("bscrypto_key_read")] internal static extern byte[] Read(bool secret, byte[] der, byte[] password, mut int algorithm, mut int error);
+    [Native("bscrypto_key_write")] internal static extern byte[] Write(int algorithm, byte[] secret, byte[] open);
+    [Native("bscrypto_sign")] internal static extern byte[] Sign(int algorithm, int scheme, byte[] secret, byte[] data, mut int error);
+    [Native("bscrypto_verify")] internal static extern bool Verify(int algorithm, int scheme, byte[] open, byte[] data, byte[] signature);
+    [Native("bscrypto_agree")] internal static extern byte[] Agree(int algorithm, byte[] secret, byte[] open, mut int error);
+    [Native("bscrypto_rsa")] internal static extern byte[] Rsa(bool encrypt, int hash, byte[] key, byte[] text, byte[] label, byte[] seed, mut int error);
+}
