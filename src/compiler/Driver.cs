@@ -57,12 +57,12 @@ public static class Driver
         finally { if (temp) Directory.Delete(Path.GetDirectoryName(output)!, true); }
     }
 
-    // Node 22 sometimes crashes when an instance ends inside another one while its garbage collector works on other threads.
-    private static readonly string[] s_nodeForTests = ["--single-threaded-gc"];
+    // V8 calls Node's WASI functions from optimised code as if they never allocated. They do, and a collection there crashes the process.
+    private static readonly string[] s_node = ["--no-warnings", "--no-turbo-fast-api-calls"];
 
     private static int Run(BuildOptions o, IEnumerable<string> args)
     {
-        var info = o.Wasm ? new ProcessStartInfo("node", ["--no-warnings", .. o.Tests ? s_nodeForTests : [], Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. args]) : new ProcessStartInfo(o.Output, args);
+        var info = o.Wasm ? new ProcessStartInfo("node", [.. s_node, Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. args]) : new ProcessStartInfo(o.Output, args);
         using var p = Process.Start(info)!;
         p.WaitForExit();
         return p.ExitCode;
