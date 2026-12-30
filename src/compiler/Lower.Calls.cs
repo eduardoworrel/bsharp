@@ -241,7 +241,7 @@ public sealed partial class Lowering
         var c = new Lowering(symbol, _body.Name + ".closure" + _body.Closures.Count, _diags, this, mode) { _at = body.Syntax };
         c._body.IsClosure = true;
         c._body.Once = mode == ClosureMode.Task;
-        c.NewLocal("$ret", Signature.ReturnTy(invoke ?? symbol), LocalKind.Return);
+        c.NewReturn(Signature.ReturnTy(invoke ?? symbol));
         int env = c.NewLocal("$env", Ty.ViewOf(ty, true), LocalKind.Param);
         if (symbol.MethodKind == MethodKind.LocalFunction) c._vars[symbol] = env;
         for (int i = 0; i < symbol.Parameters.Length; i++)
@@ -257,6 +257,7 @@ public sealed partial class Lowering
             if (!c._body.Locals[i].Ty.IsBorrow && c._body.Locals[i].Ty.NeedsDrop) c.Top.Items.Add(new DropLocal(i));
         c._root = body;
         c.ScanLocals(body);
+        if (c._body.IsIterator) c.Suspend(first: true);
         c.LowerBody(body);
         c.PopScope();
         c.Goto(c._exit);

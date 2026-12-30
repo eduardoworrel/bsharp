@@ -95,7 +95,7 @@ public sealed class ByteBuffer
         return _data.Length - _length;
     }
     /// Appends what one read of the stream gives and returns how many bytes that was; 0 is the end.
-    public mut int Fill(mut Stream from, int room = 16384) fails IoError
+    public mut int Fill<[Owned] S>(mut S from, int room = 16384) fails IoError where S : Stream
     {
         int n = from.Read(mut _data, _length, Reserve(room))?;
         _length += n;

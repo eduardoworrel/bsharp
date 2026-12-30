@@ -18,7 +18,7 @@ public sealed partial class Lowering
             case IExpressionStatementOperation e: WithTemps(e.Syntax, () => Discard(e.Operation, true)); break;
             case IVariableDeclarationGroupOperation g: foreach (var d in g.Declarations) foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
             case IVariableDeclarationOperation d: foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
-            case IReturnOperation { Kind: not OperationKind.Return } y: Report("BS9001", y, "`yield`"); break;
+            case IReturnOperation { Kind: not OperationKind.Return } y when !_body.IsIterator: Report("BS8001", y); break;
             case IReturnOperation r: Return(r); break;
             case IConditionalOperation c: If(c); break;
             case IWhileLoopOperation w: While(w); break;
@@ -162,6 +162,7 @@ public sealed partial class Lowering
             }
     }
 
+    /// <summary>`return`, `yield return` and `yield break`.</summary>
     private void Return(IReturnOperation r)
     {
         if (r.ReturnedValue is { } v)
@@ -179,6 +180,7 @@ public sealed partial class Lowering
                 else Assign(ret, Eval(v, ret.Ty, implicitMove: true), true);
             });
         }
+        if (r.Kind == OperationKind.YieldReturn) { Suspend(first: false); return; }
         CleanupTo(0, false);
         Goto(_exit);
         _cur = NewBlock();

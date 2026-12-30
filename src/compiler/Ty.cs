@@ -383,6 +383,12 @@ public static class SymbolFacts
     public static bool IsRefinement(this ITypeSymbol? t) => t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n
         && Syntax(n) is Microsoft.CodeAnalysis.CSharp.Syntax.StructDeclarationSyntax { Keyword.Text: "type" };
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ISymbol, object> s_iterators = new();
+    /// <summary>The body has `yield` and the result is a `Seq&lt;T&gt;`.</summary>
+    public static bool IsIterator(this IMethodSymbol m) => m.ReturnType is INamedTypeSymbol { Name: "Seq", Arity: 1 } r && r.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic"
+        && (bool)s_iterators.GetValue(m.OriginalDefinition, d => Syntax(d) is { } s && s.DescendantNodes(n => n == s || n is not (Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax))
+            .Any(n => n is Microsoft.CodeAnalysis.CSharp.Syntax.YieldStatementSyntax));
+
     public static bool HasAttribute(this ISymbol s, string name) => s.GetAttributes().Any(a => a.AttributeClass?.Name == name);
     public static bool IsLinear(this ITypeSymbol s) => s.HasAttribute("LinearAttribute");
     public static bool IsMoveParam(this IParameterSymbol p) => p.HasAttribute("moveAttribute");

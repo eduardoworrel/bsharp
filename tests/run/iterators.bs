@@ -1,0 +1,61 @@
+static Seq<int> Count(int from, int to) { for (int i = from; i < to; i++) yield return i; }
+static Seq<string> Words(string text)
+{
+    var sb = new StringBuilder();
+    foreach (var c in text)
+    {
+        if (c != ' ') { sb.Append(c); continue; }
+        if (sb.Length > 0) yield return sb.ToString();
+        sb.Clear();
+    }
+    if (sb.Length > 0) yield return sb.ToString();
+}
+static Seq<view string> Long(List<string> all, int min)
+{
+    foreach (var s in all) if (s.Length >= min) yield return s;
+}
+static Seq<T> Twice<T>(move T item, move T other) { yield return move item; yield return move other; yield break; }
+class Noisy { string _n; public Noisy(move string n) { _n = move n; } ~Noisy() { Console.WriteLine($"free {_n}"); } public string Name => _n; }
+static Seq<int> Cleans()
+{
+    var a = new Noisy("a");
+    defer Console.WriteLine("deferred");
+    yield return 1;
+    var b = new Noisy("b");
+    yield return 2;
+    Console.WriteLine($"{a.Name}{b.Name} end");
+}
+class Tree { public int Value; public Tree? Left; public Tree? Right;
+    public Tree(int v) { Value = v; }
+    public Seq<int> Walk()
+    {
+        if (Left is { } l) foreach (var x in l.Walk()) yield return x;
+        yield return Value;
+        if (Right is { } r) foreach (var x in r.Walk()) yield return x;
+    } }
+service Source { mut int Next(); }
+layer Steps : Source { int _n; public mut int Next() { _n += 10; return _n; } }
+static Seq<int> Draw(int n) needs Source { while (n-- > 0) yield return Source.Next(); }
+static Seq<int> Squares(move Seq<int> of) { foreach (var x in of) { var f = (int y) => y * x; yield return f(x); } }
+static Seq<int> Numbers() { int a = 0, b = 1; while (true) { yield return a; int t = a + b; a = b; b = t; } }
+
+foreach (var i in Count(1, 4)) Console.Write($"{i} ");
+Console.WriteLine();
+foreach (var w in Words(" to be  or not")) Console.Write($"<{w}>");
+Console.WriteLine();
+var names = new List<string>(); names.Add("ana" + 1); names.Add("jo"); names.Add("maria" + 2);
+foreach (var n in Long(names, 3)) Console.Write($"{n} ");
+Console.WriteLine();
+foreach (var t in Twice("x" + 1, "y" + 2)) Console.Write(t);
+Console.WriteLine();
+{ var unused = Twice("never" + 1, "asked" + 2); }
+foreach (var x in Cleans()) Console.WriteLine(x);
+foreach (var x in Cleans()) { Console.WriteLine($"{x} and stop"); break; }
+{ var c = Cleans(); }
+var root = new Tree(4) { Left = new Tree(2) { Left = new Tree(1), Right = new Tree(3) }, Right = new Tree(5) };
+foreach (var x in Squares(Count(2, 5))) Console.Write($"{x} ");
+foreach (var x in root.Walk()) Console.Write($"{x} ");
+Console.WriteLine();
+provide (new Steps()) { foreach (var x in Draw(3)) Console.Write($"{x} "); }
+Console.WriteLine();
+Console.WriteLine(string.Join(",", Numbers().Where(x => x % 2 == 0).Select(x => x.ToString()).Take(6).ToList()));

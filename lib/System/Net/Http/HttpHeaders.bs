@@ -1,0 +1,101 @@
+namespace System.Net.Http;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// One line of a header block.
+public sealed class HttpHeader
+{
+    public readonly string Name;
+    public readonly string Value;
+    internal HttpHeader(move string name, move string value) { Name = move name; Value = move value; }
+}
+
+/// Headers of a request or response, in order. Names are the same in any case, and a name may appear more than once.
+public sealed class HttpHeaders : ICloneable<HttpHeaders>
+{
+    private readonly List<HttpHeader> _all = new();
+    public HttpHeaders() { }
+
+    public int Count => _all.Count;
+    public ref HttpHeader this[int index] => ref _all[index];
+
+    /// Adds a line, also when the name is there already. Line breaks in the value become spaces, so a value from
+    /// outside cannot add headers. A name with characters that HTTP does not allow ends the program.
+    public mut void Add(string name, string value)
+    {
+        if (!HttpText.IsToken(name)) Rt.Panic($"\"{name}\" is not a valid header name");
+        _all.Add(new HttpHeader(name.Clone(), Clean(value)));
+    }
+    /// Leaves one line with this name.
+    public mut void Set(string name, string value) { Remove(name); Add(name, value); }
+    public mut bool Remove(string name)
+    {
+        int before = _all.Count;
+        for (int i = _all.Count - 1; i >= 0; i--) if (HttpText.Same(_all[i].Name, name)) _ = _all.RemoveAt(i);
+        return _all.Count < before;
+    }
+    /// First value with this name.
+    public view string? Get(string name)
+    {
+        for (int i = 0; i < _all.Count; i++) if (HttpText.Same(_all[i].Name, name)) return _all[i].Value;
+        return null;
+    }
+    public List<view string> GetAll(string name)
+    {
+        var found = new List<view string>();
+        for (int i = 0; i < _all.Count; i++) if (HttpText.Same(_all[i].Name, name)) found.Add(_all[i].Value);
+        return found;
+    }
+    public bool Contains(string name) => Get(name) != null;
+    /// Whether a header that holds a list, such as `Connection`, has this item.
+    public bool HasItem(string name, string item)
+    {
+        for (int i = 0; i < _all.Count; i++) if (HttpText.Same(_all[i].Name, name) && HttpText.HasItem(_all[i].Value, item)) return true;
+        return false;
+    }
+
+    public HttpHeaders Clone()
+    {
+        var copy = new HttpHeaders();
+        for (int i = 0; i < _all.Count; i++) copy._all.Add(new HttpHeader(_all[i].Name.Clone(), _all[i].Value.Clone()));
+        return copy;
+    }
+    public override string ToString()
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < _all.Count; i++) { sb.Append(_all[i].Name); sb.Append(": "); sb.AppendLine(_all[i].Value); }
+        return sb.ToString();
+    }
+
+    private static string Clean(string value)
+    {
+        var v = value.Trim();
+        for (int i = 0; i < v.Length; i++)
+            if (v[i] < 32 && v[i] != 9 || v[i] == 127)
+            {
+                var sb = new StringBuilder();
+                for (int j = 0; j < v.Length; j++) sb.AppendByte(v[j] < 32 || v[j] == 127 ? (byte)' ' : v[j]);
+                return sb.ToString();
+            }
+        return v.Clone();
+    }
+}
+
+/// Reason phrases, for the status line.
+public static class HttpStatus
+{
+    public static string Describe(int status) => status switch
+    {
+        100 => "Continue", 101 => "Switching Protocols", 103 => "Early Hints",
+        200 => "OK", 201 => "Created", 202 => "Accepted", 203 => "Non-Authoritative Information", 204 => "No Content", 205 => "Reset Content", 206 => "Partial Content",
+        300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect",
+        400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable",
+        407 => "Proxy Authentication Required", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed",
+        413 => "Content Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type", 416 => "Range Not Satisfiable", 417 => "Expectation Failed", 421 => "Misdirected Request",
+        422 => "Unprocessable Content", 426 => "Upgrade Required", 428 => "Precondition Required", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large", 451 => "Unavailable For Legal Reasons",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported",
+        _ => "",
+    };
+}
