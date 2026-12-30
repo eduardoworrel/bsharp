@@ -12,12 +12,9 @@ public static unsafe class Structural
     /// Negative, zero or positive. Uses `IComparable<T>` when the type implements it.
     public static extern int CompareTo<T>(T a, T b);
 
-    /// Duplicates the value at an address: owned values are cloned, views and plain values copied.
-    internal static T Copy<T>(T* at)
-    {
-        if (Raw.NeedsDrop<T>()) return Deep.Clone(*at);
-        return Raw.Take(at);
-    }
+    /// Owned duplicate. A view duplicates to the same view.
+    public static extern T Clone<T>(T value);
 
-    private static class Deep { internal static extern T Clone<T>(T value); }
+    /// Duplicates the value at an address.
+    internal static T Copy<T>(T* at) => Clone(*at);
 }

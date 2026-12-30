@@ -1,7 +1,8 @@
 namespace System.Collections
 {
     public interface IEnumerator { bool MoveNext(); object Current { get; } }
-    public interface IEnumerable { }
+    /// Marks types that `foreach` and collection expressions accept. Walk them through `IEnumerable<T>`.
+    public interface IEnumerable { IEnumerator GetEnumerator() { System.Runtime.CompilerServices.Rt.Panic("use IEnumerable<T>"); return null!; } }
 }
 
 namespace System.Collections.Generic
@@ -10,7 +11,7 @@ namespace System.Collections.Generic
 
     public interface IEnumerator<T> { }
 
-    public sealed unsafe class List<T> : IEnumerable<view T>, IEquatable<List<T>>, IHashable, IComparable<List<T>>
+    public sealed unsafe class List<T> : IEnumerable<view T>, IEquatable<List<T>>, IHashable, ICloneable<List<T>>, IComparable<List<T>>
     {
         private T* _items;
         private int _count;

@@ -351,7 +351,8 @@ internal sealed unsafe class GroupSeq<K, T>(move Seq<T> source, move Mapper<T, K
 internal abstract unsafe class SortOrder<T>(bool descending)
 {
     protected readonly bool Descending = descending;
-    internal abstract mut void Load(T* items, int count);
+    /// Receives the address of the first item. As a plain number it carries no loan: the sort frees every criterion before the items.
+    internal abstract mut void Load(nint items, int count);
     protected abstract int Compare(int a, int b);
     internal int Order(int a, int b) => Descending ? Compare(b, a) : Compare(a, b);
 }
@@ -359,7 +360,7 @@ internal abstract unsafe class SortOrder<T>(bool descending)
 internal sealed unsafe class NaturalOrder<T>(bool descending) : SortOrder<T>(descending)
 {
     private T* _items;
-    internal override mut void Load(T* items, int count) { _items = items; }
+    internal override mut void Load(nint items, int count) { _items = (T*)items; }
     protected override int Compare(int a, int b) => Structural.CompareTo(_items[a], _items[b]);
 }
 
@@ -367,10 +368,11 @@ internal sealed unsafe class NaturalOrder<T>(bool descending) : SortOrder<T>(des
 internal sealed unsafe class KeyOrder<T, K>(move Func<T, K> key, bool descending) : SortOrder<T>(descending)
 {
     private List<K> _keys = new();
-    internal override mut void Load(T* items, int count)
+    internal override mut void Load(nint items, int count)
     {
+        T* first = (T*)items;
         _keys.Reserve(count);
-        for (int i = 0; i < count; i++) _keys.Add(key(items[i]));
+        for (int i = 0; i < count; i++) _keys.Add(key(first[i]));
     }
     protected override int Compare(int a, int b) => Structural.CompareTo(_keys[a], _keys[b]);
 }
@@ -401,7 +403,7 @@ public sealed unsafe class OrderedSeq<T> : Seq<T>
     {
         while (_source.Next() is Some(var item)) _items.Add(move item);
         int n = _items.Count;
-        for (int i = 0; i < _orders.Count; i++) _orders[i].Load(_items.Data, n);
+        for (int i = 0; i < _orders.Count; i++) _orders[i].Load((nint)_items.Data, n);
         var order = new List<int>(n);
         for (int i = 0; i < n; i++) order.Add(i);
         order.Sort((a, b) =>
