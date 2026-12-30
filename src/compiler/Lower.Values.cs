@@ -455,7 +455,7 @@ public sealed partial class Lowering
             Assign(r, Operand.Of(r.Ty.Mut ? Use.RefMut : Use.RefShare, r.Ty.Mut ? MutPlaceOf(a.Value) : Strip(PlaceOf(a.Value))), true);
             return r;
         }
-        if (target is IPropertyReferenceOperation p && !IsPlace(target))
+        if (target is IPropertyReferenceOperation p && (!IsPlace(target) || p.Property is { ReturnsByRef: true, SetMethod: not null }))
         {
             var set = p.Property.SetMethod!;
             var value = Snapshot(Eval(a.Value, ty), true);

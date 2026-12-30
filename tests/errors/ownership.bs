@@ -27,8 +27,16 @@ static void StoreLong() { string s = "a" + 1; var xs = new List<view string>(); 
 static void MoveOutOfList() { var xs = new List<string>(); xs.Add("a"); Take(move xs[0]); } //! BS1003
 static void MoveWhileBorrowed() { var b = new Box(); var l = b.Label(); var c = s_keep(move b); Console.WriteLine(l); } //! BS1004
 static void PartialMove() { var b = new Box(); Take(move b.Name); var c = s_keep(move b); } //! BS1001
-static Action Stored() { int n = 0; string s = "x" + 1; return () => Console.WriteLine(s); } //! BS1011
+static Action Stored() { int n = 0; string s = "x" + 1; return () => Console.WriteLine(s); } //! BS1006
 static void ClosureBorrow() { int n = 0; Action f = () => { n++; }; n = 5; f(); } //! BS1004
 static void ClosureFine() { int n = 0; Action f = () => { n++; }; f(); n = 5; Console.WriteLine(n); }
 static void ViewSwitch(bool c) { string a = "a" + 1; string b = "b" + 1; var v = c ? a : b; Take(move a); Console.WriteLine(v); } //! BS1004
 static void Tuple() { var t = ("a" + 1, 2); var (x, y) = move t; Console.WriteLine(t.Item1); } //! BS1001
+delegate bool Pred<T>(T x);
+class Holder<T> { private view Pred<T> _f; public Holder(view Pred<T> f) { _f = f; } public bool Run(T x) { Pred<T> g = _f; return g(x); } }
+static Holder<string> Hold(Pred<string> f) => new Holder<string>(f);
+static Holder<string> Dangling(int k) => Hold(x => x.Length > k); //! BS1006
+static void ClosureLoop() { var hs = new List<Holder<string>>(); for (int i = 0; i < 3; i++) { int k = i; hs.Add(Hold(x => x.Length > k)); } } //! BS1006
+static Func<int, int> Adder(int n) => x => x + n;
+abstract class Seq<T> { public abstract mut Option<T> Next(); public move List<T> ToList() { var r = new List<T>(); while (Next() is Some(var x)) r.Add(move x); return r; } }
+sealed class BadSeq : Seq<view string> { private string _s = "a" + 1; public override mut Option<view string> Next() => Option<view string>.Some(_s); } //! BS1014
