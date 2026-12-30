@@ -54,6 +54,7 @@ int32_t bs_text_cluster(bs_str s, int32_t at, int32_t* width) {
 
         if (w == 0) w = bs_text_char_width(c);
         if (c == 0xfe0f && picture) w = 2;
+        if (k == G_SPACING && bs_text_char_width(c)) w = 2; // a mark with room of its own, as in Devanagari
         flag = k == G_REGIONAL && !flag;
         joins = picture && k == G_ZWJ;
         picture = k == G_PICTURE || (picture && (k == G_EXTEND || k == G_ZWJ));

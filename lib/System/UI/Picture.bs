@@ -2,7 +2,8 @@ namespace System.UI;
 
 using System.Runtime.CompilerServices;
 
-[Flags] public enum TextLook { None = 0, Bold = 1, Italic = 2, Mono = 4 }
+/// `FromRight` and `FromLeft` give the direction of a line; without them its first letter decides.
+[Flags] public enum TextLook { None = 0, Bold = 1, Italic = 2, Mono = 4, FromRight = 8, FromLeft = 16 }
 
 /// Pixels to draw on. Shapes have smooth edges; text uses the fonts that come with the library, and those of the system for other scripts.
 /// Colours must be RGB or palette entries: roles are for `View`.
@@ -43,6 +44,17 @@ public sealed class Picture
         => Native.Text(_handle, x, y, text, size, (int)look, Bits(color, opacity));
     public static double TextWidth(string text, double size, TextLook look = TextLook.None) => Native.TextWidth(text, size, (int)look);
 
+    /// Whether the text goes from right to left: its first letter decides.
+    public static bool FromRight(string text) => Native.TextRight(text);
+    /// How far from the left of a line of text the caret stands before the character at `at`.
+    public static double CaretX(string text, int at, double size, TextLook look = TextLook.None) => Native.TextCaret(text, size, (int)look, at);
+    /// The place in a line of text nearest to `x`.
+    public static int OffsetAt(string text, double x, double size, TextLook look = TextLook.None) => Native.TextAt(text, size, (int)look, x);
+    /// The `index`th stretch that a part of a line covers, from the left; false when there are no more.
+    /// A part has several when the line mixes directions.
+    public static bool TextSpan(string text, int from, int to, int index, double size, TextLook look, mut double left, mut double right)
+        => Native.TextSpan(text, size, (int)look, from, to, index, mut left, mut right);
+
     public Color At(int x, int y) => Color.Hex((uint)Native.Pixel(_handle, x, y));
     /// Writes a PNG file. False when it could not.
     public bool Save(string path) => Native.Save(_handle, path);
@@ -58,6 +70,10 @@ public sealed class Picture
         [Native("bs_gfx_line")] internal static extern void Line(long picture, double x1, double y1, double x2, double y2, double thickness, int color);
         [Native("bs_gfx_text")] internal static extern void Text(long picture, double x, double y, string text, double size, int style, int color);
         [Native("bs_gfx_text_width")] internal static extern double TextWidth(string text, double size, int style);
+        [Native("bs_gfx_text_right")] internal static extern bool TextRight(string text);
+        [Native("bs_gfx_text_caret")] internal static extern double TextCaret(string text, double size, int style, int at);
+        [Native("bs_gfx_text_at")] internal static extern int TextAt(string text, double size, int style, double x);
+        [Native("bs_gfx_text_span")] internal static extern bool TextSpan(string text, double size, int style, int from, int to, int index, mut double left, mut double right);
         [Native("bs_gfx_pixel")] internal static extern int Pixel(long picture, int x, int y);
         [Native("bs_gfx_save")] internal static extern bool Save(long picture, string path);
     }

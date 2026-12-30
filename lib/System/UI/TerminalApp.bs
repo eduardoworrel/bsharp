@@ -18,6 +18,22 @@ internal sealed class TerminalMetrics : TextMetrics
     public int UnitY => 1;
     public int BorderSize => 1;
     public int TextWidth(string text, Style style) => TextUnits.Width(text);
+    // Terminals put the letters of a line in order by themselves, each in its own way.
+    public bool FromRight(string text) => false;
+    public int CaretX(string line, int at, Style style, bool right) => TextUnits.Width(line.Slice(0, at));
+    public int OffsetAt(string line, int x, Style style, bool right)
+    {
+        int before = 0;
+        for (int at = 0; at < line.Length;)
+        {
+            int next = TextUnits.Next(line, at);
+            int after = TextUnits.Width(line.Slice(0, next));
+            if (x < (before + after + 1) / 2) return at;
+            before = after;
+            at = next;
+        }
+        return line.Length;
+    }
     public int LineHeight(Style style) => 1;
     public int ControlWidth(NodeKind kind) => kind switch
     {
