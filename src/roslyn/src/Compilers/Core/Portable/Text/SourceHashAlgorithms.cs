@@ -60,7 +60,8 @@ namespace Microsoft.CodeAnalysis.Text
             {
                 // CodeQL [SM02196] This is not enabled by default but exists as a compat option for existing builds.
                 SourceHashAlgorithm.Sha1 => SHA1.Create(),
-                SourceHashAlgorithm.Sha256 => SHA256.Create(),
+                // B#: the one of .NET needs OpenSSL on Linux.
+                SourceHashAlgorithm.Sha256 => new BSharp.Sha256Algorithm(),
                 SourceHashAlgorithm.Sha384 => SHA384.Create(),
                 SourceHashAlgorithm.Sha512 => SHA512.Create(),
                 _ => throw ExceptionUtilities.UnexpectedValue(algorithm)

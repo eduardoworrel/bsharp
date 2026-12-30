@@ -6,6 +6,7 @@ bsharp = os.environ.get("BSHARP") or root + "/bsharp"
 bad = 0
 for f in sorted(glob.glob(root + "/tests/errors/*.bs")) + sorted(glob.glob(root + "/examples/rejected/*.bs")):
     if sys.argv[1:] and os.path.basename(f)[:-3] not in sys.argv[1:]: continue
+    if os.environ.get("BSHARP_EMULATED") and os.path.basename(f) == "dotnet.bs": print("skip dotnet.bs (there is no .NET in the emulator)"); continue
     text = open(f).read().split("\n")
     out = subprocess.run([bsharp, "check", f], capture_output=True, text=True)
     got = {}

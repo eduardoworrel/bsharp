@@ -1,7 +1,6 @@
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 
 namespace BSharp;
 
@@ -127,7 +126,7 @@ public static class Toolchains
             Http.Download(url, Path.Combine(work, file));
             var want = File.ReadLines(Path.Combine(work, "sums")).Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries)).FirstOrDefault(p => p.Length == 2 && p[1].TrimStart('*') == file)?[0];
             using (var s = File.OpenRead(Path.Combine(work, file)))
-                if (!string.Equals(want, Convert.ToHexString(SHA256.HashData(s)), StringComparison.OrdinalIgnoreCase)) throw new CliError($"{file} does not match its checksum; nothing was installed", 1);
+                if (!string.Equals(want, Convert.ToHexString(Sha256.HashData(s)), StringComparison.OrdinalIgnoreCase)) throw new CliError($"{file} does not match its checksum; nothing was installed", 1);
             var tree = Path.Combine(work, "tree");
             Directory.CreateDirectory(tree);
             if (OperatingSystem.IsWindows()) ZipFile.ExtractToDirectory(Path.Combine(work, file), tree);
