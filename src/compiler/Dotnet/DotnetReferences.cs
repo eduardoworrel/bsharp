@@ -42,8 +42,23 @@ public sealed class DotnetReferences
 
     // ---- .NET itself ----
 
-    private static string Root => Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } r ? r
-        : Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+    private static readonly Lazy<string> s_root = new(FindRoot);
+    private static string Root => s_root.Value;
+
+    /// <summary>The .NET installation: DOTNET_ROOT, the one that runs this compiler, the `dotnet` on the PATH, or the usual places.</summary>
+    private static string FindRoot()
+    {
+        if (Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } set) return set;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var tool = Processes.Which("dotnet");
+        List<string?> places = [
+            // A compiler built ahead of time runs without .NET, and then this is its own directory.
+            Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..")),
+            tool == null ? null : Path.GetDirectoryName(new FileInfo(tool).ResolveLinkTarget(true)?.FullName ?? tool),
+            Path.Combine(home, ".dotnet"), "/usr/share/dotnet", "/usr/lib/dotnet", "/usr/local/share/dotnet",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet")];
+        return places.FirstOrDefault(p => p != null && Directory.Exists(Path.Combine(p, "shared", "Microsoft.NETCore.App"))) ?? home;
+    }
 
     private static string[]? Framework()
     {

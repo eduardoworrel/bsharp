@@ -10,14 +10,14 @@ cache = tempfile.mkdtemp()
 
 def bsharp(files, options=(), cwd=root):
     env = dict(os.environ, BSHARP_CACHE=cache)
-    r = subprocess.run([root + "/bsharp", "test", *files, *([flag] if flag else []), "--", *options], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    r = subprocess.run([os.environ.get("BSHARP") or root + "/bsharp", "test", *files, *([flag] if flag else []), "--", *options], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
     return f"{r.stdout}exit {r.returncode}\n".replace(f" {flag}", "")
 
 def expected(name):
-    args = open(here + name + ".args").read().split() if os.path.exists(here + name + ".args") else []
+    args = open(here + name + ".args", encoding="utf-8").read().split() if os.path.exists(here + name + ".args") else []
     out = bsharp([f"tests/testing/{name}.bs"], args)
-    if update: open(here + name + ".out", "w").write(out)
-    want = open(here + name + ".out").read()
+    if update: open(here + name + ".out", "w", encoding="utf-8", newline="\n").write(out)
+    want = open(here + name + ".out", encoding="utf-8").read()
     return name, "" if out == want else "\n".join(difflib.unified_diff(want.split("\n"), out.split("\n"), "expected", "got", lineterm=""))
 
 def affected():
@@ -45,7 +45,7 @@ class Table { public static readonly int Three = 3; }
     bad = ""
     for what, change, want in steps:
         if change: text = change(text) if callable(change) else change
-        open(d + "/a.bs", "w").write(text)
+        open(d + "/a.bs", "w", encoding="utf-8", newline="\n").write(text)
         out = bsharp(["a.bs"], cwd=d)
         if want + "\n" not in out: bad += f"{what}: expected {want}\n{out}"
     shutil.rmtree(d)
