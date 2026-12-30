@@ -40,4 +40,4 @@ set password_encryption = 'md5';
 create role old login password 'secret';
 create database bsharp;
 X
-BSHARP_PG_PORT=$port BSHARP_PG_CA=$dir/cert.pem ./bsharp test tests/postgres "$@"
+BSHARP_PG_PORT=$port BSHARP_PG_CA=$dir/cert.pem "${BSHARP:-./bsharp}" test tests/postgres "$@"

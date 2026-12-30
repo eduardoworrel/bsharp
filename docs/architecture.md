@@ -140,7 +140,9 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 - `NativeToolchain` is the only place that starts Clang. Objects of the runtime are kept in the user's cache by content.
 - `Toolchains` installs versions and hands over to the one a project asks for. A compiler built from source never hands over.
 - `Rewriter` has the rules of `bsharp rewrite`; `migrations/to-X.Y.Z.toml` are the ones for each version.
-- `eng/package.py` makes the package. `.github/workflows/ci.yml` builds it on each platform, installs it with `install.sh` or `install.ps1`, and runs `eng/test.py` with it. To publish, change `<Version>` in the project file and push the tag `vX.Y.Z`: `release.yml` runs the same CI and publishes those packages.
+- `eng/package.py` makes the packages of all four systems on one Linux x64 machine (it links the Linux ones with Zig, against an old glibc). `eng/foreign.py` runs the Windows package in Wine and the arm64 one in qemu. GitHub Actions is not used: `ci.yml` only runs by hand.
+- [releasing.md](releasing.md) says how a version is prepared and published with `eng/release.py`, and what a real Mac and a real Windows still have to show.
+- The compiler must start without OpenSSL, which .NET loads for every hash on Linux. Use `BSharp.Sha256`, never `SHA256`. Only downloads and .NET packages may need it.
 
 ## Commands
 
@@ -149,8 +151,9 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp run file.bs     build and run (debug builds count allocations and report leaks)
 ./bsharp test dir        run `test` blocks, one process per test
 ./bsharp corlib          check the base library
-eng/test.sh [SUITE]      every suite below, all at once, with a compiler built to machine code; CI runs it with the package
-eng/package.py           the package people install: out/bsharp-VERSION-SYSTEM-ARCH.tar.gz
+eng/test.sh [SUITE]      every suite below, all at once, with a compiler built to machine code; BSHARP names another one, --system tests a package in an emulator
+eng/package.py           the package people install: out/bsharp-VERSION-SYSTEM-ARCH.tar.gz; `all` builds the four systems
+eng/release.py           everything before a version: packages, extension, tests, checksums; --publish sends it
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
 eng/run-testing.py [-w|-W]  tests/testing: what `bsharp test` prints, and which tests run after a change
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md

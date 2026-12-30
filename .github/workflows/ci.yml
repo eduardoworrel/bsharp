@@ -1,15 +1,8 @@
 # Builds the package people install, on each platform, and runs the tests with that package.
+# Only by hand: this repository has no machines of GitHub Actions. eng/release.py does the same from one Linux machine, with emulators.
 name: CI
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
-  workflow_call:
-concurrency:
-  # A new push replaces the run of its pull request. On main a run that started ends, and of those that wait only the newest stays.
-  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:

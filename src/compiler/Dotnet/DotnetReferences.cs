@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -164,7 +163,7 @@ public sealed class DotnetReferences
             </Project>
 
             """;
-        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(project)))[..24];
+        var key = Convert.ToHexStringLower(Sha256.HashData(Encoding.UTF8.GetBytes(project)))[..24];
         var dir = Path.Combine(Cache, key);
         Directory.CreateDirectory(dir);
         // One restore at a time per set of libraries; other compilations wait for its result.

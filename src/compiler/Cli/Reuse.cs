@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace BSharp;
@@ -17,7 +16,7 @@ internal static class Reuse
     public static string? Key(string command, BuildOptions o, IEnumerable<string> files)
     {
         if (o.KeepC || o.Web || o.Measure != Measure.None) return null;
-        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var h = new Sha256();
         void Add(string s) { h.AppendData(Encoding.UTF8.GetBytes(s)); h.AppendData([0]); }
         Add(Incremental.Tool.Value);
         Add(NativeToolchain.Stamp);
@@ -34,7 +33,7 @@ internal static class Reuse
             Add(bytes.Length.ToString(CultureInfo.InvariantCulture));
             h.AppendData(bytes);
         }
-        return Convert.ToHexStringLower(h.GetHashAndReset())[..32];
+        return Convert.ToHexStringLower(h.Finish())[..32];
     }
 
     private static readonly string[] s_parts = ["", ".bsdbg"];

@@ -233,7 +233,7 @@ public static partial class Cli
         // What .NET has may change without any change in the package.
         if (!u.Fetched || u.Closure(false).Append(u).Any(Projects.UsesDotnet)) return null;
         var text = string.Join('\n', u.Closure(false).Append(u).Select(x => x.Fetched ? x.Checksum : null).Append(ToolStamp.Value));
-        return u.Closure(false).Any(x => !x.Fetched) ? null : Path.Combine(PackageCache.Root, "checked", Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..32]);
+        return u.Closure(false).Any(x => !x.Fetched) ? null : Path.Combine(PackageCache.Root, "checked", Convert.ToHexStringLower(Sha256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..32]);
     }
     private static readonly Lazy<string> ToolStamp = new(() => string.Join(';',
         Directory.EnumerateFiles(AppContext.BaseDirectory, "*").Concat(Directory.EnumerateFiles(Path.Combine(Frontend.Root, "lib"), "*.bs", SearchOption.AllDirectories))
