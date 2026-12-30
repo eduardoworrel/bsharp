@@ -118,3 +118,35 @@ test "ranges of text"
     string s = "abcdef";
     Assert.True(s[1..3] == "bc" && s[^2..] == "ef" && s[..2] == "ab");
 }
+
+test "normal forms"
+{
+    string apart = "e\u0301";
+    Assert.Equal("é", apart.Normalize());
+    Assert.Equal(apart, "é".Normalize(NormalizationForm.FormD));
+    Assert.True("é" != apart && "é".IsNormalized() && !apart.IsNormalized());
+    // Marks go in one order: the dot below comes before the dot above.
+    Assert.Equal("ṩ", "s\u0307\u0323".Normalize());
+    Assert.Equal("s\u0323\u0307", "ṩ".Normalize(NormalizationForm.FormD));
+    // Hangul follows a rule instead of a table.
+    Assert.Equal("각", "\u1100\u1161\u11a8".Normalize());
+    Assert.Equal(3, "각".Normalize(NormalizationForm.FormD).CharCount);
+    // Variants go away only in the K forms.
+    Assert.Equal("ﬁ ² Å", "ﬁ ² \u212b".Normalize());
+    Assert.Equal("fi 2 Å", "ﬁ ² \u212b".Normalize(NormalizationForm.FormKC));
+    Assert.Equal("", "".Normalize());
+    // Many marks on one letter.
+    string many = "\u0301\u0323".Repeat(5000);
+    Assert.Equal("ạ" + "\u0323".Repeat(4999) + "\u0301".Repeat(5000), $"a{many}".Normalize());
+}
+
+test "characters as people see them"
+{
+    static string Parts(string text) => text.Graphemes().Join("|");
+    Assert.Equal("a|e\u0301|z", Parts("ae\u0301z"));
+    Assert.Equal("👨‍👩‍👧|👍🏽|🇧🇷|🇵🇹|x", Parts("👨‍👩‍👧👍🏽🇧🇷🇵🇹x"));
+    Assert.Equal("\r\n|a|\n", Parts("\r\na\n"));
+    Assert.Equal("क्षि|न", Parts("क्षिन"));
+    Assert.Equal("각|\u1100\u1161\u11a8", Parts("각\u1100\u1161\u11a8"));
+    Assert.Equal(0, "".Graphemes().Count());
+}

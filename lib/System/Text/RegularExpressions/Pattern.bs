@@ -1,0 +1,572 @@
+namespace System.Text.RegularExpressions;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+[Flags]
+public enum RegexOptions
+{
+    None = 0,
+    IgnoreCase = 1,
+    /// `^` and `$` also match at the start and end of each line.
+    Multiline = 2,
+    /// `.` also matches a line feed.
+    Singleline = 4,
+    /// White space in the pattern is ignored and `#` starts a comment.
+    IgnorePatternWhitespace = 8,
+    /// Groups without a name do not capture.
+    ExplicitCapture = 16,
+}
+
+/// Why a pattern is not valid.
+public sealed class RegexError
+{
+    public readonly string Pattern;
+    public readonly string Message;
+    /// Byte of the pattern where the problem is.
+    public readonly int Position;
+    public RegexError(move string pattern, move string message, int position) { Pattern = move pattern; Message = move message; Position = position; }
+    public override string ToString() => $"{Message} at position {Position} of the pattern `{Pattern}`";
+}
+
+/// Characters that one step may match: ranges and Unicode categories, perhaps negated, minus another set.
+internal sealed class CharSet
+{
+    internal List<(int Low, int High)> Ranges = new();
+    /// One bit for each category, in the order of `char`.
+    internal uint Categories;
+    internal bool Negated;
+    internal bool FoldCase;
+    internal CharSet? Minus;
+    private ulong _low;
+    private ulong _high;
+
+    internal mut void Add(int low, int high) => Ranges.Add((low, high));
+    internal mut void AddAll(int[] pairs) { for (int i = 0; i < pairs.Length; i += 2) Add(pairs[i], pairs[i + 1]); }
+
+    /// Call once the set is complete: remembers the answer for every ASCII character.
+    internal mut void Seal()
+    {
+        Ranges.Sort((a, b) => a.Low.CompareTo(b.Low));
+        for (int c = 0; c < 64; c++) if (Find(c)) _low |= 1UL << c;
+        for (int c = 64; c < 128; c++) if (Find(c)) _high |= 1UL << (c - 64);
+    }
+
+    internal bool Contains(int c) => c < 64 ? (_low >> c & 1UL) != 0UL : c < 128 ? (_high >> (c - 64) & 1UL) != 0UL : Find(c);
+
+    private bool Find(int c)
+    {
+        bool found = Listed(c);
+        if (!found && FoldCase) found = Listed((int)char.ToLower((char)c)) || Listed((int)char.ToUpper((char)c)) || Listed(Fold(c));
+        return found != Negated && (Minus is null || !Minus.Contains(c));
+    }
+    private bool Listed(int c)
+    {
+        if (Categories != 0u && (Categories >> Rt.CharCategory((char)c) & 1u) != 0u) return true;
+        // Last range that starts at or below `c`; ranges may overlap, so earlier ones are looked at too.
+        for (int i = 0; i < Ranges.Count && Ranges[i].Low <= c; i++) if (c <= Ranges[i].High) return true;
+        return false;
+    }
+
+    /// The same number for every case of a letter.
+    internal static int Fold(int c) => c < 128 ? (c >= 'A' && c <= 'Z' ? c + 32 : c) : (int)char.ToLower(char.ToUpper((char)c));
+
+    // Bits of the categories Lu Ll Lt Lm Lo, Mn Mc and Pc.
+    private const uint WordCategories = 0x3eu | 0xc0u | 1u << 12;
+    internal static bool IsWord(int c)
+        => c < 128 ? c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+                   : ((WordCategories | 1u << 9) >> Rt.CharCategory((char)c) & 1u) != 0u;
+
+    private static readonly uint All = 0x3fffffffu;
+
+    /// Adds `\d`, `\w`, `\s` or their opposites. Every character has one category, so an opposite is the other categories.
+    internal mut void AddClass(char letter)
+    {
+        switch (letter)
+        {
+            case 'd': Add('0', '9'); break;
+            case 'D': Add(0, '0' - 1); Add('9' + 1, 0x10ffff); break;
+            case 'w': Categories |= WordCategories | 1u << 9; break;
+            case 'W': Categories |= All & ~(WordCategories | 1u << 9); break;
+            case 's': Categories |= 7u << 23; AddAll([9, 13, 0x85, 0x85]); break;
+            case 'S': Categories |= All & ~(7u << 23 | 1u << 26); AddAll([0, 8, 14, 31, 127, 0x84, 0x86, 0x9f]); break;
+        }
+    }
+
+    /// Adds a category by its Unicode name, as in `\p{Lu}` or `\p{L}`. False if there is none.
+    internal mut bool AddCategory(string name, bool opposite)
+    {
+        const string names = "CnLuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCo";
+        uint found = 0u;
+        for (int i = 0; i < 30; i++)
+            if (name.Length == 2 ? names.Slice(i * 2, 2) == name : name.Length == 1 && names[i * 2] == name[0]) found |= 1u << i;
+        if (found == 0u) return false;
+        Categories |= opposite ? All & ~found : found;
+        return true;
+    }
+}
+
+internal enum Edge { LineStart, LineEnd, TextStart, TextEnd, BeforeLastLine, SearchStart, Word, NotWord }
+internal enum LookKind { Ahead, NotAhead, Behind, NotBehind, Atomic }
+
+internal enum Node
+{
+    Empty,
+    Letter(int Code, bool Fold),
+    Set(int Index),
+    Cat(List<Node> Items),
+    Alt(List<Node> Items),
+    /// `Max` is -1 without a limit.
+    Repeat(Node Body, int Min, int Max, bool Lazy),
+    Group(int Index, Node Body),
+    At(Edge Edge),
+    Look(Node Body, LookKind Kind),
+    /// Text that a group captured before.
+    Again(int Group, bool Fold),
+}
+
+/// A group of the pattern that is still open.
+internal struct OpenGroup(int start, RegexOptions outside)
+{
+    internal int Start = start;
+    /// Options set inside a group end with it.
+    internal RegexOptions Outside = outside;
+    /// -1 for a group that captures nothing.
+    internal int Number = -1;
+    internal Option<LookKind> Look = Option<LookKind>.None;
+    internal List<Node> Items = new();
+    private List<Node> _choices = new();
+
+    private static Node Join(move List<Node> items)
+    {
+        if (items.Count == 0) return Node.Empty;
+        if (items.Count == 1) return items.RemoveAt(0);
+        return Node.Cat(move items);
+    }
+    internal mut void NextChoice() => _choices.Add(Join(Memory.Replace(mut Items, new List<Node>())));
+    internal move Node Close()
+    {
+        var body = Join(move Items);
+        if (_choices.Count > 0) { _choices.Add(move body); body = Node.Alt(move _choices); }
+        if (Look is Some(var look)) return Node.Look(move body, look);
+        if (Number >= 0) return Node.Group(Number, move body);
+        return body;
+    }
+}
+
+/// Turns a pattern into a tree. Follows the syntax of .NET.
+internal sealed class PatternParser
+{
+    private const int MaxRepeat = 1000;
+    private const int MaxDepth = 100;
+
+    private view string _pattern;
+    private int _at;
+    private RegexOptions _options;
+    private int _depth;
+    internal List<CharSet> Sets = new();
+    internal List<(string Name, int Group)> Names = new();
+    /// Group 0 is the whole match.
+    internal int Groups = 1;
+    /// References to groups, checked at the end because a group may come later.
+    private List<(string Name, int Position)> _references = new();
+
+    internal PatternParser(view string pattern, RegexOptions options) { _pattern = pattern; _options = options; }
+
+    private RegexError Error(string message, int position) => new RegexError(_pattern.Clone(), message.Clone(), position);
+    private bool AtEnd => _at >= _pattern.Length;
+    private bool Sees(char c) => _at < _pattern.Length && _pattern[_at] == (byte)c;
+    private bool Sees(string text) => _pattern.Length - _at >= text.Length && _pattern.Slice(_at, text.Length) == text;
+    private mut bool Eat(char c) { if (!Sees(c)) return false; _at++; return true; }
+    private mut bool Eat(string text) { if (!Sees(text)) return false; _at += text.Length; return true; }
+    private mut char Take()
+    {
+        char c = '\0';
+        _at = StringOps.DecodeChar(_pattern, _at, mut c);
+        return c;
+    }
+    private bool Has(RegexOptions option) => (_options & option) != RegexOptions.None;
+    private bool Folds => Has(RegexOptions.IgnoreCase);
+
+    internal mut Node Parse() fails RegexError
+    {
+        var node = Whole()?;
+        if (!AtEnd) fail Error("`)` closes no group", _at);
+        for (int i = 0; i < _references.Count; i++)
+            if (GroupOf(_references[i].Name) < 0) fail Error($"there is no group `{_references[i].Name}`", _references[i].Position);
+        return node;
+    }
+
+    private int GroupOf(string name)
+    {
+        int number = 0;
+        if (IsNumber(name, mut number)) return number < Groups ? number : -1;
+        for (int i = 0; i < Names.Count; i++) if (Names[i].Name == name) return Names[i].Group;
+        return -1;
+    }
+    private static bool IsNumber(string text, mut int number)
+    {
+        if (text.Length == 0 || text.Length > 6) return false;
+        int n = 0;
+        for (int i = 0; i < text.Length; i++) { if (text[i] < (byte)'0' || text[i] > (byte)'9') return false; n = n * 10 + (int)text[i] - (int)'0'; }
+        number = n;
+        return true;
+    }
+
+    /// Reads the whole pattern. Open groups wait in a list and not in the call stack, which is small in WebAssembly.
+    private mut Node Whole() fails RegexError
+    {
+        var outer = new List<OpenGroup>();
+        var group = new OpenGroup(0, _options);
+        while (true)
+        {
+            SkipSpace()?;
+            int start = _at;
+            if (AtEnd || Sees(')') && outer.Count == 0) break;
+            if (Eat('|')) { group.NextChoice(); continue; }
+            if (Eat(')'))
+            {
+                _options = group.Outside;
+                var node = Memory.Replace(mut group, outer.RemoveAt(outer.Count - 1)).Close();
+                AddRepeated(mut group.Items, move node)?;
+            }
+            else if (Eat('('))
+            {
+                if (Open(start)? is Some(var inner))
+                {
+                    if (outer.Count + 2 > MaxDepth) fail Error("the pattern has too many nested groups", _at);
+                    outer.Add(Memory.Replace(mut group, move inner));
+                }
+                else AddRepeated(mut group.Items, Node.Empty)?;
+            }
+            else AddRepeated(mut group.Items, Item()?)?;
+        }
+        if (outer.Count > 0) fail Error("the group is not closed", group.Start);
+        return (move group).Close();
+    }
+
+    private mut void SkipSpace() fails RegexError
+    {
+        while (!AtEnd)
+        {
+            if (Sees("(?#"))
+            {
+                int start = _at;
+                while (!AtEnd && !Sees(')')) _at++;
+                if (!Eat(')')) fail Error("the comment is not closed", start);
+            }
+            else if (Has(RegexOptions.IgnorePatternWhitespace) && Sees('#')) { while (!AtEnd && !Sees('\n')) _at++; }
+            else if (Has(RegexOptions.IgnorePatternWhitespace) && (_pattern[_at] == (byte)' ' || _pattern[_at] >= 9 && _pattern[_at] <= 13)) _at++;
+            else break;
+        }
+    }
+
+    /// Adds an item with the quantifier that follows it, if there is one.
+    private mut void AddRepeated(mut List<Node> items, move Node item) fails RegexError
+    {
+        SkipSpace()?;
+        if (Quantifier()? is Some(var (min, max)))
+        {
+            bool lazy = Eat('?');
+            bool keep = !lazy && Eat('+');
+            if (item is Node.At or Node.Empty) { if (min > 0) items.Add(move item); }
+            else if (keep) items.Add(Node.Look(Node.Repeat(move item, min, max, false), LookKind.Atomic));
+            else items.Add(Node.Repeat(move item, min, max, lazy));
+            SkipSpace()?;
+            int again = _at;
+            if (Quantifier()?.IsSome) fail Error("a quantifier follows another one", again);
+        }
+        else items.Add(move item);
+    }
+
+    /// `*`, `+`, `?`, `{n}`, `{n,}` or `{n,m}`. Any other `{` is an ordinary character.
+    private mut Option<(int Min, int Max)> Quantifier() fails RegexError
+    {
+        if (Eat('*')) return Option<(int Min, int Max)>.Some((0, -1));
+        if (Eat('+')) return Option<(int Min, int Max)>.Some((1, -1));
+        if (Eat('?')) return Option<(int Min, int Max)>.Some((0, 1));
+        if (!Sees('{')) return Option<(int Min, int Max)>.None;
+        int start = _at;
+        _at++;
+        int min = Digits()?;
+        int max = min;
+        if (min >= 0 && Eat(',')) { max = Digits()?; }
+        if (min < 0 || !Eat('}')) { _at = start; return Option<(int Min, int Max)>.None; }
+        if (max >= 0 && max < min) fail Error("the limits of the quantifier are reversed", start);
+        return Option<(int Min, int Max)>.Some((min, max));
+    }
+
+    /// A number, or -1 if there is none here.
+    private mut int Digits() fails RegexError
+    {
+        int start = _at;
+        int n = 0;
+        while (!AtEnd && _pattern[_at] >= (byte)'0' && _pattern[_at] <= (byte)'9')
+        {
+            n = n * 10 + (int)_pattern[_at] - (int)'0';
+            if (n > MaxRepeat) fail Error($"a quantifier may repeat at most {MaxRepeat} times", start);
+            _at++;
+        }
+        return _at == start ? -1 : n;
+    }
+
+    private Node Letter(int code) => Node.Letter(code, Folds && HasCase(code));
+    private static bool HasCase(int c) => char.ToLower((char)c) != (char)c || char.ToUpper((char)c) != (char)c;
+
+    private mut Node AddSet(move CharSet set)
+    {
+        set.Seal();
+        Sets.Add(move set);
+        return Node.Set(Sets.Count - 1);
+    }
+    private mut Node ClassNode(char letter) { var set = new CharSet(); set.AddClass(letter); return AddSet(move set); }
+
+    private mut Node Item() fails RegexError
+    {
+        int start = _at;
+        char c = Take();
+        switch (c)
+        {
+            case '[': return AddSet(Brackets(start)?);
+            case '\\': return Escape(start)?;
+            case '^': return Node.At(Has(RegexOptions.Multiline) ? Edge.LineStart : Edge.TextStart);
+            case '$': return Node.At(Has(RegexOptions.Multiline) ? Edge.LineEnd : Edge.BeforeLastLine);
+            case '.':
+                var any = new CharSet();
+                if (Has(RegexOptions.Singleline)) any.Add(0, 0x10ffff);
+                else { any.Add(0, 9); any.Add(11, 0x10ffff); }
+                return AddSet(move any);
+            case '*' or '+' or '?': fail Error("there is nothing to repeat", start);
+            case '{':
+                _at = start;
+                if (Quantifier()?.IsSome) fail Error("there is nothing to repeat", start);
+                _at = start + 1;
+                break;
+        }
+        return Letter((int)c);
+    }
+
+    /// What follows a `(`. None for `(?i)`, which holds until the end of the group around it.
+    private mut Option<OpenGroup> Open(int start) fails RegexError
+    {
+        var group = new OpenGroup(start, _options);
+        if (!Eat('?')) { if (!Has(RegexOptions.ExplicitCapture)) group.Number = Groups++; }
+        else if (Eat(':')) { }
+        else if (Eat('=')) group.Look = Option<LookKind>.Some(LookKind.Ahead);
+        else if (Eat('!')) group.Look = Option<LookKind>.Some(LookKind.NotAhead);
+        else if (Eat("<=")) group.Look = Option<LookKind>.Some(LookKind.Behind);
+        else if (Eat("<!")) group.Look = Option<LookKind>.Some(LookKind.NotBehind);
+        else if (Eat('>')) group.Look = Option<LookKind>.Some(LookKind.Atomic);
+        else if (Eat("P<") || Eat('<')) group.Number = NameGroup('>')?;
+        else if (Eat('\'')) group.Number = NameGroup('\'')?;
+        else if (Eat('(')) fail Error("conditional groups are not supported", start);
+        else
+        {
+            Flags(start)?;
+            if (Eat(')')) return Option<OpenGroup>.None;
+            if (!Eat(':')) fail Error("the group options are not valid", start);
+        }
+        return Option<OpenGroup>.Some(move group);
+    }
+
+    private mut void Flags(int start) fails RegexError
+    {
+        bool on = true;
+        while (!AtEnd && !Sees(')') && !Sees(':'))
+        {
+            if (Eat('-')) { on = false; continue; }
+            var option = RegexOptions.None;
+            switch (Take())
+            {
+                case 'i': option = RegexOptions.IgnoreCase; break;
+                case 'm': option = RegexOptions.Multiline; break;
+                case 's': option = RegexOptions.Singleline; break;
+                case 'x': option = RegexOptions.IgnorePatternWhitespace; break;
+                case 'n': option = RegexOptions.ExplicitCapture; break;
+                default: fail Error("the group options are not valid", start);
+            }
+            _options = on ? _options | option : _options & ~option;
+        }
+    }
+
+    /// Reads a name and gives its group; the same name used again is the same group.
+    private mut int NameGroup(char end) fails RegexError
+    {
+        int start = _at;
+        view string name = Name(end)?;
+        for (int i = 0; i < Names.Count; i++) if (Names[i].Name == name) return Names[i].Group;
+        int number = 0;
+        if (IsNumber(name, mut number)) fail Error("the name of a group cannot be a number", start);
+        Names.Add((name.Clone(), Groups));
+        return Groups++;
+    }
+
+    private mut view string Name(char end) fails RegexError
+    {
+        int start = _at;
+        while (!AtEnd && CharSet.IsWord((int)Peek())) Take();
+        int length = _at - start;
+        if (length == 0 || !Eat(end)) fail Error("the name of the group is not valid", start);
+        return _pattern.Slice(start, length);
+    }
+    private char Peek() { char c = '\0'; StringOps.DecodeChar(_pattern, _at, mut c); return c; }
+
+    private mut Node Escape(int start) fails RegexError
+    {
+        if (AtEnd) fail Error("the pattern ends with `\\`", start);
+        char c = Peek();
+        switch (c)
+        {
+            case 'd' or 'D' or 'w' or 'W' or 's' or 'S': _at++; return ClassNode(c);
+            case 'p' or 'P':
+                _at++;
+                // Negated as a whole, so that ignoring case comes before the negation.
+                var set = new CharSet();
+                set.FoldCase = Folds;
+                set.Negated = c == 'P';
+                Category(mut set, false, start)?;
+                return AddSet(move set);
+            case 'b': _at++; return Node.At(Edge.Word);
+            case 'B': _at++; return Node.At(Edge.NotWord);
+            case 'A': _at++; return Node.At(Edge.TextStart);
+            case 'z': _at++; return Node.At(Edge.TextEnd);
+            case 'Z': _at++; return Node.At(Edge.BeforeLastLine);
+            case 'G': _at++; return Node.At(Edge.SearchStart);
+            case 'k':
+                _at++;
+                if (!Eat('<') && !Eat('\'')) fail Error("`\\k` needs a group, as in `\\k<name>`", start);
+                char end = _pattern[_at - 1] == (byte)'<' ? '>' : '\'';
+                return Reference(Name(end)?, start);
+        }
+        if (c >= '1' && c <= '9')
+        {
+            int from = _at;
+            while (!AtEnd && _pattern[_at] >= (byte)'0' && _pattern[_at] <= (byte)'9' && _at - from < 6) _at++;
+            return Reference(_pattern.Slice(from, _at - from), start);
+        }
+        return Letter(EscapedLetter(start)?);
+    }
+
+    // Names are numbered as they appear, so a reference to a later group is resolved when the code is made.
+    private mut Node Reference(view string name, int start)
+    {
+        _references.Add((name.Clone(), start));
+        return Node.Again(_references.Count - 1, Folds);
+    }
+    internal int ReferencedGroup(int reference) => GroupOf(_references[reference].Name);
+
+    /// The character after `\`, inside or outside brackets.
+    private mut int EscapedLetter(int start) fails RegexError
+    {
+        char c = Take();
+        switch (c)
+        {
+            case 't': return 9;
+            case 'n': return 10;
+            case 'v': return 11;
+            case 'f': return 12;
+            case 'r': return 13;
+            case 'a': return 7;
+            case 'e': return 27;
+            case '0': return 0;
+            case 'x': if (Sees("{")) return Braced(start)?; return Hex(2, start)?;
+            case 'u': if (Sees("{")) return Braced(start)?; return Hex(4, start)?;
+            case 'c':
+                if (AtEnd) fail Error("the escape is not complete", start);
+                char control = char.ToUpper(Take());
+                if (control < '@' || control > '_') fail Error("the control character is not valid", start);
+                return (int)control - 64;
+        }
+        if (CharSet.IsWord((int)c)) fail Error($"`\\{c}` has no meaning", start);
+        return (int)c;
+    }
+
+    private mut int Hex(int digits, int start) fails RegexError
+    {
+        int n = 0;
+        for (int i = 0; i < digits; i++)
+        {
+            int d = AtEnd ? -1 : HexDigit(_pattern[_at]);
+            if (d < 0) fail Error($"the escape needs {digits} hexadecimal digits", start);
+            n = n * 16 + d;
+            _at++;
+        }
+        if (n >= 0xd800 && n < 0xe000) fail Error("the escape is half a character; write the whole one as `\\u{…}`", start);
+        return n;
+    }
+    private mut int Braced(int start) fails RegexError
+    {
+        _at++;
+        int n = 0;
+        int from = _at;
+        while (!AtEnd && HexDigit(_pattern[_at]) >= 0 && n <= 0x10ffff) { n = n * 16 + HexDigit(_pattern[_at]); _at++; }
+        if (_at == from || !Eat('}') || n > 0x10ffff || n >= 0xd800 && n < 0xe000) fail Error("the escape is not a character", start);
+        return n;
+    }
+    private static int HexDigit(byte b)
+    {
+        int c = (int)b;
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    }
+
+    private mut void Category(mut CharSet set, bool opposite, int start) fails RegexError
+    {
+        if (!Eat('{')) fail Error("`\\p` needs a category, as in `\\p{L}`", start);
+        int from = _at;
+        while (!AtEnd && !Sees('}')) _at++;
+        view string name = _pattern.Slice(from, _at - from);
+        if (!Eat('}') || !set.AddCategory(name, opposite)) fail Error($"there is no Unicode category `{name}`", start);
+    }
+
+    /// The part of `[...]` after the bracket.
+    private mut CharSet Brackets(int start) fails RegexError
+    {
+        var set = new CharSet();
+        set.FoldCase = Folds;
+        set.Negated = Eat('^');
+        bool first = true;
+        while (true)
+        {
+            if (AtEnd) fail Error("the character class is not closed", start);
+            if (!first && Eat(']')) break;
+            if (!first && Eat("-["))
+            {
+                if (++_depth > MaxDepth) fail Error("the pattern has too many nested groups", _at);
+                var minus = Brackets(_at - 1)?;
+                _depth--;
+                minus.Seal();
+                set.Minus = move minus;
+                if (!Eat(']')) fail Error("a subtraction must be the last part of the character class", _at);
+                break;
+            }
+            first = false;
+            int from = _at;
+            int low = ClassLetter(mut set)?;
+            if (low < 0 || !Sees('-') || Sees("-]") || Sees("-[")) { if (low >= 0) set.Add(low, low); continue; }
+            _at++;
+            if (AtEnd) fail Error("the character class is not closed", start);
+            int high = ClassLetter(mut set)?;
+            if (high < 0) fail Error("a range cannot end with a class", from);
+            if (high < low) fail Error("the range is reversed", from);
+            set.Add(low, high);
+        }
+        return set;
+    }
+
+    /// One character, or -1 after adding a class such as `\d`.
+    private mut int ClassLetter(mut CharSet set) fails RegexError
+    {
+        int start = _at;
+        char c = Take();
+        if (c != '\\') return (int)c;
+        if (AtEnd) fail Error("the pattern ends with `\\`", start);
+        c = Peek();
+        switch (c)
+        {
+            case 'd' or 'D' or 'w' or 'W' or 's' or 'S': _at++; set.AddClass(c); return -1;
+            case 'p' or 'P': _at++; Category(mut set, c == 'P', start)?; return -1;
+            case 'b': _at++; return 8;
+        }
+        return EscapedLetter(start)?;
+    }
+}

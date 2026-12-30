@@ -166,6 +166,7 @@ bs_str bs_float_to_string(float v);
 bs_str bs_double_to_string(double v);
 bs_str bs_format_int(int64_t v, bs_str format);
 bs_str bs_format_double(double v, bs_str format);
+bs_str bs_double_digits(double v, int32_t digits, bool significant, bool single);
 bool bs_parse_int(bs_str s, int64_t* v);
 bool bs_parse_uint(bs_str s, uint64_t* v);
 bool bs_parse_double(bs_str s, double* v);
@@ -197,6 +198,7 @@ int bs_run_tests(const bs_test* tests, int count);
 // ---- modules: runtime/NAME.c is linked when the program uses bs_NAME_... ----
 
 int32_t bs_text_char_width(uint32_t c);
+bs_str bs_normalize_text(bs_str s, int32_t form);
 int32_t bs_text_cluster(bs_str s, int32_t at, int32_t* width);
 int32_t bs_text_width(bs_str s);
 
