@@ -305,7 +305,8 @@ internal sealed class HttpPool
             while (at >= 0 && g.Value.All[at].Key != key) at--;
             if (at < 0) return null;
             var found = g.Value.All.RemoveAt(at);
-            if (found.Wire.Value.Lock().Value.IsQuiet()) return move found.Wire;
+            bool quiet = found.Wire.Value.Lock().Value.IsQuiet();
+            if (quiet) return move found.Wire;
         }
     }
     public int Count => _idle.Value.Lock().Value.All.Count;
