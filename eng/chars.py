@@ -31,14 +31,15 @@ FIRST_UNIVERSAL = 29
 
 USE = 'O B N GB SUB H HVM IS SK HN R CS ZWNJ WJ CGJ VS S FABV FBLW FPST FMABV FMBLW FMPST MPRE MABV MBLW MPST CMABV CMBLW VPRE VABV VBLW VPST VMPRE VMABV VMBLW VMPST SMABV SMBLW'.split()
 # Where the engine differs from what the Unicode data say.
-OVERRIDES = {0x193a: 'VMABV', 0xaa29: 'VMABV', 0x10a0d: 'VMBLW', 0xa9be: 'MPST', 0x10a0c: 'VPST', 0x1a18: 'VABV', 0xaa36: 'MBLW', 0x10a38: 'CMBLW', 0xaa35: 'MABV', 0x11134: 'CMABV', 0x1e94a: 'CMBLW', 0x10d27: 'CMABV', 0x16f4f: 'CMBLW', 0x11302: 'VMABV', 0x11303: 'VMABV', 0x1bf2: 'CMBLW', 0x1bf3: 'CMBLW', 0x1b6c: 'SMBLW', **{c: 'SMABV' for c in (0x1b6b, *range(0x1b6d, 0x1b74))},
+OVERRIDES = {**{c: 'VABV' for c in (0xf74, 0xf77, 0xf79)}, **{c: 'VBLW' for c in (0xf72, 0xf7a, 0xf7b, 0xf7c, 0xf7d, 0xf80, 0xf84)}, 0xf7f: 'B', 0xf18: 'VBLW', 0xf19: 'VBLW', 0xf3e: 'VPST', 0xf3f: 'VPRE', 0xf86: 'VMABV', 0xf87: 'VMABV', 0xf71: 'CMBLW', 0xf35: 'FMABV', 0xf37: 'FMABV',
+             0xdca: 'HVM', 0x193a: 'VMABV', 0xaa29: 'VMABV', 0x10a0d: 'VMBLW', 0xa9be: 'MPST', 0x10a0c: 'VPST', 0x1a18: 'VABV', 0xaa36: 'MBLW', 0x10a38: 'CMBLW', 0xaa35: 'MABV', 0x11134: 'CMABV', 0x1e94a: 'CMBLW', 0x10d27: 'CMABV', 0x16f4f: 'CMBLW', 0x11302: 'VMABV', 0x11303: 'VMABV', 0x1bf2: 'CMBLW', 0x1bf3: 'CMBLW', 0x1b6c: 'SMBLW', **{c: 'SMABV' for c in (0x1b6b, *range(0x1b6d, 0x1b74))},
              **{c: 'VMABV' for c in (*range(0x1e944, 0x1e94a), 0x10d24, 0x10d25, 0x10d26)}, 0x111da: 'GB', 0x114c1: 'VMABV', **{c: 'VABV' for c in (0x1112a, 0x1112b, 0x11131, 0x11132)}, **{c: 'VBLW' for c in (0x11127, 0x11128, 0x11129, 0x1112d, 0x11130)}, **{c: 'VBLW' for c in range(0x16f51, 0x16f88)}, **{c: 'VMBLW' for c in range(0x16f8f, 0x16f93)}}
 def universal(c, insc, inpc, cat):
     """The kind of a character in the syllables of the Universal Shaping Engine, from its syllabic category and place."""
     top, bottom = inpc.startswith('Top'), inpc.startswith('Bottom') or inpc == 'Overstruck'
     left = 'Left' in inpc
     if c in OVERRIDES: return OVERRIDES[c]
-    if insc == 'Joiner': return 'O'
+    if insc == 'Joiner': return 'CGJ'
     if insc == 'Non_Joiner': return 'ZWNJ'
     if 0xfe00 <= c <= 0xfe0f: return 'VS'
     if c == 0x1a60: return 'SK'
@@ -63,9 +64,9 @@ def universal(c, insc, inpc, cat):
 
 def place(p):
     if 'Left' in p: return 1
-    if p.startswith('Top'): return 2
+    if p.startswith('Top') and p != 'Top_And_Right': return 2
     if p.startswith('Bottom'): return 3
-    return 4 if p == 'Right' else 0
+    return 4 if p in ('Right', 'Top_And_Right') else 0
 
 def main():
     short = {'Left_To_Right': 'L', 'Right_To_Left': 'R', 'Arabic_Letter': 'AL', 'European_Number': 'EN'}
@@ -73,7 +74,7 @@ def main():
     names = {'Non_Joining': 'U', 'Join_Causing': 'C', 'Dual_Joining': 'D', 'Right_Joining': 'R', 'Left_Joining': 'L', 'Transparent': 'T'}
     # Marks on the same letter are put in this order, which is not quite the canonical one: it is what fonts expect.
     order = {10: 22, 11: 15, 12: 16, 13: 17, 14: 23, 15: 18, 16: 19, 17: 20, 18: 21, 19: 14, 20: 24, 21: 12, 22: 25, 23: 13, 24: 10, 25: 11,
-             27: 28, 28: 29, 29: 30, 30: 31, 31: 32, 32: 33, 33: 27, 84: 0, 91: 0, 103: 3, 130: 132, 132: 131}
+             27: 28, 28: 29, 29: 30, 30: 31, 31: 32, 32: 33, 33: 27, 84: 4, 91: 5, 103: 3, 130: 132, 132: 131}
     codes = dict(reversed(l.split('=')) for l in subprocess.run(['perl', '-e', 'use Unicode::UCD qw(prop_values prop_value_aliases); for (prop_values("sc")) { my @a = prop_value_aliases("sc", $_); print "$a[0]=$a[1]\n" if $a[0] }'], capture_output=True, text=True, check=True).stdout.split())
     known = {t.strip() for t in TAGS} | {'deva', 'beng', 'guru', 'gujr', 'orya', 'taml', 'telu', 'knda', 'mlym', 'mymr', 'laoo', 'nkoo', 'hira', 'zyyy', 'zinh', 'zzzz'}
     more = UNIVERSAL + sorted(c for c in codes.values() if c not in UNIVERSAL and c.lower() not in known)
@@ -86,7 +87,13 @@ def main():
         flags = (1 if cat[0] == 'M' else 0) | (2 if emoji[c] in ('Y', 'Yes') else 0) | (4 if ignorable else 0)
         kind = SYLLABIC.get(insc[c], 'X')
         if kind in ('SM', 'A') and cat[0] != 'M' and cat != 'Lm': kind = 'PLACE'  # a sign that stands by itself
-        r = (BIDI.index(short.get(bc[c], bc[c])), JOIN.index(names.get(jt[c], jt[c])), SYLS.index(kind), place(inpc[c]), scripts.get(script[c], OTHER), flags, 127 if c == 0xf39 else 254 if c == 0x1a60 else order.get(unicodedata.combining(chr(c)), unicodedata.combining(chr(c))))
+        if c in (0x953, 0x954): kind = 'SM'
+        if c == 0xb55: kind = 'N'
+        if c in (0xa72, 0xa73): kind = 'C'
+        if c == 0xa51: kind = 'M'
+        if c in (0xafb, 0xafd, 0xafe, 0xaff): kind = 'N'
+        if 0xa8f2 <= c <= 0xa8f7: kind = 'SYM'
+        r = (BIDI.index(short.get(bc[c], bc[c])), JOIN.index(names.get(jt[c], jt[c])), SYLS.index(kind), place(inpc[c]), scripts.get(script[c], OTHER), flags, 127 if c == 0xf39 else 254 if c == 0xfc6 else 254 if c == 0x1a60 else order.get(unicodedata.combining(chr(c)), unicodedata.combining(chr(c))))
         r += (USE.index(universal(c, insc[c], inpc[c], cat)),)
         if r != last:
             if r not in index: index[r] = len(records); records.append(r)

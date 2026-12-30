@@ -98,7 +98,7 @@ Focus, scroll position and cursor belong to an element. Without a key, an elemen
 
 ## Scripts and directions
 
-Windows and pages show any script the system has fonts for. Emoji have their colours. Letters that join (Arabic), marks and the syllables of Indic scripts take the form their font gives them, and text that mixes directions is put in order. A text that begins with a letter of a right-to-left script starts at the right side, in fields too. In a terminal, that is up to the terminal.
+Windows and pages show any script the system has fonts for. Emoji have their colours. Letters that join (Arabic), marks and the syllables of the scripts of India, Southeast Asia and other regions take the form their font gives them, and text that mixes directions is put in order. A text that begins with a letter of a right-to-left script starts at the right side, in fields too. In a terminal, that is up to the terminal.
 
 Chinese, Japanese, Korean and other languages are written through the input method of the system: IBus or fcitx on Linux, and the ones that come with Windows and macOS. What is being composed shows underlined in the field, and only finished text reaches the app. Password fields do not use them.
 
@@ -158,11 +158,11 @@ test "counts"
 
 `Ui` records a flat `Tree` of nodes. `Tree.Layout` places them with a few rules of flexbox, measuring text with the backend (`TextMetrics`). `Scene` keeps focus, scrolling and text editing for terminals and windows. `TerminalPainter` and `WindowPainter` draw the scene; `WebApp` turns the same tree into changes to the page. `Host` turns input into messages and keeps timers, tasks and movements.
 
-In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning) and `runtime/gfx/color.h` (emoji: PNG pictures and COLR outlines), `runtime/win.c` with one file for each system in `runtime/win/` (Linux: the X11 protocol in `x11.h`, input methods in `ibus.h` and screen readers in `atspi.h`, both over D-Bus in `dbus.h`), and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
+In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning, with `southeast.h` for Khmer and Burmese and `universal.h` for the scripts of the Universal Shaping Engine) and `runtime/gfx/color.h` (emoji: PNG pictures and COLR outlines), `runtime/win.c` with one file for each system in `runtime/win/` (Linux: the X11 protocol in `x11.h`, input methods in `ibus.h` and screen readers in `atspi.h`, both over D-Bus in `dbus.h`), and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
 
 Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen), `eng/run-uia.py` (UI Automation, in Wine), `eng/run-cocoa.py` (the window of macOS, on a Mac or with GNUstep), `eng/run-text.py` (compares shaping with HarfBuzz and order with ICU) and `eng/run-web.mjs` (Chromium).
 
 ## Not there yet
 
-- Windows: the letter rules of the scripts that only some regions use, such as Javanese, Balinese and Tai Tham.
+- The letter rules of a few scripts are written from their descriptions and were not compared with another program, because there was no font to test with: Old Uyghur, Chorasmian, Makasar, Nandinagari, Dives Akuru, Khitan small script, Cypro-Minoan, Tangsa, Toto, Vithkuqi, Kawi and Nag Mundari.
 - The macOS window has not been tried on a Mac. Its tests on Linux use GNUstep in the place of Cocoa, which checks how it opens and what it tells screen readers, not what it draws.

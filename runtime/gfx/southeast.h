@@ -1,4 +1,4 @@
-// The syllables of Khmer, Burmese and Tibetan: signs written before the letter they follow in speech, letters under others, and the
+// The syllables of Khmer and Burmese: signs written before the letter they follow in speech, letters under others, and the
 // dotted circle under signs with no letter. Included by shape.h.
 
 // Kinds that these scripts have besides those of chars.h.
@@ -48,7 +48,7 @@ static int khmer_signs(const letter* v, int n, int i) { for (;;) { int j = i; wh
 static int khmer_end(const letters* b, int i, bool* broken) {
     const letter* v = b->v; int n = b->n, s = i;
     *broken = !LETTER(i) && !AKIN(i, SY_PLACE);
-    if (!*broken) { i++; if (AKIN(i, SY_ROBAT)) i++; else if (JOINER(i) && AKIN(i + 1, SY_ROBAT)) i += 2; }
+    if (!*broken) { bool letter = LETTER(i); i++; if (letter && AKIN(i, SY_ROBAT)) i++; else if (letter && JOINER(i) && AKIN(i + 1, SY_ROBAT)) i += 2; }
     if (AKIN(i, SY_ROBAT)) i++;
     while (AKIN(i, SY_H) && LETTER(i + 1)) { i += 2; if (AKIN(i, SY_ROBAT)) i++; else if (JOINER(i) && AKIN(i + 1, SY_ROBAT)) i += 2; }
     if (AKIN(i, SY_H)) return i + 1;
@@ -96,29 +96,11 @@ static int burmese_end(const letters* b, int i, bool* broken) {
     if (i == s) { *broken = false; return s + 1; }
     return i;
 }
-// Signs of Tibetan stand in this order: letters below, vowels, what stands above the vowels, and the rest.
-static int tibetan_rank(uint32_t c) {
-    if (c == 0xf39 || c == 0xf71 || (c >= 0xf8d && c <= 0xfbc)) return 1;
-    if (c == 0xf3f) return 2;
-    if (c == 0xf74 || c == 0xf77 || c == 0xf79) return 3;
-    if (c == 0xf72 || (c >= 0xf7a && c <= 0xf7d) || c == 0xf80 || c == 0xf84) return 4;
-    if (c == 0xf18 || c == 0xf19) return 5;
-    if (c == 0xf3e) return 6;
-    if (c == 0xf7e || c == 0xf82 || c == 0xf83 || c == 0xf86 || c == 0xf87) return 7;
-    return c == 0xf35 || c == 0xf37 ? 8 : 0;
-}
-static int tibetan_end(const letters* b, int i, bool* broken) {
-    int n = b->n, rank = tibetan_rank(b->v[i].c);
-    *broken = rank > 0;
-    for (i++; i < n && char_of(b->v[i].c)->flags & CH_MARK && b->v[i].c != 0xf7f; i++) { int r = tibetan_rank(b->v[i].c); if (r && r < rank) break; rank = r; }
-    return i;
-}
-
 static void split_syllables(letters* b, int script) {
     uint8_t number = 0; uint32_t circle = glyph_of(b->f, 0x25cc);
-    for (int i = 0; i < b->n; i++) b->v[i].cat = (uint8_t)(script == SC_KHMR ? khmer_kind(b->v[i].c) : script == SC_MYMR ? burmese_kind(b->v[i].c) : b->v[i].cat);
+    for (int i = 0; i < b->n; i++) b->v[i].cat = (uint8_t)(script == SC_KHMR ? khmer_kind(b->v[i].c) : burmese_kind(b->v[i].c));
     for (int i = 0; i < b->n;) {
-        bool broken; int end = (script == SC_KHMR ? khmer_end : script == SC_MYMR ? burmese_end : tibetan_end)(b, i, &broken);
+        bool broken; int end = (script == SC_KHMR ? khmer_end : burmese_end)(b, i, &broken);
         number = (uint8_t)(number % 254 + 1);
         if (broken && circle) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].mask = M_ALL; set_char(b, &b->v[i], 0x25cc); b->v[i].cat = SY_PLACE; end++; }
         for (; i < end; i++) b->v[i].syl = number;
@@ -171,24 +153,19 @@ static void burmese_order(letters* b, int start, int end) {
 
 static void southeast(letters* b, int script) {
     const font* f = b->f; uint32_t tag = s_script_tags[script];
-    static const feature last[] = { { T4("pres"), 1 }, { T4("abvs"), 1 }, { T4("blws"), 1 }, { T4("psts"), 1 }, { T4("haln"), 1 }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("rclt"), 1 }, { T4("liga"), 1 } };
+    static const feature last[] = { { T4("pres"), 1 | M_JOINERS }, { T4("abvs"), 1 | M_JOINERS }, { T4("blws"), 1 | M_JOINERS }, { T4("psts"), 1 | M_JOINERS }, { T4("haln"), 1 | M_JOINERS }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("rclt"), 1 }, { T4("liga"), 1 } };
     split_syllables(b, script);
     if (script == SC_KHMR) {
         EACH_SYLLABLE(b, s, e) { int k = b->v[s].cat; if (k == SY_C || k == SY_RA || k == SY_V || k == SY_PLACE) khmer_order(b, s, e); }
-        static const feature basic[] = { { T4("ccmp"), 1 }, { T4("locl"), 1 }, { T4("pref"), M_PREF }, { T4("blwf"), M_BLWF }, { T4("abvf"), M_ABVF }, { T4("pstf"), M_PSTF }, { T4("cfar"), M_HALF } };
-        RUN(basic, true, true);
-        run_features(b, f->gsub, tag, false, last, 9, false, true); // without `liga`
-    } else if (script == SC_MYMR) {
-        RUN(s_first, true, false);
+        static const feature basic[] = { { T4("ccmp"), 1 }, { T4("locl"), 1 }, { T4("pref"), M_PREF | M_JOINERS }, { T4("blwf"), M_BLWF | M_JOINERS }, { T4("abvf"), M_ABVF | M_JOINERS }, { T4("pstf"), M_PSTF | M_JOINERS }, { T4("cfar"), M_HALF | M_JOINERS } };
+        RUN(basic, true, 0);
+        run_features(b, f->gsub, tag, false, last, 9, false, 0); // without `liga`
+    } else {
+        RUN(s_first, true, 0);
         EACH_SYLLABLE(b, s, e) burmese_order(b, s, e);
         static const feature basic[][1] = { { { T4("rphf"), 1 } }, { { T4("pref"), 1 } }, { { T4("blwf"), 1 } }, { { T4("pstf"), 1 } } };
-        for (size_t i = 0; i < sizeof basic / sizeof *basic; i++) RUN(basic[i], true, true);
-        RUN(last, false, true);
-    } else {
-        static const feature first[] = { { T4("locl"), 1 }, { T4("ccmp"), 1 }, { T4("nukt"), 1 }, { T4("akhn"), 1 } }, forms[] = { { T4("rkrf"), 1 }, { T4("abvf"), 1 }, { T4("blwf"), 1 }, { T4("half"), 1 }, { T4("pstf"), 1 }, { T4("vatu"), 1 }, { T4("cjct"), 1 } };
-        RUN(first, true, false); RUN(forms, true, true);
-        EACH_SYLLABLE(b, s, e) for (int i = s + 1; i < e; i++) if (b->v[i].c == 0xf3f && !b->v[i].ligated) rotate_left(b->v, i, s); // written on the left
-        RUN(last, false, true);
+        for (size_t i = 0; i < sizeof basic / sizeof *basic; i++) RUN(basic[i], true, SEES_BOTH);
+        RUN(last, false, 0);
     }
-    EACH_SYLLABLE(b, s, e) if (script != SC_TIBT) { int at = b->v[s].at; for (int i = s; i < e; i++) if (b->v[i].at < at) at = b->v[i].at; for (int i = s; i < e; i++) b->v[i].at = at; } // the caret does not stop inside
+    EACH_SYLLABLE(b, s, e) { int at = b->v[s].at; for (int i = s; i < e; i++) if (b->v[i].at < at) at = b->v[i].at; for (int i = s; i < e; i++) b->v[i].at = at; } // the caret does not stop inside
 }

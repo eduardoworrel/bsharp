@@ -29,7 +29,8 @@ WORDS = {
     'tibt': ('NotoSerifTibetan-Regular.ttf', 0, "བོད་སྐད།|བཀྲ་ཤིས་བདེ་ལེགས།|འགྲོ་བ་མིའི་རིགས་རྒྱུད|ཨོཾ་མ་ཎི་པདྨེ་ཧཱུྃ|སངས་རྒྱས|རྫོང་ཁ|ཀཱི|ཧྲཱིཿ"),
     'latn': ('NotoSans-Regular.ttf', 0, "résumé|affine|e\u0301\u0323|AVATAR|ffi|q\u0303"),
 }
-RANDOM = {"arab": (0x600, 0x6FF), "nastaliq": (0x600, 0x6FF), "hebr": (0x591, 0x5F4), "latn": (0x41, 0x17F), "khmr": (0x1780, 0x17DD), "mymr": (0x1000, 0x109F), "tibt": (0xF40, 0xFBC)}  # any letters with any marks
+RANDOM = {"arab": (0x600, 0x6FF), "nastaliq": (0x600, 0x6FF), "hebr": (0x591, 0x5F4), "latn": (0x41, 0x17F), "khmr": (0x1780, 0x17DD), "mymr": (0x1000, 0x109F), "tibt": (0xF00, 0xFC6), "deva": (0x900, 0x97F), "beng": (0x980, 0x9FD), "guru": (0xA00, 0xA76),
+          "gujr": (0xA80, 0xAFF), "orya": (0xB00, 0xB77), "taml": (0xB80, 0xBFA), "telu": (0xC00, 0xC7F), "knda": (0xC80, 0xCF2), "mlym": (0xD00, 0xD7F), "sinh": (0xD80, 0xDF4)}  # any letters with any marks
 
 # Scripts shaped by the universal rules, with the characters that fonts tend to have. Text is made up of any letters and marks.
 REGIONAL = """Adlam:1E900-1E94B SerifAhom:11700-1173F Balinese:1B00-1B73 Batak:1BC0-1BFF Bhaiksuki:11C00-11C6C Brahmi:11000-11075 Buginese:1A00-1A1F Buhid:1740-1753 Chakma:11100-11146 Cham:AA00-AA5F SerifDogra:11800-1183B Grantha:11300-11374
@@ -38,13 +39,15 @@ REGIONAL = """Adlam:1E900-1E94B SerifAhom:11700-1173F Balinese:1B00-1B73 Batak:1
     Sharada:11180-111DF Siddham:11580-115DD Sogdian:10F30-10F59 Soyombo:11A50-11AA2 Sundanese:1B80-1BBF SylotiNagri:A800-A82C Tagalog:1700-1715 Tagbanwa:1760-1773 TaiTham:1A20-1AAD TaiViet:AA80-AADF Takri:11680-116C9 Tifinagh:2D30-2D7F
     Tirhuta:11480-114D9 ZanabazarSquare:11A00-11A47""".split()
 
-def made_up(first, last, count):
+# `joiners`: how often one stands before a mark. Not for a font without them, where HarfBuzz leaves the glyph of a space,
+# nor for Nastaliq: with more than four rules for a letter, HarfBuzz 8.3 does not look past a joiner that its own rules ask to skip.
+def made_up(first, last, count, joiners=0):
     rng = random.Random(5)
     # HarfBuzz takes these letters apart when no mark follows them, for the same picture.
     chars = [chr(c) for c in range(first, last + 1) if c not in (0x1026, 0x1109a, 0x1109c, 0x110ab)]
     letters = [c for c in chars if unicodedata.category(c) in ("Lo", "Ll", "Lu")]
     marks = [c for c in chars if unicodedata.category(c)[0] == "M"] or ["\u0301", "\u0323", "\u0308"]
-    return ["".join(rng.choice(letters) + "".join(rng.choice(marks) for _ in range(rng.choice((0, 0, 1, 1, 2)))) for _ in range(rng.randint(1, 4))) for _ in range(count)]
+    return ["".join(rng.choice(letters) + "".join((rng.choice("\u200c\u200d") if rng.random() < joiners else "") + rng.choice(marks) for _ in range(rng.choice((0, 0, 1, 1, 2)))) for _ in range(rng.randint(1, 4))) for _ in range(count)]
 
 def glyphs(line):  # glyph, advance and offset; without the empty glyphs of invisible characters
     out = [(int(g), int(x or 0), int(y or 0), int(a)) for g, x, y, a in re.findall(r"(-?\d+)(?:@(-?\d+),(-?\d+))?\+(-?\d+)", line)]
@@ -96,7 +99,7 @@ def main():
             wrong = [(w, p, q) for w, p, q in zip(words, x, y) if p != q]
             ok = a.returncode == 0 and len(x) == len(y) == len(words) and all(y) and not wrong
             return ok, f"{'ok  ' if ok else 'FAIL'} {name} {len(words)}" + ("" if ok else "\n" + a.stderr[:2000] + "\n".join(f"  {w}\n    ours     {p}\n    HarfBuzz {q}" for w, p, q in wrong[:5]))
-        jobs = [(name, font, right, words.split("|") + (made_up(*RANDOM[name], 1500) if name in RANDOM else [])) for name, (font, right, words) in WORDS.items()]
+        jobs = [(name, font, right, words.split("|") + (made_up(*RANDOM[name], 1500, 0 if name in ("hebr", "latn", "nastaliq") else 0.1) if name in RANDOM else [])) for name, (font, right, words) in WORDS.items()]
         for r in REGIONAL:
             name, _, span = r.partition(":"); first, last = (int(x, 16) for x in span.split("-")); font = f"Noto{'Serif' if name.startswith('Serif') else 'Sans'}{name.removeprefix('Serif')}-Regular.ttf"
             if not os.path.exists(FONTS + font): print("missing", font); failed += 1; continue

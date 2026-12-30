@@ -1,11 +1,7 @@
 // The syllables of the scripts with no rules of their own here: those of the Universal Shaping Engine. Included by shape.h.
 // Each character has a kind (`use` in chars.h) that says where in a syllable it may stand.
 
-#ifdef TRY
-#include TRY
-#else
 static int use_of(uint32_t c) { return char_of(c)->use; }
-#endif
 typedef struct { const uint8_t* k; int n; } kinds;
 static int many(kinds s, int i, int kind) { while (i < s.n && s.k[i] == kind) i++; return i; }
 static int one(kinds s, int i, int kind) { return i + (i < s.n && s.k[i] == kind); }
@@ -82,11 +78,11 @@ static void universal(letters* b, int script) {
         count++; from = to; i = end;
     }
     for (int i = 0; i < b->n; i++) b->v[i].cat = use_of(b->v[i].c);
-    static const feature first[] = { { T4("locl"), 1 }, { T4("ccmp"), 1 }, { T4("nukt"), 1 }, { T4("akhn"), 1 } }, rphf[] = { { T4("rphf"), M_RPHF } }, pref[] = { { T4("pref"), 1 } },
+    static const feature first[] = { { T4("locl"), 1 }, { T4("ccmp"), 1 }, { T4("nukt"), 1 }, { T4("akhn"), 1 | M_ZWJ } }, rphf[] = { { T4("rphf"), M_RPHF } }, pref[] = { { T4("pref"), 1 } },
         forms[] = { { T4("rkrf"), 1 }, { T4("abvf"), 1 }, { T4("blwf"), 1 }, { T4("half"), 1 }, { T4("pstf"), 1 }, { T4("vatu"), 1 }, { T4("cjct"), 1 } },
         joined[] = { { T4("isol"), M_ISOL }, { T4("fina"), M_FINA }, { T4("medi"), M_MEDI }, { T4("init"), M_INIT } },
-        last[] = { { T4("abvs"), 1 }, { T4("blws"), 1 }, { T4("haln"), 1 }, { T4("pres"), 1 }, { T4("psts"), 1 }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("rclt"), 1 }, { T4("liga"), 1 } };
-    if (script >= SC_UNIVERSAL) { // what a syllable looks like depends on those beside it
+        last[] = { { T4("abvs"), 1 | M_ZWJ }, { T4("blws"), 1 | M_ZWJ }, { T4("haln"), 1 | M_ZWJ }, { T4("pres"), 1 | M_ZWJ }, { T4("psts"), 1 | M_ZWJ }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("rclt"), 1 }, { T4("liga"), 1 } };
+    if (script >= SC_UNIVERSAL || script == SC_SINH || script == SC_TIBT) { // what a syllable looks like depends on those beside it
         int before = -1, was = 0;
         EACH_SYLLABLE(b, s, e) {
             bool is_one = b->v[s].pos != NO_SYLLABLE;
@@ -99,14 +95,14 @@ static void universal(letters* b, int script) {
         }
     }
     EACH_SYLLABLE(b, s, e) for (int i = s, limit = b->v[s].cat == U_R ? 1 : e - s < 3 ? e - s : 3; i < s + limit; i++) b->v[i].mask |= M_RPHF;
-    RUN(first, true, false);
+    RUN(first, true, 0);
     #define REMEMBER() for (int i = 0; i < b->n; i++) b->v[i].changed = false
-    REMEMBER(); RUN(rphf, true, true);
+    REMEMBER(); RUN(rphf, true, SEES_ZWJ);
     { EACH_SYLLABLE(b, s, e) for (int i = s; i < e && b->v[i].mask & M_RPHF; i++) if (b->v[i].changed) { b->v[i].cat = U_R; break; } }
-    REMEMBER(); RUN(pref, true, true);
+    REMEMBER(); RUN(pref, true, SEES_ZWJ);
     { EACH_SYLLABLE(b, s, e) for (int i = s; i < e; i++) if (b->v[i].changed) { b->v[i].cat = U_VPRE; break; } }
     #undef REMEMBER
-    RUN(forms, true, true);
+    RUN(forms, true, SEES_ZWJ);
     for (int s = 0; s < b->n;) {
         int e = s; while (e < b->n && b->v[e].syl == b->v[s].syl) e++;
         if (b->v[s].pos == BROKEN && circle) {
@@ -116,8 +112,8 @@ static void universal(letters* b, int script) {
         s = e;
     }
     { EACH_SYLLABLE(b, s, e) universal_order(b, s, e); }
-    RUN(joined, false, true);
-    RUN(last, false, true);
-    { EACH_SYLLABLE(b, s, e) { int first_at = b->v[s].at; for (int i = s; i < e; i++) if (b->v[i].at < first_at) first_at = b->v[i].at; for (int i = s; i < e; i++) b->v[i].at = first_at; } }
+    RUN(joined, false, 0);
+    RUN(last, false, 0);
+    if (script != SC_TIBT) { EACH_SYLLABLE(b, s, e) { int first_at = b->v[s].at; for (int i = s; i < e; i++) if (b->v[i].at < first_at) first_at = b->v[i].at; for (int i = s; i < e; i++) b->v[i].at = first_at; } } // the caret does not stop inside
     free(at); free(kind);
 }

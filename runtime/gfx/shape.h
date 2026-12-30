@@ -14,9 +14,10 @@ typedef struct {
     bool hidden, ligated, cursive, changed;
 } letter;
 typedef struct { const font* f; letter* v; int n, cap; uint16_t ligs; bool rtl; } letters;
-typedef struct { span t; uint32_t at, mask, filter; int type, flag; bool pos, syllable, joiners; } lookup;
+typedef struct { span t; uint32_t at, mask, filter; int type, flag, joiners; bool pos, syllable; } lookup;
 
-enum { M_ALL = 1, M_ISOL = 2, M_FINA = 4, M_MEDI = 8, M_INIT = 16, M_RPHF = 32, M_PREF = 64, M_BLWF = 128, M_ABVF = 256, M_HALF = 512, M_PSTF = 1024 };
+enum { M_ALL = 1, M_ISOL = 2, M_FINA = 4, M_MEDI = 8, M_INIT = 16, M_RPHF = 32, M_PREF = 64, M_BLWF = 128, M_ABVF = 256, M_HALF = 512, M_PSTF = 1024, M_APART = 2048, M_JOINERS = 4096, M_ZWJ = 8192 }; // M_APART: only within one syllable; M_JOINERS, M_ZWJ: as below
+enum { SEES_ZWJ = 1, SEES_ZWNJ = 2, SEES_BOTH = 3 }; // the joiners that keep letters apart in a lookup; it reads past the others
 #define TAG(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
 #define T4(s) TAG((s)[0], (s)[1], (s)[2], (s)[3])
 
@@ -61,8 +62,8 @@ enum { SEEN, SKIPPED, MAYBE }; // MAYBE: skipped unless it is what the lookup wa
 static int visible(const letters* b, const lookup* l, const letter* e, bool context) {
     if (ignored(b, l, e)) return SKIPPED;
     if (!e->hidden) return SEEN;
-    if (e->c == 0x200c) return l->pos || (context && !l->joiners) ? MAYBE : SEEN;
-    if (e->c == 0x200d) return l->pos || context || !l->joiners ? MAYBE : SEEN;
+    if (e->c == 0x200c) return l->pos || (context && !(l->joiners & SEES_ZWNJ)) ? MAYBE : SEEN;
+    if (e->c == 0x200d) return context || !(l->joiners & SEES_ZWJ) ? MAYBE : SEEN;
     return MAYBE;
 }
 enum { BY_GLYPH, BY_CLASS, BY_COVERAGE };
@@ -202,6 +203,7 @@ static int ligate(letters* b, const int* at, int count, uint32_t g) {
     put_glyph(b, i, g);
     if (!u16(b->f->gdef, 4) && ligature) v[i].cls = 2;
     v[i].ligated = true;
+    v[i].piece = 0;
     if (ligature) { v[i].lig = id; v[i].comp = 0; v[i].comps = (uint8_t)total; }
     for (int k = count - 1; k > 0; k--) close_gap(b, at[k], 1);
     return at[count - 1] + 1 - (count - 1);
@@ -326,7 +328,8 @@ static int position(letters* b, const lookup* l, int type, uint32_t o, int i, in
         case 4: case 5: {
             int j = i - 1;
             lookup only = *l; only.flag = 8;
-            while (j >= 0 && visible(b, &only, &v[j], false) != SEEN) j--;
+            // Of the glyphs that took the place of one, a mark stands on the first that can hold it.
+            while (j >= 0 && (visible(b, &only, &v[j], false) != SEEN || (type == 4 && j && v[j].piece && v[j - 1].piece + 1 == v[j].piece && v[j - 1].cls != 3 && v[j].lig == v[j - 1].lig && coverage(t, o + u16(t, o + 4), v[j].g) < 0))) j--;
             if (j < 0) return 0;
             int e = coverage(t, o + u16(t, o + 4), v[j].g);
             uint32_t classes = u16(t, o + 6), marks = o + u16(t, o + 8), bases = o + u16(t, o + 10);
@@ -399,11 +402,11 @@ static int collect(span t, uint32_t lang, const feature* want, int n, use* out, 
     }
     return count;
 }
-static void run_features(letters* b, span t, uint32_t script, bool pos, const feature* want, int n, bool syllable, bool joiners) {
+static void run_features(letters* b, span t, uint32_t script, bool pos, const feature* want, int n, bool syllable, int joiners) {
     use list[512];
     int count = collect(t, language(t, script), want, n, list, 512);
     for (int k = 0; k < count; k++) {
-        lookup l = { .mask = list[k].mask, .syllable = syllable, .joiners = joiners };
+        lookup l = { .mask = list[k].mask, .syllable = syllable || list[k].mask & M_APART, .joiners = joiners | (list[k].mask & M_JOINERS ? SEES_BOTH : list[k].mask & M_ZWJ ? SEES_ZWJ : 0) };
         if (!lookup_at(t, list[k].index, pos, &l)) continue;
         uint32_t first = l.at + u16(t, l.at + 6);
         bool backwards = !pos && (l.type == 8 || (l.type == 7 && u16(t, first + 2) == 8));
@@ -458,7 +461,7 @@ static void set_char(letters* b, letter* e, uint32_t c) {
 
 enum { P_START, P_REPH, P_PRE_M, P_PRE_C, P_BASE, P_AFTER_MAIN, P_ABOVE, P_BEFORE_SUB, P_BELOW, P_AFTER_SUB, P_BEFORE_POST, P_POST, P_AFTER_POST, P_SMVD, P_END };
 typedef struct { uint16_t virama, ra; uint8_t reph; char mode; bool blwf_before; uint8_t right, top, bottom; } indic;
-static const indic s_indic[] = { // SC_DEVA to SC_SINH; mode: i(mplicit), e(xplicit, with a joiner), r(epha is a character)
+static const indic s_indic[] = { // SC_DEVA to SC_MLYM; mode: i(mplicit), e(xplicit, with a joiner), r(epha is a character)
     { 0x94d, 0x930, P_BEFORE_POST, 'i', true, P_AFTER_SUB, P_AFTER_SUB, P_AFTER_SUB },
     { 0x9cd, 0x9b0, P_AFTER_SUB, 'i', true, P_AFTER_POST, P_AFTER_SUB, P_AFTER_SUB },
     { 0xa4d, 0xa30, P_BEFORE_SUB, 'i', true, P_AFTER_POST, P_AFTER_POST, P_AFTER_POST },
@@ -467,8 +470,7 @@ static const indic s_indic[] = { // SC_DEVA to SC_SINH; mode: i(mplicit), e(xpli
     { 0xbcd, 0xbb0, P_AFTER_POST, 'i', true, P_AFTER_POST, P_AFTER_SUB, P_AFTER_POST },
     { 0xc4d, 0xc30, P_AFTER_POST, 'e', false, P_AFTER_SUB, P_BEFORE_SUB, P_BEFORE_SUB },
     { 0xccd, 0xcb0, P_AFTER_POST, 'i', false, P_AFTER_SUB, P_BEFORE_SUB, P_BEFORE_SUB },
-    { 0xd4d, 0xd30, P_AFTER_MAIN, 'r', true, P_AFTER_POST, P_AFTER_POST, P_AFTER_POST },
-    { 0xdca, 0xdbb, P_AFTER_POST, 'e', true, P_AFTER_POST, P_AFTER_SUB, P_AFTER_SUB },
+    { 0xd4d, 0xd30, P_AFTER_MAIN, 'r', true, P_AFTER_POST, P_AFTER_SUB, P_AFTER_POST },
 };
 static bool is_ra(const indic* k, uint32_t c) { return c == k->ra || (c == 0x9f0 && k->ra == 0x9b0); } // Assamese has its own
 static bool is(const letter* e, int cat) { return !e->ligated && e->cat == cat; }
@@ -482,16 +484,23 @@ static int syllable_end(const letters* b, const indic* k, int i, bool* broken) {
     #define JOINER(j) (AT(j, SY_ZWJ) || AT(j, SY_ZWNJ))
     *broken = false;
     if (AT(i, SY_REPHA) || AT(i, SY_CS)) i++;
-    else if (k->mode != 'r' && i + 2 < n && is_ra(k, v[i].c) && AT(i + 1, SY_H) && (AT(i + 2, SY_V) || (AT(i + 2, SY_PLACE) && v[i + 2].c == 0x25cc))) i += 2;
-    if (AT(i, SY_SYM)) { i++; if (AT(i, SY_N)) i++; goto tail; }
+    else if (i + 2 < n && is_ra(k, v[i].c) && AT(i + 1, SY_H) && (AT(i + 2, SY_V) || (AT(i + 2, SY_PLACE) && v[i + 2].c == 0x25cc))) i += 2;
+    // The sign of a letter ra with no letter under it, and a stacker with nothing under it.
+    if (AT(i, SY_C) && is_ra(k, v[i].c) && AT(i + 1, SY_H)) {
+        int j = i + 2 + JOINER(i + 2);
+        if (AT(i + 2, SY_N) || AT(i + 2, SY_CM) || AT(j, SY_M) || AT(j, SY_H)) { *broken = true; i += 2; goto letters; }
+    }
+    if (i > s && v[s].cat == SY_CS && !(AT(i, SY_C) || AT(i, SY_V))) return s + 1;
+    if (i == s && AT(i, SY_SYM)) { i++; if (AT(i, SY_N)) i++; goto tail; }
     if (!(AT(i, SY_C) || AT(i, SY_V) || AT(i, SY_PLACE))) {
         if (i > s && v[s].cat != SY_REPHA) i = s + 1;
         if (i == s && !(AT(i, SY_N) || AT(i, SY_H) || AT(i, SY_M) || AT(i, SY_SM) || AT(i, SY_A) || AT(i, SY_CM))) return s + 1;
         *broken = true;
     } else i++;
+letters:
     for (;;) {
-        if (AT(i, SY_ZWJ) && AT(i + 1, SY_N)) i++;
-        while (AT(i, SY_N)) i++;
+        if (AT(i, SY_ZWJ) && i > s && v[i - 1].cat == SY_C) i++;
+        for (int most = 2; most && AT(i, SY_N); most--) i++;
         int j = i;
         if (JOINER(j)) j++;
         if (!AT(j, SY_H)) break;
@@ -502,10 +511,11 @@ static int syllable_end(const letters* b, const indic* k, int i, bool* broken) {
         i = j;
         goto tail;
     }
-    while (AT(i, SY_CM)) i++;
+    if (AT(i, SY_CM)) { i++; if (AT(i + JOINER(i), SY_H)) { i += JOINER(i) + 1; if (AT(i, SY_ZWNJ)) i++; goto tail; } }
     for (;;) {
         int j = i;
         while (JOINER(j)) j++;
+        if (AT(j, SY_SM) && AT(j + 1, SY_M) && v[j + 1].c == 0xa40) j++; // Gurmukhi writes the bindi before this one
         if (!AT(j, SY_M)) break;
         i = j + 1;
         if (AT(i, SY_N)) i++;
@@ -513,7 +523,8 @@ static int syllable_end(const letters* b, const indic* k, int i, bool* broken) {
     }
 tail:
     if (JOINER(i) && AT(i + 1, SY_SM)) i++;
-    while (AT(i, SY_SM)) i++;
+    if (AT(i, SY_SM)) i++;
+    if (AT(i, SY_SM)) i++;
     if (AT(i, SY_ZWNJ) && i > s && v[i - 1].cat == SY_SM) i++;
     while (AT(i, SY_A)) i++;
     return i > s ? i : s + 1;
@@ -523,24 +534,19 @@ static void rotate_left(letter* v, int from, int to) { letter e = v[from]; memmo
 
 static void indic_first(letters* b, const indic* k, uint32_t script, int start, int end) {
     letter* v = b->v; const font* f = b->f;
-    int base = end, limit = start; bool reph = false, sinhala = k->virama == 0xdca;
+    int base = end, limit = start; bool reph = false;
     if (k->mode != 'r' && start + 3 <= end && is_ra(k, v[start].c) && v[start + 1].cat == SY_H && (k->mode == 'i' ? !is_joiner(&v[start + 2]) : v[start + 2].cat == SY_ZWJ)) {
         uint16_t g[3] = { v[start].g, v[start + 1].g, v[start + 2].g };
         if (would_join(f, script, T4("rphf"), g, 2) || (k->mode == 'e' && would_join(f, script, T4("rphf"), g, 3))) { limit += 2; while (limit < end && is_joiner(&v[limit])) limit++; base = start; reph = true; }
     } else if (k->mode == 'r' && v[start].cat == SY_REPHA) { limit++; while (limit < end && is_joiner(&v[limit])) limit++; base = start; reph = true; }
-    if (sinhala) {
-        for (int i = limit; i < end; i++) if (is_consonant(&v[i])) { if (limit < i && v[i - 1].cat == SY_ZWJ) break; base = i; }
-        for (int i = base + 1; i < end; i++) if (is_consonant(&v[i])) v[i].pos = P_BELOW;
-    } else {
-        bool below = false;
-        for (int i = end; i > limit;) {
-            i--;
-            if (is_consonant(&v[i])) {
-                if (v[i].pos != P_BELOW && (v[i].pos != P_POST || below)) { base = i; break; }
-                if (v[i].pos == P_BELOW) below = true;
-                base = i;
-            } else if (start < i && v[i].cat == SY_ZWJ && v[i - 1].cat == SY_H) break;
-        }
+    bool below = false;
+    for (int i = end; i > limit;) {
+        i--;
+        if (is_consonant(&v[i])) {
+            if (v[i].pos != P_BELOW && (v[i].pos != P_POST || below)) { base = i; break; }
+            if (v[i].pos == P_BELOW) below = true;
+            base = i;
+        } else if (start < i && v[i].cat == SY_ZWJ && v[i - 1].cat == SY_H) break;
     }
     if (reph && base == start && limit - base <= 2) reph = false;
     for (int i = start; i < base; i++) if (v[i].pos > P_PRE_C) v[i].pos = P_PRE_C;
@@ -552,7 +558,10 @@ static void indic_first(letters* b, const indic* k, uint32_t script, int start, 
         if (c == SY_ZWJ || c == SY_ZWNJ || c == SY_N || c == SY_CM || c == SY_H) {
             v[i].pos = (uint8_t)last;
             if (c == SY_H && last == P_PRE_M) for (int j = i; j > start; j--) if (v[j - 1].pos != P_PRE_M) { v[i].pos = v[j - 1].pos; break; }
-        } else if (v[i].pos != P_SMVD) last = v[i].pos;
+        } else if (v[i].pos != P_SMVD) {
+            if (v[i].c == 0xa40 && i > start && v[i - 1].cat == SY_SM) v[i - 1].pos = v[i].pos;
+            last = v[i].pos;
+        }
     }
     last = base;
     for (int i = base + 1; i < end; i++) {
@@ -642,7 +651,9 @@ static void indic_last(letters* b, const indic* k, int script, int start, int en
         }
         break;
     }
-    if (v[start].pos == P_PRE_M && (!start || v[start - 1].cls == 0 || char_of(v[start - 1].c)->script <= SC_LATN)) v[start].mask |= M_INIT;
+    int before = start - 1;
+    while (before >= 0 && is_joiner(&v[before])) before--;
+    if (v[start].pos == P_PRE_M && (before < 0 || v[before].cls == 0 || char_of(v[before].c)->script <= SC_LATN || (v[before].cat == SY_PLACE && v[before].c >= 0x9e6 && v[before].c != 0x9fc))) v[start].mask |= M_INIT;
     int at = v[start].at; // the caret does not stop inside
     for (int i = start; i < end; i++) if (v[i].at < at) at = v[i].at;
     for (int i = start; i < end; i++) v[i].at = at;
@@ -673,7 +684,7 @@ static void indic_start(letters* b, int script, const indic* k) {
                 case SY_V: case SY_PLACE: case SY_CS: case SY_SYM: e->pos = P_BASE; break;
                 case SY_M: {
                     int right = script == SC_TELU ? (e->c <= 0xc42 ? P_BEFORE_SUB : P_AFTER_SUB) : script == SC_KNDA ? (e->c < 0xcc3 || e->c > 0xcd6 ? P_BEFORE_SUB : P_AFTER_SUB) : k->right;
-                    e->pos = (uint8_t)(c->place == PLACE_LEFT ? P_PRE_M : c->place == PLACE_TOP ? k->top : c->place == PLACE_BOTTOM ? k->bottom : right);
+                    e->pos = (uint8_t)(e->c == 0xa51 ? P_BELOW : c->place == PLACE_LEFT ? P_PRE_M : c->place == PLACE_TOP ? k->top : c->place == PLACE_BOTTOM ? k->bottom : right);
                     break;
                 }
                 case SY_SM: case SY_A: e->pos = e->c == 0xb01 ? P_BEFORE_SUB : P_SMVD; break;
@@ -685,7 +696,7 @@ static void indic_start(letters* b, int script, const indic* k) {
 
 // ---- everything together ----
 
-static const feature s_first[] = { { T4("ccmp"), 1 }, { T4("locl"), 1 } }, s_marks[] = { { T4("abvm"), 1 }, { T4("blwm"), 1 }, { T4("mark"), 1 }, { T4("mkmk"), 1 }, { T4("curs"), 1 }, { T4("dist"), 1 }, { T4("kern"), 1 } };
+static const feature s_first[] = { { T4("ccmp"), 1 }, { T4("locl"), 1 } }, s_marks[] = { { T4("abvm"), 1 }, { T4("blwm"), 1 }, { T4("mark"), 1 | M_ZWJ }, { T4("mkmk"), 1 | M_ZWJ }, { T4("curs"), 1 }, { T4("dist"), 1 }, { T4("kern"), 1 } };
 #define COMMON { T4("ccmp"), 1 }, { T4("locl"), 1 }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("liga"), 1 }, { T4("rclt"), 1 }
 #define RUN(list, syllable, joiners) run_features(b, f->gsub, tag, false, list, (int)(sizeof(list) / sizeof *(list)), syllable, joiners)
 
@@ -697,7 +708,7 @@ static const uint32_t s_mistakes[][2] = {
     {0x905,0x93a}, {0x905,0x93b}, {0x905,0x93e}, {0x905,0x945}, {0x905,0x946}, {0x905,0x949}, {0x905,0x94a}, {0x905,0x94b}, {0x905,0x94c}, {0x905,0x94f}, {0x905,0x956}, {0x905,0x957},
     {0x906,0x93a}, {0x906,0x945}, {0x906,0x946}, {0x906,0x947}, {0x906,0x948}, {0x909,0x941}, {0x90f,0x945}, {0x90f,0x946}, {0x90f,0x947}, {0x985,0x9be}, {0x98b,0x9c3}, {0x98c,0x9e2},
     {0xa05,0xa3e}, {0xa05,0xa48}, {0xa05,0xa4c}, {0xa72,0xa3f}, {0xa72,0xa40}, {0xa72,0xa47}, {0xa73,0xa41}, {0xa73,0xa42}, {0xa73,0xa4b}, {0xa85,0xabe}, {0xa85,0xac5}, {0xa85,0xac7},
-    {0xa85,0xac8}, {0xa85,0xac9}, {0xa85,0xacb}, {0xa85,0xacc}, {0xb05,0xb3e}, {0xb0f,0xb57}, {0xb13,0xb57}, {0xb85,0xbc2}, {0xc12,0xc4c}, {0xc12,0xc55}, {0xc89,0xcbe}, {0xc8b,0xcbe},
+    {0xa85,0xac8}, {0xa85,0xac9}, {0xa85,0xacb}, {0xa85,0xacc}, {0xac5,0xabe}, {0xb05,0xb3e}, {0xb0f,0xb57}, {0xb13,0xb57}, {0xb85,0xbc2}, {0xc12,0xc4c}, {0xc12,0xc55}, {0xc3f,0xc55}, {0xc46,0xc55}, {0xc4a,0xc55}, {0xc89,0xcbe}, {0xc8b,0xcbe},
     {0xc92,0xccc}, {0xd07,0xd57}, {0xd09,0xd57}, {0xd0e,0xd46}, {0xd12,0xd3e}, {0xd12,0xd57}, {0xd85,0xdcf}, {0xd85,0xdd0}, {0xd85,0xdd1}, {0xd8b,0xddf}, {0xd8d,0xdd8}, {0xd8f,0xddf},
     {0xd91,0xdca}, {0xd91,0xdd9}, {0xd91,0xdda}, {0xd91,0xddc}, {0xd91,0xddd}, {0xd91,0xdde}, {0xd94,0xddf}, {0x11005,0x11038}, {0x1100b,0x1103e}, {0x1100f,0x11042}, {0x11200,0x1122c}, {0x11200,0x11231},
     {0x11200,0x11233}, {0x11206,0x1122c}, {0x112b0,0x112e0}, {0x112b0,0x112e5}, {0x112b0,0x112e6}, {0x112b0,0x112e7}, {0x112b0,0x112e8}, {0x11481,0x114b0}, {0x1148b,0x114ba}, {0x1148d,0x114ba}, {0x114aa,0x114b5}, {0x114aa,0x114b6},
@@ -710,8 +721,8 @@ static bool own_mark(uint32_t c) { return c == 0x654 || c == 0x655 || c == 0x658
 /// Turns the characters of `b` (c, at, mask with the joining form) into placed glyphs, from left to right.
 static void shape(letters* b, int script) {
     const font* f = b->f; uint32_t tag = s_script_tags[script];
-    bool is_indic = script >= SC_DEVA && script <= SC_SINH;
-    bool is_southeast = script >= SC_TIBT && script <= SC_KHMR, is_universal = script >= SC_JOINED && script < SC_REST;
+    bool is_indic = script >= SC_DEVA && script < SC_SINH;
+    bool is_southeast = script == SC_MYMR || script == SC_KHMR, is_universal = script == SC_SINH || script == SC_TIBT || (script >= SC_JOINED && script < SC_REST);
     if ((is_indic || is_universal) && glyph_of(f, 0x25cc)) for (int i = 0; i + 1 < b->n; i++) if (mistake(b->v[i].c, b->v[i + 1].c)) { open_gap(b, i + 1, 1); b->v[i + 1] = b->v[i]; b->v[i + 1].c = 0x25cc; i++; }
     for (int i = 0; i < b->n; i++) {
         uint32_t c = b->v[i].c, x, y;
@@ -723,7 +734,11 @@ static void shape(letters* b, int script) {
             i++;
         }
     }
-    if (!is_indic) for (int i = 0; i < b->n; i++) { // an accented letter with more marks: all of them have to be put in order
+    if (is_indic) for (int i = 0; i < b->n; i++) { // a letter with a dot of its own
+        uint32_t x, y;
+        if ((b->v[i].c < 0x9dc || b->v[i].c > 0x9df) && !(char_of(b->v[i].c)->flags & CH_MARK) && decompose(b->v[i].c, &x, &y) && !compose(x, y) && glyph_of(f, x) && glyph_of(f, y)) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = x; b->v[++i].c = y; }
+    }
+    else for (int i = 0; i < b->n; i++) { // an accented letter with more marks: all of them have to be put in order
         uint32_t x, y;
         bool more = i + 1 < b->n && char_of(b->v[i + 1].c)->flags & CH_MARK, lacks = b->v[i].c > 0x7f && !glyph_of(f, b->v[i].c);
         if (!(char_of(b->v[i].c)->flags & CH_MARK) && (more || lacks) && decompose(b->v[i].c, &x, &y) && char_of(y)->flags & CH_MARK && (more || (glyph_of(f, x) && glyph_of(f, y)))) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = x; b->v[i + 1].c = y; i--; }
@@ -763,32 +778,32 @@ static void shape(letters* b, int script) {
     if (f->gsub.n || as_universal) {
         if (is_indic) {
             const indic* k = &s_indic[script - SC_DEVA];
-            RUN(s_first, true, false);
+            RUN(s_first, true, 0);
             indic_start(b, script, k);
             { EACH_SYLLABLE(b, s, e) indic_first(b, k, tag, s, e); }
             static const feature basic[][1] = { { { T4("nukt"), 1 } }, { { T4("akhn"), 1 } }, { { T4("rphf"), M_RPHF } }, { { T4("rkrf"), 1 } }, { { T4("pref"), M_PREF } }, { { T4("blwf"), M_BLWF } }, { { T4("abvf"), M_ABVF } },
                 { { T4("half"), M_HALF } }, { { T4("pstf"), M_PSTF } }, { { T4("vatu"), 1 } }, { { T4("cjct"), 1 } } };
-            for (size_t i = 0; i < sizeof basic / sizeof *basic; i++) RUN(basic[i], true, true);
+            for (size_t i = 0; i < sizeof basic / sizeof *basic; i++) RUN(basic[i], true, SEES_BOTH);
             { EACH_SYLLABLE(b, s, e) indic_last(b, k, script, s, e); }
-            static const feature rest[] = { { T4("init"), M_INIT }, { T4("pres"), 1 }, { T4("abvs"), 1 }, { T4("blws"), 1 }, { T4("psts"), 1 }, { T4("haln"), 1 }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("rclt"), 1 } };
-            RUN(rest, false, true);
+            static const feature rest[] = { { T4("init"), M_INIT | M_APART | M_JOINERS }, { T4("pres"), 1 | M_APART | M_JOINERS }, { T4("abvs"), 1 | M_APART | M_JOINERS }, { T4("blws"), 1 | M_APART | M_JOINERS }, { T4("psts"), 1 | M_APART | M_JOINERS }, { T4("haln"), 1 | M_APART | M_JOINERS }, { T4("rlig"), 1 }, { T4("calt"), 1 }, { T4("clig"), 1 }, { T4("rclt"), 1 } };
+            RUN(rest, false, 0);
         } else if (script == SC_ARAB || (script >= SC_SYRC && script <= SC_MONG)) {
             static const feature forms[][1] = { { { T4("isol"), M_ISOL } }, { { T4("fina"), M_FINA } }, { { T4("medi"), M_MEDI } }, { { T4("init"), M_INIT } }, { { T4("rlig"), 1 } } };
             static const feature rest[] = { { T4("calt"), 1 }, { T4("rclt"), 1 }, { T4("liga"), 1 }, { T4("clig"), 1 }, { T4("mset"), 1 } };
-            RUN(s_first, false, false);
-            for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) RUN(forms[i], false, i < 4);
+            RUN(s_first, false, SEES_ZWJ);
+            for (size_t i = 0; i < sizeof forms / sizeof *forms; i++) RUN(forms[i], false, SEES_ZWJ);
             static const feature calt[] = { { T4("calt"), 1 }, { T4("rclt"), 1 } }, liga[] = { { T4("liga"), 1 }, { T4("clig"), 1 }, { T4("mset"), 1 } };
-            (void)rest; RUN(calt, false, false); RUN(liga, false, false);
+            (void)rest; RUN(calt, false, SEES_ZWJ); RUN(liga, false, SEES_ZWJ);
         } else if (is_southeast) southeast(b, script);
         else if (as_universal) universal(b, script);
         else {
             static const feature all[] = { COMMON }, left[] = { COMMON, { T4("rtla"), 1 }, { T4("rtlm"), 1 } };
-            if (b->rtl) RUN(left, false, false); else RUN(all, false, false);
+            if (b->rtl) RUN(left, false, 0); else RUN(all, false, 0);
         }
     }
     letter* v = b->v;
     for (int i = 0; i < b->n; i++) { v[i].adv = v[i].hidden || (v[i].cls == 3 && (script == SC_MYMR || script == SC_TIBT || is_universal)) ? 0 : advance_units(f, v[i].g); v[i].dx = v[i].dy = v[i].chain = 0; }
-    if (f->gpos.n) run_features(b, f->gpos, tag, true, s_marks, sizeof s_marks / sizeof *s_marks, false, false);
+    if (f->gpos.n) run_features(b, f->gpos, tag, true, s_marks, sizeof s_marks / sizeof *s_marks, false, 0);
     v = b->v;
     bool placed = f->gpos.n && language(f->gpos, tag);
     if (!is_indic && !is_southeast && !is_universal) for (int i = 0, base = -1; i < b->n; i++) {
