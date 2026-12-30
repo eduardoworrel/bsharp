@@ -1,0 +1,84 @@
+// Structured concurrency: a task never outlives the block that started it, so nothing leaks and tasks can borrow.
+//   bsharp run examples/concurrency.bs
+//   bsharp test examples/concurrency.bs -- --seeds 100
+using System.Threading;
+using System.Threading.Tasks;
+
+class Unreachable(string host) { public override string ToString() => $"{host} did not answer"; }
+
+/// Stands for a request that takes some time.
+static string Ask(string host, int milliseconds) fails Unreachable
+{
+    if (!Task.Sleep(milliseconds) || host == "down") fail new Unreachable(host.Clone());
+    return $"answer from {host}";
+}
+
+static long Sum(int[] numbers, int from, int to)
+{
+    long sum = 0;
+    for (int i = from; i < to; i++) sum += numbers[i];
+    return sum;
+}
+
+// Both halves borrow the same array: the compiler knows that they end before it is freed.
+static long ParallelSum(int[] numbers)
+{
+    int half = numbers.Length / 2;
+    var left = fork Sum(numbers, 0, half);
+    long right = Sum(numbers, half, numbers.Length);
+    return (move left).Join() + right;
+}
+
+static void Show() fails Unreachable
+{
+    // The first to finish wins; the other is cancelled and waited for.
+    Console.WriteLine(race { Ask("far", 5000), Ask("near", 5) }?);
+
+    // The first that works.
+    Console.WriteLine(any { Ask("down", 1), Ask("backup", 5) }?);
+
+    // Both, at the same time. An error in one cancels the other.
+    var (user, posts) = all { Ask("users", 5), Ask("posts", 5) }?;
+    Console.WriteLine($"{user}, {posts}");
+}
+
+var numbers = new int[1000];
+for (int i = 0; i < numbers.Length; i++) numbers[i] = i;
+Console.WriteLine(ParallelSum(numbers));
+try { Show()?; } catch (Unreachable e) { Console.WriteLine(e); }
+
+// At most three at a time.
+var most = new Atomic<int>(0);
+var running = new Atomic<int>(0);
+scope (3)
+{
+    for (int i = 0; i < 9; i++) fork
+    {
+        int now = running.Add(1) + 1;   // `Add` gives the value before
+        while (true) { int seen = most.Load(); if (now <= seen || most.CompareExchange(seen, now)) break; }
+        Task.Sleep(20);
+        running.Add(-1);
+    };
+}
+Console.WriteLine($"{most.Load()} at the same time");
+
+// Time in tests is virtual: these waits take no time, and the order of the tasks can be repeated.
+test "the nearer replica answers"
+{
+    var start = Task.Elapsed;
+    Assert.Equal("answer from near", race { Ask("far", 40000), Ask("near", 10000) }?);
+    Assert.Equal(TimeSpan.FromSeconds(10.0), Task.Elapsed - start);
+}
+
+test "one failure stops the rest"
+{
+    var start = Task.Elapsed;
+    Assert.True(all { Ask("slow", 60000), Ask("down", 1) }.IsError);
+    Assert.True(Task.Elapsed - start < TimeSpan.FromSeconds(1.0));
+}
+
+test "a time limit"
+{
+    var r = Task.WithTimeout(TimeSpan.FromSeconds(1.0), () => Ask("slow", 60000) ?? "");
+    Assert.True(r.IsError);
+}
