@@ -9438,7 +9438,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 if (slot > 0)
                 {
                     SetState(ref this.State, slot, NullableFlowState.NotNull);
-                    TrackNullableStateOfTupleElements(slot, tupleOpt, arguments, elementTypes, argsToParamsOpt: default, useRestField: false);
+                    TrackNullableStateOfTupleElements(slot, tupleOpt.WithElementTypes(elementTypesWithAnnotations), arguments, elementTypes, argsToParamsOpt: default, useRestField: false); // B#: with what was found
                 }
 
                 tupleOpt = tupleOpt.WithElementTypes(elementTypesWithAnnotations);
@@ -9905,7 +9905,8 @@ namespace Microsoft.CodeAnalysis.CSharp
             if (targetType.IsView() && operandType.Type.IsView() && conversion.Kind is ConversionKind.Identity or ConversionKind.ImplicitReference)
             {
                 // B#: a view of a value stands for a view of a value that may be missing, and the other way around once it was tested.
-                int viewed = trackMembers || !IsConditionalState ? ViewedSlot(conversionOperand) : -1;
+                int outer = MakeSlot(conversionOperand);
+                int viewed = outer > 0 && !IsConditionalState ? ViewedSlot(outer, operandType.Type) : -1;
                 var lent = ((NamedTypeSymbol)operandType.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
                 var state = viewed > 0 ? GetState(ref this.State, viewed) : lent.ToTypeWithState().State;
                 var wanted = ((NamedTypeSymbol)targetType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
@@ -10488,6 +10489,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             Debug.Assert(conversion.Kind == ConversionKind.ExplicitUserDefined || conversion.Kind == ConversionKind.ImplicitUserDefined);
 
             TypeSymbol targetType = targetTypeWithNullability.Type;
+            var lentType = operandType.Type.IsView() ? operandType.Type : null; // B#
 
             // cf. Binder.CreateUserDefinedConversion
             if (!conversion.IsValid)
@@ -10598,8 +10600,10 @@ namespace Microsoft.CodeAnalysis.CSharp
             // B#: a view may be null exactly when what it borrows may be.
             if (conversionOperand.Type.IsView() && !targetType.IsView())
             {
-                int viewed = ViewedSlot(conversionOperand);
-                if (viewed > 0) operandType = TypeWithState.Create(operandType.Type, GetState(ref this.State, viewed));
+                int outer = MakeSlot(conversionOperand);
+                int viewed = outer > 0 ? ViewedSlot(outer, lentType ?? conversionOperand.Type) : -1;
+                var state = viewed > 0 ? GetState(ref this.State, viewed) : lentType is null ? operandType.State : ((NamedTypeSymbol)lentType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].ToTypeWithState().State;
+                operandType = TypeWithState.Create(operandType.Type, state);
             }
             else if (targetType.IsView())
             {
@@ -10625,6 +10629,9 @@ namespace Microsoft.CodeAnalysis.CSharp
 
         private int ViewedSlot(int slot, TypeSymbol view)
         {
+            // The type found for a variable says more than the one it was written with.
+            if (_variables.TryGetType(_variables[slot].Symbol, out var found) && found.Type.IsView()) view = found.Type;
+            else if (_variables[slot].Symbol is FieldSymbol or PropertySymbol && _variables[slot].Symbol.GetTypeOrReturnType().Type is { } member && member.IsView()) view = member;
             foreach (var member in view.GetMembers("value"))
                 if (member is FieldSymbol field) return GetOrCreateSlot(field, slot);
             return -1;

@@ -1,5 +1,6 @@
 // A refined text or list is the value inside it: converting lends it or gives it away, never both.
 type Name = string where value.Length > 0;
+type Some = List<int> where value.Count > 0;
 
 Name n = (Name)("ab" + 1);
 string lent = n;
@@ -18,7 +19,13 @@ List<string> all = [Make(7), "x"];
 Console.WriteLine(all.Count);
 string either = all.Count > 1 ? Make(8) : "none";
 Console.WriteLine(either);
+view string part = box.Kept;
+Console.WriteLine(part.Length + Size(box.Kept) + Sum((Some)new List<int> { 4, 5 }));
+Console.WriteLine(First(box.Kept));
 
+static int Size(view string s) => s.Length;
+static int Sum(List<int> l) => l.Sum();
+static view string First(Name n) => n;
 static Name Make(int i) => (Name)("made" + i);
 static string Given(move Name n) => move n;
 static string Kept(move string s) => move s;

@@ -695,6 +695,9 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             }
             Conv(Base(), new[] { name });
             Conv(new[] { name }, Base());
+            // Text and collections can be lent as what they are. A `view int` is an `int`, which the first conversion gives.
+            if (K(baseEnd - 1) is SyntaxKind.StringKeyword or SyntaxKind.CloseBracketToken or SyntaxKind.GreaterThanToken)
+                Conv(Qualified("View").Append(Syn(SyntaxKind.LessThanToken)).Concat(Base()).Append(Syn(SyntaxKind.GreaterThanToken)).ToArray(), new[] { name });
             m.AddRange(new[] { Syn(SyntaxKind.PublicKeyword), Syn(SyntaxKind.StaticKeyword), Syn(SyntaxKind.BoolKeyword), Id("Check"), Syn(SyntaxKind.OpenParenToken) });
             After(eq, m.ToArray());
             Before(baseEnd, Id("value"), Syn(SyntaxKind.CloseParenToken));

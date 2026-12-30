@@ -11,6 +11,7 @@ def one(name):
     base = root / a.d / name
     if a.w and "Not for WebAssembly" in base.with_suffix(".bs").read_text(encoding="utf-8").split("\n")[0]: return f"ok   {name} (not for WebAssembly)"
     if name in {"linux-arm64": ["child"]}.get(os.environ.get("BSHARP_EMULATED"), []): return f"skip {name} (starts itself, which an emulator cannot do)"
+    if a.s and "Not for sanitizers" in base.with_suffix(".bs").read_text(encoding="utf-8").split("\n")[0]: return f"ok   {name} (not for sanitizers)"
     want, code = base.with_suffix(".out").read_text(encoding="utf-8").rstrip("\n"), 0
     if base.with_suffix(".code").exists(): code = int(base.with_suffix(".code").read_text())
     try:

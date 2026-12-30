@@ -631,6 +631,14 @@ namespace Microsoft.CodeAnalysis.CSharp
                                 var tempState = GetState(ref this.State, tempSlot);
                                 if (variableAccess is BoundLocal { LocalSymbol: SourceLocalSymbol local } boundLocal)
                                 {
+                                    if (tempType.IsView() && !local.Type.IsView())
+                                    {
+                                        // B#: the variable stands for what the view borrows.
+                                        int viewed = ViewedSlot(tempSlot, tempType);
+                                        var lent = ((NamedTypeSymbol)tempType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
+                                        tempState = viewed > 0 ? GetState(ref this.State, viewed) : lent.ToTypeWithState().State;
+                                        (tempType, tempSlot) = (lent.Type, viewed);
+                                    }
                                     var value = TypeWithState.Create(tempType, tempState);
                                     var inferredType = value.ToTypeWithAnnotations(compilation, asAnnotatedType: boundLocal.DeclarationKind == BoundLocalDeclarationKind.WithInferredType);
                                     if (_variables.TryGetType(local, out var existingType))
@@ -698,6 +706,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                             // We may need to recompute the Deconstruct method for a deconstruction if
                             // the receiver type has changed (e.g. its nested nullability).
                             var method = e.DeconstructMethod;
+                            if (method.RequiresInstanceReceiver) method = (MethodSymbol)AsMemberOfType(inputType, method); // B#: with what was found
                             int extensionExtra = method.RequiresInstanceReceiver ? 0 : 1;
                             var parameterType = method.Parameters[output.Index + extensionExtra].TypeWithAnnotations;
                             int outputSlot = makeDagTempSlot(parameterType, output);
@@ -725,7 +734,11 @@ namespace Microsoft.CodeAnalysis.CSharp
                                     break;
                             }
 
-                            addToTempMap(output, outputSlot, e.Type);
+                            // B#: a case of `Option<view C?>` holds what the input was found to hold, not what was written.
+                            var holder = e.Input.Source is { } through && !inputType.IsSumType() && tempMap.TryGetValue(through.Input, out var whole) ? whole.type : inputType;
+                            var tested = holder is NamedTypeSymbol sum && sum.IsSumType() && e.Type is NamedTypeSymbol { ContainingType: { } owner } one && owner.OriginalDefinition.Equals(sum.OriginalDefinition, TypeCompareKind.ConsiderEverything)
+                                ? sum.GetTypeMembers(one.Name).FirstOrDefault() ?? e.Type : e.Type;
+                            addToTempMap(output, outputSlot, tested);
                             return outputSlot;
                         }
                     case BoundDagFieldEvaluation e:
@@ -846,6 +859,11 @@ namespace Microsoft.CodeAnalysis.CSharp
                     state = CloneAndUnsplit(ref stateWhenNotNull);
                 }
                 LearnFromNonNullTest(inputSlot, ref state);
+                if (inputSlot > 0 && _variables[inputSlot].Symbol.GetTypeOrReturnType().Type is { } tested && tested.IsView())
+                {
+                    int viewed = ViewedSlot(inputSlot, tested); // B#
+                    if (viewed > 0) LearnFromNonNullTest(viewed, ref state);
+                }
                 if (originalInputMap.TryGetValue(inputSlot, out var expression))
                     LearnFromNonNullTest(expression, ref state);
             }

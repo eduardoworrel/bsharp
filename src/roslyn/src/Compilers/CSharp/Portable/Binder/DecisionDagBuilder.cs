@@ -621,7 +621,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             ArrayBuilder<Tests> tests)
         {
             // Add a null test if needed
-            if (input.Type.CanContainNull() &&
+            if ((input.Type.IsView() ? ((NamedTypeSymbol)input.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type : input.Type).CanContainNull() &&
                 // The slice value is assumed to be never null
                 input.Source is not BoundDagSliceEvaluation)
             {

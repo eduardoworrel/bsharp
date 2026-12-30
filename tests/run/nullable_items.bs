@@ -1,0 +1,14 @@
+// Items that may be missing, lent by collections and generic functions.
+class C { public int V = 1; public C? N; }
+static view T Id<T>(T x) => x;
+var l = new List<C?>(); l.Add(new C { V = 4 }); l.Add(null);
+foreach (var x in l.Where(y => y != null)) if (x != null) Console.WriteLine(x.V);
+foreach (var x in l) { if (x is null) continue; Console.WriteLine(x.V); }
+if (l.First() is Some(var v) && v != null) Console.WriteLine(v.V);
+if (l.First() is Some({ } w)) Console.WriteLine(w.V);
+if (l[1] is { } q) Console.WriteLine("no"); else Console.WriteLine("none");
+switch (l.Last()) { case Some(null): Console.WriteLine("null"); break; case Some(var z): Console.WriteLine(z.V); break; case None: break; }
+var m = new List<C>(); m.Add(new C()); if (m.First() is Some(var a)) Console.WriteLine(a.V); foreach (var x in m.Where(y => y.V > 0).Take(1)) Console.WriteLine(x.V + Id(x).V);
+var d = new Dictionary<string, C>(); d["k"] = new C(); if (d.Get("k") is Some(var e)) Console.WriteLine(e.V);
+var t = (Id(m[0]), 1); Console.WriteLine(t.Item1.V);
+Console.WriteLine(l.Iter().Select(x => x?.V ?? 0).Sum());

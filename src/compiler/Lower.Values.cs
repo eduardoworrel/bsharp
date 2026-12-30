@@ -1045,7 +1045,8 @@ public sealed partial class Lowering
         if (from.Bare.Def.IsRefinement())
         {
             var p = Strip(PlaceOf(c.Operand));
-            var value = p.Field("f_Value", ty);
+            var value = p.Field("f_Value", from.Bare.OwnFields[0].Type);
+            if (ty.Kind == TyKind.View) return new RUse(Borrow(value));
             return new RUse(IsWholeLocal(p) && !ty.IsCopy ? Take(value) : Borrow(value));
         }
         var check = m.ContainingType.GetMembers("Check").OfType<IMethodSymbol>().First();

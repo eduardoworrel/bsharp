@@ -348,6 +348,7 @@ public sealed partial class Lowering
             case IConversionOperation c:
                 if (c.OperatorMethod?.ContainingType.IsSystem("View", 1) == true) return Cat.Place;
                 if (Unrefines(c)) return Category(c.Operand);
+                if (Ty.Of(c.Type).Kind == TyKind.View) return Cat.Place;
                 if (c.OperatorMethod != null || c.GetConversion().IsUnion) return Cat.Own;
                 return c.Conversion.IsIdentity || c.Conversion.IsReference && !(c.Operand.Type is IArrayTypeSymbol && c.Type is { TypeKind: TypeKind.Interface }) ? Category(c.Operand) : Cat.Own;
             case IConditionalOperation { WhenFalse: { } f } c: return Join(Category(c.WhenTrue), Category(f));

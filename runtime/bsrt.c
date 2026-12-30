@@ -10,8 +10,10 @@
 #include <io.h>
 #include <shellapi.h>
 #else
+#ifndef __wasm__
 #include <signal.h>
 #include <sys/resource.h>
+#endif
 #include <unistd.h>
 #endif
 #if defined __wasm__ || defined __SANITIZE_ADDRESS__

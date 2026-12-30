@@ -52,7 +52,7 @@ public sealed partial class Lowering
     /// <summary>`null!` and `default!` where an object is expected.</summary>
     private void NotThere(IOperation op, ITypeSymbol? type)
     {
-        if (type is not { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Delegate }) return;
+        if (type is not { SpecialType: not SpecialType.System_String, TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Delegate }) return;
         for (var s = op.Syntax.Parent; s is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax; s = s.Parent)
             if (s.RawKind == (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) { Report("BS4005", op, "this", type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)); return; }
     }

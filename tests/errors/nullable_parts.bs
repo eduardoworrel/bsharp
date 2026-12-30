@@ -17,6 +17,7 @@ struct Holder { public view Node Item; public Holder(view Node? n) { Item = n; }
 static void Sorts() { string[] n = ["b"]; n.Sort(); } //! CS1501
 
 // What a test proved is over when something else may have changed the value.
+class C { public int V = 1; }
 class Kept
 {
     public List<int>? X = [1];
@@ -27,3 +28,20 @@ static void ByMethod(mut Kept c) { if (c.X != null) { c.Clear(); Console.WriteLi
 static void ByBorrow() { string? n = "a".Clone(); if (n != null) { mut string? p = ref n; p = null; Console.WriteLine(n.Length); } } //! CS8602
 static void ByInner() { List<int>? n = [1]; void Z() { n = null; } if (n != null) { Z(); Console.WriteLine(n.Count); } } //! CS8602
 static void InnerVar() { var n = "a"; void Z() { n = null; } Z(); Console.WriteLine(n.Length); } //! CS8600
+
+// The `?` of a type argument stays with what is lent.
+static view T Id<T>(T x) => x;
+static void LentA(C? s) { Console.WriteLine(Id(s).V); } //! CS8602
+static void LentB(Dictionary<string, C?> d) { if (d.Get("a") is Some(var v)) Console.WriteLine(v.V); } //! CS8602
+static void LentD(List<C?> l) { if (l.First() is Some(var v)) Console.WriteLine(v.V); } //! CS8602
+static void LentE(List<C?> l) { foreach (var x in l.Where(y => true)) Console.WriteLine(x.V); } //! CS8602
+static void LentF(List<C?> l) { foreach (var x in l.Iter()) Console.WriteLine(x.V); } //! CS8602
+static void LentG(List<C?> l) { l.ForEach(x => Console.WriteLine(x.V)); } //! CS8602
+static void LentH(List<C?> l) { foreach (var x in l) Console.WriteLine(x.V); } //! CS8602
+static void LentI(List<C?> l) { var n = l.Where(x => x.V > 0).Count(); } //! CS8602
+static void LentJ(List<C?> l) { var n = l.Iter().Select(x => x.V).Count(); } //! CS8602
+static void LentK(Dictionary<string, C?> d) { foreach (var (k, v) in d) Console.WriteLine(v.V); } //! CS8602
+static void LentM(List<C?> l) { (l.First() ?? new C()).V.ToString(); } //! CS8602
+static void LentN(List<C?> l) { view C c = l[0]; } //! CS8604
+static void LentO(List<C?> l) { switch (l.First()) { case Some(var v): Console.WriteLine(v.V); break; case None: break; } } //! CS8602
+static void LentP(C? s) { var t = (Id(s), 1); Console.WriteLine(t.Item1.V); } //! CS8602
