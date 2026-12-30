@@ -1,0 +1,25 @@
+using System.Collections.Generic;
+using System.Testing;
+
+test "collections are drawn" (Queue<int> q, Stack<string> s, HashSet<int> h, SortedSet<byte> o, Dictionary<string, List<int>> d, SortedDictionary<int, bool> m)
+{
+    Property.Sometimes("queue", q.Count > 2);
+    Property.Sometimes("stack", s.Count > 2);
+    Property.Sometimes("set", h.Count > 2);
+    Property.Sometimes("sorted set", o.Count > 2);
+    Property.Sometimes("dictionary", d.Count > 2);
+    Property.Sometimes("sorted dictionary", m.Count > 2);
+}
+test "dates and decimals" (DateTime when, decimal price)
+{
+    Assert.True(when.Year >= 1970 && when.Year <= 2100);
+    Property.Sometimes("cents", price != decimal.Truncate(price));
+    Property.Sometimes("negative", decimal.IsNegative(price));
+}
+test "small collections" (Dictionary<string, int> ages, HashSet<int> seen) { Assert.True(ages.Count < 2 || seen.Count < 1); }
+test "reversing twice" (List<int> xs)
+{
+    var ys = xs.Clone();
+    ys.Reverse(); ys.Reverse();
+    Assert.Equal(xs, ys);
+}

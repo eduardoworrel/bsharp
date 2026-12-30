@@ -38,8 +38,11 @@ internal sealed class Scene
     private ulong _pressed;
     private bool _reveal;
     private bool _dragging;
+    /// Text that an input method is still building. It shows in the focused field but is not part of its text.
+    private Composition _composition;
 
     public view Tree Tree => _tree;
+    public ulong Focus => _focus;
     public int Focused => _tree.Find(_focus);
     public int Hovered => _tree.Find(_hover);
     public int Pressed => _tree.Find(_pressed);
@@ -81,6 +84,7 @@ internal sealed class Scene
             _states[s].Anchor = TextUnits.Align(_tree.Nodes[i].Text, _states[s].Anchor);
             _tree.Nodes[i].Caret = _states[s].Caret;
             _tree.Nodes[i].Anchor = _states[s].Anchor;
+            if (_tree.Nodes[i].Id == _focus) ShowComposition(i);
         }
         _tree.Layout(m, width, height);
         if (_reveal && Focused >= 0 && Reveal(m, Focused)) _tree.Layout(m, width, height);
@@ -96,6 +100,27 @@ internal sealed class Scene
         for (int i = _states.Count - 1; i >= 0; i--) if (!_states[i].Touched) _states.RemoveAt(i);
     }
 
+    // ---- input methods ----
+
+    public bool IsComposing => _composition.Text.Length > 0;
+    public mut void Compose(move Composition c) { _composition = move c; }
+    /// Forgets the text being built. The elements still hold it: show them again before anything else.
+    public mut void EndComposition() { _composition = default; }
+
+    private mut void ShowComposition(int i)
+    {
+        if (!IsComposing || _tree.Nodes[i].Secret) return;
+        int from = Math.Min(_tree.Nodes[i].Caret, _tree.Nodes[i].Anchor);
+        int to = Math.Max(_tree.Nodes[i].Caret, _tree.Nodes[i].Anchor);
+        _tree.Nodes[i].Text = $"{_tree.Nodes[i].Text.Slice(0, from)}{_composition.Text}{_tree.Nodes[i].Text.Substring(to)}";
+        _tree.Nodes[i].ComposedFrom = from;
+        _tree.Nodes[i].ComposedTo = from + _composition.Text.Length;
+        _tree.Nodes[i].ConvertedFrom = from + _composition.From;
+        _tree.Nodes[i].ConvertedTo = from + _composition.To;
+        _tree.Nodes[i].Caret = from + _composition.Caret;
+        _tree.Nodes[i].Anchor = _tree.Nodes[i].Caret;
+    }
+
     // ---- focus ----
 
     private mut void KeepFocus()
@@ -105,6 +130,7 @@ internal sealed class Scene
         if (f >= 0 && _tree.Nodes[f].CanFocus && f > top && f < _tree.Nodes[top].End) return;
         ulong was = _focus;
         _focus = 0;
+        _composition = default;
         for (int i = top; i < _tree.Nodes[top].End; i++)
             if (_tree.Nodes[i].CanFocus && _tree.Nodes[i].AutoFocus) { SetFocus(i); return; }
         // An open dialog must be usable from the keyboard.
@@ -118,6 +144,7 @@ internal sealed class Scene
         ulong id = node < 0 ? 0UL : _tree.Nodes[node].Id;
         if (id == _focus) return;
         _focus = id;
+        _composition = default;
         _reveal = true;
     }
 

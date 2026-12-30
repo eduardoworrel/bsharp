@@ -21,6 +21,17 @@ test "the page size comes from a file"
 
 `PageSize` says that it needs files, so the test can give it some in memory. `??` handles the errors, which are part of the signature of `ReadAllText`. Everything is freed when its owner's scope ends.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eduardoworrel/bsharp/main/install.sh | sh     # Linux and macOS
+irm https://raw.githubusercontent.com/eduardoworrel/bsharp/main/install.ps1 | iex          # Windows, in PowerShell
+```
+
+No version has been published yet, so for now build it from this repository: [start](docs/guide/start.md) says how.
+
+## Read
+
 - [Guide](docs/guide/README.md): start here.
 - [Examples](examples/README.md): one program for each thing that B# takes from Blood.
 - [Reference](docs/reference/README.md) of the base library.

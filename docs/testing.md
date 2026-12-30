@@ -38,7 +38,7 @@ FAIL number (case 1)
 
 Paste the token in `[Replay("bs1_Ac8P")]` to run that case first from then on.
 
-Numbers, text, enums, sum types, records, tuples, arrays, `T?`, `Option`, `List`, refinement types and structs with public fields are drawn without any code. A refined value always obeys its rule. Any other class says how to draw itself:
+Numbers, text, enums, sum types, records, tuples, arrays, `T?`, `Option`, the collections, `decimal`, `DateTime`, `TimeSpan`, refinement types and structs with public fields are drawn without any code. A refined value always obeys its rule. Any other class says how to draw itself:
 
 ```csharp
 class Account : IArbitrary<Account>
@@ -98,7 +98,7 @@ Code that implements `IImplementation<S, A>` (`Reset`, `Apply`, `Observe`) can b
 
 ## Options
 
-After `--`: a name or part of it, and
+`-k TEXT` chooses the tests with that name, or that contain the text. The others:
 
 | | |
 |---|---|
@@ -110,6 +110,7 @@ After `--`: a name or part of it, and
 | `--shrink N` | how many runs to spend simplifying (4000; 0 turns it off) |
 | `--timeout SECONDS` | limit for one run (0: none) |
 | `--threads` | real threads and real time |
+| `--all` | also the tests no change affects |
 | `--list` | names only |
 
 On WebAssembly each run is a new instance of the module, and `--timeout` has no effect.
