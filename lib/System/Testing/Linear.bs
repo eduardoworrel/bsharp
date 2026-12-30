@@ -1,0 +1,125 @@
+namespace System.Testing;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// What an object does when only one task uses it: the reference for `Linear.Check`.
+public abstract class Sequential<[Owned] S, [Owned] Op, [Owned] R>
+{
+    public abstract S Start();
+    /// Changes the state and returns the answer of the operation.
+    public abstract R Apply(mut S state, Op op);
+}
+
+/// One finished operation: who did it, its answer, and when it started and ended.
+public sealed class Call<[Owned] Op, [Owned] R>
+{
+    public readonly int Task;
+    public readonly Op Operation;
+    public readonly R Answer;
+    public readonly long Began;
+    public readonly long Ended;
+    public Call(int task, move Op operation, move R answer, long began, long ended)
+    {
+        Task = task; Operation = move operation; Answer = move answer; Began = began; Ended = ended;
+    }
+    public override string ToString() => $"task {Task}: {Operation} = {Answer} [{Began}..{Ended}]";
+}
+
+/// Operations recorded by several tasks at once.
+[Shareable]
+public sealed class History<[Owned] Op, [Owned] R>
+{
+    private readonly Atomic<long> _clock = new Atomic<long>(0L);
+    private readonly Mutex<List<Call<Op, R>>> _calls = new Mutex<List<Call<Op, R>>>(new List<Call<Op, R>>());
+    public History() { }
+
+    /// Runs the operation and records it.
+    public void Record(int task, move Op operation, Func<R> body)
+    {
+        long began = _clock.Add(1L);
+        R answer = body();
+        long ended = _clock.Add(1L);
+        var g = _calls.Lock();
+        g.Value.Add(new Call<Op, R>(task, move operation, move answer, began, ended));
+    }
+    /// The calls recorded so far; the history becomes empty.
+    public List<Call<Op, R>> Take()
+    {
+        var g = _calls.Lock();
+        return Memory.Replace(mut g.Value, new List<Call<Op, R>>());
+    }
+}
+
+/// Checks that tasks using an object at once see answers that some order, one at a time, would give. The order keeps
+/// real time: an operation that ended before another began comes first (Wing and Gong's search, with Lowe's memory of
+/// the situations already tried).
+public static class Linear
+{
+    public static Report Check<[Owned] S, [Owned] Op, [Owned] R>(Sequential<S, Op, R> spec, List<Call<Op, R>> calls)
+    {
+        foreach (var c in calls) if (c.Ended < c.Began) Rt.Panic($"a call ends before it begins: {c}");
+        var tried = new Numbering<(ulong[], S)>();
+        var order = new List<int>();        // calls chosen so far
+        var resume = new List<int>();       // for each depth, the next call to try
+        var states = new List<S>();
+        var best = new List<int>();
+        var done = new ulong[calls.Count / 64 + 1];
+        states.Add(spec.Start());
+        resume.Add(0);
+        while (order.Count < calls.Count)
+        {
+            int depth = order.Count;
+            int next = resume[depth];
+            // Only a call that began before every pending one ended can come now.
+            long limit = long.MaxValue;
+            for (int i = 0; i < calls.Count; i++) if (!Has(done, i)) limit = Math.Min(limit, calls[i].Ended);
+            bool went = false;
+            while (next < calls.Count && !went)
+            {
+                int i = next;
+                next++;
+                if (Has(done, i) || calls[i].Began > limit) continue;
+                S state = Values.Clone(states[depth]);
+                R answer = spec.Apply(mut state, calls[i].Operation);
+                if (!Values.Same(answer, calls[i].Answer)) continue;
+                Flip(mut done, i);
+                var situation = (Values.Clone(done), Values.Clone(state));
+                if (tried.Find(situation) >= 0) { Flip(mut done, i); continue; }
+                tried.Add(move situation);
+                resume[depth] = next;
+                order.Add(i);
+                states.Add(move state);
+                resume.Add(0);
+                went = true;
+            }
+            if (went)
+            {
+                if (order.Count > best.Count) { best.Clear(); foreach (var o in order) best.Add(o); }
+                continue;
+            }
+            if (depth == 0) return Failed(spec, calls, best, tried.Items.Count);
+            resume.RemoveAt(depth);
+            states.RemoveAt(depth);
+            Flip(mut done, order.RemoveAt(depth - 1));
+        }
+        return new Report(Verdict.Proved, "", new List<string>(), -1, tried.Items.Count, calls.Count);
+    }
+
+    private static bool Has(ulong[] set, int i) => (set[i / 64] >> (i % 64) & 1UL) == 1UL;
+    private static void Flip(mut ulong[] set, int i) { set[i / 64] = set[i / 64] ^ (1UL << (i % 64)); }
+
+    private static Report Failed<[Owned] S, [Owned] Op, [Owned] R>(Sequential<S, Op, R> spec, List<Call<Op, R>> calls, List<int> best, int states)
+    {
+        var steps = new List<string>();
+        var used = Numbering<int>.Fill(calls.Count, 0);
+        S state = spec.Start();
+        foreach (var i in best) { used[i] = 1; _ = spec.Apply(mut state, calls[i].Operation); steps.Add($"{calls[i]}"); }
+        steps.Add($"then the state is {state}, and none of these fits:");
+        for (int i = 0; i < calls.Count; i++) if (used[i] == 0) steps.Add($"{calls[i]}");
+        return new Report(Verdict.Violated, "no order of these operations gives these answers", move steps, -1, states, calls.Count);
+    }
+}

@@ -79,6 +79,13 @@ public static partial class Cli
           --seeds N            try N orders
           --explore [N]        try every order with at most N interruptions (default 2)
           --threads            use real threads instead of the deterministic scheduler
+          --all                run every test, not only those a change affects
+          --trials N           cases for each property test (default 100)
+          --for SECONDS        try new cases of each property test for this long
+          --replay TOKEN       repeat one case, as printed when it failed
+          --shrink N           runs spent on simplifying a failed case (default 4000)
+          --timeout SECONDS    time one run may take (default 60)
+          --list               only print the names
         """),
         new("lint", "lint [FILES] [--fix]", "find code that compiles but can be better", Lint, LintHelp),
         new("benchmark", "benchmark [FILES] [-k TEXT]", "time the `[Benchmark]` functions", Benchmark, BenchmarkHelp),
@@ -226,7 +233,7 @@ public static partial class Cli
 
     private static int Compile(string command, string[] args)
     {
-        var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds", "--explore?"] : Array.Empty<string>()]);
+        var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads", "--all", "--list"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds?", "--explore?", "--trials", "--for", "--replay", "--shrink", "--timeout"] : Array.Empty<string>()]);
         var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"), Windows: a.Has("--windows"));
         if (o.Windows && o.Wasm) throw new CliError("--windows does not go with --wasm or --web");
         o = o with { DebugMap = command == "build" && !o.Release && !o.Wasm };
@@ -236,11 +243,12 @@ public static partial class Cli
         if (command == "test")
         {
             rest = a.Get("--filter") is { } k ? [k] : [];
-            foreach (var n in new[] { "--seed", "--seeds", "--explore", "--threads" })
+            foreach (var n in new[] { "--seed", "--seeds", "--explore", "--threads", "--trials", "--for", "--replay", "--shrink", "--timeout", "--list" })
                 if (a.Has(n)) rest.AddRange(a.Get(n) is { } v ? [n, v] : [n]);
             rest.AddRange(a.Rest);
         }
-        if (t.Files is { } files) return Loose(command, files, a.Get("--output"), o, rest);
+        var tests = new TestRun(o, rest, a.Has("--all"), RepeatCommand(a));
+        if (t.Files is { } files) return Loose(command, files, a.Get("--output"), o, rest, tests);
 
         var project = t.Project!;
         int failed = 0, programs = 0;
@@ -254,7 +262,7 @@ public static partial class Cli
                 if (t.Only != null) p.Tests.RemoveAll(x => !t.Only.Contains(Path.GetFullPath(x.Method.Locations[0].SourceTree!.FilePath)));
                 if (t.Units.Count > 1) Console.WriteLine($"{u.Name}:");
                 var output = OutputPath(project, u, o, "-tests");
-                failed |= Driver.Emit(p, o with { Output = output }, Console.Error) ? Launch(output, o, rest) : 1;
+                failed |= tests.Run(u.Name, output, wanted => Driver.Emit(p, o with { Output = output }, Console.Error, wanted));
                 continue;
             }
             if (Check(project, u, command == "check" ? u.Files : u.Sources, command == "check") is not { } program) { failed = 1; continue; }
@@ -294,7 +302,7 @@ public static partial class Cli
         return o.Web ? Path.Combine(dir, u.Name + "-web") : NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o);
     }
 
-    private static int Loose(string command, List<string> files, string? output, BuildOptions o, IReadOnlyList<string> rest)
+    private static int Loose(string command, List<string> files, string? output, BuildOptions o, IReadOnlyList<string> rest, TestRun tests)
     {
         string? temp = null;
         if (output is null) output = command == "build" ? o.Web ? Path.GetFileNameWithoutExtension(files[0]) + "-web" : NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o)
@@ -302,11 +310,32 @@ public static partial class Cli
         o = o with { Output = Path.GetFullPath(output) };
         try
         {
+            if (command == "test") return tests.Run("", o.Output, wanted => Driver.Build(files, o, false, Console.Error, wanted));
             if (!Driver.Build(files, o, command == "check", Console.Error)) return 1;
-            return command is "run" or "test" ? Launch(o.Output, o, rest) : 0;
+            return command == "run" ? Launch(o.Output, o, rest) : 0;
         }
         finally { if (temp != null) Directory.Delete(temp, true); }
     }
+
+    /// <summary>Runs the tests that something changed for.</summary>
+    private sealed record TestRun(BuildOptions Options, IReadOnlyList<string> Args, bool All, string Repeat)
+    {
+        public int Run(string package, string program, Func<Func<string, IReadOnlyList<(string Row, string Entry)>, bool>, bool> build)
+        {
+            TestPlan? plan = null;
+            if (!build((c, tests) => { plan = new TestPlan(package, c, tests, Options, Args, All); return !plan.Nothing; })) return 1;
+            if (plan!.Nothing) { Console.WriteLine($"0 passed, 0 failed, {plan.Unchanged} unchanged"); return 0; }
+            var report = program + ".passed";
+            int code = Launch(program, Options, [.. Args, "--command", Repeat, .. plan.Arguments(report)]);
+            plan.Finish(report);
+            File.Delete(report);
+            return code;
+        }
+    }
+
+    /// <summary>The start of a command that runs one test again; its name follows.</summary>
+    private static string RepeatCommand(Arguments a) => string.Join(' ', [.. new[] { "bsharp", "test" }, .. a.Positional,
+        .. a.Get("--package") is { } p ? new[] { "-p", p } : [], .. new[] { "--release", "--wasm", "--windows", "--sanitize", "--sanitize-threads" }.Where(a.Has), "-k"]);
 
     internal static int Launch(string program, BuildOptions o, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null) => o.Web ? WebBundle.Serve(program) : o.Wasm
         ? Processes.Run("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), program, .. args], env)

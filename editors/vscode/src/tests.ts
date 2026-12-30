@@ -94,11 +94,14 @@ export class TestExplorer implements vscode.Disposable {
     let said: string[] = [];
     let time = started;
     await new Promise<void>((resolve) => {
-      const p = spawn(this.executable(), ["test", ...sources, ...filter], { cwd: vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath ?? path.dirname(uri.fsPath), env: { ...process.env, BSHARP_FLUSH: "1" } });
+      const p = spawn(this.executable(), ["test", ...sources, "--all", ...filter], { cwd: vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath ?? path.dirname(uri.fsPath), env: { ...process.env, BSHARP_FLUSH: "1" } });
       const stop = cancel.onCancellationRequested(() => p.kill());
       const line = (text: string): void => {
         run.appendOutput(text + "\r\n");
-        const m = /^(ok {3}|FAIL )(.*?)(?: \((?:--seed \d+|\d+ schedules?)\))?$/.exec(text);
+        const skipped = /^skip (.*?): (.*)$/.exec(text);
+        const left = skipped && pending.get(skipped[1]);
+        if (left) { pending.delete(left.id); run.skipped(left); said = []; return; }
+        const m = /^(ok {3}|FAIL )(.*?)(?: \((?:case \d+|\d+ (?:case|schedule)s?(?:, \d+ (?:discarded|schedules?))*)\))?$/.exec(text);
         const test = m && pending.get(m[2]);
         if (!m || !test) { if (m) said = []; else said.push(text); return; }
         pending.delete(m[2]);
