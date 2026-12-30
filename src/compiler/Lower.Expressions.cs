@@ -26,7 +26,7 @@ public sealed partial class Lowering
     private bool IsPlace(IOperation op) => op switch
     {
         ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation { Field.IsConst: false } or IArrayElementReferenceOperation
-            or IInstanceReferenceOperation or IConditionalAccessInstanceOperation => true,
+            or IInstanceReferenceOperation or IInterpolatedStringHandlerArgumentPlaceholderOperation or IConditionalAccessInstanceOperation => true,
         IPropertyReferenceOperation p => IsAuto(p) || p.Property.ReturnsByRef || p.Property.ReturnsByRefReadonly,
         IInvocationOperation i => i.TargetMethod.ReturnsByRef || i.TargetMethod.ReturnsByRefReadonly,
         IParenthesizedOperation p => IsPlace(p.Operand),
@@ -56,7 +56,8 @@ public sealed partial class Lowering
         {
             case ILocalReferenceOperation l: return Variable(l.Local);
             case IParameterReferenceOperation p: return Variable(p.Parameter);
-            case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ImplicitReceiver or InstanceReferenceKind.PatternInput }: return _implicitReceivers.Peek();
+            case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ImplicitReceiver or InstanceReferenceKind.InterpolatedStringHandler or InstanceReferenceKind.PatternInput }: return _implicitReceivers.Peek();
+            case IInterpolatedStringHandlerArgumentPlaceholderOperation { PlaceholderKind: InterpolatedStringArgumentPlaceholderKind.TrailingValidityArgument }: return _validity!;
             case IInstanceReferenceOperation: return This();
             case IConditionalAccessInstanceOperation: return _conditionalInstances.Peek();
             case IParenthesizedOperation p: return PlaceOf(p.Operand, hoist);

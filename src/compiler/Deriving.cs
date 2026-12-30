@@ -34,6 +34,12 @@ public static class Deriving
                 if (v.Value is not INamedTypeSymbol trait) continue;
                 if (!IsStructural(trait) && !trait.HasAttribute("ShapeTraitAttribute")) { diags.Add(Diag.Create("BS7003", at, trait.Name)); continue; }
                 var ty = Ty.Of(type);
+                if (type.TypeKind == TypeKind.Interface)
+                {
+                    if (IsStructural(trait) || !type.IsService()) diags.Add(Diag.Create("BS7001", at, trait.Name, type.Name, type.IsService() ? "a service has methods, not contents" : "an interface has no contents of its own"));
+                    else CheckService(ty, trait, at, diags);
+                    continue;
+                }
                 IEnumerable<Ty> parts = ty.Kind == TyKind.Sum ? ty.Cases : [ty];
                 foreach (var part in parts)
                 {
@@ -45,6 +51,47 @@ public static class Deriving
             }
         }
     }
+
+    /// <summary>Methods of a service in the order of its shape.</summary>
+    public static List<IMethodSymbol> Methods(Ty service) => service.Def!.GetMembers().OfType<IMethodSymbol>().Where(m => !m.IsStatic && m.MethodKind == MethodKind.Ordinary).ToList();
+
+    private static void CheckService(Ty service, INamedTypeSymbol trait, Location at, List<Diag> diags)
+    {
+        void Bad(ISymbol where, string why) => diags.Add(Diag.Create("BS7001", where.Locations.FirstOrDefault() ?? at, trait.Name, service.Def!.Name, why));
+        if (service.Def!.AllInterfaces.Length > 0) Bad(service.Def, "it extends another service");
+        foreach (var p in service.Def.GetMembers().OfType<IPropertySymbol>()) Bad(p, $"`{p.Name}` is a property, and only methods can be called from outside");
+        foreach (var m in Methods(service))
+        {
+            if (m.TypeParameters.Length > 0) Bad(m, $"`{m.Name}` is generic");
+            if (!Signature.Needs(m).IsEmpty) Bad(m, $"`{m.Name}` needs services");
+            foreach (var p in m.Parameters)
+                if (Signature.ParamTy(p).Kind == TyKind.Ref) Bad(p, $"`{p.Name}` is changed by the method, and a caller outside the program cannot see that");
+                else if (WhyNoShape(Ty.Of(p.Type)) is { } why) Bad(p, $"`{p.Name}`: {why}");
+            if (ResultOf(m) is { } r && WhyNoShape(r) is { } no) Bad(m, $"the result of `{m.Name}`: {no}");
+        }
+    }
+
+    /// <summary>What the method gives when it does not fail, or null for nothing.</summary>
+    public static Ty? ResultOf(IMethodSymbol m)
+    {
+        var t = Signature.ReturnTy(m);
+        if (t.Def?.IsSystem("Result", 2) == true) t = t.Args[0];
+        return t.Kind == TyKind.Void || t.Def?.IsSystem("Unit", 0) == true ? null : t;
+    }
+    public static Ty? ErrorOf(IMethodSymbol m) => Signature.ReturnTy(m) is var t && t.Def?.IsSystem("Result", 2) == true ? t.Args[1] : null;
+
+    /// <summary>Null when some trait gives the type a shape, whichever it is.</summary>
+    private static string? WhyNoShape(Ty t) => t.Kind switch
+    {
+        TyKind.Bool or TyKind.Char or TyKind.Int or TyKind.Float or TyKind.String or TyKind.Enum or TyKind.Error or TyKind.Param => null,
+        TyKind.Array or TyKind.View => WhyNoShape(t.Elem!),
+        TyKind.Struct or TyKind.Class or TyKind.Sum or TyKind.Case => t.Def!.IsRefinement() ? WhyNoShape(t.OwnFields[0].Type)
+            : t.Def.IsSystem("Nullable", 1) || t.Def.IsSystem("Option", 1) || t.Def.Name == "ValueTuple" || t.Def.AllInterfaces.Any(i => i.Name == "IShaped") || HasShapeTrait(t.Kind == TyKind.Case ? t.Def.ContainingType : t.Def)
+                ? t.Args.Select(WhyNoShape).FirstOrDefault(x => x != null) : $"`{t}` derives no trait that gives it a shape, such as `Json`",
+        _ => $"`{t}` has no known contents",
+    };
+    private static bool HasShapeTrait(INamedTypeSymbol t) => t.GetAttributes().Any(a => a.AttributeClass?.Name == "deriveAttribute" && a.ConstructorArguments is [{ Kind: TypedConstantKind.Array } l]
+        && l.Values.Any(v => v.Value is INamedTypeSymbol x && x.HasAttribute("ShapeTraitAttribute")));
 
     /// <summary>Null when the trait works for the type. Inside a declaration type parameters are open: each use checks them.</summary>
     public static string? WhyNot(Ty t, INamedTypeSymbol trait, bool open = false)
@@ -76,7 +123,7 @@ public static class Deriving
     }
 
     /// <summary>Last check, on concrete types, for library code that skipped `[Derives]`.</summary>
-    public static string? WhyNotShape(Ty t) => t.Kind is TyKind.Struct or TyKind.Class or TyKind.Case
+    public static string? WhyNotShape(Ty t) => t.Method != null ? null : t.Kind is TyKind.Struct or TyKind.Class or TyKind.Case
         ? t.Kind == TyKind.Case || t.Def!.GetAttributes().Any(a => a.AttributeClass?.Name == "deriveAttribute") ? Of(t).Problem is { } p ? $"`{t}`: {p}" : null : $"`{t}` derives no trait that gives it a shape"
         : $"`{t}` has no shape";
 
@@ -89,6 +136,9 @@ public static class Deriving
 
     private static Layout Compute(Ty t)
     {
+        if (t.Method is { } method)
+            return new([.. method.Def.Parameters.Select((p, i) => new Member(p.Name, t.OwnFields[i].Name, t.OwnFields[i].Type, p, p.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }, false, i,
+                p.HasExplicitDefaultValue, p.HasExplicitDefaultValue ? p.ExplicitDefaultValue : null, false))], null, null);
         var fields = new List<(string Field, Ty Type, IFieldSymbol? Symbol, Ty Owner)>();
         for (var c = t; c != null; c = c.BaseClass) fields.InsertRange(0, c.OwnFields.Select(f => (f.Name, f.Type, f.Symbol, c)));
         var named = fields.Select(f =>

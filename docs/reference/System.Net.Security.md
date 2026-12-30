@@ -77,7 +77,7 @@ A private key with the certificates that vouch for it, the owner's first and the
 ```csharp
 class TlsIdentity
 {
-    /// Fails if the key is not the one of the first certificate, or is Ed25519 or X25519, which TLS does not support here.
+    /// Fails if the key is not the one of the first certificate, or is X25519, which cannot sign.
     static TlsIdentity Create(List<Certificate> certificates, PrivateKey key) fails CryptoError;
     static TlsIdentity FromPem(string certificates, string key, string password = "") fails CryptoError;
 }

@@ -126,11 +126,18 @@ public sealed partial class CGen
         return name;
     }
 
+    private HashSet<INamedTypeSymbol>? _extended;
+    /// <summary>A reference to the class always points to that very class, because no other extends it.</summary>
+    private bool IsExact(Ty t) => t.Kind == TyKind.Class && !t.Def!.IsAbstract && t.Def.SpecialType == SpecialType.None && !IsSequence(t) && !(_extended ??= Models.Extended()).Contains(t.Def.OriginalDefinition);
+    /// <summary>Iterators are subclasses made by the compiler.</summary>
+    private static bool IsSequence(Ty t) => t.Def is { Name: "Seq", Arity: 1 };
+
     /// <summary>Frees the value at an address and leaves it empty.</summary>
     public string Drop(Ty t, string address)
     {
         if (!t.NeedsDrop) return "(void)0";
         if (t.Kind == TyKind.String) return $"bs_str_drop({address})";
+        if (IsExact(t)) return Fn("dobj", t, "inline void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (!o) return; *p = 0; {ObjectDrop(t)}(o); bs_free_sized(o, sizeof({ObjectStruct(t)}));\n") + $"({address})";
         if (t.IsObject) return $"bs_obj_drop({address})";
         if (t.Kind == TyKind.Delegate) return $"bs_fn_drop({address})";
         return Fn("drop", t, $"void $({C(t)}* p)", () =>
@@ -388,13 +395,17 @@ public sealed partial class CGen
         if (t.IsNumeric || t.Kind is TyKind.Bool or TyKind.Pointer or TyKind.Delegate) return $"({a} == {b})";
         if (t.Kind == TyKind.String) return $"bs_string_equal({a}, {b})";
         if (t.Kind == TyKind.Interface) return $"({a} == {b})";
-        if (Via(t, SystemInterface("IEquatable", t), "Equals") is { } m) return $"{Function(m)}({Self(m, a)}, {b})";
+        if (Via(t, SystemInterface("IEquatable", t), "Equals") is { } m)
+        {
+            if (t.Kind != TyKind.Class) return $"{Function(m)}({Self(m, a)}, {b})";
+            return Fn("eqn", t, "bool $(bs_obj** a, bs_obj** b)", () => $"  return *a && *b ? {Function(m)}(*a, *b) : *a == *b;\n") + $"(&{a}, &{b})";
+        }
         return Fn("eq", t, $"bool $({C(t)}* a, {C(t)}* b)", () =>
         {
             string All(IEnumerable<(string Name, Ty Type)> fs, string x, string y) => "  return " + string.Join(" && ", fs.Select(f => Equal(f.Type, x + f.Name, y + f.Name)).DefaultIfEmpty("true")) + ";\n";
             switch (t.Kind)
             {
-                case TyKind.Array: return $"  if (a->len != b->len) return false;\n  for (int64_t i = 0; i < a->len; i++) if (!{Equal(t.Elem!, "a->p[i]", "b->p[i]")}) return false;\n  return true;\n";
+                case TyKind.Array: return $"  if (a->len != b->len || !a->p != !b->p) return false;\n  for (int64_t i = 0; i < a->len; i++) if (!{Equal(t.Elem!, "a->p[i]", "b->p[i]")}) return false;\n  return true;\n";
                 case TyKind.Sum: return $"  if (a->tag != b->tag) return false;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: return {Equal(c, CaseAt(t, "(*a)", i), CaseAt(t, "(*b)", i))};\n"))}  }}\n  return true;\n";
                 case TyKind.Class:
                     if (!t.Def!.IsRecord && !t.Derives("Eq")) return "  return *a == *b;\n";
@@ -412,7 +423,8 @@ public sealed partial class CGen
         if (t.Kind == TyKind.String) return $"bs_string_hash({a})";
         if (t.Kind is TyKind.Pointer or TyKind.Delegate or TyKind.Interface) return $"bs_mix((uint64_t)(uintptr_t){a})";
         if (t.Kind == TyKind.Enum) return $"bs_mix((uint64_t){a})";
-        if (Via(t, SystemInterface("IHashable"), "Hash") is { } m) return $"{Function(m)}({Self(m, a)})";
+        if (Via(t, SystemInterface("IHashable"), "Hash") is { } m)
+            return t.Kind != TyKind.Class ? $"{Function(m)}({Self(m, a)})" : Fn("hashn", t, "uint64_t $(bs_obj** a)", () => $"  return *a ? {Function(m)}(*a) : 7;\n") + $"(&{a})";
         return Fn("hash", t, $"uint64_t $({C(t)}* a)", () =>
         {
             string All(IEnumerable<(string Name, Ty Type)> fs, string x) => string.Concat(fs.Select(f => $"  h = bs_mix(h ^ {Hash(f.Type, x + f.Name)});\n"));
@@ -423,7 +435,7 @@ public sealed partial class CGen
                 TyKind.Class => t.Def!.IsRecord || t.Derives("Eq") ? All(Fields(t), $"(({ObjectStruct(t)}*)*a)->") : "  h = bs_mix((uint64_t)(uintptr_t)*a);\n",
                 _ => All(t.OwnFields.Select(f => (f.Name, f.Type)), "a->"),
             };
-            return $"  uint64_t h = 7;\n{body}  return h;\n";
+            return $"  uint64_t h = 7;\n{(t.Kind == TyKind.Class ? "  if (!*a) return h;\n" : "")}{body}  return h;\n";
         }) + $"(&{a})";
     }
 
@@ -452,7 +464,8 @@ public sealed partial class CGen
         if (t.IsCopy) return a;
         if (t.Kind == TyKind.String) return $"bs_string_clone({a})";
         if (t.IsObject || t.Kind is TyKind.Struct or TyKind.Sum or TyKind.Case)
-            if (Via(t, SystemInterface("ICloneable", t), "Clone") is { } m) return $"{Function(m)}({Self(m, a)})";
+            if (Via(t, SystemInterface("ICloneable", t), "Clone") is { } m)
+                return t.Kind != TyKind.Class ? $"{Function(m)}({Self(m, a)})" : Fn("clonen", t, "bs_obj* $(bs_obj** a)", () => $"  return *a ? {Function(m)}(*a) : 0;\n") + $"(&{a})";
         if (t.Kind is TyKind.Delegate or TyKind.Interface || t.Kind == TyKind.Class && !t.Def!.IsRecord && !t.Derives("Clone"))
         {
             Errors.Add($"`{t}` cannot be cloned: implement `ICloneable<{t}>` or add `@derive(Clone)`");
@@ -462,14 +475,14 @@ public sealed partial class CGen
         {
             switch (t.Kind)
             {
-                case TyKind.Array: return $"  {C(t)} r = {{ bs_alloc(a->len * (int64_t)sizeof *a->p), a->len }};\n  for (int64_t i = 0; i < a->len; i++) r.p[i] = {Clone(t.Elem!, "a->p[i]")};\n  return r;\n";
+                case TyKind.Array: return $"  if (!a->p) return *a;\n  {C(t)} r = {{ bs_alloc(a->len * (int64_t)sizeof *a->p), a->len }};\n  for (int64_t i = 0; i < a->len; i++) r.p[i] = {Clone(t.Elem!, "a->p[i]")};\n  return r;\n";
                 case TyKind.Sum:
                     return $"  {C(t)} r = {{0}}; r.tag = a->tag;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => t.IsRecursiveSum
                         ? $"    case {i}: if (a->box) {{ r.box = bs_alloc(sizeof({C(c)})); *({C(c)}*)r.box = {Clone(c, CaseAt(t, "(*a)", i))}; }} break;\n"
                         : $"    case {i}: r.u.c{i} = {Clone(c, "a->u.c" + i)}; break;\n"))}  }}\n  return r;\n";
                 case TyKind.Class:
                     var o = ObjectStruct(t);
-                    return $"  bs_obj* r = bs_new({TypeInfo(t)});\n{string.Concat(Fields(t).Select(f => $"  (({o}*)r)->{f.Name} = {Clone(f.Type, $"(({o}*)*a)->{f.Name}")};\n"))}  return r;\n";
+                    return $"  if (!*a) return 0;\n  bs_obj* r = bs_new({TypeInfo(t)});\n{string.Concat(Fields(t).Select(f => $"  (({o}*)r)->{f.Name} = {Clone(f.Type, $"(({o}*)*a)->{f.Name}")};\n"))}  return r;\n";
             }
             return $"  {C(t)} r = {{0}};\n{string.Concat(t.OwnFields.Select(f => $"  r.{f.Name} = {(f.Type.Kind == TyKind.View ? "a->" + f.Name : Clone(f.Type, "a->" + f.Name))};\n"))}  return r;\n";
         }) + $"(&{a})";
@@ -480,7 +493,8 @@ public sealed partial class CGen
         t = t.Bare;
         if (t.IsNumeric || t.Kind == TyKind.Bool) return $"(({a} > {b}) - ({a} < {b}))";
         if (t.Kind == TyKind.String) return $"bs_string_compare({a}, {b})";
-        if (Via(t, SystemInterface("IComparable", t), "CompareTo") is { } m) return $"{Function(m)}({Self(m, a)}, {b})";
+        if (Via(t, SystemInterface("IComparable", t), "CompareTo") is { } m)
+            return t.Kind != TyKind.Class ? $"{Function(m)}({Self(m, a)}, {b})" : Fn("cmpn", t, "int32_t $(bs_obj** a, bs_obj** b)", () => $"  return *a && *b ? {Function(m)}(*a, *b) : (*a != 0) - (*b != 0);\n") + $"(&{a}, &{b})";
         return Fn("cmp", t, $"int32_t $({C(t)}* a, {C(t)}* b)", () =>
         {
             string All(IEnumerable<(string Name, Ty Type)> fs, string x, string y) => string.Concat(fs.Select(f => $"  if ((r = {Compare(f.Type, x + f.Name, y + f.Name)})) return r;\n"));
@@ -488,7 +502,7 @@ public sealed partial class CGen
             {
                 TyKind.Array => $"  for (int64_t i = 0; i < a->len && i < b->len; i++) if ((r = {Compare(t.Elem!, "a->p[i]", "b->p[i]")})) return r;\n  r = (a->len > b->len) - (a->len < b->len);\n",
                 TyKind.Sum => $"  if (a->tag != b->tag) return a->tag < b->tag ? -1 : 1;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: return {Compare(c, CaseAt(t, "(*a)", i), CaseAt(t, "(*b)", i))};\n"))}  }}\n",
-                TyKind.Class => All(Fields(t), $"(({ObjectStruct(t)}*)*a)->", $"(({ObjectStruct(t)}*)*b)->"),
+                TyKind.Class => "  if (!*a || !*b) return (*a != 0) - (*b != 0);\n" + All(Fields(t), $"(({ObjectStruct(t)}*)*a)->", $"(({ObjectStruct(t)}*)*b)->"),
                 TyKind.Struct or TyKind.Case => All(t.OwnFields.Select(f => (f.Name, f.Type)), "a->", "b->"),
                 _ => "",
             };

@@ -117,7 +117,7 @@ public sealed partial class CGen
 
     // ---- bodies ----
 
-    private sealed class Body(CGen g, MirBody body, TyMap map, string name)
+    private sealed partial class Body(CGen g, MirBody body, TyMap map, string name)
     {
         private readonly StringBuilder _sb = new();
         // Frames of borrowed closures: one per creation site, reused by every iteration of a loop.
@@ -208,21 +208,36 @@ public sealed partial class CGen
 
         private void Blocks()
         {
-            foreach (var b in Reachable())
+            var blocks = Reachable();
+            FindLoops(blocks);
+            foreach (var b in blocks)
             {
-                _sb.Append($"B{b.Id}:;\n");
-                foreach (var s in b.Stmts) { Position(s.At, s is SDrop or SDead); Statement(s); }
-                Position(b.Term?.At, b.Term is TReturn);
-                _sb.Append("  ").Append(b.Term switch
+                if (_loops.TryGetValue(b, out var l))
                 {
-                    TGoto t => $"goto B{t.To.Id};",
-                    TBranch t => $"if ({Op(t.Cond)}) goto B{t.Then.Id}; else goto B{t.Else.Id};",
-                    TReturn when body.IsIterator => "f->state = -1; return false;",
-                    TYield y => Yield(y),
-                    TReturn => body.ReturnTy.Kind == TyKind.Void ? "return;" : "return l0;",
-                    _ => "__builtin_unreachable();",
-                }).Append('\n');
+                    _sb.Append(l.Guard);
+                    _fast = l;
+                    foreach (var x in l.Blocks) Write(x);
+                    _fast = null;
+                }
+                Write(b);
             }
+        }
+
+        private void Write(Block b)
+        {
+            _sb.Append($"{(_fast is null ? 'B' : 'F')}{b.Id}:;\n");
+            foreach (var s in b.Stmts) { Position(s.At, s is SDrop or SDead); _statement = s; Statement(s); }
+            _statement = null;
+            Position(b.Term?.At, b.Term is TReturn);
+            _sb.Append("  ").Append(b.Term switch
+            {
+                TGoto t => $"goto {Label(b, t.To)};",
+                TBranch t => $"if ({Op(t.Cond)}) goto {Label(b, t.Then)}; else goto {Label(b, t.Else)};",
+                TReturn when body.IsIterator => "f->state = -1; return false;",
+                TYield y => Yield(y),
+                TReturn => body.ReturnTy.Kind == TyKind.Void ? "return;" : "return l0;",
+                _ => "__builtin_unreachable();",
+            }).Append('\n');
         }
 
         private string Yield(TYield y)
@@ -231,7 +246,7 @@ public sealed partial class CGen
             return y.First ? "__builtin_unreachable();" : $"*slot = {g.Take(T(body.ReturnTy), "l0")}; f->state = {_yields.Count - 1}; return true;";
         }
 
-        private IEnumerable<Block> Reachable()
+        private List<Block> Reachable()
         {
             var seen = new HashSet<Block>();
             var order = new List<Block>();
@@ -286,12 +301,15 @@ public sealed partial class CGen
                 {
                     case ProjKind.Field: e = cur.Bare.IsObject ? $"(({g.ObjectStruct(cur.Bare)}*){e})->{x.Name}" : $"{e}.{x.Name}"; break;
                     case ProjKind.Deref: e = $"(*{e})"; break;
-                    case ProjKind.Index: e = $"{e}.p[bs_index(l{x.Index}, {e}.len)]"; break;
+                    case ProjKind.Index:
+                        e = _fast != null && _statement != null && _fast.Indexes.Contains((_statement, e, x.Index)) ? $"{_fast.Hoisted.GetValueOrDefault(e, e)}.p[l{x.Index}]" : $"{e}.p[bs_index(l{x.Index}, {e}.len)]";
+                        break;
                     case ProjKind.Case: g.C(cur.Bare); e = g.CaseAt(cur.Bare, e, x.Index); break;
                     case ProjKind.Capture: e = $"(({EnvOf(body)}*)l1)->c{x.Index}"; break;
                 }
                 cur = T(x.Ty);
             }
+            if (_fast != null && _fast.Hoisted.TryGetValue(e, out var early)) return early;
             return e;
         }
 
@@ -413,6 +431,7 @@ public sealed partial class CGen
             switch (b.Op)
             {
                 case "+" or "-" or "*":
+                    if (_fast != null && _fast.Safe.Contains(b)) return $"(({c})({x} {b.Op} {y}))";
                     if (b.Checked) return $"BS_CHECKED({b.Op switch { "+" => "add", "-" => "sub", _ => "mul" }}, {s}, {x}, {y})";
                     return t.Bits < 32 ? $"(({c})({x} {b.Op} {y}))" : $"(({c})(({u}){x} {b.Op} ({u}){y}))";
                 case "/": return t.Signed ? $"BS_DIV({s}, {x}, {y})" : $"BS_UDIV({s}, {x}, {y})";
@@ -461,7 +480,7 @@ public sealed partial class CGen
             if (from.Kind == TyKind.Pointer || to.Kind == TyKind.Pointer) return $"(({tc})(uintptr_t){a})";
             if (ut.Kind == TyKind.Float || ut.Kind == TyKind.Bool) return $"(({tc}){a})";
             if (uf.Kind == TyKind.Float) return $"BS_FROM_REAL({tc}, {a}, {(ut.Signed ? -Math.Pow(2, ut.Bits - 1) : 0).ToString("R", CultureInfo.InvariantCulture)}, {Math.Pow(2, ut.Signed ? ut.Bits - 1 : ut.Bits).ToString("R", CultureInfo.InvariantCulture)}, {(c.Checked ? 1 : 0)})";
-            if (!c.Checked) return $"(({tc}){a})";
+            if (!c.Checked || _fast != null && _fast.Safe.Contains(c)) return $"(({tc}){a})";
             if (ut.Kind == TyKind.Char) return $"bs_to_char({a})";
             return $"BS_NARROW({tc}, {g.C(uf)}, {a})";
         }
@@ -516,6 +535,8 @@ public sealed partial class CGen
                 var root = m.Def;
                 while (root.OverriddenMethod is { } o) root = o;
                 root = root.OriginalDefinition;
+                if (g.IsExact(recv) && g.Slots(recv).FirstOrDefault(s => SymbolEqualityComparer.Default.Equals(s.Root, root)) is { Impl: { } known } && !(root.Name == "ToString" && root.ContainingType.SpecialType == SpecialType.System_Object))
+                    return $"{g.Function(known)}({string.Join(", ", args.Select(a => a.Value).Prepend(self))})";
                 slot = $"{self}->type->vt[{g.Slots(Ty.Of(m.Def.ContainingType).Subst(m.Map)).FindIndex(s => SymbolEqualityComparer.Default.Equals(s.Root, root))}]";
             }
             return $"(({g.C(ret)}(*)({string.Join(", ", args.Select(a => a.Type).Prepend("bs_obj*"))})){slot})({string.Join(", ", args.Select(a => a.Value).Prepend(self))})";
@@ -580,6 +601,8 @@ public sealed partial class CGen
                 case "WriteShape": return $"{g.ShapeWriter(e, T(r.Args[1].Ty).Bare)}(&{Lvalue(r.Args[0])}, {Op(r.Args[1])})";
                 case "ReadShape": return $"{g.ShapeReader(e, T(r.Args[0].Ty).Bare, T(r.Ty).Args[1])}({Op(r.Args[0])})";
             }
+            if (r.Name == "InvokeShape") return $"{g.Invoker(e, T(r.Args[2].Ty).Bare, T(r.Args[3].Ty).Bare, T(r.Ty).Args[1])}({string.Join(", ", r.Args.Select(Op))})";
+            if (r.Name == "ProxyShape") return $"{g.Proxy(e, T(r.Args[0].Ty).Bare)}({Op(r.Args[0])})";
             var c = g.C(e);
             string A(int i) => Op(r.Args[i]);
             switch (r.Name)

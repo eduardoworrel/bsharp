@@ -26,6 +26,7 @@ typedef enum {
     MBEDTLS_PK_ECKEY,
     MBEDTLS_PK_ECKEY_DH,
     MBEDTLS_PK_OPAQUE,
+    MBEDTLS_PK_ED25519 = MBEDTLS_PK_SIGALG_ED25519, /* B# */
 } mbedtls_pk_type_t;
 
 /**

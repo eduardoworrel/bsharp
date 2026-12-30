@@ -58,7 +58,9 @@ namespace Microsoft.CodeAnalysis.CSharp
             var useSiteInfo = GetNewCompoundUseSiteInfo(diagnostics);
             var conversion = Conversions.ClassifyConversionFromExpression(value, sum, isChecked: false, ref useSiteInfo);
             diagnostics.Add(value.Syntax, useSiteInfo);
-            return conversion.Exists ? CreateConversion(value, conversion, sum, diagnostics) : value;
+            if (!conversion.Exists) return value;
+            // Marked as written, or the nullable analysis would infer type arguments from the case.
+            return CreateConversion(value.Syntax, value, conversion, isCast: true, new ConversionGroup(conversion, TypeWithAnnotations.Create(sum)), InConversionGroupFlags.Unspecified, sum, diagnostics);
         }
 
         /// <summary>`==` between two values of an enum with payload or of a type with `@derive(Eq)` compares contents; `@derive(Ord)` gives `<` and the others.</summary>
