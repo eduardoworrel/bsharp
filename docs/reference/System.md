@@ -1206,8 +1206,8 @@ readonly struct Shape
     static T Read<T, R, E>(mut R reader) fails E where R : IShapeReader<E>;
     /// Calls a method of a service by its position: the reader supplies the arguments as a record, and the writer receives the result, if there is one.
     static void Invoke<S, R, W, E>(S service, int method, mut R reader, mut W writer) fails E where R : IShapeReader<E> where W : IShapeWriter;
-    /// A layer of the service `S` that turns every call into `proxy.Call`.
-    static S Proxy<S, [Owned] P, E>(move P proxy) where P : IProxy<E>;
+    /// A layer of the service `S` that turns every call into `proxy.Call`. The proxy may hold borrows when the service is marked `[HoldsBorrows]` (`System.Threading.Tasks`).
+    static S Proxy<S, P, E>(move P proxy) where P : IProxy<E>;
     ShapeKind Kind { get; }
     /// Size of a number.
     int Bits { get; }
