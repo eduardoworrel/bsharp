@@ -1,0 +1,756 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "B#",
+  "scopeName": "source.bsharp",
+  "fileTypes": [
+    "bs"
+  ],
+  "patterns": [
+    {
+      "include": "#preprocessor"
+    },
+    {
+      "include": "#expression"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.bsharp",
+          "begin": "///(?!/)",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "entity.name.tag.bsharp",
+              "match": "</?[A-Za-z][^>]*>"
+            }
+          ]
+        },
+        {
+          "name": "comment.line.double-slash.bsharp",
+          "begin": "//",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.bsharp"
+            }
+          }
+        },
+        {
+          "name": "comment.block.bsharp",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "captures": {
+            "0": {
+              "name": "punctuation.definition.comment.bsharp"
+            }
+          }
+        }
+      ]
+    },
+    "preprocessor": {
+      "name": "meta.preprocessor.bsharp",
+      "match": "^\\s*(#\\s*(?:if|elif|else|endif|define|undef|region|endregion|nullable|pragma|error|warning|line))\\b(.*)$",
+      "captures": {
+        "1": {
+          "name": "keyword.control.directive.bsharp"
+        },
+        "2": {
+          "name": "string.unquoted.preprocessor.bsharp"
+        }
+      }
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.bsharp",
+          "begin": "\\$\\$(\"\"\"+)",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "\\1",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "meta.interpolation.bsharp",
+              "begin": "\\{\\{(?!\\{)",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.begin.bsharp"
+                }
+              },
+              "end": "\\}\\}",
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.end.bsharp"
+                }
+              },
+              "contentName": "meta.embedded.line.bsharp",
+              "patterns": [
+                {
+                  "name": "constant.other.format.bsharp",
+                  "match": "(?<![:?\\s]):(?!:)[^{}\\\"]*(?=\\})"
+                },
+                {
+                  "include": "#expression"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.bsharp",
+          "begin": "\\$(\"\"\"+)",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "\\1",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "meta.interpolation.bsharp",
+              "begin": "\\{",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.begin.bsharp"
+                }
+              },
+              "end": "\\}",
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.end.bsharp"
+                }
+              },
+              "contentName": "meta.embedded.line.bsharp",
+              "patterns": [
+                {
+                  "name": "constant.other.format.bsharp",
+                  "match": "(?<![:?\\s]):(?!:)[^{}\\\"]*(?=\\})"
+                },
+                {
+                  "include": "#expression"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.bsharp",
+          "begin": "(\"\"\"+)",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "\\1",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": []
+        },
+        {
+          "name": "string.quoted.double.bsharp",
+          "begin": "(?:\\$@|@\\$)\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "\"(?!\")",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.bsharp",
+              "match": "\"\""
+            },
+            {
+              "name": "constant.character.escape.bsharp",
+              "match": "\\{\\{|\\}\\}"
+            },
+            {
+              "name": "meta.interpolation.bsharp",
+              "begin": "\\{",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.begin.bsharp"
+                }
+              },
+              "end": "\\}",
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.end.bsharp"
+                }
+              },
+              "contentName": "meta.embedded.line.bsharp",
+              "patterns": [
+                {
+                  "name": "constant.other.format.bsharp",
+                  "match": "(?<![:?\\s]):(?!:)[^{}\\\"]*(?=\\})"
+                },
+                {
+                  "include": "#expression"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.bsharp",
+          "begin": "@\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "\"(?!\")",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.bsharp",
+              "match": "\"\""
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.bsharp",
+          "begin": "\\$\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "\"|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.bsharp",
+              "match": "\\\\(?:u\\{?[0-9A-Fa-f]{1,8}\\}?|x[0-9A-Fa-f]{1,4}|.)"
+            },
+            {
+              "name": "constant.character.escape.bsharp",
+              "match": "\\{\\{|\\}\\}"
+            },
+            {
+              "name": "meta.interpolation.bsharp",
+              "begin": "\\{",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.begin.bsharp"
+                }
+              },
+              "end": "\\}",
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.interpolation.end.bsharp"
+                }
+              },
+              "contentName": "meta.embedded.line.bsharp",
+              "patterns": [
+                {
+                  "name": "constant.other.format.bsharp",
+                  "match": "(?<![:?\\s]):(?!:)[^{}\\\"]*(?=\\})"
+                },
+                {
+                  "include": "#expression"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.bsharp",
+          "begin": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "\"(?:u8)?|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.bsharp",
+              "match": "\\\\(?:u\\{?[0-9A-Fa-f]{1,8}\\}?|x[0-9A-Fa-f]{1,4}|.)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.bsharp",
+          "begin": "'",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bsharp"
+            }
+          },
+          "end": "'|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.bsharp",
+              "match": "\\\\(?:u\\{?[0-9A-Fa-f]{1,8}\\}?|x[0-9A-Fa-f]{1,4}|.)"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.bsharp",
+          "match": "\\b0[xX][0-9A-Fa-f_]+(?:[uU][lL]?|[lL][uU]?)?\\b"
+        },
+        {
+          "name": "constant.numeric.binary.bsharp",
+          "match": "\\b0[bB][01_]+(?:[uU][lL]?|[lL][uU]?)?\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.bsharp",
+          "match": "(?<![\\p{L}_])(?:[0-9][0-9_]*)?(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?|(?<=[0-9])[eE][+-]?[0-9]+)[fFdD]?\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.bsharp",
+          "match": "\\b[0-9][0-9_]*(?:[uU][lL]?|[lL][uU]?|[fFdD])?\\b"
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "match": "(@derive)\\b",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.decorator.bsharp"
+            }
+          }
+        },
+        {
+          "begin": "^\\s*(\\[)(?=\\s*(?:assembly\\s*:\\s*)?[\\p{L}_])",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.squarebracket.open.bsharp"
+            }
+          },
+          "end": "\\]",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.squarebracket.close.bsharp"
+            }
+          },
+          "patterns": [
+            {
+              "match": "(?<=[\\[,])\\s*(@?[\\p{L}_][\\p{L}\\p{N}_]*)",
+              "captures": {
+                "1": {
+                  "name": "entity.name.type.attribute.bsharp"
+                }
+              }
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(namespace)\\s+([\\p{L}\\p{N}_.]+)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.namespace.bsharp"
+            },
+            "2": {
+              "name": "entity.name.type.namespace.bsharp"
+            }
+          }
+        },
+        {
+          "match": "\\b(using)\\s+(?:(static)\\s+)?([\\p{L}\\p{N}_.]+)\\s*(?=;)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.directive.using.bsharp"
+            },
+            "2": {
+              "name": "storage.modifier.bsharp"
+            },
+            "3": {
+              "name": "entity.name.type.namespace.bsharp"
+            }
+          }
+        },
+        {
+          "match": "\\b(record)\\s+(class|struct)\\s+(@?[\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.bsharp"
+            },
+            "2": {
+              "name": "storage.type.bsharp"
+            },
+            "3": {
+              "name": "entity.name.type.bsharp"
+            }
+          }
+        },
+        {
+          "match": "\\b(class|struct|interface|enum|record|service|layer)\\s+(?!is\\b|in\\b|as\\b)(@?[\\p{L}_][\\p{L}\\p{N}_]*)(?=\\s*(?:[<({:;]|needs\\b|where\\b|$|//))",
+          "captures": {
+            "1": {
+              "name": "storage.type.bsharp"
+            },
+            "2": {
+              "name": "entity.name.type.bsharp"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(?:(public|internal|private|file)\\s+)?(type)\\s+(@?[\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?==)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.bsharp"
+            },
+            "2": {
+              "name": "storage.type.bsharp"
+            },
+            "3": {
+              "name": "entity.name.type.bsharp"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(test)\\s*(?=\\\")",
+          "captures": {
+            "1": {
+              "name": "keyword.other.test.bsharp"
+            }
+          }
+        },
+        {
+          "match": "\\b(delegate|event)\\b",
+          "captures": {
+            "1": {
+              "name": "storage.type.bsharp"
+            }
+          }
+        }
+      ]
+    },
+    "bsharp-keywords": {
+      "patterns": [
+        {
+          "name": "meta.effects.bsharp",
+          "begin": "\\b(?:needs|fails)\\b(?=\\s+[\\p{L}_])",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.other.effect.bsharp"
+            }
+          },
+          "end": "(?=\\b(?:needs|fails|where)\\b|=>|[{;)]|//|/\\*|$)",
+          "patterns": [
+            {
+              "name": "entity.name.type.bsharp",
+              "match": "@?[\\p{L}_][\\p{L}\\p{N}_]*"
+            },
+            {
+              "name": "punctuation.separator.bsharp",
+              "match": ","
+            }
+          ]
+        },
+        {
+          "name": "keyword.control.flow.bsharp",
+          "match": "\\bfail\\b(?=\\s+[\\p{L}_(])"
+        },
+        {
+          "name": "keyword.control.flow.bsharp",
+          "match": "\\b(?:defer|errdefer)\\b(?=\\s+[\\p{L}_(]|\\s*\\{)"
+        },
+        {
+          "name": "keyword.control.provide.bsharp",
+          "match": "\\bprovide\\b(?=\\s*\\()"
+        },
+        {
+          "name": "keyword.control.concurrency.bsharp",
+          "match": "\\bfork\\b(?=\\s+[\\p{L}_(]|\\s*\\{)"
+        },
+        {
+          "name": "keyword.control.concurrency.bsharp",
+          "match": "\\b(?:all|race|any)\\b(?=\\s*\\{)"
+        },
+        {
+          "name": "keyword.control.concurrency.bsharp",
+          "match": "\\bscope\\b(?=\\s*(?:\\{|$)|\\s*\\([^()]*(?:\\([^()]*\\)[^()]*)*\\)\\s*(?:\\{|$))"
+        },
+        {
+          "name": "storage.modifier.ownership.bsharp",
+          "match": "\\b(?:move|mut|view)\\b(?=\\s+[\\p{L}_(\\[@])"
+        },
+        {
+          "name": "storage.modifier.bsharp",
+          "match": "\\bshareable\\b(?=\\s+[\\p{L}_])"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.conditional.bsharp",
+          "match": "\\b(?:if|else|switch|case|when)\\b"
+        },
+        {
+          "name": "keyword.control.loop.bsharp",
+          "match": "\\b(?:for|foreach|while|do|in)\\b"
+        },
+        {
+          "name": "keyword.control.flow.bsharp",
+          "match": "\\b(?:return|break|continue|goto|yield)\\b"
+        },
+        {
+          "name": "keyword.control.exception.bsharp",
+          "match": "\\b(?:try|catch|finally)\\b"
+        },
+        {
+          "name": "keyword.operator.expression.bsharp",
+          "match": "\\b(?:is|as|not|and|or|new|typeof|sizeof|nameof|checked|unchecked|with|default|stackalloc)\\b"
+        },
+        {
+          "name": "constant.language.bsharp",
+          "match": "\\b(?:true|false|null)\\b"
+        },
+        {
+          "name": "variable.language.bsharp",
+          "match": "\\b(?:this|base|value(?=\\s*(?:[<>=!]=?|&&|\\|\\|)))\\b"
+        },
+        {
+          "name": "storage.modifier.bsharp",
+          "match": "\\b(?:public|private|protected|internal|static|readonly|const|abstract|virtual|override|sealed|partial|extern|ref|out|params|required|init|unsafe|implicit|explicit|operator|file)\\b"
+        },
+        {
+          "name": "keyword.other.bsharp",
+          "match": "\\b(?:where|get|set|using|global)\\b"
+        },
+        {
+          "name": "storage.type.var.bsharp",
+          "match": "\\bvar\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "keyword.type.bsharp",
+          "match": "\\b(?:bool|byte|sbyte|short|ushort|int|uint|long|ulong|nint|nuint|float|double|char|string|object|void)\\b"
+        },
+        {
+          "match": "(\\.)?\\b(@?[\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=<(?:[^<>()]|<(?:[^<>()]|<[^<>()]*>)*>|\\([^()]*\\))*>\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.bsharp"
+            },
+            "2": {
+              "name": "entity.name.function.bsharp"
+            }
+          }
+        },
+        {
+          "match": "\\b(\\p{Lu}[\\p{L}\\p{N}_]*)(?=\\s*(?:<[^;(){}]*>)?\\??(?:\\[\\])*\\s+@?[\\p{L}_][\\p{L}\\p{N}_]*\\s*(?:[;=,){(<]|in\\b|=>))",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.bsharp"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\bnew\\s)\\s*(\\p{Lu}[\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.bsharp"
+            }
+          }
+        },
+        {
+          "match": "(?<=[<,:]\\s?)(\\p{Lu}[\\p{L}\\p{N}_]*)(?=\\s*(?:<[^;(){}]*)?[>,?\\[{]|\\s*$)",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.bsharp"
+            }
+          }
+        }
+      ]
+    },
+    "calls": {
+      "match": "\\b(@?[\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.bsharp"
+        }
+      }
+    },
+    "members": {
+      "match": "(\\?\\.|\\.)\\s*(@?[\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "punctuation.accessor.bsharp"
+        },
+        "2": {
+          "name": "variable.other.property.bsharp"
+        }
+      }
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "storage.type.function.arrow.bsharp",
+          "match": "=>"
+        },
+        {
+          "name": "keyword.operator.propagate.bsharp",
+          "match": "(?<=[)\\]}])\\?(?=\\s*[;,).\\]}?])"
+        },
+        {
+          "name": "keyword.operator.null-coalescing.bsharp",
+          "match": "\\?\\?=?"
+        },
+        {
+          "name": "keyword.operator.comparison.bsharp",
+          "match": "==|!=|<=|>="
+        },
+        {
+          "name": "keyword.operator.logical.bsharp",
+          "match": "&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.assignment.compound.bsharp",
+          "match": "(?:[-+*/%&|^]|<<|>>)="
+        },
+        {
+          "name": "keyword.operator.range.bsharp",
+          "match": "\\.\\."
+        },
+        {
+          "name": "keyword.operator.arithmetic.bsharp",
+          "match": "\\+\\+|--|[-+*/%]"
+        },
+        {
+          "name": "keyword.operator.bitwise.bsharp",
+          "match": "<<|[&|^~]"
+        },
+        {
+          "name": "keyword.operator.assignment.bsharp",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.conditional.bsharp",
+          "match": "[?:]"
+        },
+        {
+          "name": "punctuation.terminator.bsharp",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.bsharp",
+          "match": ","
+        }
+      ]
+    },
+    "names": {
+      "name": "variable.other.bsharp",
+      "match": "\\b@?[\\p{L}_][\\p{L}\\p{N}_]*"
+    },
+    "expression": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#attributes"
+        },
+        {
+          "include": "#declarations"
+        },
+        {
+          "include": "#bsharp-keywords"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#method-member"
+        },
+        {
+          "include": "#calls"
+        },
+        {
+          "include": "#members"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#names"
+        }
+      ]
+    },
+    "method-member": {
+      "match": "(\\?\\.|\\.)\\s*(@?[\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "punctuation.accessor.bsharp"
+        },
+        "2": {
+          "name": "entity.name.function.bsharp"
+        }
+      }
+    }
+  }
+}

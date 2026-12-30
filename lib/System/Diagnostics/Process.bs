@@ -82,7 +82,7 @@ public abstract class Process
     public abstract mut Option<Stream> TakeErrors();
     /// Waits for the end. After `timeout` fails with `TimedOut`, and the child goes on.
     public abstract mut ExitStatus Wait(TimeSpan? timeout = null) fails IoError;
-    /// Asks the child to end. It may take its time or refuse.
+    /// Asks the child to end. It may take its time or refuse, except on Windows, which has no such request and ends it at once.
     public abstract mut void Terminate() fails IoError;
     public abstract mut void Kill() fails IoError;
     /// Lets the child live on its own.
@@ -172,7 +172,7 @@ internal sealed class HostProcess : Process
     {
         if (_ended is ExitStatus done) return done;
         int signal = 0;
-        var status = new ExitStatus((int)Sys.Check(ProcessNative.Wait(_child.Id, deadline, mut signal), "wait for", _program)?, signal);
+        var status = new ExitStatus(unchecked((int)Sys.Check(ProcessNative.Wait(_child.Id, deadline, mut signal), "wait for", _program)?), signal);
         _ended = status;
         return status;
     }

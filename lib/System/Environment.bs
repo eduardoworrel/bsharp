@@ -15,6 +15,8 @@ public shareable service Environment
     List<string> VariableNames();
     /// Arguments after the program's name.
     List<string> Arguments();
+    /// Where this program is on the disk.
+    string ExecutablePath() fails IoError;
     string CurrentDirectory() fails IoError;
     string HomeDirectory() fails IoError;
     string TempDirectory();
@@ -51,6 +53,12 @@ public layer HostEnvironment : Environment
         var all = new List<string>();
         for (int i = 0; i < Native.ArgumentCount(); i++) all.Add(Native.Argument(i));
         return all;
+    }
+    public string ExecutablePath() fails IoError
+    {
+        string path = "";
+        Sys.Check(Native.Executable(mut path), "find this program", "")?;
+        return path;
     }
     public string CurrentDirectory() fails IoError
     {
@@ -110,6 +118,7 @@ public layer HostEnvironment : Environment
         [Native("bsio_env_at")] internal static extern bool At(int index, mut string name);
         [Native("bsio_argument_count")] internal static extern int ArgumentCount();
         [Native("bsio_argument")] internal static extern string Argument(int index);
+        [Native("bsio_executable")] internal static extern long Executable(mut string path);
         [Native("bsio_current_directory")] internal static extern long CurrentDirectory(mut string path);
         [Native("bsio_user")] internal static extern long User(mut string name, mut string home);
         [Native("bsio_host_name")] internal static extern long HostName(mut string name);
@@ -126,6 +135,7 @@ public layer MemoryEnvironment : Environment
     {
         public List<(string, string)> Variables = new();
         public List<string> Arguments = new();
+        public string Executable = "/test/program";
         public string Current = "/";
         public string Home = "/home/test";
         public string User = "test";
@@ -157,6 +167,7 @@ public layer MemoryEnvironment : Environment
         var s = _state.Lock();
         s.Value.Arguments = move copy;
     }
+    public void SetExecutablePath(string path) { var s = _state.Lock(); s.Value.Executable = path.Clone(); }
     public void SetCurrentDirectory(string path) { var s = _state.Lock(); s.Value.Current = path.Clone(); }
     public void SetHomeDirectory(string path) { var s = _state.Lock(); s.Value.Home = path.Clone(); }
     public void SetUserName(string name) { var s = _state.Lock(); s.Value.User = name.Clone(); }
@@ -183,6 +194,7 @@ public layer MemoryEnvironment : Environment
         foreach (var a in s.Value.Arguments) all.Add(a.Clone());
         return all;
     }
+    public string ExecutablePath() fails IoError { var s = _state.Lock(); return s.Value.Executable.Clone(); }
     public string CurrentDirectory() fails IoError { var s = _state.Lock(); return s.Value.Current.Clone(); }
     public string HomeDirectory() fails IoError { var s = _state.Lock(); return s.Value.Home.Clone(); }
     public string TempDirectory() => "/tmp";

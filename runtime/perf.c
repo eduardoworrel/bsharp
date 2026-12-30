@@ -117,9 +117,9 @@ static void record(uintptr_t pc, uintptr_t fp, uintptr_t sp, uintptr_t link) {
     s[n++] = pc;
     if (!ours(pc)) {
         // System code keeps no frame pointer: the first address of ours on the stack is who called it.
-        uintptr_t near[128];
+        uintptr_t close_by[128];
         if (ours(link)) s[n++] = link;
-        else if (peek(sp, near, sizeof near)) for (int i = 0; i < 128; i++) if (ours(near[i])) { s[n++] = near[i]; break; }
+        else if (peek(sp, close_by, sizeof close_by)) for (int i = 0; i < 128; i++) if (ours(close_by[i])) { s[n++] = close_by[i]; break; }
     }
     uintptr_t f[2];
     while (n < DEPTH && fp && fp % sizeof(void*) == 0 && peek(fp, f, sizeof f)) {

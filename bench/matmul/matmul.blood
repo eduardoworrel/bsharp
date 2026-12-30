@@ -1,0 +1,31 @@
+/// Product of two square matrices in flat arrays: loops where every index is checked.
+namespace bench.matmul
+
+fn matrix(n: u64, seed: f64) -> Vec<f64> {
+    let m = Vec.with_capacity<f64>(n * n)
+    for i in 0..n {
+        for j in 0..n { m.push(seed * (i.to_f64() - j.to_f64()) * (i + j).to_f64()) }
+    }
+    m
+}
+
+fn multiply(a: [f64], b: [f64], n: u64) -> Vec<f64> {
+    let c = Vec.filled<f64>(n * n, 0.0)
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k]
+            for j in 0..n { c[i * n + j] += x * b[k * n + j] }
+        }
+    }
+    c
+}
+
+fn run(n: u64) -> str {
+    let seed = 1.0 / n.to_f64() / n.to_f64()
+    let c = multiply(matrix(n, seed), matrix(n, seed), n)
+    "${(c[(n / 2) * n + n / 2] * 1000000.0).to_i64()}\n"
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { std.sys.Stdio.write_out(run(std.num.parse_u64(std.os.args()[0])?))? }
+}

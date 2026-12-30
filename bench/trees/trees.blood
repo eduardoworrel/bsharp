@@ -1,0 +1,37 @@
+/// Builds and frees many small trees: allocation and release of memory.
+namespace bench.trees
+
+struct Node { left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+fn build(depth: u64) -> Node {
+    if depth == 0 {
+        Node { left: .None, right: .None }
+    } else {
+        Node { left: .Some(Box.new(build(depth - 1))), right: .Some(Box.new(build(depth - 1))) }
+    }
+}
+
+fn Node.count(n: Node) -> u64 {
+    let l = match n.left { .Some(x) => x.view().count(), .None => 0 }
+    let r = match n.right { .Some(x) => x.view().count(), .None => 0 }
+    1 + l + r
+}
+
+fn run(max: u64) -> str {
+    let out = ""
+    let kept = build(max)
+    let depth: u64 = 4
+    while depth <= max {
+        let rounds = 1u64 << (max - depth + 4)
+        let nodes: u64 = 0
+        for _ in 0..rounds { nodes += build(depth).count() }
+        out.push("$rounds trees of depth $depth: $nodes\n")
+        depth += 4
+    }
+    out.push("kept: ${kept.count()}\n")
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { std.sys.Stdio.write_out(run(std.num.parse_u64(std.os.args()[0])?))? }
+}

@@ -1,0 +1,68 @@
+// Services: a function says what it needs from the outside (files, time, network), and a test gives it something else.
+// The compiler finds the service at compile time: there is no container, no registration and no reflection.
+//   bsharp test examples/services.bs
+using System.IO;
+
+/// Rows on a page, from a file that may not be there.
+static int PageSize() needs FileSystem
+{
+    var text = File.ReadAllText("page_size.txt") ?? "";
+    return int.Parse(text.Trim()) ?? 25;
+}
+
+/// A service of our own.
+service Mail { void Send(string to, string text); }
+
+layer ConsoleMail : Mail
+{
+    public mut void Send(string to, string text) => Console.WriteLine($"to {to}: {text}");
+}
+
+/// Keeps what was sent, for tests to look at.
+layer SentMail : Mail
+{
+    public List<string> Sent = new();
+    public mut void Send(string to, string text) => Sent.Add($"{to}: {text}");
+}
+
+static void Remind(string user, DateTime due) needs Clock, Mail
+{
+    var left = due - Clock.Now();
+    if (left < TimeSpan.Zero) Mail.Send(user, "late");
+    else if (left < TimeSpan.FromHours(24.0)) Mail.Send(user, "due today");
+}
+
+provide (new HostFileSystem(), new HostClock(), new ConsoleMail())
+{
+    Console.WriteLine($"{PageSize()} rows on a page");
+    Remind("ann@example.com", DateTime.UnixEpoch);
+}
+
+test "the page size comes from a file"
+{
+    provide (new MemoryFileSystem())
+    {
+        Assert.Equal(25, PageSize());
+        File.WriteAllText("page_size.txt", "50\n")?;
+        Assert.Equal(50, PageSize());
+    }
+}
+
+test "reminders start a day before"
+{
+    var start = DateTime.UnixEpoch;
+    var clock = new ManualClock(start);
+    var mail = new SentMail();
+    provide (clock, mail)
+    {
+        var due = start + TimeSpan.FromHours(30.0);
+        Remind("ann", due);
+        clock.Advance(TimeSpan.FromHours(10.0));
+        Remind("ann", due);
+        clock.Advance(TimeSpan.FromHours(30.0));
+        Remind("ann", due);
+    }
+    Assert.Equal(2, mail.Sent.Count);
+    Assert.Equal("ann: due today", mail.Sent[0]);
+    Assert.Equal("ann: late", mail.Sent[1]);
+}
