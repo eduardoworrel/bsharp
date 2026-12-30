@@ -10,7 +10,7 @@ public static class NativeToolchain
 
     private static readonly Lazy<string> s_cc = new(() =>
     {
-        if (Environment.GetEnvironmentVariable("BSHARP_CC") is { Length: > 0 } cc) return cc;
+        if (Environment.GetEnvironmentVariable("BSHARP_CC") is { Length: > 0 } cc) return Processes.Which(cc) ?? (File.Exists(cc) ? cc : throw new CliError($"BSHARP_CC is `{cc}`, which does not exist"));
         if (Processes.Which("clang") is { } found) return found;
         if (OperatingSystem.IsWindows())
         {
@@ -62,17 +62,21 @@ public static class NativeToolchain
     {
         var flags = CompileFlags(o);
         // The runtime rarely changes, so its objects are kept between builds.
-        bool perf = o.Measure != Measure.None || File.ReadAllText(cfile).Contains("bs_perf_");
-        var (objects, error) = Runtime(flags, perf);
+        var c = File.ReadAllText(cfile);
+        var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
+        var (objects, error) = Runtime(flags, sources);
         if (error != null) return error;
-        if (perf) flags.AddRange(["-include", Path.Combine(RuntimeDir, "perf.h")]);
+        foreach (var h in sources.Select(f => Path.ChangeExtension(f, ".h")).Where(File.Exists)) flags.AddRange(["-include", h]);
+
+        // bsrt.c and bstask.c always; NAME.c when the program calls its functions, `bs_NAME_...`.
+        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains($"bs_{name}_");
+
         var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. objects, "-o", o.Output, .. LinkFlags(o)]);
         return code == 0 ? null : err;
     }
 
-    private static (List<string> Objects, string? Error) Runtime(List<string> flags, bool perf)
+    private static (List<string> Objects, string? Error) Runtime(List<string> flags, List<string> sources)
     {
-        var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => perf || Path.GetFileName(f) != "perf.c").Order(StringComparer.Ordinal).ToList();
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var cc = new FileInfo(Compiler);
         h.AppendData(Encoding.UTF8.GetBytes(string.Join('\0', flags) + $"\0{cc.FullName}\0{(cc.ResolveLinkTarget(true) ?? cc).LastWriteTimeUtc.Ticks}"));

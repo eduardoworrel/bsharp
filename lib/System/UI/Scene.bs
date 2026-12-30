@@ -1,0 +1,512 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+/// What an input event asks the app to do.
+internal enum UiAction
+{
+    Press(int Message),
+    Change(int Handler, string Text),
+    Slide(int Handler, double Value),
+    Copy(string Text),
+    Open(string Address)
+}
+
+/// What an element remembers between redraws.
+internal sealed class ElementState
+{
+    public ulong Id;
+    public ulong Key;
+    public int Offset;
+    public int View;
+    public int Caret;
+    public int Anchor;
+    public bool Touched;
+    public List<(string, int)> Undo = new();
+    public List<(string, int)> Redo = new();
+}
+
+/// The elements on screen, with focus, scrolling and text editing. Shared by the terminal and the native window.
+internal sealed class Scene
+{
+    private Tree _tree = new();
+    private List<ElementState> _states = new();
+    private List<UiAction> _actions = new();
+    private ulong _focus;
+    private ulong _hover;
+    private ulong _pressed;
+    private bool _reveal;
+    private bool _dragging;
+
+    public view Tree Tree => _tree;
+    public int Focused => _tree.Find(_focus);
+    public int Hovered => _tree.Find(_hover);
+    public int Pressed => _tree.Find(_pressed);
+    public bool HasActions => !_actions.IsEmpty;
+    public mut UiAction TakeAction() => _actions.RemoveAt(0);
+
+    private mut int StateOf(int node)
+    {
+        ulong id = _tree.Nodes[node].Id;
+        for (int i = 0; i < _states.Count; i++) if (_states[i].Id == id) return i;
+        _states.Add(new ElementState { Id = id, Key = _tree.Nodes[node].Key.Hash(), Caret = _tree.Nodes[node].Text.Length, Anchor = _tree.Nodes[node].Text.Length });
+        return _states.Count - 1;
+    }
+
+    /// Where a keyed Scroll was, for views that only declare the rows in sight: (offset, height).
+    public (int, int) ScrollOf(string key)
+    {
+        ulong hash = key.Hash();
+        for (int i = 0; i < _states.Count; i++) if (_states[i].Key == hash) return (_states[i].Offset, _states[i].View);
+        return (0, 0);
+    }
+
+    /// Replaces the elements, keeping focus, scroll positions and cursors, and places them.
+    public mut void Show(move Tree tree, TextMetrics m, int width, int height)
+    {
+        _tree = move tree;
+        _tree.AssignIds();
+        for (int i = 0; i < _states.Count; i++) _states[i].Touched = false;
+        KeepFocus();
+        for (int i = 0; i < _tree.Nodes.Count; i++)
+        {
+            bool editor = _tree.Nodes[i].IsEditor;
+            if (!editor && _tree.Nodes[i].Kind != NodeKind.Scroll) continue;
+            int s = StateOf(i);
+            _states[s].Touched = true;
+            _tree.Nodes[i].Offset = _states[s].Offset;
+            if (!editor) continue;
+            _states[s].Caret = TextUnits.Align(_tree.Nodes[i].Text, _states[s].Caret);
+            _states[s].Anchor = TextUnits.Align(_tree.Nodes[i].Text, _states[s].Anchor);
+            _tree.Nodes[i].Caret = _states[s].Caret;
+            _tree.Nodes[i].Anchor = _states[s].Anchor;
+        }
+        _tree.Layout(m, width, height);
+        if (_reveal && Focused >= 0 && Reveal(m, Focused)) _tree.Layout(m, width, height);
+        _reveal = false;
+        for (int i = 0; i < _tree.Nodes.Count; i++)
+        {
+            if (_tree.Nodes[i].IsEditor) KeepCaretInSight(m, i);
+            if (!_tree.Nodes[i].IsEditor && _tree.Nodes[i].Kind != NodeKind.Scroll) continue;
+            int s = StateOf(i);
+            _states[s].Offset = _tree.Nodes[i].Offset;
+            _states[s].View = _tree.Nodes[i].H;
+        }
+        for (int i = _states.Count - 1; i >= 0; i--) if (!_states[i].Touched) _states.RemoveAt(i);
+    }
+
+    // ---- focus ----
+
+    private mut void KeepFocus()
+    {
+        int top = _tree.Top();
+        int f = Focused;
+        if (f >= 0 && _tree.Nodes[f].CanFocus && f > top && f < _tree.Nodes[top].End) return;
+        ulong was = _focus;
+        _focus = 0;
+        for (int i = top; i < _tree.Nodes[top].End; i++)
+            if (_tree.Nodes[i].CanFocus && _tree.Nodes[i].AutoFocus) { SetFocus(i); return; }
+        // An open dialog must be usable from the keyboard.
+        if (top > 0 || was != 0) MoveFocus(1, false);
+        // The focused row of a long list can leave the view by scrolling: do not scroll back.
+        _reveal = false;
+    }
+
+    private mut void SetFocus(int node)
+    {
+        ulong id = node < 0 ? 0UL : _tree.Nodes[node].Id;
+        if (id == _focus) return;
+        _focus = id;
+        _reveal = true;
+    }
+
+    public mut bool FocusKey(string key)
+    {
+        int i = _tree.FindKey(key);
+        if (i < 0 || !_tree.Nodes[i].CanFocus) return false;
+        SetFocus(i);
+        return true;
+    }
+
+    private mut bool MoveFocus(int step, bool siblings)
+    {
+        int top = _tree.Top();
+        int first = top + 1;
+        int count = _tree.Nodes[top].End - first;
+        int f = Focused;
+        int at = f >= first ? f - first : step > 0 ? -1 : count;
+        for (int n = 0; n < count; n++)
+        {
+            at += step;
+            if (at < 0 || at >= count) { if (siblings) return false; at = (at + count) % count; }
+            if (_tree.Nodes[first + at].CanFocus) { SetFocus(first + at); return true; }
+        }
+        return false;
+    }
+
+    /// Scrolls the containers of an element so that it is visible.
+    private mut bool Reveal(TextMetrics m, int node)
+    {
+        bool moved = false;
+        int y = _tree.Nodes[node].Y;
+        int h = _tree.Nodes[node].H;
+        for (int p = _tree.Nodes[node].Parent; p >= 0; p = _tree.Nodes[p].Parent)
+        {
+            if (_tree.Nodes[p].Kind != NodeKind.Scroll) continue;
+            int before = _tree.Nodes[p].Offset;
+            int top = _tree.Nodes[p].Y;
+            int bottom = top + _tree.Nodes[p].H;
+            int by = y < top ? y - top : y + h > bottom ? Math.Min(y - top, y + h - bottom) : 0;
+            _tree.Nodes[p].Offset = Math.Max(0, before + by);
+            moved |= by != 0;
+            y -= by;
+        }
+        return moved;
+    }
+
+    // ---- text on screen ----
+
+    public static string Shown(Node n)
+    {
+        if (!n.Secret) return n.Text.Clone();
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < n.Text.Length; i = TextUnits.Next(n.Text, i)) sb.Append('•');
+        return sb.ToString();
+    }
+
+    /// Width of the text of an editor between two offsets.
+    public static int Span(TextMetrics m, Node n, int from, int to)
+    {
+        if (!n.Secret) return m.TextWidth(n.Text.Slice(from, to - from), n.Style);
+        int count = 0;
+        for (int i = from; i < to; i = TextUnits.Next(n.Text, i)) count++;
+        return count * m.TextWidth("•", n.Style);
+    }
+
+    public static int TextLeft(TextMetrics m, Node n) => n.X + n.Style.Padding.Left * m.UnitX + (n.Style.Border == BorderKind.None ? 0 : m.BorderSize) + m.ControlWidth(n.Kind) / 2;
+    public static int TextTop(TextMetrics m, Node n) => n.Y + n.Style.Padding.Top * m.UnitY + (n.Style.Border == BorderKind.None ? 0 : m.BorderSize) + m.ControlHeight(n.Kind) / 2;
+    public static int TextRoom(TextMetrics m, Node n) => Math.Max(1, n.W - 2 * (TextLeft(m, n) - n.X));
+    private static int TextHeight(TextMetrics m, Node n) => Math.Max(1, n.H - 2 * (TextTop(m, n) - n.Y));
+
+    /// Line of a TextArea that shows an offset.
+    public static int LineOf(Node n, int offset)
+    {
+        for (int i = n.Lines.Count - 1; i > 0; i--) if (n.Lines[i].Start <= offset) return i;
+        return 0;
+    }
+
+    private mut void KeepCaretInSight(TextMetrics m, int i)
+    {
+        int offset = _tree.Nodes[i].Offset;
+        int caret = _tree.Nodes[i].Caret;
+        if (_tree.Nodes[i].Kind == NodeKind.Input)
+        {
+            int at = Span(m, _tree.Nodes[i], 0, caret);
+            int all = Span(m, _tree.Nodes[i], 0, _tree.Nodes[i].Text.Length);
+            // One more column, for the cursor after the last character.
+            int room = TextRoom(m, _tree.Nodes[i]) - 1;
+            offset = Math.Min(offset, Math.Max(0, all - room));
+            offset = at < offset ? at : at > offset + room ? at - room : offset;
+        }
+        else
+        {
+            int line = m.LineHeight(_tree.Nodes[i].Style);
+            int at = LineOf(_tree.Nodes[i], caret) * line;
+            int room = TextHeight(m, _tree.Nodes[i]);
+            offset = Math.Min(offset, Math.Max(0, _tree.Nodes[i].ContentHeight - room));
+            if (_tree.Nodes[i].Id == _focus) offset = at < offset ? at : at + line > offset + room ? at + line - room : offset;
+        }
+        _tree.Nodes[i].Offset = offset;
+    }
+
+    /// Offset of the text nearest to a point.
+    private int OffsetAt(TextMetrics m, int i, int x, int y)
+    {
+        int from = 0;
+        int to = _tree.Nodes[i].Text.Length;
+        int dx = x - TextLeft(m, _tree.Nodes[i]);
+        if (_tree.Nodes[i].Kind == NodeKind.Input) dx += _tree.Nodes[i].Offset;
+        else
+        {
+            int line = (y - TextTop(m, _tree.Nodes[i]) + _tree.Nodes[i].Offset) / Math.Max(1, m.LineHeight(_tree.Nodes[i].Style));
+            line = Math.Max(0, Math.Min(line, _tree.Nodes[i].Lines.Count - 1));
+            from = _tree.Nodes[i].Lines[line].Start;
+            to = from + _tree.Nodes[i].Lines[line].Length;
+        }
+        int at = from;
+        int before = 0;
+        while (at < to)
+        {
+            int next = TextUnits.Next(_tree.Nodes[i].Text, at);
+            int after = Span(m, _tree.Nodes[i], from, next);
+            if (dx < (before + after + 1) / 2) break;
+            before = after;
+            at = next;
+        }
+        return at;
+    }
+
+    // ---- pointer ----
+
+    /// Returns whether the picture may have changed.
+    public mut bool Point(TextMetrics m, Pointer p)
+    {
+        int hit = _tree.Nodes.IsEmpty ? -1 : _tree.Hit(p.X, p.Y);
+        int target = hit;
+        while (target >= 0 && !_tree.Nodes[target].CanFocus) target = _tree.Nodes[target].Parent;
+        switch (p.Kind)
+        {
+            case PointerKind.Wheel:
+                for (int s = hit; s >= 0; s = _tree.Nodes[s].Parent)
+                    if (Scroll(m, s, p.WheelY * 3 * m.UnitY)) return true;
+                return false;
+            case PointerKind.Move:
+            {
+                int f = Focused;
+                if (_dragging && f >= 0) { Drag(m, f, p, true); return true; }
+                ulong over = target < 0 ? 0UL : _tree.Nodes[target].Id;
+                if (over == _hover) return false;
+                _hover = over;
+                return true;
+            }
+            case PointerKind.Down:
+                if (p.Button != PointerButton.Left) return false;
+                if (target < 0) return false;
+                SetFocus(target);
+                _pressed = _tree.Nodes[target].Id;
+                _dragging = _tree.Nodes[target].IsEditor || _tree.Nodes[target].Kind == NodeKind.Slider;
+                if (_dragging) Drag(m, target, p, p.Mods == KeyMods.Shift);
+                return true;
+            default:
+            {
+                ulong was = _pressed;
+                _pressed = 0;
+                bool dragged = _dragging;
+                _dragging = false;
+                if (was != 0 && !dragged && target >= 0 && _tree.Nodes[target].Id == was) Activate(target);
+                return was != 0;
+            }
+        }
+    }
+
+    private mut void Drag(TextMetrics m, int i, Pointer p, bool extend)
+    {
+        if (_tree.Nodes[i].IsEditor)
+        {
+            int at = OffsetAt(m, i, p.X, p.Y);
+            int s = StateOf(i);
+            _states[s].Caret = at;
+            if (!extend) _states[s].Anchor = at;
+            return;
+        }
+        int room = Math.Max(1, _tree.Nodes[i].W - 1);
+        double part = Math.Min(1.0, Math.Max(0.0, (double)(p.X - _tree.Nodes[i].X) / (double)room));
+        Slide(i, _tree.Nodes[i].Min + part * (_tree.Nodes[i].Max - _tree.Nodes[i].Min));
+    }
+
+    private mut bool Scroll(TextMetrics m, int i, int by)
+    {
+        var kind = _tree.Nodes[i].Kind;
+        if (kind != NodeKind.Scroll && kind != NodeKind.TextArea) return false;
+        int view = kind == NodeKind.Scroll ? _tree.Nodes[i].H : TextHeight(m, _tree.Nodes[i]);
+        int most = Math.Max(0, _tree.Nodes[i].ContentHeight - view);
+        int s = StateOf(i);
+        int next = Math.Max(0, Math.Min(most, _states[s].Offset + by));
+        if (next == _states[s].Offset) return false;
+        _states[s].Offset = next;
+        return true;
+    }
+
+    // ---- keyboard ----
+
+    private mut void Activate(int i)
+    {
+        if (_tree.Nodes[i].Disabled) return;
+        if (_tree.Nodes[i].Kind == NodeKind.Link) _actions.Add(UiAction.Open(_tree.Nodes[i].Extra.Clone()));
+        if (_tree.Nodes[i].Message >= 0) _actions.Add(UiAction.Press(_tree.Nodes[i].Message));
+    }
+
+    private mut void Slide(int i, double value)
+    {
+        double step = _tree.Nodes[i].Step;
+        double v = value;
+        if (step > 0.0) v = _tree.Nodes[i].Min + Math.Floor((v - _tree.Nodes[i].Min) / step + 0.5) * step;
+        v = Math.Max(_tree.Nodes[i].Min, Math.Min(_tree.Nodes[i].Max, v));
+        if (v != _tree.Nodes[i].Value && _tree.Nodes[i].Change >= 0) _actions.Add(UiAction.Slide(_tree.Nodes[i].Change, v));
+    }
+
+    /// Returns whether something used the key.
+    public mut bool Press(TextMetrics m, Key key)
+    {
+        if (_tree.Nodes.IsEmpty) return false;
+        int f = Focused;
+        if (key.Code == KeyCode.Tab && !key.Has(KeyMods.Ctrl)) return MoveFocus(key.Has(KeyMods.Shift) ? -1 : 1, false);
+        if (f >= 0)
+        {
+            var kind = _tree.Nodes[f].Kind;
+            if (_tree.Nodes[f].IsEditor) { if (Edit(m, f, key)) return true; }
+            else if (key == Key.Enter || key == Key.Of(' ')) { Activate(f); return true; }
+            else if (kind == NodeKind.Slider && key.Mods == KeyMods.None)
+            {
+                double span = _tree.Nodes[f].Max - _tree.Nodes[f].Min;
+                double step = _tree.Nodes[f].Step > 0.0 ? _tree.Nodes[f].Step : span / 20.0;
+                double now = _tree.Nodes[f].Value;
+                switch (key.Code)
+                {
+                    case KeyCode.Left: Slide(f, now - step); return true;
+                    case KeyCode.Right: Slide(f, now + step); return true;
+                    case KeyCode.Home: Slide(f, _tree.Nodes[f].Min); return true;
+                    case KeyCode.End: Slide(f, _tree.Nodes[f].Max); return true;
+                    default: break;
+                }
+            }
+        }
+        if (key.Mods != KeyMods.None) return false;
+        switch (key.Code)
+        {
+            case KeyCode.Down: if (MoveFocus(1, true)) return true; return ScrollNear(m, f, m.UnitY);
+            case KeyCode.Up: if (MoveFocus(-1, true)) return true; return ScrollNear(m, f, -m.UnitY);
+            case KeyCode.Right: return f >= 0 && MoveFocus(1, true);
+            case KeyCode.Left: return f >= 0 && MoveFocus(-1, true);
+            case KeyCode.PageDown: return ScrollNear(m, f, 10 * m.UnitY);
+            case KeyCode.PageUp: return ScrollNear(m, f, -10 * m.UnitY);
+            case KeyCode.Home: return ScrollNear(m, f, -1000000);
+            case KeyCode.End: return ScrollNear(m, f, 1000000);
+            default: return false;
+        }
+    }
+
+    private mut bool ScrollNear(TextMetrics m, int from, int by)
+    {
+        for (int p = from; p >= 0; p = _tree.Nodes[p].Parent) if (Scroll(m, p, by)) return true;
+        int top = _tree.Top();
+        for (int i = top; i < _tree.Nodes[top].End; i++) if (Scroll(m, i, by)) return true;
+        return false;
+    }
+
+    /// Inserts text at the cursor of the focused editor.
+    public mut bool Insert(string text)
+    {
+        int f = Focused;
+        if (f < 0 || !_tree.Nodes[f].IsEditor) return false;
+        int s = StateOf(f);
+        string clean = _tree.Nodes[f].Kind == NodeKind.Input ? text.Replace("\n", " ") : text.Clone();
+        ReplaceRange(f, Math.Min(_states[s].Caret, _states[s].Anchor), Math.Max(_states[s].Caret, _states[s].Anchor), clean);
+        return true;
+    }
+
+    private mut void ReplaceRange(int f, int from, int to, string with)
+    {
+        if (from == to && with.Length == 0) return;
+        int s = StateOf(f);
+        _states[s].Undo.Add((_tree.Nodes[f].Text.Clone(), _states[s].Caret));
+        if (_states[s].Undo.Count > 200) _states[s].Undo.RemoveAt(0);
+        _states[s].Redo.Clear();
+        string next = $"{_tree.Nodes[f].Text.Slice(0, from)}{with}{_tree.Nodes[f].Text.Substring(to)}";
+        SetText(f, s, move next, from + with.Length);
+    }
+
+    private mut void SetText(int f, int s, move string text, int caret)
+    {
+        _states[s].Caret = caret;
+        _states[s].Anchor = caret;
+        // Several keys can arrive before the app describes the view again.
+        _tree.Nodes[f].Text = text.Clone();
+        if (_tree.Nodes[f].Change >= 0) _actions.Add(UiAction.Change(_tree.Nodes[f].Change, move text));
+    }
+
+    private mut void Restore(int f, int s, bool redo)
+    {
+        if (redo ? _states[s].Redo.IsEmpty : _states[s].Undo.IsEmpty) return;
+        string now = _tree.Nodes[f].Text.Clone();
+        int caret = _states[s].Caret;
+        var old = redo ? _states[s].Redo.RemoveAt(_states[s].Redo.Count - 1) : _states[s].Undo.RemoveAt(_states[s].Undo.Count - 1);
+        if (redo) _states[s].Undo.Add((move now, caret)); else _states[s].Redo.Add((move now, caret));
+        int at = old.Item2;
+        SetText(f, s, move old.Item1, at);
+    }
+
+    private mut bool Edit(TextMetrics m, int f, Key key)
+    {
+        int s = StateOf(f);
+        int caret = _states[s].Caret;
+        int from = Math.Min(caret, _states[s].Anchor);
+        int to = Math.Max(caret, _states[s].Anchor);
+        bool ctrl = key.Has(KeyMods.Ctrl) || key.Has(KeyMods.Super);
+        bool word = key.Has(KeyMods.Ctrl) || key.Has(KeyMods.Alt);
+        bool shift = key.Has(KeyMods.Shift);
+        bool area = _tree.Nodes[f].Kind == NodeKind.TextArea;
+        int length = _tree.Nodes[f].Text.Length;
+        switch (key.Code)
+        {
+            case KeyCode.Char:
+                if (key.IsText) { Insert(key.Char.ToString()); return true; }
+                if (!ctrl) return false;
+                switch (char.ToLower(key.Char))
+                {
+                    case 'a': _states[s].Anchor = 0; _states[s].Caret = length; return true;
+                    case 'c':
+                        // Without a selection the key is left to the app or to the terminal.
+                        if (from == to || _tree.Nodes[f].Secret) return false;
+                        _actions.Add(UiAction.Copy(_tree.Nodes[f].Text.Slice(from, to - from).Clone()));
+                        return true;
+                    case 'x':
+                        if (from == to || _tree.Nodes[f].Secret) return false;
+                        _actions.Add(UiAction.Copy(_tree.Nodes[f].Text.Slice(from, to - from).Clone()));
+                        ReplaceRange(f, from, to, "");
+                        return true;
+                    case 'z': Restore(f, s, shift); return true;
+                    case 'y': Restore(f, s, true); return true;
+                    case 'w': ReplaceRange(f, from == to ? TextUnits.WordLeft(_tree.Nodes[f].Text, caret) : from, to, ""); return true;
+                    default: return false;
+                }
+            case KeyCode.Enter:
+                if (area && !ctrl) { Insert("\n"); return true; }
+                if (_tree.Nodes[f].Submit < 0) return false;
+                _actions.Add(UiAction.Press(_tree.Nodes[f].Submit));
+                return true;
+            case KeyCode.Backspace:
+                ReplaceRange(f, from != to ? from : word ? TextUnits.WordLeft(_tree.Nodes[f].Text, caret) : TextUnits.Previous(_tree.Nodes[f].Text, caret), to, "");
+                return true;
+            case KeyCode.Delete:
+                ReplaceRange(f, from, from != to ? to : word ? TextUnits.WordRight(_tree.Nodes[f].Text, caret) : TextUnits.Next(_tree.Nodes[f].Text, caret), "");
+                return true;
+            case KeyCode.Left:
+                Go(s, shift, from != to && !shift ? from : word ? TextUnits.WordLeft(_tree.Nodes[f].Text, caret) : TextUnits.Previous(_tree.Nodes[f].Text, caret));
+                return true;
+            case KeyCode.Right:
+                Go(s, shift, from != to && !shift ? to : word ? TextUnits.WordRight(_tree.Nodes[f].Text, caret) : TextUnits.Next(_tree.Nodes[f].Text, caret));
+                return true;
+            case KeyCode.Home: Go(s, shift, area && !ctrl ? _tree.Nodes[f].Lines[LineOf(_tree.Nodes[f], caret)].Start : 0); return true;
+            case KeyCode.End:
+            {
+                if (!area || ctrl) { Go(s, shift, length); return true; }
+                var line = _tree.Nodes[f].Lines[LineOf(_tree.Nodes[f], caret)];
+                Go(s, shift, line.Start + line.Length);
+                return true;
+            }
+            case KeyCode.Up or KeyCode.Down or KeyCode.PageUp or KeyCode.PageDown:
+            {
+                if (!area) return false;
+                int page = Math.Max(1, TextHeight(m, _tree.Nodes[f]) / m.LineHeight(_tree.Nodes[f].Style));
+                int by = key.Code switch { KeyCode.Up => -1, KeyCode.Down => 1, KeyCode.PageUp => -page, _ => page };
+                int line = LineOf(_tree.Nodes[f], caret);
+                int target = line + by;
+                if (target < 0) { Go(s, shift, 0); return true; }
+                if (target >= _tree.Nodes[f].Lines.Count) { Go(s, shift, length); return true; }
+                int x = TextLeft(m, _tree.Nodes[f]) + Span(m, _tree.Nodes[f], _tree.Nodes[f].Lines[line].Start, caret);
+                int y = TextTop(m, _tree.Nodes[f]) - _tree.Nodes[f].Offset + target * m.LineHeight(_tree.Nodes[f].Style);
+                Go(s, shift, OffsetAt(m, f, x, y));
+                return true;
+            }
+            default: return false;
+        }
+    }
+
+    private mut void Go(int s, bool keepAnchor, int to)
+    {
+        _states[s].Caret = to;
+        if (!keepAnchor) _states[s].Anchor = to;
+    }
+}
