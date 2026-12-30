@@ -115,7 +115,6 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp corlib          check the base library
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
-eng/run-errors.py        tests/errors: programs that must not compile
 eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols
 eng/run-errors.py        tests/errors and examples/rejected: programs that must not compile
 eng/run-guide.py         examples/, and the code in docs/guide: it must compile and print what the page says
