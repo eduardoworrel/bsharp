@@ -1,0 +1,256 @@
+namespace System.Tty;
+
+using System.Collections.Generic;
+using System.UI;
+
+/// Something the person or the terminal did.
+public enum TerminalEvent
+{
+    Press(Key Key),
+    Paste(string Text),
+    Mouse(Pointer Pointer),
+    Resized,
+    Focused,
+    Unfocused,
+    Closed
+}
+
+/// Turns the bytes a terminal sends into events. Bytes may arrive cut at any point.
+public sealed class InputDecoder
+{
+    private List<byte> _pending = new();
+    private List<TerminalEvent> _ready = new();
+    private bool _pasting;
+
+    public bool IsEmpty => _ready.IsEmpty;
+    /// Bytes are waiting for more: a lone Escape looks like the start of a sequence until time passes.
+    public bool IsWaiting => !_pending.IsEmpty && !_pasting;
+
+    public mut TerminalEvent Take() => _ready.RemoveAt(0);
+
+    public mut void Feed(string bytes)
+    {
+        for (int i = 0; i < bytes.Length; i++) _pending.Add(bytes[i]);
+        Decode(false);
+    }
+
+    /// No more bytes came: what is pending stands for itself.
+    public mut void Flush() => Decode(true);
+
+    private mut void Decode(bool final)
+    {
+        int at = 0;
+        while (at < _pending.Count)
+        {
+            int used = _pasting ? PasteEnd(at) : One(at, final);
+            if (used == 0) break;
+            at += used;
+        }
+        Discard(at);
+    }
+
+    private mut void Discard(int count)
+    {
+        var rest = new List<byte>(_pending.Count - count);
+        for (int i = count; i < _pending.Count; i++) rest.Add(_pending[i]);
+        _pending = move rest;
+    }
+
+    private string Text(int from, int to)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = from; i < to; i++) sb.AppendByte(_pending[i]);
+        return sb.ToString();
+    }
+
+    private mut void Emit(Key key) => _ready.Add(TerminalEvent.Press(key));
+
+    private mut int PasteEnd(int at)
+    {
+        for (int i = at; i + 6 <= _pending.Count; i++)
+        {
+            if (_pending[i] != 27 || Text(i, i + 6) != "\e[201~") continue;
+            // Terminals send line breaks as carriage returns.
+            string text = Text(at, i).Replace("\r\n", "\n").Replace("\r", "\n");
+            _ready.Add(TerminalEvent.Paste(move text));
+            _pasting = false;
+            return i + 6 - at;
+        }
+        return 0;
+    }
+
+    /// Decodes one event at `at` and returns the bytes it used; 0 when it is incomplete.
+    private mut int One(int at, bool final)
+    {
+        byte b = _pending[at];
+        int left = _pending.Count - at;
+        if (b != 27) return Plain(at, KeyMods.None, final);
+        if (left == 1)
+        {
+            if (!final) return 0;
+            Emit(Key.Escape);
+            return 1;
+        }
+        byte next = _pending[at + 1];
+        if (next == 91) return Csi(at, final);
+        if (next == 79)
+        {
+            if (left < 3)
+            {
+                if (!final) return 0;
+                Emit(new Key(KeyCode.Char, 'O', KeyMods.Alt));
+                return 2;
+            }
+            Named((char)_pending[at + 2], KeyMods.None);
+            return 3;
+        }
+        if (next == 27) { Emit(Key.Escape); return 1; }
+        int used = Plain(at + 1, KeyMods.Alt, final);
+        return used == 0 ? 0 : used + 1;
+    }
+
+    private mut int Plain(int at, KeyMods mods, bool final)
+    {
+        byte b = _pending[at];
+        if (b == 13) Emit(Key.Of(KeyCode.Enter, mods));
+        else if (b == 10) Emit(Key.Of(KeyCode.Enter, mods | KeyMods.Ctrl));
+        else if (b == 9) Emit(Key.Of(KeyCode.Tab, mods));
+        else if (b == 127) Emit(Key.Of(KeyCode.Backspace, mods));
+        else if (b == 8) Emit(Key.Of(KeyCode.Backspace, mods | KeyMods.Ctrl));
+        else if (b == 0) Emit(new Key(KeyCode.Char, ' ', mods | KeyMods.Ctrl));
+        else if (b < 27) Emit(new Key(KeyCode.Char, (char)(b + 96), mods | KeyMods.Ctrl));
+        else if (b < 32) Emit(new Key(KeyCode.Char, (char)(b + 64), mods | KeyMods.Ctrl));
+        else
+        {
+            int size = b < 0xc0 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
+            if (at + size > _pending.Count) { if (!final) return 0; size = _pending.Count - at; }
+            foreach (var c in Text(at, at + size)) Emit(new Key(KeyCode.Char, c, mods));
+            return size;
+        }
+        return 1;
+    }
+
+    private mut int Csi(int at, bool final)
+    {
+        int end = at + 2;
+        while (end < _pending.Count && _pending[end] >= 32 && _pending[end] < 64) end++;
+        if (end >= _pending.Count)
+        {
+            if (!final) return 0;
+            Emit(new Key(KeyCode.Char, '[', KeyMods.Alt));
+            return _pending.Count - at;
+        }
+        char last = (char)_pending[end];
+        string body = Text(at + 2, end);
+        int used = end + 1 - at;
+        if (body.StartsWith("<")) { Mouse(body.Substring(1), last == 'M'); return used; }
+
+        var fields = new List<int>();
+        foreach (var part in body.Split(";")) fields.Add(int.Parse(part.Split(":")[0]) ?? 0);
+        int number = fields[0];
+        var mods = fields.Count > 1 ? Modifiers(fields[1]) : KeyMods.None;
+        switch (last)
+        {
+            case '~':
+                if (number == 200) _pasting = true;
+                else if (number == 27 && fields.Count > 2) Codepoint(fields[2], mods);
+                else Tilde(number, mods);
+                break;
+            case 'u': Codepoint(number, mods); break;
+            case 'Z': Emit(Key.Of(KeyCode.Tab, KeyMods.Shift)); break;
+            case 'I': _ready.Add(TerminalEvent.Focused); break;
+            case 'O': _ready.Add(TerminalEvent.Unfocused); break;
+            default: Named(last, mods); break;
+        }
+        return used;
+    }
+
+    private static KeyMods Modifiers(int field)
+    {
+        int bits = Math.Max(0, field - 1);
+        var mods = KeyMods.None;
+        if ((bits & 1) != 0) mods |= KeyMods.Shift;
+        if ((bits & 2) != 0) mods |= KeyMods.Alt;
+        if ((bits & 4) != 0) mods |= KeyMods.Ctrl;
+        if ((bits & 8) != 0) mods |= KeyMods.Super;
+        return mods;
+    }
+
+    private mut void Codepoint(int code, KeyMods mods)
+    {
+        if (code == 13) Emit(Key.Of(KeyCode.Enter, mods));
+        else if (code == 9) Emit(Key.Of(KeyCode.Tab, mods));
+        else if (code == 27) Emit(Key.Of(KeyCode.Escape, mods));
+        else if (code == 127) Emit(Key.Of(KeyCode.Backspace, mods));
+        else if (code >= 32 && code < 0xd800) Emit(new Key(KeyCode.Char, (char)code, mods));
+    }
+
+    private mut void Named(char last, KeyMods mods)
+    {
+        switch (last)
+        {
+            case 'A': Emit(Key.Of(KeyCode.Up, mods)); break;
+            case 'B': Emit(Key.Of(KeyCode.Down, mods)); break;
+            case 'C': Emit(Key.Of(KeyCode.Right, mods)); break;
+            case 'D': Emit(Key.Of(KeyCode.Left, mods)); break;
+            case 'H': Emit(Key.Of(KeyCode.Home, mods)); break;
+            case 'F': Emit(Key.Of(KeyCode.End, mods)); break;
+            case 'M': Emit(Key.Of(KeyCode.Enter, mods)); break;
+            case 'P': Emit(Key.Of(KeyCode.F1, mods)); break;
+            case 'Q': Emit(Key.Of(KeyCode.F2, mods)); break;
+            case 'R': Emit(Key.Of(KeyCode.F3, mods)); break;
+            case 'S': Emit(Key.Of(KeyCode.F4, mods)); break;
+            default: break;
+        }
+    }
+
+    private mut void Tilde(int number, KeyMods mods)
+    {
+        switch (number)
+        {
+            case 1 or 7: Emit(Key.Of(KeyCode.Home, mods)); break;
+            case 2: Emit(Key.Of(KeyCode.Insert, mods)); break;
+            case 3: Emit(Key.Of(KeyCode.Delete, mods)); break;
+            case 4 or 8: Emit(Key.Of(KeyCode.End, mods)); break;
+            case 5: Emit(Key.Of(KeyCode.PageUp, mods)); break;
+            case 6: Emit(Key.Of(KeyCode.PageDown, mods)); break;
+            case 11: Emit(Key.Of(KeyCode.F1, mods)); break;
+            case 12: Emit(Key.Of(KeyCode.F2, mods)); break;
+            case 13: Emit(Key.Of(KeyCode.F3, mods)); break;
+            case 14: Emit(Key.Of(KeyCode.F4, mods)); break;
+            case 15: Emit(Key.Of(KeyCode.F5, mods)); break;
+            case 17: Emit(Key.Of(KeyCode.F6, mods)); break;
+            case 18: Emit(Key.Of(KeyCode.F7, mods)); break;
+            case 19: Emit(Key.Of(KeyCode.F8, mods)); break;
+            case 20: Emit(Key.Of(KeyCode.F9, mods)); break;
+            case 21: Emit(Key.Of(KeyCode.F10, mods)); break;
+            case 23: Emit(Key.Of(KeyCode.F11, mods)); break;
+            case 24: Emit(Key.Of(KeyCode.F12, mods)); break;
+            default: break;
+        }
+    }
+
+    private mut void Mouse(string body, bool down)
+    {
+        var parts = body.Split(";");
+        if (parts.Count != 3) return;
+        int bits = int.Parse(parts[0]) ?? 0;
+        int x = (int.Parse(parts[1]) ?? 1) - 1;
+        int y = (int.Parse(parts[2]) ?? 1) - 1;
+        var mods = KeyMods.None;
+        if ((bits & 4) != 0) mods |= KeyMods.Shift;
+        if ((bits & 8) != 0) mods |= KeyMods.Alt;
+        if ((bits & 16) != 0) mods |= KeyMods.Ctrl;
+        int low = bits & 3;
+        if ((bits & 64) != 0)
+        {
+            int dx = low == 2 ? -1 : low == 3 ? 1 : 0;
+            int dy = low == 0 ? -1 : low == 1 ? 1 : 0;
+            _ready.Add(TerminalEvent.Mouse(new Pointer(PointerKind.Wheel, PointerButton.None, x, y, dx, dy, mods)));
+            return;
+        }
+        var button = low switch { 0 => PointerButton.Left, 1 => PointerButton.Middle, 2 => PointerButton.Right, _ => PointerButton.None };
+        var kind = (bits & 32) != 0 ? PointerKind.Move : down ? PointerKind.Down : PointerKind.Up;
+        _ready.Add(TerminalEvent.Mouse(new Pointer(kind, button, x, y, 0, 0, mods)));
+    }
+}

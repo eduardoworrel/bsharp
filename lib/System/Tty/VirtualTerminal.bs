@@ -1,0 +1,288 @@
+namespace System.Tty;
+
+using System.Collections.Generic;
+using System.UI;
+using System.Runtime.CompilerServices;
+
+/// Interprets terminal output into a grid of cells: what a person would see.
+public sealed class Emulator
+{
+    private Grid _screen;
+    private Grid _other;
+    private int _x;
+    private int _y;
+    private bool _wrap;
+    private CellStyle _pen = CellStyle.Plain;
+    private int _savedX;
+    private int _savedY;
+    private int _top;
+    private int _bottom;
+    private System.Text.StringBuilder _escape = new();
+    private bool _inEscape;
+    private System.Text.StringBuilder _run = new();
+
+    public bool CursorVisible { get; private set; }
+    public bool FullScreen { get; private set; }
+    public string Title { get; private set; }
+    /// Last text the program sent to the clipboard, still in base64.
+    public string Clipboard { get; private set; }
+    public int CursorX => _x;
+    public int CursorY => _y;
+
+    public Emulator(int width, int height)
+    {
+        _screen = new Grid(width, height);
+        _other = new Grid(width, height);
+        _bottom = height;
+        CursorVisible = true;
+        Title = "";
+        Clipboard = "";
+    }
+
+    public view Grid Screen => _screen;
+    /// The characters on the screen, without trailing spaces.
+    public string Text() => _screen.ToString();
+
+    public mut void Feed(string output)
+    {
+        int at = 0;
+        while (at < output.Length)
+        {
+            byte b = output[at];
+            if (_inEscape)
+            {
+                _escape.AppendByte(b);
+                at++;
+                if (Complete(b)) { _inEscape = false; Escape(_escape.ToString()); _escape.Clear(); }
+                continue;
+            }
+            if (b >= 32 && b != 127) { _run.AppendByte(b); at++; continue; }
+            Print();
+            at++;
+            switch (b)
+            {
+                case 27: _inEscape = true; break;
+                case 13: _x = 0; _wrap = false; break;
+                case 10: LineFeed(); break;
+                case 8: _x = Math.Max(0, _x - 1); _wrap = false; break;
+                case 9: _x = Math.Min(_screen.Width - 1, (_x / 8 + 1) * 8); break;
+                default: break;
+            }
+        }
+        Print();
+    }
+
+    private bool Complete(byte last)
+    {
+        int n = _escape.Length;
+        byte kind = _escape[0];
+        if (kind == 91) return n > 1 && last >= 64 && last < 127;
+        if (kind == 93 || kind == 80 || kind == 95) return last == 7 || last == 92 && n > 1 && _escape[n - 2] == 27;
+        return !(kind == 40 || kind == 41 || kind == 35) || n == 2;
+    }
+
+    private mut void Print()
+    {
+        if (_run.Length == 0) return;
+        string text = _run.ToString();
+        _run.Clear();
+        int at = 0;
+        while (at < text.Length)
+        {
+            int w = 0;
+            int next = TextUnits.Next(text, at, mut w);
+            if (w > 0)
+            {
+                if (_wrap || _x + w > _screen.Width) { _x = 0; LineFeed(); }
+                _screen.Write(_x, _y, text.Slice(at, next - at), _pen);
+                // A default background erases what was there.
+                for (int i = 0; i < w && _x + i < _screen.Width; i++) _screen.Restyle(_x + i, _y, _pen);
+                _x += w;
+                _wrap = _x >= _screen.Width;
+                if (_wrap) _x = _screen.Width - 1;
+            }
+            at = next;
+        }
+    }
+
+    private mut void LineFeed()
+    {
+        _wrap = false;
+        if (_y == _bottom - 1) Scroll(1); else if (_y < _screen.Height - 1) _y++;
+    }
+
+    private mut void Scroll(int lines)
+    {
+        var next = new Grid(_screen.Width, _screen.Height);
+        for (int y = 0; y < _screen.Height; y++)
+        {
+            int from = y < _top || y >= _bottom ? y : y + lines;
+            bool blank = y >= _top && y < _bottom && (from < _top || from >= _bottom);
+            for (int x = 0; x < _screen.Width && !blank; x++)
+            {
+                if (_screen.At(x, from).Glyph == 0) continue;
+                next.Write(x, y, _screen.TextAt(x, from), _screen.At(x, from).Style);
+            }
+        }
+        _screen = move next;
+    }
+
+    private mut void Escape(string s)
+    {
+        if (s == "7") { _savedX = _x; _savedY = _y; return; }
+        if (s == "8") { _x = _savedX; _y = _savedY; return; }
+        if (s == "M") { if (_y == _top) Scroll(-1); else if (_y > 0) _y--; return; }
+        if (s.StartsWith("]")) { Command(s); return; }
+        if (!s.StartsWith("[")) return;
+        char last = (char)s[s.Length - 1];
+        var body = s.Substring(1, s.Length - 2);
+        if (body.StartsWith("?")) { Mode(body.Substring(1), last == 'h'); return; }
+        if (body.Length > 0 && (body[0] < 48 || body[0] > 59)) return;
+        var n = new List<int>();
+        foreach (var part in body.Split(";")) n.Add(int.Parse(part) ?? 0);
+        int first = n[0];
+        int count = Math.Max(1, first);
+        if (last != 'm') _wrap = false;
+        switch (last)
+        {
+            case 'A': _y = Math.Max(0, _y - count); break;
+            case 'B': _y = Math.Min(_screen.Height - 1, _y + count); break;
+            case 'C': _x = Math.Min(_screen.Width - 1, _x + count); break;
+            case 'D': _x = Math.Max(0, _x - count); break;
+            case 'G': _x = Math.Min(_screen.Width, count) - 1; break;
+            case 'd': _y = Math.Min(_screen.Height, count) - 1; break;
+            case 'H' or 'f':
+                _y = Math.Min(_screen.Height, count) - 1;
+                _x = Math.Min(_screen.Width, n.Count > 1 ? Math.Max(1, n[1]) : 1) - 1;
+                break;
+            case 'J':
+                if (first != 1) _screen.Fill(_x, _y, _screen.Width, 1, Blank);
+                if (first == 0) _screen.Fill(0, _y + 1, _screen.Width, _screen.Height, Blank);
+                if (first == 1) { _screen.Fill(0, 0, _screen.Width, _y, Blank); _screen.Fill(0, _y, _x + 1, 1, Blank); }
+                if (first >= 2) _screen.Fill(0, 0, _screen.Width, _screen.Height, Blank);
+                break;
+            case 'K':
+                _screen.Fill(first == 0 ? _x : 0, _y, first == 1 ? _x + 1 : _screen.Width, 1, Blank);
+                break;
+            case 'r': _top = count - 1; _bottom = n.Count > 1 && n[1] > 0 ? Math.Min(n[1], _screen.Height) : _screen.Height; _x = 0; _y = 0; break;
+            case 'S': Scroll(count); break;
+            case 'T': Scroll(-count); break;
+            case 'm': Colors(n); break;
+            default: break;
+        }
+    }
+
+    private CellStyle Blank => new CellStyle(Color.Default, _pen.Bg, TextAttributes.None);
+
+    private mut void Mode(string number, bool on)
+    {
+        if (number.StartsWith("25") && number.Length == 3) CursorVisible = on;
+        if (!number.StartsWith("1049") || on == FullScreen) return;
+        FullScreen = on;
+        Memory.Swap(mut _screen, mut _other);
+        if (on) _screen.Clear();
+    }
+
+    private mut void Command(string s)
+    {
+        int end = s.Length - 1;
+        if (s[end] == 92) end--;
+        if (s.StartsWith("]0;") || s.StartsWith("]2;")) Title = s.Slice(3, end - 3).Clone();
+        if (s.StartsWith("]52;c;")) Clipboard = s.Slice(6, end - 6).Clone();
+    }
+
+    private mut void Colors(List<int> n)
+    {
+        int i = 0;
+        while (i < n.Count)
+        {
+            int c = n[i];
+            i++;
+            switch (c)
+            {
+                case 0: _pen = CellStyle.Plain; break;
+                case 1: _pen.Attributes |= TextAttributes.Bold; break;
+                case 2: _pen.Attributes |= TextAttributes.Dim; break;
+                case 3: _pen.Attributes |= TextAttributes.Italic; break;
+                case 4: _pen.Attributes |= TextAttributes.Underline; break;
+                case 7: _pen.Attributes |= TextAttributes.Reverse; break;
+                case 9: _pen.Attributes |= TextAttributes.Strike; break;
+                case 22: _pen.Attributes &= ~(TextAttributes.Bold | TextAttributes.Dim); break;
+                case 23: _pen.Attributes &= ~TextAttributes.Italic; break;
+                case 24: _pen.Attributes &= ~TextAttributes.Underline; break;
+                case 27: _pen.Attributes &= ~TextAttributes.Reverse; break;
+                case 29: _pen.Attributes &= ~TextAttributes.Strike; break;
+                case 39: _pen.Fg = Color.Default; break;
+                case 49: _pen.Bg = Color.Default; break;
+                case 38 or 48:
+                    var color = Color.Default;
+                    if (i + 1 < n.Count && n[i] == 5) { color = Color.Palette(n[i + 1]); i += 2; }
+                    else if (i + 3 < n.Count && n[i] == 2) { color = Color.Rgb(n[i + 1], n[i + 2], n[i + 3]); i += 4; }
+                    if (c == 38) _pen.Fg = color; else _pen.Bg = color;
+                    break;
+                case >= 30 and <= 37: _pen.Fg = Color.Palette(c - 30); break;
+                case >= 40 and <= 47: _pen.Bg = Color.Palette(c - 40); break;
+                case >= 90 and <= 97: _pen.Fg = Color.Palette(c - 82); break;
+                case >= 100 and <= 107: _pen.Bg = Color.Palette(c - 92); break;
+                default: break;
+            }
+        }
+    }
+}
+
+/// A terminal for tests: it draws on an `Emulator`, its events come from a script and its clock only moves when read with a time limit.
+public sealed layer FakeTerminal : Terminal
+{
+    private Emulator _emulator;
+    private InputDecoder _input = new();
+    private List<TerminalEvent> _script = new();
+    private long _now;
+    private int _width;
+    private int _height;
+    public bool IsActive { get; private set; }
+    /// Everything written, as sent.
+    public System.Text.StringBuilder Output { get; } = new();
+
+    public FakeTerminal(int width = 80, int height = 24)
+    {
+        _width = width;
+        _height = height;
+        _emulator = new Emulator(width, height);
+    }
+
+    public view Emulator Emulator => _emulator;
+    /// What the screen shows, without trailing spaces.
+    public string Screen() => _emulator.Text();
+
+    /// Queues raw bytes, as a terminal would send them.
+    public mut void Send(string bytes)
+    {
+        _input.Feed(bytes);
+        _input.Flush();
+        while (!_input.IsEmpty) _script.Add(_input.Take());
+    }
+    public mut void Send(Key key) => _script.Add(TerminalEvent.Press(key));
+    public mut void Type(string text) { foreach (var c in text) _script.Add(TerminalEvent.Press(Key.Of(c))); }
+    public mut void Resize(int width, int height)
+    {
+        _width = width;
+        _height = height;
+        _emulator = new Emulator(width, height);
+        _script.Add(TerminalEvent.Resized);
+    }
+
+    public Size Size() => new Size(_width, _height);
+    public int Colors() => 3;
+    public mut bool Enter(TerminalModes modes) { IsActive = true; Write(modes.On()); return true; }
+    public mut void Leave() { IsActive = false; }
+    public mut void Write(string text) { Output.Append(text); _emulator.Feed(text); }
+    public long Now() => _now;
+    public mut Option<TerminalEvent> Read(int timeout)
+    {
+        if (!_script.IsEmpty) return Option<TerminalEvent>.Some(_script.RemoveAt(0));
+        // Nobody will ever type again: end instead of waiting forever.
+        if (timeout < 0) return Option<TerminalEvent>.Some(TerminalEvent.Closed);
+        _now += timeout;
+        return Option<TerminalEvent>.None;
+    }
+}
