@@ -16,7 +16,17 @@ public interface App<[Owned] M>
 }
 
 /// Something for the backend to do.
-internal enum Effect { Quit, Title(string Text), Copy(string Text), Focus(string Key), Open(string Address) }
+internal enum Effect { Quit, Title(string Text), Copy(string Text), Focus(string Key), Open(string Address), Request(int Id, string Method, string Address, string Body) }
+
+/// Answer to a request made with `Commands.Fetch`. `Status` 0 means there was no answer; `Body` then says why.
+public struct Response
+{
+    public int Status;
+    public string Body;
+    public bool IsOk => Status >= 200 && Status < 300;
+}
+public delegate M ResponseMessage<M>(move Response response);
+internal struct PendingRequest<M> { public int Id; public ResponseMessage<M> Answer; }
 
 internal struct Delayed<M> { public long Due; public M Message; }
 
@@ -25,6 +35,8 @@ public sealed class Commands<[Owned] M>
 {
     internal List<Effect> Effects = new();
     internal List<Delayed<M>> Later = new();
+    internal List<PendingRequest<M>> Requests = new();
+    private int _nextRequest = 1;
     internal List<Task<Unit>> Tasks = new();
     internal Shared<Channel<M>> Inbox = new Shared<Channel<M>>(new Channel<M>());
     internal long Now;
@@ -38,6 +50,14 @@ public sealed class Commands<[Owned] M>
     public mut void Open(string address) => Effects.Add(Effect.Open(address.Clone()));
     /// Sends the message once, later.
     public mut void After(int milliseconds, move M message) => Later.Add(new Delayed<M> { Due = Now + milliseconds, Message = move message });
+    /// Makes an HTTP request without blocking the interface and sends the message made from the answer.
+    public mut void Fetch(string address, move ResponseMessage<M> answer) => Fetch("GET", address, "", move answer);
+    public mut void Fetch(string method, string address, string body, move ResponseMessage<M> answer)
+    {
+        int id = _nextRequest++;
+        Requests.Add(new PendingRequest<M> { Id = id, Answer = move answer });
+        Effects.Add(Effect.Request(id, method.Clone(), address.Clone(), body.Clone()));
+    }
     /// Runs `work` in its own task and sends what it returns. The interface stays responsive meanwhile.
     public mut void Run(move Func<M> work)
     {
@@ -145,6 +165,20 @@ internal sealed class Host<[Owned] M>
             case Slide(var handler, var value): { M m = _numbers.Call(handler, value); Send(move m, now); return true; }
             case Copy(var text): _commands.Copy(text); break;
             case Open(var address): _commands.Open(address); break;
+        }
+        return false;
+    }
+
+    /// The answer to a request arrived.
+    public mut bool Answer(int request, move Response response, long now)
+    {
+        for (int i = 0; i < _commands.Requests.Count; i++)
+        {
+            if (_commands.Requests[i].Id != request) continue;
+            var pending = _commands.Requests.RemoveAt(i);
+            M message = pending.Answer(move response);
+            Send(move message, now);
+            return true;
         }
         return false;
     }

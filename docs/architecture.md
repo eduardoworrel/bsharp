@@ -72,6 +72,13 @@ Library attributes the compiler knows: `[Task]` parameter (closure runs once on 
 
 The generator writes display, equality, hashing, cloning and comparison for any type on demand (`CTypes.cs`: `Show`, `Equal`, `Hash`, `Clone`, `Compare`). An `extern` method without `[Native]` in the library maps to one of them by name. `[Native("symbol")]` calls C directly.
 
+## Shapes
+
+`CGen.Shape.cs` writes, on demand, a constant description of a type (`bs_shape`) and two functions per type and visitor: one walks a value into an
+`IShapeWriter`, the other builds it from an `IShapeReader`. The visitor is known at compile time, so there is no dispatch and nothing is boxed.
+`Deriving.cs` decides which members count, which constructor builds the value and why a trait does not fit (BS7001 to BS7003). A type that needs
+its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `List<T>` does.
+
 ## Adding to the library
 
 Write `.bs` files under `lib/`. Raw memory (`Raw`) and `unsafe` belong only there. C support goes in `runtime/`. `./bsharp corlib` binds and checks the whole library.
@@ -85,6 +92,7 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp corlib          check the base library
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
 eng/run-testing.py [-w]  tests/testing: what `bsharp test` prints, and which tests run after a change
+eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-errors.py        tests/errors: programs that must not compile
 eng/regen.sh             regenerate Roslyn's derived sources
 ```

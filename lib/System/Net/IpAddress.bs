@@ -1,0 +1,173 @@
+namespace System.Net;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// An IPv4 or IPv6 address. Mirrors `bsio_addr`: the bytes in network order, in two words.
+public readonly struct IpAddress : IEquatable<IpAddress>, IHashable
+{
+    private readonly ulong _first;
+    private readonly ulong _last;
+    private readonly uint _scope;
+    private readonly bool _v6;
+
+    private IpAddress(ulong first, ulong last, uint scope, bool v6) { _first = first; _last = last; _scope = scope; _v6 = v6; }
+    public static IpAddress V4(byte a, byte b, byte c, byte d) => new IpAddress((ulong)a | (ulong)b << 8 | (ulong)c << 16 | (ulong)d << 24, 0, 0, false);
+    /// Eight groups of 16 bits.
+    public static IpAddress V6(ushort a, ushort b, ushort c, ushort d, ushort e, ushort f, ushort g, ushort h, uint scope = 0)
+        => new IpAddress(Word(a, b, c, d), Word(e, f, g, h), scope, true);
+    private static ulong Word(ushort a, ushort b, ushort c, ushort d) => Swapped(a) | Swapped(b) << 16 | Swapped(c) << 32 | Swapped(d) << 48;
+    private static ulong Swapped(ushort v) => (ulong)(v >> 8) | (ulong)(v & 255) << 8;
+
+    /// 4 or 16 bytes in network order.
+    public static IpAddress? FromBytes(byte[] b, int offset, int count)
+    {
+        if (count != 4 && count != 16) return null;
+        ulong first = 0;
+        ulong last = 0;
+        for (int i = 0; i < Math.Min(count, 8); i++) first |= (ulong)b[offset + i] << (8 * i);
+        for (int i = 8; i < count; i++) last |= (ulong)b[offset + i] << (8 * (i - 8));
+        return new IpAddress(first, last, 0, count == 16);
+    }
+    public byte[] ToBytes()
+    {
+        var b = new byte[_v6 ? 16 : 4];
+        for (int i = 0; i < b.Length; i++) b[i] = At(i);
+        return b;
+    }
+    private byte At(int i) => (byte)((i < 8 ? _first >> (8 * i) : _last >> (8 * (i - 8))) & 255UL);
+    private int Group(int i) => At(2 * i) << 8 | At(2 * i + 1);
+
+    /// This machine.
+    public static IpAddress Loopback => V4(127, 0, 0, 1);
+    public static IpAddress LoopbackV6 => V6(0, 0, 0, 0, 0, 0, 0, 1);
+    /// Every address of this machine, for listening.
+    public static IpAddress Any => V4(0, 0, 0, 0);
+    public static IpAddress AnyV6 => V6(0, 0, 0, 0, 0, 0, 0, 0);
+
+    public bool IsV6 => _v6;
+    public bool IsAny => _first == 0 && _last == 0;
+    public bool IsLoopback => _v6 ? _first == 0 && _last == 1UL << 56 : At(0) == 127;
+    public uint Scope => _scope;
+
+    public static bool operator ==(IpAddress a, IpAddress b) => a._first == b._first && a._last == b._last && a._scope == b._scope && a._v6 == b._v6;
+    public static bool operator !=(IpAddress a, IpAddress b) => !(a == b);
+    public bool Equals(IpAddress other) => this == other;
+    public ulong Hash() => Rt.Mix(unchecked(_first * 31UL + _last + (ulong)_scope));
+
+    /// IPv6 is written as RFC 5952 asks: lower case, and the longest run of zero groups as `::`.
+    public override string ToString()
+    {
+        if (!_v6) return $"{At(0)}.{At(1)}.{At(2)}.{At(3)}";
+        var text = new StringBuilder();
+        if (_first == 0 && Group(4) == 0 && Group(5) == 0xffff) text.Append($"::ffff:{At(12)}.{At(13)}.{At(14)}.{At(15)}");
+        else
+        {
+            int gap = -1;
+            int size = 1;
+            for (int i = 0; i < 8; i++)
+            {
+                int n = 0;
+                while (i + n < 8 && Group(i + n) == 0) n++;
+                if (n > size) { gap = i; size = n; }
+            }
+            for (int i = 0; i < 8; i++)
+            {
+                if (i == gap) { text.Append("::"); i += size - 1; continue; }
+                if (i > 0 && (gap < 0 || i != gap + size)) text.Append(':');
+                text.Append($"{Group(i):x}");
+            }
+        }
+        if (_scope != 0) text.Append($"%{_scope}");
+        return text.ToString();
+    }
+
+    public static IpAddress Parse(string text) fails FormatError
+    {
+        if (Read(text) is IpAddress a) return a;
+        fail new FormatError(text.Clone(), "IP address");
+    }
+    /// Null when the text is not an address, as with a host name.
+    public static IpAddress? Read(string text) => text.IndexOf(":") >= 0 ? ReadV6(text) : ReadV4(text, 0);
+
+    private static IpAddress? ReadV4(string s, int at)
+    {
+        ulong bytes = 0;
+        for (int part = 0; part < 4; part++)
+        {
+            if (part > 0) { if (at >= s.Length || s[at] != '.') return null; at++; }
+            int from = at;
+            int v = 0;
+            while (at < s.Length && at - from < 3 && s[at] >= '0' && s[at] <= '9') { v = v * 10 + (s[at] - '0'); at++; }
+            // A leading zero means octal to some systems, so it is refused.
+            if (at == from || v > 255 || s[from] == '0' && at - from > 1) return null;
+            bytes |= (ulong)v << (8 * part);
+        }
+        if (at != s.Length) return null;
+        return new IpAddress(bytes, 0, 0, false);
+    }
+
+    private static IpAddress? ReadV6(string s)
+    {
+        uint scope = 0;
+        int end = s.IndexOf("%");
+        if (end >= 0)
+        {
+            ulong v = 0;
+            if (!Rt.ParseUInt(s.Substring(end + 1), mut v) || v > (ulong)uint.MaxValue) return null;
+            scope = (uint)v;
+        }
+        else end = s.Length;
+        var groups = new int[8];
+        int n = 0;
+        int gap = -1;
+        int at = 0;
+        if (end >= 2 && s[0] == ':' && s[1] == ':') { gap = 0; at = 2; }
+        while (at < end)
+        {
+            if (n == 8) return null;
+            int from = at;
+            int v = 0;
+            while (at < end && at - from < 4 && Hex(s[at]) >= 0) { v = v * 16 + Hex(s[at]); at++; }
+            if (at < end && s[at] == '.')
+            {
+                if (n > 6 || ReadV4(s.Substring(0, end), from) is not IpAddress four) return null;
+                groups[n] = four.Group(0);
+                groups[n + 1] = four.Group(1);
+                n += 2;
+                break;
+            }
+            if (at == from) return null;
+            groups[n] = v;
+            n++;
+            if (at == end) break;
+            if (s[at] != ':') return null;
+            at++;
+            if (at == end) return null;
+            if (s[at] == ':') { if (gap >= 0) return null; gap = n; at++; }
+        }
+        if (gap < 0 ? n != 8 : n == 8) return null;
+        if (gap >= 0)
+            for (int i = 0; i < n - gap; i++) { int v = groups[n - 1 - i]; groups[n - 1 - i] = 0; groups[7 - i] = v; }
+        return V6((ushort)groups[0], (ushort)groups[1], (ushort)groups[2], (ushort)groups[3], (ushort)groups[4], (ushort)groups[5], (ushort)groups[6], (ushort)groups[7], scope);
+    }
+    private static int Hex(byte c) => c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+public readonly struct EndPoint : IEquatable<EndPoint>
+{
+    public readonly IpAddress Address;
+    public readonly int Port;
+    /// Port 0 asks the system for a free one when listening.
+    public EndPoint(IpAddress address, int port)
+    {
+        if (port < 0 || port > 65535) Rt.Panic($"no such port: {port}");
+        Address = address;
+        Port = port;
+    }
+    public static bool operator ==(EndPoint a, EndPoint b) => a.Address == b.Address && a.Port == b.Port;
+    public static bool operator !=(EndPoint a, EndPoint b) => !(a == b);
+    public bool Equals(EndPoint other) => this == other;
+    public override string ToString() => Address.IsV6 ? $"[{Address}]:{Port}" : $"{Address}:{Port}";
+}

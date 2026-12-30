@@ -1,0 +1,52 @@
+-1 255 -300 60000 -7 4000000000 -5000000000 18446744073709551615 1.5 2.25 True ç 12
+b false -9223372036854775808 99 9 1.5
+System.ArgumentException
+8
+High 200 true
+was null null
+4 -1 -1
+High true
+7
+true
+right2 left1 42
+true
+h 5
+hello
+true
+1 6 a|1|True|2.5
+[3, 2, 1] [4, 4, 4] 12 yz [a, b, c] [true, false, true] [a, é]
+2 bit 2 4
+1 two
+a: 1 2
+b: 3
+max says woof 3 max's
+bit says woof true false
+true false
+eve, meet max MAX MAXMAX
+5 10
+21 [21, 21] <42> [<42>, <42>] Int32 true
+<42>
+ace 2
+2 a Dog Int32[]
+0
+the B# type `StringBuilder` has no .NET equivalent
+System.ArgumentException
+1234
+a!1,b!1
+old
+5 -1
+System.ArgumentException: a from the closure
+click ana 3
+closed true
+1000
+kept1
+ana, meet robot1 ROBOT1
+tom says meow
+cell 1 = 7
+50
+no 9
+zed
+5
+System.InvalidOperationException: broken on purpose
+bad
+System.ObjectDisposedException

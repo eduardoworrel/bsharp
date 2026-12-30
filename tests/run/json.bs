@@ -1,0 +1,68 @@
+/// Who can sign in.
+@derive(Json, Show, Eq)
+record User(string Name, int Age, [JsonName("e-mail")] string? Email = null, bool Admin = false);
+
+@derive(Json)
+class Team
+{
+    public required string Title { get; init; }
+    public List<User> Members { get; set; } = new List<User>();
+    public int[] Scores { get; set; } = [1, 2];
+    public double? Rate { get; set; }
+    [Skip] public int Cache { get; set; } = 7;
+    public (int, string) Pair { get; set; } = (0, "none");
+}
+
+enum Color { Red, [JsonName("green")] Green, Blue }
+
+@derive(Json, Show)
+enum Figure { Empty, Circle(double Radius), Rect(double Width, double Height = 1.0), Group(List<Figure> Items) }
+
+@derive(Json, Show)
+[JsonTag("type")]
+enum Event { Login(string User), Logout }
+
+type Port = int where value > 0 && value < 65536;
+@derive(Json)
+record struct Server(Port Port, Color Color, Option<string> Host, char Mark);
+
+@derive(Json)
+record Page<T>(List<T> Items, int Total);
+
+static void Try<[Derives(typeof(Json))] T>(string text)
+{
+    switch (Json.Parse<T>(text)) { case { IsOk: true } r: Console.WriteLine(Json.Write(r.Value)); break; case var e: Console.WriteLine(e.Error); break; }
+}
+
+var u = new User("Ana \"A\" \n\u0001é", 30);
+Console.WriteLine(Json.Write(u));
+Try<User>("{\"Age\": 5, \"Name\": \"B\\u00e9\\ud83d\\ude00\", \"extra\": [1, {\"a\": null}, \"x\"], \"e-mail\": \"b@c\", \"Admin\": true}");
+Try<User>("{\"Age\": 5}");
+Try<User>("{\"Age\": 5.5, \"Name\": \"\"}");
+Try<User>("{\"Age\": 99999999999, \"Name\": \"\"}");
+Try<User>("{\n  \"Name\": 3\n}");
+Try<User>("{\"Name\": \"a\", \"Age\": 1");
+Try<User>("{\"Name\": \"a\", \"Age\": 1} x");
+Try<Team>("{\"Title\": \"T\"}");
+Try<Team>("{\"Title\": \"T\", \"Members\": [{\"Name\": \"x\", \"Age\": 1}], \"Rate\": 1.5e3, \"Scores\": [], \"Pair\": [3, \"c\"]}");
+Try<Team>("{\"Title\": \"T\", \"Pair\": [3]}");
+Try<Figure>("\"Empty\"");
+Try<Figure>("{\"Circle\": {\"Radius\": 2}}");
+Try<Figure>("{\"Group\": {\"Items\": [\"Empty\", {\"Rect\": {\"Width\": 3}}, {\"Group\": {\"Items\": []}}]}}");
+Try<Figure>("{\"Square\": {}}");
+Try<Figure>("\"Circle\"");
+Try<Event>("{\"User\": \"ana\", \"type\": \"Login\"}");
+Try<Event>("{\"type\": \"Logout\"}");
+Try<Event>("{\"User\": \"ana\"}");
+Try<Server>("{\"Port\": 80, \"Color\": \"green\", \"Host\": null, \"Mark\": \"é\"}");
+Try<Server>("{\"Port\": 0, \"Color\": 2, \"Host\": \"h\", \"Mark\": \"x\"}");
+Try<Server>("{\"Port\": 1, \"Color\": \"pink\", \"Host\": \"h\", \"Mark\": \"x\"}");
+Try<Page<User>>("{\"Items\": [{\"Name\": \"x\", \"Age\": 1}], \"Total\": 1}");
+Try<List<int>>("[1, 2,, 3]");
+Try<List<int>>("[01]");
+
+var options = new JsonOptions { Indented = true, Names = JsonNames.Snake, OmitNull = true };
+var team = Json.Parse<Team>("{\"title\": \"T\", \"members\": [{\"name\": \"x\", \"age\": 1}]}", options);
+Console.WriteLine(team.IsOk ? Json.Write(team.Value, options) : team.Error.ToString());
+Console.WriteLine(Json.Parse<User>("{\"Name\": \"a\", \"Age\": 1, \"Aeg\": 2}", new JsonOptions { RejectUnknown = true }).Error);
+Console.WriteLine($"{Shape.Of<User>().Name}: {Shape.Of<User>().Doc}");

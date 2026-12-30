@@ -52,6 +52,23 @@ Calling a function whose service is neither declared nor provided does not compi
 - Arithmetic is checked by default; use `unchecked` to wrap.
 - Dereferencing a `T?` that was not tested is an error.
 
+## Derived traits
+
+`@derive(...)` before a type asks the compiler to write the obvious code for it. A member that cannot take part is an error at the member.
+
+| Trait | Gives |
+|---|---|
+| `Eq`, `Ord`, `Hash` | `==`; `<` and the others, member by member and case by case; use as a key. Records and enums with payload have `Eq` and `Hash` already. |
+| `Show`, `Clone` | `ToString()` with the contents; `Clone()`. |
+| `Json` | `Json.Write(value)` and `Json.Parse<T>(text)`, with `[JsonName]`, `[JsonTag]` and `JsonOptions`. |
+| `Args` | `Args.Parse<T>(program, words)`: flags, options, positions, commands and `--help` from the `///` texts. |
+
+`Json` and `Args` are plain library code. A class marked `[ShapeTrait]` can be derived too: it reads `Shape.Of<T>()` and passes an `IShapeWriter` or
+`IShapeReader` to `Shape.Write` or `Shape.Read`. `[Derives(typeof(Json))] T` on a type parameter makes callers bring a type that has the trait.
+
+When a value is read, `T?` and `Option<T>` members, parameters with a default and members with an initializer may be absent. `[Skip]` leaves a member out.
+Values are built by the constructor whose parameters match the members, and refinements are checked.
+
 ## Programs and tests
 
 File-level functions are visible everywhere. `static` ones never capture; others in a file with top-level statements are local functions. `test "name" { }` can appear at file level or inside a type.

@@ -1,0 +1,385 @@
+namespace System;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// How a member is written on the command line. Without it, `DryRun` is `--dry-run`.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class ArgAttribute : Attribute
+{
+    public ArgAttribute() { }
+    public ArgAttribute(string name) { }
+    /// One letter: `Short = "v"` is `-v`.
+    public string? Short { get; set; }
+    /// Taken by its place and not by a name.
+    public bool Position { get; set; }
+    /// Text for `--help`. The `///` comment of the member serves too.
+    public string? Help { get; set; }
+    /// Word that stands for the value in `--help`.
+    public string? Value { get; set; }
+}
+
+/// Why the command line was not accepted, or the help that was asked for.
+public sealed class ArgsError
+{
+    public readonly string Message;
+    /// The person asked for help: `Message` is the answer and not a mistake.
+    public readonly bool IsHelp;
+    public ArgsError(move string message, bool isHelp = false) { Message = move message; IsHelp = isHelp; }
+    public override string ToString() => Message.Clone();
+}
+
+/// Command line to any type with `@derive(Args)`: `bool` members are flags, lists repeat, an enum with payload is a set of commands.
+[ShapeTrait]
+public static class Args
+{
+    public static T Parse<[Derives(typeof(Args))] T>(string program, string[] args) fails ArgsError
+    {
+        var list = new List<string>();
+        foreach (var a in args) list.Add(a.Clone());
+        return Parse<T>(program, list)?;
+    }
+
+    public static T Parse<[Derives(typeof(Args))] T>(string program, List<string> args) fails ArgsError
+    {
+        var reader = new ArgsReader(program, args);
+        return Shape.Read<T, ArgsReader, ArgsError>(mut reader)?;
+    }
+
+    public static string Help<[Derives(typeof(Args))] T>(string program) => Help(program, Shape.Of<T>());
+
+    internal static string Help(string program, Shape shape)
+    {
+        var sb = new StringBuilder();
+        var rows = new List<(string, string)>();
+        sb.Append("Usage: ");
+        sb.Append(program);
+        if (shape.Kind == ShapeKind.Sum)
+        {
+            sb.Append(" <command> [options]\n");
+            if (shape.Doc.Length > 0) { sb.Append("\n"); sb.Append(shape.Doc); sb.Append("\n"); }
+            Commands(shape, mut rows);
+            Table("Commands", rows, mut sb);
+            sb.Append($"\nRun `{program} <command> --help` for the options of a command.\n");
+            return sb.ToString();
+        }
+        var options = new List<(string, string)>();
+        var commands = new List<(string, string)>();
+        for (int i = 0; i < shape.Count; i++)
+        {
+            Shape type = Inner(shape.MemberShape(i));
+            string name = Name(shape, i);
+            if (type.Kind == ShapeKind.Sum) { sb.Append(shape.IsRequired(i) ? " <command>" : " [command]"); Commands(type, mut commands); continue; }
+            bool many = type.Kind == ShapeKind.Sequence;
+            if (IsPosition(shape, i))
+            {
+                string word = many ? $"{name}..." : name.Clone();
+                sb.Append(shape.IsRequired(i) && !many ? $" <{word}>" : $" [{word}]");
+                rows.Add((move word, About(shape, i)));
+                continue;
+            }
+            string left = shape.Attribute(i, "Arg", "Short") is { } s ? $"-{s}, --{name}" : $"    --{name}";
+            if (type.Kind != ShapeKind.Bool) left = $"{left} <{Word(shape, i)}>";
+            string about = About(shape, i);
+            if (many) about = about.Length > 0 ? $"{about} (may repeat)" : "may repeat";
+            else if (shape.IsRequired(i) && type.Kind != ShapeKind.Bool) about = about.Length > 0 ? $"{about} (required)" : "required";
+            options.Add((move left, move about));
+        }
+        options.Add(("-h, --help", "Show this help"));
+        sb.Append(" [options]\n");
+        if (shape.Doc.Length > 0) { sb.Append("\n"); sb.Append(shape.Doc); sb.Append("\n"); }
+        Table("Arguments", rows, mut sb);
+        Table("Commands", commands, mut sb);
+        Table("Options", options, mut sb);
+        return sb.ToString();
+    }
+
+    private static void Commands(Shape sum, mut List<(string, string)> rows)
+    {
+        for (int i = 0; i < sum.Count; i++) rows.Add((Name(sum, i), About(sum, i)));
+    }
+
+    private static void Table(string title, List<(string, string)> rows, mut StringBuilder sb)
+    {
+        if (rows.Count == 0) return;
+        int width = 0;
+        for (int i = 0; i < rows.Count; i++) if (rows[i].Item1.Length > width) width = rows[i].Item1.Length;
+        sb.Append($"\n{title}:\n");
+        for (int i = 0; i < rows.Count; i++)
+        {
+            sb.Append("  ");
+            sb.Append(rows[i].Item1);
+            if (rows[i].Item2.Length > 0)
+            {
+                for (int n = rows[i].Item1.Length; n < width + 2; n++) sb.Append(' ');
+                sb.Append(rows[i].Item2);
+            }
+            sb.Append('\n');
+        }
+    }
+
+    private static string About(Shape shape, int i) => shape.Attribute(i, "Arg", "Help") is { } h ? h.Clone() : shape.MemberDoc(i).Clone();
+
+    /// Word for the value of an option.
+    private static string Word(Shape shape, int i)
+    {
+        if (shape.Attribute(i, "Arg", "Value") is { } w) return w.Clone();
+        Shape type = Inner(shape.MemberShape(i));
+        if (type.Kind == ShapeKind.Sequence) type = Inner(type.Element);
+        if (type.Kind == ShapeKind.Choice) return Choices(type);
+        return type.Kind is ShapeKind.Int or ShapeKind.UInt or ShapeKind.Float ? "number" : "text";
+    }
+
+    internal static string Choices(Shape choice)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < choice.Count; i++) { if (i > 0) sb.Append('|'); sb.Append(Name(choice, i)); }
+        return sb.ToString();
+    }
+
+    /// The type without its `?` or `Option`.
+    internal static Shape Inner(Shape shape)
+    {
+        Shape s = shape;
+        while (s.Kind == ShapeKind.Optional) s = s.Element;
+        return s;
+    }
+
+    internal static bool IsPosition(Shape shape, int i) => shape.Attribute(i, "Arg", "Position") is { } p && p == "true";
+
+    /// `DryRun` becomes `dry-run`.
+    internal static string Name(Shape shape, int i)
+    {
+        if (shape.Attribute(i, "Arg", "name") is { } name) return name.Clone();
+        var sb = new StringBuilder();
+        bool lower = false;
+        foreach (var c in shape.MemberName(i))
+        {
+            bool upper = c >= 'A' && c <= 'Z';
+            if (upper && lower) sb.Append('-');
+            sb.Append(c == '_' ? '-' : upper ? char.ToLower(c) : c);
+            lower = !upper && c != '_';
+        }
+        return sb.ToString();
+    }
+}
+
+/// Sorts the words by member first, then hands them out as values.
+public struct ArgsReader : IShapeReader<ArgsError>
+{
+    private string _program;
+    private view List<string> _words;
+    // Next word that nobody took yet.
+    private int _at;
+    // Per member of the record being read, the words that are its values.
+    private List<List<string>> _values;
+    private int _member;
+    private int _item;
+    // What the current value is called in errors.
+    private string _label;
+    private bool _bare;
+
+    public ArgsReader(view string program, view List<string> words)
+    {
+        _program = program.Clone();
+        _words = words;
+        _values = new List<List<string>>();
+        _member = -1;
+        _label = "";
+    }
+
+    private ArgsError Error(string message) => new ArgsError($"{message}\nRun `{_program} --help` for the options.");
+
+    public ArgsError Missing(Shape shape, int member)
+        => Args.Inner(shape.MemberShape(member)).Kind == ShapeKind.Sum ? Error($"a command is missing: {Args.Choices(Args.Inner(shape.MemberShape(member)))}")
+            : Args.IsPosition(shape, member) ? Error($"<{Args.Name(shape, member)}> is missing") : Error($"--{Args.Name(shape, member)} is missing");
+    public ArgsError Invalid(Shape shape, string message) => Error($"{_label}: {message}");
+
+    // ---- records ----
+
+    public mut void BeginRecord(Shape shape) fails ArgsError
+    {
+        _values = new List<List<string>>();
+        for (int i = 0; i < shape.Count; i++) _values.Add(new List<string>());
+        _member = -1;
+        bool names = true;
+        while (_at < _words.Count)
+        {
+            view string word = _words[_at];
+            if (names && word == "--") { names = false; _at++; continue; }
+            if (names && (word == "--help" || word == "-h")) fail new ArgsError(Args.Help(_program, shape), true);
+            if (names && word.StartsWith("--")) { _at++; Long(shape, word.Substring(2))?; continue; }
+            if (names && word.Length > 1 && word[0] == 45 && !(word[1] >= 48 && word[1] <= 57)) { _at++; Short(shape, word)?; continue; }
+            int command = CommandOf(shape);
+            int place = PlaceFor(shape);
+            // A command takes every word that is left.
+            if (place < 0 && command >= 0) { _values[command].Add(word.Clone()); return; }
+            if (place < 0) fail Error($"unexpected argument \"{word}\"");
+            _values[place].Add(word.Clone());
+            _at++;
+        }
+    }
+
+    private int CommandOf(Shape shape)
+    {
+        for (int i = 0; i < shape.Count; i++) if (Args.Inner(shape.MemberShape(i)).Kind == ShapeKind.Sum) return i;
+        return -1;
+    }
+
+    /// First positional member that still takes a word.
+    private int PlaceFor(Shape shape)
+    {
+        for (int i = 0; i < shape.Count; i++)
+            if (Args.IsPosition(shape, i) && (_values[i].Count == 0 || Args.Inner(shape.MemberShape(i)).Kind == ShapeKind.Sequence)) return i;
+        return -1;
+    }
+
+    private mut void Long(Shape shape, string word) fails ArgsError
+    {
+        int equals = word.IndexOf("=");
+        view string name = equals < 0 ? word : word.Slice(0, equals);
+        for (int i = 0; i < shape.Count; i++)
+        {
+            if (Args.IsPosition(shape, i) || Args.Inner(shape.MemberShape(i)).Kind == ShapeKind.Sum) continue;
+            string own = Args.Name(shape, i);
+            bool flag = Args.Inner(shape.MemberShape(i)).Kind == ShapeKind.Bool;
+            if (own == name)
+            {
+                if (equals >= 0) Take(shape, i, word.Substring(equals + 1).Clone())?;
+                else if (flag) Take(shape, i, "true")?;
+                else Take(shape, i, Following($"--{own}")?)?;
+                return;
+            }
+            if (flag && equals < 0 && name.StartsWith("no-") && name.Substring(3) == own) { Take(shape, i, "false")?; return; }
+        }
+        fail Error($"unknown option --{name}");
+    }
+
+    /// `-v`, `-vq`, `-o value` and `-ovalue`.
+    private mut void Short(Shape shape, string word) fails ArgsError
+    {
+        for (int at = 1; at < word.Length; at++)
+        {
+            view string letter = word.Slice(at, 1);
+            int found = -1;
+            for (int i = 0; i < shape.Count; i++) if (shape.Attribute(i, "Arg", "Short") is { } s && s == letter) found = i;
+            if (found < 0) fail Error($"unknown option -{letter}");
+            if (Args.Inner(shape.MemberShape(found)).Kind == ShapeKind.Bool) { Take(shape, found, "true")?; continue; }
+            Take(shape, found, at + 1 < word.Length ? word.Substring(at + 1).Clone() : Following($"-{letter}")?)?;
+            return;
+        }
+    }
+
+    private mut string Following(string option) fails ArgsError
+    {
+        if (_at >= _words.Count) fail Error($"{option} needs a value");
+        return _words[_at++].Clone();
+    }
+
+    private mut void Take(Shape shape, int i, move string value) fails ArgsError
+    {
+        if (_values[i].Count > 0 && Args.Inner(shape.MemberShape(i)).Kind != ShapeKind.Sequence) fail Error($"--{Args.Name(shape, i)} is given twice");
+        _values[i].Add(move value);
+    }
+
+    public mut int NextMember(Shape shape) fails ArgsError
+    {
+        if (_bare) { _bare = false; return -1; }
+        while (++_member < shape.Count)
+        {
+            if (_values[_member].Count == 0 && !IsEmptyList(shape, _member)) continue;
+            _item = 0;
+            _label = Args.IsPosition(shape, _member) ? $"<{Args.Name(shape, _member)}>" : $"--{Args.Name(shape, _member)}";
+            return _member;
+        }
+        return -1;
+    }
+
+    /// A list that nobody gave is empty and not missing. The same goes for a flag, which is then off.
+    private bool IsEmptyList(Shape shape, int i) => shape.IsRequired(i) && shape.MemberShape(i).Kind is ShapeKind.Sequence or ShapeKind.Bool && shape.IsRequired(i);
+
+    // ---- commands ----
+
+    public mut int BeginCase(Shape sum) fails ArgsError
+    {
+        if (_at >= _words.Count) fail Error($"a command is missing: {Args.Choices(sum)}");
+        view string word = _words[_at++];
+        if (word == "--help" || word == "-h") fail new ArgsError(Args.Help(_program, sum), true);
+        for (int i = 0; i < sum.Count; i++)
+            if (Args.Name(sum, i) == word) { _program = $"{_program} {word}"; return i; }
+        fail Error($"unknown command \"{word}\"; expected {Args.Choices(sum)}");
+    }
+    /// A command takes the rest of the line, so nothing follows it in the outer record.
+    public mut void EndCase(Shape sum, int index) fails ArgsError { _bare = true; }
+
+    // ---- values ----
+
+    private mut string Word()
+    {
+        if (_member >= _values.Count || _item >= _values[_member].Count) return "";
+        return _values[_member][_item++].Clone();
+    }
+
+    /// Absent members never get here, so what is here is a value.
+    public mut bool ReadNull() fails ArgsError => false;
+
+    public mut bool ReadBool() fails ArgsError
+    {
+        string word = Word();
+        if (word == "true") return true;
+        if (word == "false" || word == "") return false;
+        fail Error($"{_label} is \"{word}\", but expects true or false");
+    }
+
+    public mut long ReadInt(long min, long max) fails ArgsError
+    {
+        string word = Word();
+        long value = 0;
+        if (!Rt.ParseInt(word, mut value) || value < min || value > max) fail Error($"{_label} is \"{word}\", but expects a whole number{(max == long.MaxValue ? "" : $" from {min} to {max}")}");
+        return value;
+    }
+
+    public mut ulong ReadUInt(ulong max) fails ArgsError
+    {
+        string word = Word();
+        ulong value = 0;
+        if (!Rt.ParseUInt(word, mut value) || value > max) fail Error($"{_label} is \"{word}\", but expects a whole number from 0 to {max}");
+        return value;
+    }
+
+    public mut double ReadFloat() fails ArgsError
+    {
+        string word = Word();
+        double value = 0;
+        if (!Rt.ParseDouble(word, mut value)) fail Error($"{_label} is \"{word}\", but expects a number");
+        return value;
+    }
+
+    public mut char ReadChar() fails ArgsError
+    {
+        string word = Word();
+        char value = '\0';
+        int n = 0;
+        foreach (var c in word) { value = c; n++; }
+        if (n != 1) fail Error($"{_label} is \"{word}\", but expects a single character");
+        return value;
+    }
+
+    public mut string ReadText() fails ArgsError => Word();
+
+    public mut int ReadChoice(Shape shape) fails ArgsError
+    {
+        string word = Word();
+        for (int i = 0; i < shape.Count; i++) if (Args.Name(shape, i) == word) return i;
+        fail Error($"{_label} is \"{word}\", but expects {Args.Choices(shape)}");
+    }
+
+    // ---- lists ----
+
+    public mut void BeginSequence() fails ArgsError { }
+    public mut bool NextItem() fails ArgsError => _member >= 0 && _member < _values.Count && _item < _values[_member].Count;
+
+    public mut void BeginMap() fails ArgsError { fail Error($"{_label}: a map cannot come from the command line"); }
+    public mut bool NextEntry() fails ArgsError => false;
+}

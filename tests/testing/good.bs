@@ -10,3 +10,11 @@ test "assumptions" (int a) { Property.Assume(a % 2 == 0); Assert.Equal(0, a % 2)
 test "arguments by move and by mut" (move string s, mut string u) { string o = move s; u = "x"; Assert.True(o.Length >= 0); }
 [Trials(3)] test "three cases" (Option<string> o, bool? b, char c) { }
 test "nested" (string[][] all, (string, int[])[] pairs) { foreach (var x in all) foreach (var y in x) Assert.True(y.Length >= 0); }
+
+test "one of a list" (mut Tape t)
+{
+    var items = new List<int>();
+    items.Add(4); items.Add(9);
+    int x = t.OneOf(items);
+    Assert.True(x == 4 || x == 9);
+}

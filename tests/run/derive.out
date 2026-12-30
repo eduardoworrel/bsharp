@@ -1,0 +1,5 @@
+Version { Major = 1, Minor = 2, Tag = beta1 } false true false true
+true true true false
+true true
+true true false
+Point { X = 2, Up = false } 8

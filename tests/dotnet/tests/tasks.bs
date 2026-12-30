@@ -1,0 +1,21 @@
+using Net = Dotnet.System.Collections.Generic;
+using Dotnet.System.Net.Http;
+using Dotnet.System.IO;
+class Res { }
+static int Work(HttpClient c, int n) needs DotnetRuntime fails DotnetException { return Dotnet.System.Threading.Tasks.Task.Run(move () => n * 2)?.Await()? + (c.Timeout()?.Seconds()? > 1000 ? 1 : 0); }
+test "tasks share .NET objects" {
+  provide (DotnetHost.Start()?) {
+    var c = HttpClient.New()?;
+    var (a, b) = all { Work(c, 1), Work(c, 2) }?;
+    Assert.Equal(6, a + b);
+  }
+}
+test "leaving a loop disposes the enumerator" {
+  provide (DotnetHost.Start()?) {
+    File.WriteAllText("/tmp/bsharp-interop-lines", "a\nb\n")?;
+    foreach (var l in File.ReadLines("/tmp/bsharp-interop-lines")?) { Assert.Equal("a", l); break; }
+    using var w = StreamWriter.New("/tmp/bsharp-interop-lines")?;
+    w.Write("z")?;
+  }
+  provide (DotnetHost.Start()?) { Assert.Equal("z", File.ReadAllText("/tmp/bsharp-interop-lines")?); }
+}

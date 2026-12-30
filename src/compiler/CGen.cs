@@ -221,27 +221,7 @@ public sealed partial class CGen
             }
         }
 
-        private string Literal(object? v, Ty t)
-        {
-            t = t.Bare;
-            switch (v)
-            {
-                case null: return ZeroValue(t);
-                case string s: return StrLit(s);
-                case bool b: return b ? "true" : "false";
-                case char c: return "((uint32_t)" + (int)c + "u)";
-                case double d: return Real(d);
-                case float f: return "(float)" + Real(f);
-            }
-            var u = Underlying(t);
-            if (u.Kind == TyKind.Float) return Real(Convert.ToDouble(v, CultureInfo.InvariantCulture));
-            if (v is ulong or uint) return $"(({g.C(t)}){Convert.ToUInt64(v)}ull)";
-            long n = Convert.ToInt64(v, CultureInfo.InvariantCulture);
-            return n == long.MinValue ? "INT64_MIN" : $"(({g.C(t)}){n}ll)";
-        }
-
-        private static string Real(double d) => double.IsNaN(d) ? "NAN" : double.IsPositiveInfinity(d) ? "INFINITY" : double.IsNegativeInfinity(d) ? "(-INFINITY)"
-            : d.ToString("R", CultureInfo.InvariantCulture) is var s && s.AsSpan().IndexOfAny('.', 'E', 'e') < 0 ? s + ".0" : d.ToString("R", CultureInfo.InvariantCulture);
+        private string Literal(object? v, Ty t) => g.Constant(v, t);
 
         // An operand as an lvalue, for functions that take addresses.
         private string Lvalue(Operand o)
@@ -495,7 +475,7 @@ public sealed partial class CGen
                 case "$hash": return ty == Ty.I32 ? $"((int32_t){g.Hash(A(0), Lvalue(n.Args[0]))})" : g.Hash(A(0), Lvalue(n.Args[0]));
                 case "$getHashCode": return $"((int32_t){g.Hash(A(0), Lvalue(n.Args[0]))})";
                 case "$show": return g.Show(A(0), Lvalue(n.Args[0]));
-                case "$clone": return g.Clone(A(0), Lvalue(n.Args[0]));
+                case "$clone": return ty.Kind == TyKind.View ? Op(n.Args[0]) : g.Clone(A(0), Lvalue(n.Args[0]));
                 case "$arbitrary": return g.Arbitrary(ty);
                 case "$compareTo": return g.Compare(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
             }
@@ -508,6 +488,12 @@ public sealed partial class CGen
         private string Raw(RRaw r)
         {
             var e = T(r.Elem);
+            switch (r.Name)
+            {
+                case "ShapeOf": return $"((void*)&{g.Shape(e)})";
+                case "WriteShape": return $"{g.ShapeWriter(e, T(r.Args[1].Ty).Bare)}(&{Lvalue(r.Args[0])}, {Op(r.Args[1])})";
+                case "ReadShape": return $"{g.ShapeReader(e, T(r.Args[0].Ty).Bare, T(r.Ty).Args[1])}({Op(r.Args[0])})";
+            }
             var c = g.C(e);
             string A(int i) => Op(r.Args[i]);
             switch (r.Name)
@@ -605,6 +591,30 @@ public sealed partial class CGen
             return $"(&{t}->h)";
         }
     }
+
+    private string ZeroOf(Ty t) => t.Kind is TyKind.String or TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum ? $"(({C(t)}){{0}})" : "0";
+
+    private string Constant(object? v, Ty t)
+    {
+        t = t.Bare;
+        switch (v)
+        {
+            case null: return ZeroOf(t);
+            case string s: return StrLit(s);
+            case bool b: return b ? "true" : "false";
+            case char c: return "((uint32_t)" + (int)c + "u)";
+            case double d: return Real(d);
+            case float f: return "(float)" + Real(f);
+        }
+        var u = Underlying(t);
+        if (u.Kind == TyKind.Float) return Real(Convert.ToDouble(v, CultureInfo.InvariantCulture));
+        if (v is ulong or uint) return $"(({C(t)}){Convert.ToUInt64(v)}ull)";
+        long n = Convert.ToInt64(v, CultureInfo.InvariantCulture);
+        return n == long.MinValue ? "INT64_MIN" : $"(({C(t)}){n}ll)";
+    }
+
+    private static string Real(double d) => double.IsNaN(d) ? "NAN" : double.IsPositiveInfinity(d) ? "INFINITY" : double.IsNegativeInfinity(d) ? "(-INFINITY)"
+        : d.ToString("R", CultureInfo.InvariantCulture) is var s && s.AsSpan().IndexOfAny('.', 'E', 'e') < 0 ? s + ".0" : d.ToString("R", CultureInfo.InvariantCulture);
 
     /// <summary>Descriptor of a box whose content belongs to someone else.</summary>
     private string BorrowedBox(Ty t)

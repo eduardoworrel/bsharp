@@ -30,7 +30,7 @@ public sealed class Tape
         return Show((int)Draws.UInt(0UL, (ulong)(count - 1)));
     }
     /// One of the items, borrowed. The first is the simplest.
-    public mut view T OneOf<T>(view List<T> items)
+    public mut view T OneOf<T>(List<T> items)
     {
         if (items.Count == 0) Rt.Panic("OneOf needs at least one item");
         return items[(int)Draws.UInt(0UL, (ulong)(items.Count - 1))];
@@ -124,7 +124,5 @@ public sealed class TrialsAttribute : Attribute { public TrialsAttribute(int cou
 /// Before a `test`: cases that failed once, as printed after `--replay`. They run before the others.
 [AttributeUsage(AttributeTargets.All, AllowMultiple = true)]
 public sealed class ReplayAttribute : Attribute { public ReplayAttribute(string token) { } }
-/// Before a `test`: does not run it, and says why.
-public sealed class SkipAttribute : Attribute { public SkipAttribute(string why) { } }
 /// Before a `test`: milliseconds one run may take (60 seconds without it).
 public sealed class TimeoutAttribute : Attribute { public TimeoutAttribute(int milliseconds) { } }

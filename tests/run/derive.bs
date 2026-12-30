@@ -1,0 +1,21 @@
+@derive(Eq, Ord, Show, Clone)
+class Version { public int Major; public int Minor; public string Tag = "";
+    public Version(int major, int minor, move string tag) { Major = major; Minor = minor; Tag = move tag; } }
+
+@derive(Eq, Ord)
+struct Money { public long Cents; }
+
+@derive(Ord)
+enum Level { Low, Custom(int Value), High }
+
+var a = new Version(1, 2, "beta" + 1);
+var b = a.Clone();
+Console.WriteLine($"{a} {a == b} {a != b} {a < b} {a <= b}");
+var c = new Version(1, 10, "");
+Console.WriteLine($"{a < c} {c > a} {c >= a} {a == c}");
+Console.WriteLine($"{new Money { Cents = 3 } < new Money { Cents = 4 }} {new Money { Cents = 3 } == new Money { Cents = 3 }}");
+Level low = Level.Low, five = Level.Custom(5), six = Level.Custom(6);
+Console.WriteLine($"{low < five} {five < six} {six > Level.High}");
+record struct Point(int X, bool Up) { public static Point Zero => new Point(0, false); }
+static int Shift(Point p) { Point q = p; q.X += 5; var r = q; r.X++; return r.X + p.X; }
+Console.WriteLine($"{Point.Zero with { X = 2 }} {Shift(new Point(1, true))}");

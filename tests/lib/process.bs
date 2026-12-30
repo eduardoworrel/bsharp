@@ -1,0 +1,116 @@
+using System.Diagnostics;
+using System.IO;
+
+static string ProcessKind<T>(Result<T, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+
+test "running programs on the host"
+{
+    provide (new HostProcesses())
+    {
+        var r = Processes.Run(new ProcessStart("printf", "%s|", "a b", "\"c\"", "", "$HOME"))?;
+        Assert.Equal("a b|\"c\"||$HOME|", r.OutputText());
+        Assert.True(r.Status.IsSuccess);
+
+        Assert.Equal("shout", Processes.Run(new ProcessStart("tr", "A-Z", "a-z"), "SHOUT")?.OutputText());
+        r = Processes.Run(new ProcessStart("sh", "-c", "echo out; echo err >&2; exit 3"))?;
+        Assert.Equal(3, r.Status.Code);
+        Assert.Equal("out\n", r.OutputText());
+        Assert.Equal("err\n", r.ErrorText());
+        Assert.Equal(new ExitStatus(137, 9), Processes.Run(new ProcessStart("sh", "-c", "kill -9 $$"))?.Status);
+
+        Assert.Equal("NotFound", ProcessKind(Processes.Run(new ProcessStart("bsharp-no-such-program"))));
+        Assert.Equal("PermissionDenied", ProcessKind(Processes.Run(new ProcessStart("/etc/passwd"))));
+        Assert.Equal("InvalidInput", ProcessKind(Processes.Run(new ProcessStart("echo", "a\0b"))));
+    }
+}
+test "much data in every direction does not block"
+{
+    provide (new HostProcesses())
+    {
+        var big = new byte[3000000];
+        Bytes.Fill(mut big, 0, big.Length, 120);
+        var r = Processes.Run(new ProcessStart("sh", "-c", "tee /dev/stderr"), big, null)?;
+        Assert.Equal(big.Length, r.Output.Length);
+        Assert.Equal(big.Length, r.Errors.Length);
+        // A child that does not read its input is not an error.
+        Assert.Equal(0, Processes.Run(new ProcessStart("true"), big, null)?.Status.Code);
+    }
+}
+test "directory and variables"
+{
+    provide (new HostProcesses())
+    {
+        var p = new ProcessStart("sh", "-c", "pwd; echo \"$A-$B-${PATH:+path}\"");
+        p.WorkingDirectory = "/";
+        p.SetVariable("A", "1");
+        p.SetVariable("A", "2");
+        p.SetVariable("B", "x=y");
+        Assert.Equal("/\n2-x=y-path\n", Processes.Run(p)?.OutputText());
+        p.RemoveVariable("B");
+        Assert.Equal("/\n2--path\n", Processes.Run(p)?.OutputText());
+        var clean = new ProcessStart("/usr/bin/env");
+        clean.InheritVariables = false;
+        clean.SetVariable("ONLY", "this");
+        Assert.Equal("ONLY=this\n", Processes.Run(clean)?.OutputText());
+        p.WorkingDirectory = "/no/such/place";
+        Assert.Equal("NotFound", ProcessKind(Processes.Run(p)));
+    }
+}
+test "time limits kill the child"
+{
+    provide (new HostProcesses())
+    {
+        Assert.Equal("TimedOut", ProcessKind(Processes.Run(new ProcessStart("sleep", "60"), new byte[0], TimeSpan.FromMilliseconds(50))));
+        var p = Processes.Start(new ProcessStart("sleep", "60"))?;
+        Assert.Equal("TimedOut", ProcessKind(p.Wait(TimeSpan.FromMilliseconds(20))));
+        p.Terminate()?;
+        Assert.Equal(new ExitStatus(143, 15), p.Wait()?);
+        Assert.Equal(143, p.Wait()?.Code);
+        var dropped = Processes.Start(new ProcessStart("sleep", "60"))?;
+        Assert.True(dropped.Id > 0);
+    }
+}
+test "talking to a child through pipes"
+{
+    provide (new HostProcesses())
+    {
+        var start = new ProcessStart("sh", "-c", "while read x; do echo \"[$x]\"; done; echo end >&2");
+        start.Input = StreamMode.Pipe;
+        start.Output = StreamMode.Pipe;
+        start.Errors = StreamMode.WithOutput;
+        var p = Processes.Start(start)?;
+        var output = p.TakeOutput()?;
+        Assert.True(p.TakeErrors().IsNone);
+        {
+            var input = p.TakeInput()?;
+            input.Write("one\n")?;
+            var b = new byte[6];
+            output.ReadExactly(mut b, 0, 6)?;
+            Assert.Equal("[one]\n", Utf8.GetString(b));
+            input.Write("two\n")?;
+        }
+        Assert.Equal("[two]\nend\n", output.ReadTextToEnd()?);
+        Assert.True(p.Wait()?.IsSuccess);
+        Assert.True(p.TakeOutput().IsNone);
+    }
+}
+static string Branch() needs Processes fails IoError
+{
+    var r = Processes.Run(new ProcessStart("git", "branch", "--show-current"))?;
+    return r.Status.IsSuccess ? r.OutputText().Trim().Clone() : "none";
+}
+test "scripted processes"
+{
+    var git = new ScriptedProcesses();
+    git.On("git", "", 128, "not a repository");
+    provide (git)
+    {
+        Assert.Equal("none", Branch()?);
+        git.On("git branch", "main\n");
+        Assert.Equal("main", Branch()?);
+        Assert.Equal("git branch --show-current", git.Calls()[1]);
+        git.FailOn("git branch", IoErrorKind.PermissionDenied);
+        Assert.Equal("PermissionDenied", ProcessKind(Branch()));
+        Assert.Equal("NotFound", ProcessKind(Processes.Execute(new ProcessStart("gitk"))));
+    }
+}

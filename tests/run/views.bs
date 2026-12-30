@@ -1,0 +1,18 @@
+class Walk<T> { List<T> _l; public Walk(move List<T> l) { _l = move l; }
+    public Option<view T> First() { if (_l.Count == 0) return Option<view T>.None; view T v = _l[0]; return Option<view T>.Some(v); }
+    public List<R> Select<R>(Func<view T, R> f) { var r = new List<R>(); for (int i = 0; i < _l.Count; i++) r.Add(f(_l[i])); return r; } }
+var n = new List<int>(); n.Add(4);
+var numbers = new Walk<int>(move n);
+Console.WriteLine(numbers.First() is Some(4));
+if (numbers.First() is Some(var k)) Console.WriteLine(k + 1);
+var s = new Walk<view string>("a b".Split(" "));
+foreach (var w in s.Select(w => w.ToUpper())) Console.WriteLine(w);
+if (s.First() is Some(var f)) Console.WriteLine(f.Length);
+Console.WriteLine($"{s.First() is Some("a")} {s.First() is Some("b")}");
+var names = new List<string>(); names.Add("x" + 1);
+var texts = new Walk<string>(move names);
+Console.WriteLine(texts.First() switch { Some("x1") => "found", Some(var other) => other.Clone(), None => "none" });
+var maybe = new List<Option<int>>(); maybe.Add(Option.Some(3));
+var nested = new Walk<Option<int>>(move maybe);
+Console.WriteLine(nested.First() is Some(Some(3)));
+Console.WriteLine(texts.First() is Some(string { Length: 2 }));
