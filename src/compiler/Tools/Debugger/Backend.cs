@@ -24,7 +24,7 @@ internal sealed partial class Backend : IDisposable
     /// <param name="incoming">Receives events and reverse requests, from a reader thread.</param>
     public Backend(Action<JsonObject> incoming, Action closed)
     {
-        var info = new ProcessStartInfo(Find()) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var info = new ProcessStartInfo(Find()) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
         _process = Process.Start(info)!;
         _process.ErrorDataReceived += (_, _) => { };
         _process.BeginErrorReadLine();

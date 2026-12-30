@@ -8,7 +8,7 @@ public static class Processes
     /// <summary>Runs a program and collects what it prints.</summary>
     public static (int Code, string Output, string Error) Capture(string program, IEnumerable<string> args, IReadOnlyDictionary<string, string>? env = null)
     {
-        var info = new ProcessStartInfo(program, args) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
+        var info = new ProcessStartInfo(program, args) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8, RedirectStandardInput = true };
         foreach (var (k, v) in env ?? new Dictionary<string, string>()) info.Environment[k] = v;
         using var p = Start(info);
         p.StandardInput.Close();
