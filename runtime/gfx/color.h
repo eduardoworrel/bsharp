@@ -32,7 +32,7 @@ static int symbol(bits_in* b, const codes* c) {
 /// Expands zlib data into exactly `n` bytes.
 static bool expand(const uint8_t* d, size_t len, uint8_t* out, size_t n) {
     static const uint16_t base[] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 },
-        far[] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
+        distance[] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
     static const uint8_t more[] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 }, order[] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
     bits_in b = { .d = d, .n = len, .at = 2 }; size_t o = 0; codes lit, dist;
     for (bool last = false; !last && !b.bad;) {
@@ -72,7 +72,7 @@ static bool expand(const uint8_t* d, size_t len, uint8_t* out, size_t n) {
             if ((s -= 257) > 28) return false;
             size_t k = base[s] + take(&b, more[s]); int e = symbol(&b, &dist);
             if (e > 29) return false;
-            size_t back = far[e] + take(&b, e < 2 ? 0 : e / 2 - 1);
+            size_t back = distance[e] + take(&b, e < 2 ? 0 : e / 2 - 1);
             if (back > o || k > n - o) return false;
             for (; k--; o++) out[o] = out[o - back];
         }
