@@ -198,6 +198,7 @@ int bs_run_tests(const bs_test* tests, int count);
 // ---- modules: runtime/NAME.c is linked when the program uses bs_NAME_... ----
 
 int32_t bs_text_char_width(uint32_t c);
+bs_str bs_normalize_text(bs_str s, int32_t form);
 int32_t bs_text_cluster(bs_str s, int32_t at, int32_t* width);
 int32_t bs_text_width(bs_str s);
 
