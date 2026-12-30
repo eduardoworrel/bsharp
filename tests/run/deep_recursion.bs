@@ -1,0 +1,4 @@
+// A recursion without end stops with a message. Not for WebAssembly
+static int F(int x) => x == -1 ? 0 : F(x + 1) + x % 2;
+Console.WriteLine("start");
+Console.WriteLine(F(0));

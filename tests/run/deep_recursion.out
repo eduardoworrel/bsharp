@@ -1,0 +1,2 @@
+start
+panic: the program called itself too many times: the stack is full

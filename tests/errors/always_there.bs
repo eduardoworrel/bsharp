@@ -1,0 +1,16 @@
+// An object that is not `T?` is always there: nothing starts without it.
+class C { public int V = 1; }
+struct S { public C F; }
+static C Null() => null!; //! BS4005
+static C Default() => default!; //! BS4005
+static void Items() { var a = new C[3]; } //! BS4005
+static void Parts() { var a = new S[3]; } //! BS4005
+static void Struct() { var s = new S(); } //! BS4005
+static void Tuple() { (C, int) t = default; } //! BS4005
+static void Resized(mut C[] a) { Array.Resize(mut a, 9); } //! BS4005
+class Early { public C F; public Early() { Show(); F = new C(); } void Show() { Console.WriteLine(F.V); } } //! BS4006
+class Base { public Base() { Name(); } public virtual string Name() => "base"; }
+class Derived : Base { public C F; public Derived() { F = new C(); } public override string Name() => $"{F.V}"; } //! BS4006
+class Fine : Base2 { public C F; public Fine() { F = new C(); Console.WriteLine(F.V); } }
+class Base2 { protected int N; public Base2() { Set(); } mut void Set() { N = 1; } }
+static void FineToo() { var a = new C?[3]; var t = new string[2]; Array.Resize(mut a, 5); (C?, int) p = default; }

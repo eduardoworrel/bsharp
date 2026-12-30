@@ -51,6 +51,8 @@ public static class Msg
         ["BS3002"] = ("this result may be an error and is being ignored", "use `?` to propagate it or `??` to supply a value"),
         ["BS3003"] = ("`?` only works on Option and Result", null),
         ["BS4001"] = ("{0} does not satisfy refinement `{1}`", null),
+        ["BS4006"] = ("a constructor of `{1}` uses {0} before setting it", "set it first, or in the declaration; calling a method counts, because it may read every member"),
+        ["BS4005"] = ("{0} needs a value: a `{1}` is always there", "give it where it is made, or use `{1}?` for one that may be missing"),
         ["BS4003"] = ("{0} needs a value: `{1}` has no default, because zero does not satisfy its condition", "give it a value where it is made, or use `{1}?`"),
         ["BS4004"] = ("`{0}` has no value yet when its own initializer reads it", "compute it from something else, or read it later"),
         ["BS4002"] = ("`{0}` may not satisfy refinement `{1}`{2}", "compare it or call `{1}.Check` first, or write `({1})...` to check it while the program runs"),

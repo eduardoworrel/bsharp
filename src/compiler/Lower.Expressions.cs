@@ -57,6 +57,35 @@ public sealed partial class Lowering
     /// <summary>Place of an expression; values become temporaries.</summary>
     private Place PlaceOf(IOperation op, bool hoist = false)
     {
+        var p = PlaceCore(op, hoist);
+        if (IsAsserted(op) && IsPlace(op)) CheckAsserted(op, p);
+        return p;
+    }
+
+    /// <summary>`x!` says that a value is there. The program checks it.</summary>
+    private static bool IsAsserted(IOperation op)
+    {
+        if (op.Type is not { IsReferenceType: true } || IsNullConstant(op) || op is IDefaultValueOperation or IConversionOperation { Operand: IDefaultValueOperation }) return false;
+        for (var s = op.Syntax.Parent; s is ParenthesizedExpressionSyntax or CheckedExpressionSyntax or PostfixUnaryExpressionSyntax; s = s.Parent)
+            if (s.RawKind == (int)SyntaxKind.SuppressNullableWarningExpression) return true;
+        return false;
+    }
+
+    private void CheckAsserted(IOperation op, Place p)
+    {
+        p = Strip(p);
+        if (p.Ty.Bare.Kind is not (TyKind.String or TyKind.Array or TyKind.Class or TyKind.Interface or TyKind.Delegate)) return;
+        var there = Hold(new RNative("$notnull", [Borrow(p)], Ty.Bool));
+        Block good = NewBlock(), bad = NewBlock();
+        Branch(Operand.Of(Use.Copy, there), good, bad);
+        _cur = bad;
+        Emit(null, new RNative("bs_panic", [Operand.Const($"`{Describe(op)}!` has no value", Ty.String)], Ty.Void));
+        Terminate(new TUnreachable());
+        _cur = good;
+    }
+
+    private Place PlaceCore(IOperation op, bool hoist)
+    {
         switch (op)
         {
             case ILocalReferenceOperation l: return Variable(l.Local);
@@ -222,6 +251,7 @@ public sealed partial class Lowering
         var at = _at;
         _at = op.Syntax;
         var r = EvalCore(op, ty, implicitMove);
+        if (r.Place != null && IsAsserted(op) && !IsPlace(op)) CheckAsserted(op, r.Place);
         _at = at;
         _wantMut = saved;
         return r;
@@ -229,6 +259,7 @@ public sealed partial class Lowering
 
     private Operand EvalCore(IOperation op, Ty ty, bool implicitMove)
     {
+        if (op.ConstantValue is { HasValue: true, Value: null }) NotThere(op, op.Type);
         if (op.ConstantValue.HasValue && op is not IDelegateCreationOperation) return Constant(op.ConstantValue.Value, ty);
         if (ty.Kind == TyKind.View && op is IConversionOperation { OperatorMethod: { } vm } vc && vm.ContainingType.IsSystem("View", 1)) return Borrowed(vc.Operand, ty.Elem!);
         switch (op)

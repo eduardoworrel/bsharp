@@ -154,7 +154,11 @@ static void restore(void) {
     ssize_t n = write(1, s_restore, (size_t)s_restore_len); (void)n;
     tcsetattr(0, TCSAFLUSH, &s_before);
 }
-static void on_fatal(int sig) { restore(); signal(sig, SIG_DFL); raise(sig); }
+static void on_fatal(int sig) {
+    restore();
+    for (int i = 0; i < 5; i++) if (s_fatal[i] == sig) sigaction(sig, &s_old[i], 0);
+    if (sig != SIGSEGV) raise(sig); // the instruction that failed fails again, for whoever was there before
+}
 static bool enter(void) {
     if (tcgetattr(0, &s_before) != 0) return false;
     struct termios t = s_before;
@@ -169,7 +173,7 @@ static bool enter(void) {
     struct sigaction a = { .sa_handler = on_resize };
     sigaction(SIGWINCH, &a, 0);
     sigaction(SIGCONT, &a, 0);
-    struct sigaction f = { .sa_handler = on_fatal };
+    struct sigaction f = { .sa_handler = on_fatal, .sa_flags = SA_ONSTACK };
     for (int i = 0; i < 5; i++) sigaction(s_fatal[i], &f, &s_old[i]);
     return true;
 }

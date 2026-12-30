@@ -2,7 +2,7 @@ namespace System.Collections
 {
     public interface IEnumerator { bool MoveNext(); object Current { get; } }
     /// Marks types that `foreach` and collection expressions accept. Walk them through `IEnumerable<T>`.
-    public interface IEnumerable { IEnumerator GetEnumerator() { System.Runtime.CompilerServices.Rt.Panic("use IEnumerable<T>"); return null!; } }
+    public interface IEnumerable { IEnumerator GetEnumerator() { while (true) System.Runtime.CompilerServices.Rt.Panic("use IEnumerable<T>"); } }
 }
 
 namespace System.Collections.Generic

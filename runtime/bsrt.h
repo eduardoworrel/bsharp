@@ -60,6 +60,8 @@ static inline void* bs_shape_key(void* s) { return (void*)((const bs_shape*)s)->
 
 _Noreturn void bs_panic(bs_str message);
 _Noreturn void bs_fail(const char* message);
+// Faults of this thread end with a message. The size of its stack; 0 for the main one.
+void bs_guard_thread(int64_t stack_size);
 _Noreturn void bs_overflow(void);
 _Noreturn void bs_div_zero(void);
 _Noreturn void bs_index_fail(int64_t index, int64_t len);

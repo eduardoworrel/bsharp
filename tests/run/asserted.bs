@@ -1,0 +1,13 @@
+// `!` says that a value is there, and the program checks it.
+class C { public int V = 1; public string? S; public C? Next; }
+static C? Some(bool b) => b ? new C { S = "text" } : null;
+static string? Text(C c) => c.S?.Clone();
+var c = Some(true)!;
+Console.WriteLine(c.V + c.S!.Length);
+Console.WriteLine(Text(c)!);
+string kept = Text(c)!;
+view string lent = c.S!;
+Console.WriteLine(kept + lent);
+C moved = (move c)!;
+Console.WriteLine(moved.V);
+Console.WriteLine(moved.Next!.V);

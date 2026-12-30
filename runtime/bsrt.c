@@ -10,7 +10,16 @@
 #include <io.h>
 #include <shellapi.h>
 #else
+#include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
+#endif
+#if defined __wasm__ || defined __SANITIZE_ADDRESS__
+#define NO_FAULTS
+#elif defined __has_feature
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define NO_FAULTS
+#endif
 #endif
 
 static int s_argc;
@@ -50,6 +59,59 @@ _Noreturn void bs_index_fail(int64_t i, int64_t n) {
     snprintf(b, sizeof b, "index %" PRId64 " is out of range for length %" PRId64, i, n);
     bs_fail(b);
 }
+
+// The compiler finds what may be missing, except where the program says `!` or foreign code is involved. What is left ends
+// here with a message, and so does a recursion without end.
+static void fault(uintptr_t at, uintptr_t stack_top, uintptr_t stack_size) {
+    if (at < 1 << 16) bs_fail("a value that is missing was used");
+    if (at < stack_top && stack_top - at <= stack_size + (1 << 16)) bs_fail("the program called itself too many times: the stack is full");
+}
+#ifdef NO_FAULTS
+void bs_guard_thread(int64_t stack_size) { (void)stack_size; (void)fault; }
+#elif defined _WIN32
+static _Thread_local uintptr_t t_top, t_size;
+static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
+    EXCEPTION_RECORD* r = e->ExceptionRecord;
+    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) fault(t_top - 1, t_top, t_size);
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) fault((uintptr_t)r->ExceptionInformation[1], t_top, t_size);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+void bs_guard_thread(int64_t stack_size) {
+    static bool installed;
+    char here;
+    t_top = (uintptr_t)&here;
+    t_size = (uintptr_t)stack_size;
+    ULONG room = 64 << 10;
+    SetThreadStackGuarantee(&room);
+    if (!installed) { installed = true; AddVectoredExceptionHandler(1, on_fault); }
+}
+#else
+static _Thread_local uintptr_t t_top, t_size;
+static _Thread_local _Alignas(16) char t_stack[64 << 10];
+static void on_fault(int sig, siginfo_t* info, void* context) {
+    (void)context;
+    signal(sig, SIG_DFL);
+    if (info->si_code > 0) fault((uintptr_t)info->si_addr, t_top, t_size);
+    raise(sig);
+}
+void bs_guard_thread(int64_t stack_size) {
+    static bool installed;
+    char here;
+    if (!stack_size) {
+        struct rlimit l;
+        stack_size = getrlimit(RLIMIT_STACK, &l) == 0 && l.rlim_cur != RLIM_INFINITY ? (int64_t)l.rlim_cur : (int64_t)1 << 30;
+    }
+    t_top = (uintptr_t)&here;
+    t_size = (uintptr_t)stack_size;
+    stack_t s = { .ss_sp = t_stack, .ss_size = sizeof t_stack };
+    sigaltstack(&s, 0);
+    if (installed) return;
+    installed = true;
+    struct sigaction a = { .sa_sigaction = on_fault, .sa_flags = SA_SIGINFO | SA_ONSTACK };
+    sigaction(SIGSEGV, &a, 0);
+    sigaction(SIGBUS, &a, 0);
+}
+#endif
 void bs_slice_fail(int64_t start, int64_t count, int64_t len) {
     char b[120];
     snprintf(b, sizeof b, "the range of %" PRId64 " items from %" PRId64 " is outside a length of %" PRId64, count, start, len);
@@ -716,6 +778,7 @@ static void restore_console(void) { SetConsoleOutputCP(s_code_page); }
 static int s_args_made;
 static void free_args(void) { for (int i = 0; i < s_args_made; i++) free(s_argv[i]); free(s_argv); s_argc = 0; }
 void bs_start(int argc, char** argv) {
+    bs_guard_thread(8 << 20);
     // Text is UTF-8 on every stream, and the bytes go through unchanged.
     for (int i = 0; i < 3; i++) _setmode(i, _O_BINARY);
     s_code_page = GetConsoleOutputCP();
@@ -736,7 +799,7 @@ void bs_start(int argc, char** argv) {
     LocalFree(wide);
 }
 #else
-void bs_start(int argc, char** argv) { s_argc = argc; s_argv = argv; }
+void bs_start(int argc, char** argv) { bs_guard_thread(0); s_argc = argc; s_argv = argv; }
 #endif
 int64_t bs_arg_count(void) { return s_argc > 1 ? s_argc - 1 : 0; }
 bs_str* bs_args(void) {

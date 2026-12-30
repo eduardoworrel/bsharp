@@ -605,6 +605,7 @@ static void* worker(void* p) {
 #endif
     thr* me = p;
     t_me = me;
+    bs_guard_thread(8 << 20);
     for (;;) {
         if (s_det) { LOCK(sched); hand_over(me); UNLOCK(sched); }
         run_task(me->job, me);

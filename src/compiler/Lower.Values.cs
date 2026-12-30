@@ -38,7 +38,7 @@ public sealed partial class Lowering
         switch (op)
         {
             case IInvocationOperation or IPropertyReferenceOperation: return CallValue(op)!;
-            case IDefaultValueOperation: if (ty.Kind != TyKind.View) StartsAsDefault(Ty.Of(op.Type), op, "this");
+            case IDefaultValueOperation: NotThere(op, op.Type); if (ty.Kind != TyKind.View && op.Type is { IsReferenceType: false }) StartsAsDefault(op.Type, op, "this");
                 return new RDefault(ty.Kind == TyKind.View ? ty : Ty.Of(op.Type));
             case IObjectCreationOperation { Type.SpecialType: SpecialType.System_String, Constructor: { } made } o:
                 var of = made.ContainingType.GetMembers("Of").OfType<IMethodSymbol>().Single(m => m.Parameters.Select(p => p.Type).SequenceEqual(made.Parameters.Select(p => p.Type), SymbolEqualityComparer.Default));
@@ -205,7 +205,7 @@ public sealed partial class Lowering
     {
         var ty = Ty.Of(a.Type);
         if (a.DimensionSizes.Length > 8) { Report("BS9002", a, "an array of more than eight dimensions", "keep the items in one array and compute the position"); return new RDefault(ty); }
-        if (a.Initializer is null && !a.DimensionSizes.Any(d => d.ConstantValue is { HasValue: true, Value: 0 })) StartsAsDefault(ty.Elem ?? ty.Args[0], a, "each item");
+        if (a.Initializer is null && !a.DimensionSizes.Any(d => d.ConstantValue is { HasValue: true, Value: 0 })) StartsAsDefault(((IArrayTypeSymbol)a.Type!).ElementType, a, "each item");
         if (a.DimensionSizes.Length > 1) return NewGrid(a, ty);
         if (a.Initializer is null) return new RArray(Eval(a.DimensionSizes[0], Ty.Of(a.DimensionSizes[0].Type)), ty);
         return ArrayWith(a.Initializer.ElementValues, ty);
@@ -1086,6 +1086,7 @@ public sealed partial class Lowering
         var conv = c.GetConversion();
         var from = Ty.Of(c.Operand.Type);
         if (c.Operand is IThrowOperation th) { Fail(th); return new RDefault(ty); }
+        if (IsNullConstant(c.Operand)) NotThere(c.Operand, c.Type);
         if (IsNullConstant(c.Operand) && c.OperatorMethod is null) return new RDefault(want.Kind == TyKind.View ? want : ty);
 
         if (conv.IsUnion)

@@ -27,10 +27,36 @@ internal static class DefaultValues
         var check = t.Def!.GetMembers("Check").OfType<IMethodSymbol>().FirstOrDefault();
         return zero is null || check is null || ConstantPredicate.Holds(check, zero) != true ? t : null;
     }
+
+    /// <summary>
+    /// The object that a value of this type would lack if it started as zeros; null when it lacks none, or when it may lack one, as in `C?`.
+    /// Text and arrays are fine: without a value they are empty.
+    /// </summary>
+    public static ITypeSymbol? Absent(ITypeSymbol t, int depth = 0)
+    {
+        if (t.TypeKind is TypeKind.Class or TypeKind.Interface or TypeKind.Delegate)
+            return t.NullableAnnotation == NullableAnnotation.Annotated || t.SpecialType == SpecialType.System_String ? null : t;
+        if (t is not INamedTypeSymbol { TypeKind: TypeKind.Struct } s || depth > 8 || s.IsSystem("Nullable", 1) || s.IsSystem("Option", 1) || s.IsSystem("Result", 2) || s.IsSystem("View", 1)) return null;
+        return s.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic).Select(f => Absent(f.Type, depth + 1)).FirstOrDefault(a => a != null);
+    }
 }
 
 public sealed partial class Lowering
 {
+    private void StartsAsDefault(ITypeSymbol t, IOperation at, string what)
+    {
+        if (DefaultValues.Absent(t) is { } absent) Report("BS4005", at, what, absent.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+        else StartsAsDefault(Ty.Of(t), at, what);
+    }
+
+    /// <summary>`null!` and `default!` where an object is expected.</summary>
+    private void NotThere(IOperation op, ITypeSymbol? type)
+    {
+        if (type is not { TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Delegate }) return;
+        for (var s = op.Syntax.Parent; s is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax; s = s.Parent)
+            if (s.RawKind == (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) { Report("BS4005", op, "this", type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)); return; }
+    }
+
     /// <summary>Something starts with the default of a type. A type parameter is looked at for each type that takes its place.</summary>
     private void StartsAsDefault(Ty t, IOperation at, string what)
     {
@@ -42,7 +68,7 @@ public sealed partial class Lowering
     private void NeedsDefaults(IMethodSymbol m, IOperation at)
     {
         if (!m.HasAttribute("NeedsDefaultAttribute")) return;
-        foreach (var t in m.ContainingType.TypeArguments.Concat(m.TypeArguments)) StartsAsDefault(Ty.Of(t), at, $"what `{m.Name}` leaves empty");
+        foreach (var t in m.ContainingType.TypeArguments.Concat(m.TypeArguments)) StartsAsDefault(t, at, $"what `{m.Name}` leaves empty");
     }
 
     /// <summary>`new S { P = 5 }` of a struct without a constructor of its own.</summary>
@@ -54,8 +80,11 @@ public sealed partial class Lowering
             IPropertyReferenceOperation p when Signature.BackingField(p.Property) is { } bf => Ty.FieldName(bf),
             _ => null,
         }).ToHashSet() ?? [];
+        var absent = o.Type!.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic).Select(f => (Name: Ty.FieldName(f), Type: DefaultValues.Absent(f.Type))).Where(f => f.Type != null).ToDictionary(f => f.Name, f => f.Type!);
         foreach (var f in ty.OwnFields)
-            if (!given.Contains(f.Name)) StartsAsDefault(f.Type, o, $"`{Shown(f.Name)}`");
+            if (given.Contains(f.Name)) continue;
+            else if (absent.TryGetValue(f.Name, out var a)) Report("BS4005", o, $"`{Shown(f.Name)}`", a.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+            else StartsAsDefault(f.Type, o, $"`{Shown(f.Name)}`");
     }
 
     private static string Shown(string field) => field.StartsWith("f_") || field.StartsWith("a_") ? field[2..] : field;
@@ -64,7 +93,10 @@ public sealed partial class Lowering
     private void SetsMembers()
     {
         var type = Ty.Of(_method.ContainingType.OriginalDefinition);
-        var missing = type.OwnFields.Where(f => DefaultValues.Broken(f.Type) != null).ToList();
+        // An object that is always there has no default either. C# checks that it is set in the end; here, that nothing looks before.
+        var absent = _method.ContainingType.OriginalDefinition.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && DefaultValues.Absent(f.Type) != null)
+            .GroupBy(Ty.FieldName).ToDictionary(g => g.Key, g => DefaultValues.Absent(g.First().Type)!);
+        var missing = type.OwnFields.Where(f => absent.ContainsKey(f.Name) || DefaultValues.Broken(f.Type) != null).ToList();
         if (missing.Count == 0) return;
         var all = (BigInteger.One << missing.Count) - 1;
         // Whoever creates the object sets the required ones. One more bit says that the constructor failed, so there is no object.
@@ -112,12 +144,17 @@ public sealed partial class Lowering
         }
 
         BigInteger Bit(int i) => i < 0 ? 0 : BigInteger.One << i;
-        void Seen(Place p, BigInteger now) => Miss((Member(p) is { } m ? Bit(m.Bit) : all) & ~now);
-        void Miss(BigInteger which)
+        void Seen(Place p, BigInteger now) => Miss((Member(p) is { } m ? Bit(m.Bit) : all) & ~now, true);
+        void Miss(BigInteger which, bool seen = false)
         {
             for (int i = 0; i < missing.Count; i++)
                 if (!(which >> i).IsEven && told.Add(missing[i].Name))
-                    _diags.Add(Diag.Create("BS4003", Declared(missing[i].Name) is { IsImplicitlyDeclared: false } at ? at.Locations[0] : _method.Locations[0], $"`{Declared(missing[i].Name)?.Name ?? Shown(missing[i].Name)}`", DefaultValues.Broken(missing[i].Type)!));
+                {
+                    var at = Declared(missing[i].Name) is { IsImplicitlyDeclared: false } own ? own.Locations[0] : _method.Locations[0];
+                    var name = $"`{Declared(missing[i].Name)?.Name ?? Shown(missing[i].Name)}`";
+                    if (absent.TryGetValue(missing[i].Name, out var a)) { if (seen) _diags.Add(Diag.Create("BS4006", at, name, _method.ContainingType.Name)); }
+                    else _diags.Add(Diag.Create("BS4003", at, name, DefaultValues.Broken(missing[i].Type)!));
+                }
         }
         // The member that a place of the object goes through (-1: one that may start empty), and whether the place is inside it.
         (int Bit, bool Inside)? Member(Place p)
@@ -134,7 +171,7 @@ public sealed partial class Lowering
     private static bool ShowsItself(IMethodSymbol ctor, HashSet<IMethodSymbol> seen)
     {
         ctor = ctor.OriginalDefinition;
-        if (IsTrivialBase(ctor) || !seen.Add(ctor)) return false;
+        if (ctor.MethodKind == MethodKind.Constructor && IsTrivialBase(ctor) || !seen.Add(ctor)) return false;
         if (SymbolFacts.Syntax(ctor) is not { } syntax) return ctor.ContainingType.BaseType is { } up && up.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty) is { } b && ShowsItself(b, seen);
         if (syntax is TypeDeclarationSyntax { BaseList: { } bases })
             return bases.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault() is { } pb && Model(pb).GetSymbolInfo(pb).Symbol is IMethodSymbol to && ShowsItself(to, seen);
@@ -144,6 +181,8 @@ public sealed partial class Lowering
             IFieldReferenceOperation => false,
             IPropertyReferenceOperation p => p.Property.IsVirtual || p.Property.IsOverride || p.Property.IsAbstract || Signature.BackingField(p.Property) is null,
             IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor } next } => ShowsItself(next, seen),
+            // A method that nobody overrides sees what its own class has, unless it hands the object on.
+            IInvocationOperation { TargetMethod: { IsVirtual: false, IsOverride: false, IsAbstract: false } next } call when call.Instance == i && next.DeclaringSyntaxReferences.Length > 0 => ShowsItself(next, seen),
             _ => true,
         });
     }

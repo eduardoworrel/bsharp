@@ -31,6 +31,8 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 | `BS4001` | The value can never meet the condition of its type. | Use a value that does. |
 | `BS4003` | A value starts as the default of its type, zero, and zero does not meet the condition of the type. | Give the value where it is made, or use `Port?`. |
 | `BS4004` | The initializer of a static reads the same static, itself or through the functions it calls. | Compute it from something else, or read it later. |
+| `BS4005` | Something would start without an object that its type says is always there: `new C[3]`, `default`, `null!`. | Give the objects where they are made, or use `C?`. |
+| `BS4006` | A constructor uses a member before setting it. Calling a method of the object counts. | Set the member first, or in its declaration. |
 | `BS4002` | The value may not meet the condition of its type. | Compare it or call `Check` first, or write the conversion, `(Port)x`, to check it while the program runs. |
 | `BS5001` | A `switch` does not cover every case. | Add the missing cases, or `_`. |
 | `BS6001` | Nobody waits for this task. | Put it in a `scope`, or keep it: `var task = fork …`. |
