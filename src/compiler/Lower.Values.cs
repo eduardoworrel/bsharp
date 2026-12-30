@@ -349,7 +349,7 @@ public sealed partial class Lowering
             return lt.IsNumeric || lt.Kind is TyKind.Bool or TyKind.Pointer ? new RBin(BinOp(k), l, r, lt, false, Ty.Bool) : Negated(Equal(l, r, lt), k == BinaryOperatorKind.NotEquals);
         }
         if (b.OperatorMethod is null && lt.Derives("Ord")) return new RBin(BinOp(k), Operand.Of(Use.Copy, Hold(new RNative("$compareTo", [l, r], Ty.I32))), Operand.Const(0, Ty.I32), Ty.I32, false, Ty.Bool);
-        return new RBin(BinOp(k), l, r, lt, b.IsChecked, Ty.Of(b.Type));
+        return Compute(BinOp(k), l, r, lt, b.IsChecked, Ty.Of(b.Type), b);
     }
 
     /// <summary>Operation on T?: no value if either side has none (comparisons give false).</summary>
@@ -364,7 +364,7 @@ public sealed partial class Lowering
         var x = Present(l, a, end); _cur = a;
         var y = Present(r, c, end); _cur = c;
         bool cmp = ty.Kind == TyKind.Bool;
-        var v = Hold(new RBin(BinOp(b.OperatorKind), Borrow(x), Borrow(y), x.Ty.Bare, b.IsChecked, cmp ? Ty.Bool : ty.Args[0]));
+        var v = Hold(Compute(BinOp(b.OperatorKind), Borrow(x), Borrow(y), x.Ty.Bare, b.IsChecked, cmp ? Ty.Bool : ty.Args[0], b));
         Assign(res, cmp ? Operand.Of(Use.Copy, v) : NullableOf(Take(v), ty), true);
         Goto(end);
         _cur = end;
@@ -378,6 +378,7 @@ public sealed partial class Lowering
         switch (u.OperatorKind)
         {
             case UnaryOperatorKind.Not: return new RUn("!", Bool(u.Operand), false, Ty.Bool);
+            case UnaryOperatorKind.Minus when ty.IsDecimal: return Call(DecimalMethod("op_UnaryNegation", ty), null, [Eval(u.Operand, ty)], CallKind.Direct, null, u);
             case UnaryOperatorKind.Minus: return new RUn("-", Eval(u.Operand, ty), u.IsChecked, ty);
             case UnaryOperatorKind.Plus: return new RUse(Eval(u.Operand, ty));
             case UnaryOperatorKind.BitwiseNegation: return new RUn("~", Eval(u.Operand, ty), false, ty);
@@ -389,6 +390,35 @@ public sealed partial class Lowering
         }
         Report("BS9001", u, u.OperatorKind);
         return new RDefault(ty);
+    }
+
+    /// <summary>An operation on two values of the same type. Those of `decimal` are methods of the library.</summary>
+    private Rvalue Compute(string op, Operand l, Operand r, Ty ty, bool isChecked, Ty result, IOperation at)
+    {
+        if (!ty.IsDecimal) return new RBin(op, l, r, ty, isChecked, result);
+        var name = op switch
+        {
+            "+" => "op_Addition", "-" => "op_Subtraction", "*" => "op_Multiply", "/" => "op_Division", "%" => "op_Modulus",
+            "<" => "op_LessThan", "<=" => "op_LessThanOrEqual", ">" => "op_GreaterThan", ">=" => "op_GreaterThanOrEqual", "==" => "op_Equality", _ => "op_Inequality",
+        };
+        return Call(DecimalMethod(name, ty), null, [l, r], CallKind.Direct, null, at);
+    }
+
+    private static IMethodSymbol DecimalMethod(string name, Ty from, Ty? to = null)
+    {
+        var d = Frontend.Library.GetSpecialType(SpecialType.System_Decimal);
+        return d.GetMembers(name).OfType<IMethodSymbol>().First(m => Ty.Of(m.Parameters[0].Type) == from && (to is null || Ty.Of(m.ReturnType) == to));
+    }
+
+    /// <summary>A conversion between numbers.</summary>
+    private Rvalue Cast(Operand v, Ty from, bool isChecked, Ty to, IOperation at)
+    {
+        from = from.Bare;
+        if (from.IsDecimal == to.IsDecimal) return new RCast(v, isChecked, to);
+        if (from.Kind == TyKind.Enum) return Cast(Operand.Of(Use.Copy, Hold(new RCast(v, isChecked, Ty.I64))), Ty.I64, isChecked, to, at);
+        if (to.Kind == TyKind.Enum) return new RCast(Operand.Of(Use.Copy, Hold(Cast(v, from, isChecked, Ty.I64, at))), isChecked, to);
+        var name = to.IsDecimal && from.Kind != TyKind.Float ? "op_Implicit" : "op_Explicit";
+        return Call(DecimalMethod(name, from, to), null, [v], CallKind.Direct, null, at);
     }
 
     private static Ty Promote(Ty a, Ty b)
@@ -422,8 +452,9 @@ public sealed partial class Lowering
         return new RUse(before is null ? Borrow(at) : Operand.Of(Use.Copy, before));
     }
 
-    private Rvalue Arith(string op, Operand a, Ty at, Operand b, Ty bt, bool isChecked)
+    private Rvalue Arith(string op, Operand a, Ty at, Operand b, Ty bt, bool isChecked, IOperation where)
     {
+        if (at.IsDecimal) return Compute(op, a, b.Use == Use.Const || bt.IsDecimal ? b : Operand.Of(Use.Copy, Hold(Cast(b, bt, isChecked, at, where))), at, isChecked, at, where);
         bool shift = op is "<<" or ">>" or ">>>";
         var ty = at.Kind == TyKind.Pointer ? at : Promote(at, shift ? at : bt);
         Operand To(Operand o, Ty from) => from == ty || at.Kind == TyKind.Pointer || o.Use == Use.Const && ty.Kind == TyKind.Int ? o with { Ty = o.Use == Use.Const ? ty : o.Ty } : Operand.Of(Use.Copy, Hold(new RCast(o, false, ty)));
@@ -436,7 +467,7 @@ public sealed partial class Lowering
         var ty = Ty.Of(i.Target.Type).Bare;
         return Update(i.Target, i.IsPostfix, old => i.OperatorMethod is { } m
             ? Call(m, null, [old], CallKind.Direct, null, i)
-            : Arith(i.Kind == OperationKind.Increment ? "+" : "-", old, ty, Operand.Const(1, ty.Kind == TyKind.Pointer ? Ty.I32 : ty), ty, i.IsChecked));
+            : Arith(i.Kind == OperationKind.Increment ? "+" : "-", old, ty, Operand.Const(1, ty.Kind == TyKind.Pointer ? Ty.I32 : ty), ty, i.IsChecked, i));
     }
 
     private Rvalue Compound(ICompoundAssignmentOperation c)
@@ -454,7 +485,7 @@ public sealed partial class Lowering
         }
         var vt = Ty.Of(c.Value.Type).Bare;
         var v = Snapshot(Eval(c.Value, vt), HasEffects(c.Target));
-        return Update(c.Target, false, old => Arith(BinOp(c.OperatorKind), old, ty, v, vt, c.IsChecked));
+        return Update(c.Target, false, old => Arith(BinOp(c.OperatorKind), old, ty, v, vt, c.IsChecked, c));
     }
 
     private Rvalue CoalesceAssign(ICoalesceAssignmentOperation c)
@@ -576,14 +607,47 @@ public sealed partial class Lowering
         Operand text;
         if (i.FormatString?.ConstantValue.Value is string f)
         {
-            var vt = Ty.Of(i.Expression.Type).Bare;
-            bool real = vt.Kind == TyKind.Float;
-            var v = Hold(new RCast(Eval(i.Expression, vt), false, real ? Ty.F64 : Ty.I64));
-            text = Borrow(Hold(new RNative(real ? "bs_format_double" : "bs_format_int", [Operand.Of(Use.Copy, v), Operand.Const(f, Ty.String)], Ty.String)));
+            text = Formatted(i.Expression, f);
         }
         else text = TextOf(i.Expression);
         if (i.Alignment is { } a) text = Borrow(Hold(new RNative("bs_string_pad", [text, Eval(a, Ty.I32)], Ty.String)));
         return text;
+    }
+
+    /// <summary>`{x:format}`: the text `IFormattable` gives. A T? without a value writes nothing.</summary>
+    private Operand Formatted(IOperation op, string format)
+    {
+        op = Unboxed(op);
+        var p = Strip(PlaceOf(op));
+        var bare = p.Ty.Bare;
+        bool nullable = bare.Kind == TyKind.Struct && bare.Def!.IsSystem("Nullable", 1);
+        Operand Write(Place at)
+        {
+            var ty = at.Ty.Bare;
+            if (ty.Kind == TyKind.Enum && format is "d" or "D" or "x" or "X") { at = Hold(new RCast(Borrow(at), false, Ty.I64)); ty = Ty.I64; }
+            var type = Frontend.Library.GetTypeByMetadataName("System.IFormattable")!;
+            var sort = nullable ? ((INamedTypeSymbol)op.Type!).TypeArguments[0] : op.Type!;
+            if (ty != Ty.I64 && !SymbolEqualityComparer.Default.Equals(sort, type) && !sort.AllInterfaces.Contains(type, SymbolEqualityComparer.Default)
+                && !(sort is ITypeParameterSymbol tp && tp.ConstraintTypes.Any(c => SymbolEqualityComparer.Default.Equals(c, type) || c.AllInterfaces.Contains(type, SymbolEqualityComparer.Default))))
+            {
+                Report("BS7004", op, sort.ToDisplayString());
+                return Operand.Const("", Ty.String);
+            }
+            var m = type.GetMembers("ToString").OfType<IMethodSymbol>().Single();
+            return Take(Hold(new RCall(MethodRef.Of(m), KindOf(m, ty), [ReceiverOf(at, m), Operand.Const(format, Ty.String)], ty, [], Ty.String)));
+        }
+        if (!nullable) return Borrow(Hold(new RUse(Write(p))));
+        var res = Temp(Ty.String);
+        Block has = NewBlock(), none = NewBlock(), end = NewBlock();
+        var some = Present(p, has, none);
+        _cur = has;
+        Assign(res, Write(some), true);
+        Goto(end);
+        _cur = none;
+        Emit(res, new RDefault(Ty.String));
+        Goto(end);
+        _cur = end;
+        return Borrow(res);
     }
 
     private Operand TextOf(IOperation op)
@@ -592,7 +656,7 @@ public sealed partial class Lowering
         if (op.ConstantValue is { HasValue: true, Value: var k })
         {
             if (k is null) return Operand.Const("", Ty.String);
-            if (k is string or char || k is int or long && op.Type is { TypeKind: not TypeKind.Enum }) return Operand.Const(System.Convert.ToString(k, System.Globalization.CultureInfo.InvariantCulture), Ty.String);
+            if (k is string or char or decimal || k is int or long && op.Type is { TypeKind: not TypeKind.Enum }) return Operand.Const(System.Convert.ToString(k, System.Globalization.CultureInfo.InvariantCulture), Ty.String);
         }
         if (Ty.Of(op.Type).Bare.Kind == TyKind.String) return Snapshot(Borrowed(op, Ty.String), true);
         return Text(Strip(PlaceOf(op)));
@@ -698,7 +762,7 @@ public sealed partial class Lowering
             {
                 var v = Eval(c.Operand, from);
                 if (v.Use == Use.Const) v = Operand.Const(v.Value, ty.Args[0]);
-                else if (from != ty.Args[0]) v = Operand.Of(Use.Copy, Hold(new RCast(v, c.IsChecked, ty.Args[0])));
+                else if (from != ty.Args[0]) v = Operand.Of(Use.Copy, Hold(Cast(v, from, c.IsChecked, ty.Args[0], c)));
                 return new RUse(NullableOf(v, ty));
             }
             if (fn)
@@ -709,7 +773,7 @@ public sealed partial class Lowering
                 var some = Present(src, has, none);
                 _cur = has;
                 var inner = tn ? ty.Args[0] : ty;
-                Operand v = inner == some.Ty ? Take(some) : Operand.Of(Use.Copy, Hold(new RCast(Borrow(some), c.IsChecked, inner)));
+                Operand v = inner == some.Ty ? Take(some) : Operand.Of(Use.Copy, Hold(Cast(Borrow(some), some.Ty, c.IsChecked, inner, c)));
                 Assign(res, tn ? NullableOf(v, ty) : v, true);
                 Goto(end);
                 _cur = none;
@@ -721,7 +785,7 @@ public sealed partial class Lowering
             }
         }
         if (conv.IsInterpolatedStringHandler && c.Operand is IInterpolatedStringHandlerCreationOperation handler) return Handler(handler);
-        if (conv.IsNumeric || conv.IsEnumeration || conv.IsPointer || conv.IsIntPtr) return new RCast(Eval(c.Operand, from), c.IsChecked, ty);
+        if (conv.IsNumeric || conv.IsEnumeration || conv.IsPointer || conv.IsIntPtr) return Cast(Eval(c.Operand, from), from, c.IsChecked, ty, c);
         if (c.Conversion.IsReference || conv.IsBoxing || conv.IsUnboxing)
         {
             if (from.Kind == TyKind.Param && ty.Kind == TyKind.Param) return new RCast(Eval(c.Operand, from), true, ty);

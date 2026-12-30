@@ -38,7 +38,7 @@ public sealed partial class CGen
             case TyKind.Pointer or TyKind.Ref: return t.Elem!.Kind == TyKind.Void ? "void*" : C(t.Elem!) + "*";
             case TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum:
                 if (_laidOut.Add(t)) _layouts.Add(t);
-                return "t" + t.Id;
+                return "t" + t.Stamp;
         }
         throw new InvalidOperationException("type without a C form: " + t);
     }
@@ -55,15 +55,15 @@ public sealed partial class CGen
     private string ObjectStruct(Ty t)
     {
         if (_laidOut.Add(t)) _layouts.Add(t);
-        return "struct o" + t.Id;
+        return "struct o" + t.Stamp;
     }
 
     private string Box(Ty t)
     {
         C(t);
-        Once("box" + t.Id, () => { });
+        Once("box" + t.Stamp, () => { });
         _boxes.Add(t);
-        return "struct b" + t.Id;
+        return "struct b" + t.Stamp;
     }
     private readonly HashSet<Ty> _boxes = [];
 
@@ -84,32 +84,32 @@ public sealed partial class CGen
             {
                 var fs = Fields(t).ToList();
                 foreach (var f in fs) { C(f.Type); Need(f.Type); }
-                sb.Append($"struct o{t.Id} {{ bs_obj h; {string.Concat(fs.Select(f => C(f.Type) + " " + f.Name + "; "))}}}; // {t}\n");
+                sb.Append($"struct o{t.Stamp} {{ bs_obj h; {string.Concat(fs.Select(f => C(f.Type) + " " + f.Name + "; "))}}}; // {t}\n");
                 return;
             }
-            forward.Append($"typedef struct t{t.Id} t{t.Id};\n");
+            forward.Append($"typedef struct t{t.Stamp} t{t.Stamp};\n");
             switch (t.Kind)
             {
                 case TyKind.Array:
                     var e = C(t.Elem!);
-                    sb.Append($"struct t{t.Id} {{ {e}* p; int64_t len; }}; // {t}\n");
+                    sb.Append($"struct t{t.Stamp} {{ {e}* p; int64_t len; }}; // {t}\n");
                     break;
                 case TyKind.Struct or TyKind.Case:
                     foreach (var f in t.OwnFields) { C(f.Type); Need(f.Type); }
-                    sb.Append($"struct t{t.Id} {{ {(t.OwnFields.IsEmpty ? "char _;" : string.Concat(t.OwnFields.Select(f => C(f.Type) + " " + f.Name + "; ")))}}}; // {t}\n");
+                    sb.Append($"struct t{t.Stamp} {{ {(t.OwnFields.IsEmpty ? "char _;" : string.Concat(t.OwnFields.Select(f => C(f.Type) + " " + f.Name + "; ")))}}}; // {t}\n");
                     break;
                 case TyKind.Sum:
-                    if (t.IsRecursiveSum) sb.Append($"struct t{t.Id} {{ int32_t tag; void* box; }}; // {t}\n");
+                    if (t.IsRecursiveSum) sb.Append($"struct t{t.Stamp} {{ int32_t tag; void* box; }}; // {t}\n");
                     else
                     {
                         foreach (var c in t.Cases) { C(c); Need(c); }
-                        sb.Append($"struct t{t.Id} {{ int32_t tag; union {{ {string.Concat(t.Cases.Select((c, i) => $"{C(c)} c{i}; "))}}} u; }}; // {t}\n");
+                        sb.Append($"struct t{t.Stamp} {{ int32_t tag; union {{ {string.Concat(t.Cases.Select((c, i) => $"{C(c)} c{i}; "))}}} u; }}; // {t}\n");
                     }
                     break;
             }
         }
         for (int i = 0; i < _layouts.Count; i++) Define(_layouts[i]);
-        foreach (var b in _boxes) sb.Append($"struct b{b.Id} {{ bs_obj h; {C(b)} v; }};\n");
+        foreach (var b in _boxes) sb.Append($"struct b{b.Stamp} {{ bs_obj h; {C(b)} v; }};\n");
         return forward.ToString() + sb;
     }
 
@@ -117,7 +117,7 @@ public sealed partial class CGen
 
     private string Fn(string prefix, Ty t, string signature, Func<string> body)
     {
-        var name = prefix + t.Id;
+        var name = prefix + t.Stamp;
         if (_made.Add(name))
         {
             _protos.Append("static " + signature.Replace("$", name) + ";\n");
@@ -265,7 +265,7 @@ public sealed partial class CGen
     /// <summary>Type descriptor: identity, size, destructor, interfaces and virtual table.</summary>
     private string TypeInfo(Ty t)
     {
-        var name = (t.IsObject ? "ti" : "tb") + t.Id;
+        var name = (t.IsObject ? "ti" : "tb") + t.Stamp;
         if (!_made.Add(name)) return "&" + name;
         _protos.Append($"extern const bs_type {name};\n");
         _work.Enqueue(() =>

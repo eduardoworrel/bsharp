@@ -1,0 +1,13 @@
+// A service made by `Shape.Proxy` keeps what its proxy borrows, when the service says that it may.
+using System.Threading.Tasks;
+class NoError { }
+[HoldsBorrows] service Names { int Length(string name); }
+service Plain { int Length(string name); }
+class Counting(view List<int> seen) : IProxy<NoError>
+{
+    public T Call<T, A>(int method, A arguments) fails NoError { if (seen.Count > 9) fail new NoError(); fail new NoError(); }
+}
+static void Lives() { var seen = new List<int>(); Names n = Shape.Proxy<Names, Counting, NoError>(new Counting(seen)); Console.WriteLine(n.Length("a")); }
+static Names Escapes() { var seen = new List<int>(); return Shape.Proxy<Names, Counting, NoError>(new Counting(seen)); } //! BS1006
+static void Changes() { var seen = new List<int>(); Names n = Shape.Proxy<Names, Counting, NoError>(new Counting(seen)); seen.Add(1); Console.WriteLine(n.Length("a")); } //! BS1004
+static void Hidden() { var seen = new List<int>(); Plain n = Shape.Proxy<Plain, Counting, NoError>(new Counting(seen)); } //! BS1013

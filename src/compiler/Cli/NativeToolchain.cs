@@ -20,6 +20,10 @@ public static class NativeToolchain
     });
     public static string Compiler => s_cc.Value;
 
+    /// <summary>Changes when the C compiler or the runtime does.</summary>
+    internal static string Stamp => string.Join(';', Directory.EnumerateFiles(RuntimeDir, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Append(new FileInfo(Compiler).ResolveLinkTarget(true)?.FullName ?? Compiler)
+        .Select(f => new FileInfo(f)).Select(f => $"{f.FullName}:{f.Length}:{f.LastWriteTimeUtc.Ticks}"));
+
     /// <summary>Name of the finished program for the target.</summary>
     public static string Executable(string path, BuildOptions? o = null) => o is { Wasm: true, Web: false } ? path + ".wasm" : o?.ForWindows ?? OperatingSystem.IsWindows() ? path + ".exe" : path;
 
@@ -70,6 +74,7 @@ public static class NativeToolchain
     /// <summary>Compiles and links; `more` are C files of this program alone. Returns what the compiler printed when it fails.</summary>
     public static string? Compile(string cfile, string output, BuildOptions o, List<string>? more = null)
     {
+        Clean();
         var flags = CompileFlags(o);
         // The runtime rarely changes, so its objects are kept between builds.
         var c = File.ReadAllText(cfile);
@@ -82,8 +87,15 @@ public static class NativeToolchain
         var sqlite = c.Contains("bsql_");
         if (sqlite) flags.Add("-I" + Path.Combine(RuntimeDir, "vendor", "sqlite"));
         var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
-        var (objects, error) = Runtime(flags, sources);
+        var (objects, error) = Objects(flags, [.. sources.Select(f => (f, (string?)null))]);
         if (error != null) return error;
+        // Without optimisation the program is compiled in parts, and only those that changed.
+        List<string> parts = [cfile];
+        if (!o.Release && !o.KeepC)
+        {
+            (parts, error) = Objects(flags, [.. Shards.Split(c).Select(t => ("part", (string?)t))]);
+            if (error != null) return error;
+        }
         if (vendor) objects.AddRange(Vendor.Objects(RuntimeDir, Platform(o)));
 
         if (sqlite) objects.AddRange(Vendor.Sqlite(RuntimeDir, Platform(o)));
@@ -92,7 +104,7 @@ public static class NativeToolchain
         // TLS builds on cryptography; that and SQLite build on bsio.
         bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio") || sqlite && name == "bsio";
 
-        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. fibers && o.Release ? ["-Wl,-O2,--lto-O2"] : Array.Empty<string>(), .. Libraries()]);
+        var (code, _, err) = Processes.Capture(Compiler, [.. flags, .. parts, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. fibers && o.Release ? ["-Wl,-O2,--lto-O2"] : Array.Empty<string>(), .. Libraries()]);
         return code != 0 ? err : fibers ? Asyncify(output, o.Release) : null;
 
         IEnumerable<string> Libraries()
@@ -112,28 +124,52 @@ public static class NativeToolchain
         return code == 0 ? null : err;
     }
 
-    private static (List<string> Objects, string? Error) Runtime(List<string> flags, List<string> sources)
+    /// <summary>Compiles C files, or C texts, to objects that later builds find in the cache.</summary>
+    private static (List<string> Objects, string? Error) Objects(List<string> flags, List<(string Name, string? Text)> sources)
     {
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var cc = new FileInfo(Compiler);
         h.AppendData(Encoding.UTF8.GetBytes(string.Join('\0', flags) + $"\0{cc.FullName}\0{(cc.ResolveLinkTarget(true) ?? cc).LastWriteTimeUtc.Ticks}"));
         foreach (var f in Directory.EnumerateFiles(RuntimeDir, "*", SearchOption.AllDirectories).Where(f => Path.GetRelativePath(RuntimeDir, f).Replace('\\', '/') is var r && !r.StartsWith("vendor/") && !r.StartsWith("dotnet/") && (r.Contains('/') || !r.EndsWith(".c"))).Order(StringComparer.Ordinal)) h.AppendData(File.ReadAllBytes(f));
         var common = h.GetHashAndReset();
-        var dir = Path.Combine(PackageCache.Root, "runtime");
-        Directory.CreateDirectory(dir);
+        var runtime = Folder("runtime");
+        var program = Folder("objects");
         var errors = new string?[sources.Count];
         var objects = new string[sources.Count];
         Parallel.For(0, sources.Count, i =>
         {
-            var key = Convert.ToHexStringLower(SHA256.HashData([.. common, .. File.ReadAllBytes(sources[i])]))[..24];
-            objects[i] = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(sources[i])}-{key}.o");
-            if (File.Exists(objects[i])) return;
+            var (source, text) = sources[i];
+            var key = Convert.ToHexStringLower(SHA256.HashData([.. common, .. text is null ? File.ReadAllBytes(source) : Encoding.UTF8.GetBytes(text)]))[..24];
+            objects[i] = Path.Combine(text is null ? runtime : program, $"{Path.GetFileNameWithoutExtension(source)}-{key}.o");
+            if (File.Exists(objects[i])) { if (text != null) Touch(objects[i]); return; }
             var temp = objects[i] + "." + Guid.NewGuid().ToString("N")[..8];
-            var cocoa = OperatingSystem.IsMacOS() && !flags.Any(f => f.StartsWith("--target=")) && Path.GetFileName(sources[i]) == "win.c";
-            var (code, _, err) = Processes.Capture(Compiler, [.. flags, "-ffunction-sections", .. cocoa ? ["-x", "objective-c"] : Array.Empty<string>(), "-c", sources[i], "-o", temp]);
+            if (text != null) File.WriteAllText(source = temp + ".c", text);
+            var cocoa = OperatingSystem.IsMacOS() && !flags.Any(f => f.StartsWith("--target=")) && Path.GetFileName(source) == "win.c";
+            var (code, _, err) = Processes.Capture(Compiler, [.. flags, "-ffunction-sections", .. cocoa ? ["-x", "objective-c"] : Array.Empty<string>(), "-c", source, "-o", temp]);
+            if (text != null) File.Delete(source);
             if (code != 0) { errors[i] = err; return; }
             File.Move(temp, objects[i], true);
         });
         return ([.. objects], errors.FirstOrDefault(e => e != null));
+
+        static string Folder(string name) => Directory.CreateDirectory(Path.Combine(PackageCache.Root, name)).FullName;
+        // Objects that no build has used for two weeks are deleted; see Clean.
+        static void Touch(string file) { try { if (File.GetLastWriteTimeUtc(file) < DateTime.UtcNow.AddDays(-1)) File.SetLastWriteTimeUtc(file, DateTime.UtcNow); } catch (IOException) { } }
+    }
+
+    /// <summary>Once a day, removes what no build has used for two weeks from the parts of the cache that every change adds to.</summary>
+    internal static void Clean()
+    {
+        var mark = Path.Combine(PackageCache.Root, "cleaned");
+        if (File.Exists(mark) && File.GetLastWriteTimeUtc(mark) > DateTime.UtcNow.AddDays(-1)) return;
+        try
+        {
+            Directory.CreateDirectory(PackageCache.Root);
+            File.WriteAllText(mark, "");
+            foreach (var part in new[] { "objects", "programs" })
+                if (Path.Combine(PackageCache.Root, part) is var dir && Directory.Exists(dir))
+                    foreach (var f in Directory.EnumerateFiles(dir)) if (File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-14)) File.Delete(f);
+        }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
     }
 }

@@ -525,23 +525,30 @@ public static class Models
     public static void Mark() { lock (s_compilations) { s_markedModels = [.. s_models.Keys]; s_markedCompilations = [.. s_compilations]; } }
     public static void Release()
     {
-        lock (s_compilations) s_compilations.RemoveAll(c => s_markedCompilations?.Contains(c) == false);
+        lock (s_compilations) { s_compilations.RemoveAll(c => s_markedCompilations?.Contains(c) == false); s_derived = null; }
         foreach (var t in s_models.Keys) if (s_markedModels?.Contains(t) == false) s_models.TryRemove(t, out _);
     }
 
-    public static void Register(CSharpCompilation c) { lock (s_compilations) if (!s_compilations.Contains(c)) s_compilations.Add(c); }
+    public static void Register(CSharpCompilation c) { lock (s_compilations) if (!s_compilations.Contains(c)) { s_compilations.Add(c); s_derived = null; } }
 
+    private static Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>>? s_derived;
     /// <summary>Every type of the program and library that extends or implements `t`.</summary>
     public static IEnumerable<INamedTypeSymbol> Derived(INamedTypeSymbol t)
     {
         static IEnumerable<INamedTypeSymbol> All(INamespaceOrTypeSymbol s) => s.GetMembers().SelectMany(m => m switch { INamespaceSymbol n => All(n), INamedTypeSymbol x => All(x).Prepend(x), _ => [] });
-        List<CSharpCompilation> cs;
-        lock (s_compilations) cs = [.. s_compilations];
-        foreach (var x in cs.SelectMany(c => All(((Compilation)c).Assembly.GlobalNamespace)))
+        lock (s_compilations)
         {
-            bool derived = x.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, t.OriginalDefinition));
-            for (var b = x.BaseType; b != null && !derived; b = b.BaseType) derived = SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, t.OriginalDefinition);
-            if (derived) yield return x;
+            if (s_derived is null)
+            {
+                s_derived = new(SymbolEqualityComparer.Default);
+                foreach (var x in s_compilations.SelectMany(c => All(((Compilation)c).Assembly.GlobalNamespace)))
+                {
+                    var bases = x.AllInterfaces.Select(i => i.OriginalDefinition).ToHashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+                    for (var b = x.BaseType; b != null; b = b.BaseType) bases.Add(b.OriginalDefinition);
+                    foreach (var b in bases) { if (!s_derived.TryGetValue(b, out var l)) s_derived[b] = l = []; l.Add(x); }
+                }
+            }
+            return s_derived.TryGetValue(t.OriginalDefinition, out var found) ? found : [];
         }
     }
 

@@ -165,8 +165,6 @@ bs_str bs_int_to_string(int64_t v);
 bs_str bs_uint_to_string(uint64_t v);
 bs_str bs_float_to_string(float v);
 bs_str bs_double_to_string(double v);
-bs_str bs_format_int(int64_t v, bs_str format);
-bs_str bs_format_double(double v, bs_str format);
 bs_str bs_double_digits(double v, int32_t digits, bool significant, bool single);
 bool bs_parse_int(bs_str s, int64_t* v);
 bool bs_parse_uint(bs_str s, uint64_t* v);

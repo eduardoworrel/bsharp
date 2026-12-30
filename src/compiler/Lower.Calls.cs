@@ -146,7 +146,9 @@ public sealed partial class Lowering
         var ret = Signature.ReturnTy(m);
         for (int i = 0; i < m.TypeArguments.Length; i++)
         {
-            if (m.OriginalDefinition.TypeParameters[i].HasAttribute("OwnedAttribute") && Ty.Of(m.TypeArguments[i]) is { HoldsViews: true } held) Report("BS1013", at, held, m.Name);
+            // The service that a proxy becomes says whether it may hold borrows.
+            bool owned = m.OriginalDefinition.TypeParameters[i].HasAttribute("OwnedAttribute") || i == 1 && m is { Name: "Proxy", ContainingType.Name: "Shape" } && !Ty.Of(m.TypeArguments[0]).HoldsViews;
+            if (owned && Ty.Of(m.TypeArguments[i]) is { HoldsViews: true } held) Report("BS1013", at, held, m.Name);
             if (Deriving.Required(m.OriginalDefinition.TypeParameters[i]) is { } trait && Deriving.WhyNot(Ty.Of(m.TypeArguments[i]), trait) is { } why) Report("BS7002", at, Ty.Of(m.TypeArguments[i]), trait.Name, why);
         }
         ImmutableArray<Operand> all = recv is null ? args : [recv, .. args];

@@ -515,39 +515,6 @@ static bool read_simple(bs_str s, double* v) {
 
 bs_str bs_float_to_string(float v) { return real(v, true); }
 
-static int format_spec(bs_str f, int def) { int n = 0; if (f.len < 2) return def; for (int32_t i = 1; i < f.len; i++) { if (f.p[i] < '0' || f.p[i] > '9') bs_fail("invalid format"); n = n * 10 + f.p[i] - '0'; } return n > 60 ? 60 : n; }
-static bs_str grouped(const char* s) {
-    char out[512]; int n = 0;
-    const char* p = s;
-    if (*p == '-') out[n++] = *p++;
-    int whole = (int)strcspn(p, ".");
-    for (int i = 0; p[i] && n < 500; i++) { if (i && i < whole && (whole - i) % 3 == 0) out[n++] = ','; out[n++] = p[i]; }
-    return bs_string_new(out, n);
-}
-bs_str bs_format_double(double v, bs_str f) {
-    char b[400], k = f.len ? f.p[0] : 'G';
-    switch (k) {
-        case 'F': case 'f': snprintf(b, sizeof b, "%.*f", format_spec(f, 2), v); break;
-        case 'N': case 'n': snprintf(b, sizeof b, "%.*f", format_spec(f, 2), v); return grouped(b);
-        case 'E': case 'e': snprintf(b, sizeof b, k == 'E' ? "%.*E" : "%.*e", format_spec(f, 6), v); break;
-        case 'P': case 'p': snprintf(b, sizeof b, "%.*f%%", format_spec(f, 2), v * 100); break;
-        case 'G': case 'g': if (f.len < 2) return bs_double_to_string(v); snprintf(b, sizeof b, "%.*G", format_spec(f, 15), v); break;
-        default: bs_fail("invalid format for a floating-point number");
-    }
-    return bs_string_new(b, (int64_t)strlen(b));
-}
-bs_str bs_format_int(int64_t v, bs_str f) {
-    char b[400], k = f.len ? f.p[0] : 'D';
-    switch (k) {
-        case 'D': case 'd': { bool neg = v < 0; snprintf(b, sizeof b, "%s%0*" PRIu64, neg ? "-" : "", format_spec(f, 1), neg ? 0 - (uint64_t)v : (uint64_t)v); break; }
-        case 'X': snprintf(b, sizeof b, "%0*" PRIX64, format_spec(f, 1), (uint64_t)v); break;
-        case 'x': snprintf(b, sizeof b, "%0*" PRIx64, format_spec(f, 1), (uint64_t)v); break;
-        case 'B': case 'b': { int w = format_spec(f, 1), n = 64; while (n > w && n > 1 && !((uint64_t)v >> (n - 1) & 1)) n--; for (int i = 0; i < n; i++) b[i] = (char)('0' + ((uint64_t)v >> (n - 1 - i) & 1)); b[n] = 0; break; }
-        case 'N': case 'n': { int d = format_spec(f, 0); char t[32]; snprintf(t, sizeof t, "%" PRId64, v); if (d == 0) return grouped(t); snprintf(b, sizeof b, "%s.%0*d", t, d, 0); return grouped(b); }
-        default: return bs_format_double((double)v, f);
-    }
-    return bs_string_new(b, (int64_t)strlen(b));
-}
 // Digits of a finite number, exactly rounded, half to even. A negative `digits` gives the fewest that read back as the
 // same number; otherwise they are decimals, or significant digits if `significant`.
 bs_str bs_double_digits(double v, int32_t digits, bool significant, bool single) {

@@ -38,6 +38,11 @@ public sealed class Ty
     public bool Signed { get; private init; }
     public int Id { get; private set; }
     public bool HasParams { get; private init; }
+    private long _stamp;
+    /// <summary>Number for the names of generated C; see <see cref="Stamps"/>.</summary>
+    public long Stamp => _stamp != 0 ? _stamp : _stamp = Stamps.Of($"{Kind}{Bits}{Signed}{Mut}{Owned}{(Def is null ? "" : Stamps.Key(Def))}{(Method is null ? "" : $"{Stamps.Key(Method.Def)}<{string.Join(",", Method.Args.Select(a => a.Stamp))}>")}({string.Join(",", Args.Select(a => a.Stamp))}){Elem?.Stamp}{(Param is null ? "" : Stamps.Key(Param))}", IsOwn);
+    /// <summary>Exists because of the program: made with one of its types.</summary>
+    public bool IsOwn => Def is not null && !Stamps.InLibrary(Def) || Args.Any(a => a.IsOwn) || Elem is { IsOwn: true } || Method is { } m && (!Stamps.InLibrary(m.Def) || m.Args.Any(a => a.IsOwn));
     private string _key = "";
 
     private static readonly ConcurrentDictionary<string, Ty> s_all = new();
@@ -67,7 +72,7 @@ public sealed class Ty
     private static Ty Prim(TyKind k, int bits = 0, bool signed = false) => Intern($"{k}{bits}{(signed ? "s" : "")}", () => new Ty { Kind = k, Bits = bits, Signed = signed });
 
     public static readonly Ty Void = Prim(TyKind.Void), Bool = Prim(TyKind.Bool), Char = Prim(TyKind.Char, 32), String = Prim(TyKind.String), Error = Prim(TyKind.Error);
-    public static readonly Ty I32 = Prim(TyKind.Int, 32, true), I64 = Prim(TyKind.Int, 64, true), U8 = Prim(TyKind.Int, 8), U64 = Prim(TyKind.Int, 64), F64 = Prim(TyKind.Float, 64);
+    public static readonly Ty I32 = Prim(TyKind.Int, 32, true), I64 = Prim(TyKind.Int, 64, true), U8 = Prim(TyKind.Int, 8), U32 = Prim(TyKind.Int, 32), U64 = Prim(TyKind.Int, 64), F32 = Prim(TyKind.Float, 32), F64 = Prim(TyKind.Float, 64);
 
     public static Ty ArrayOf(Ty e) => Intern($"[{e.Id}]", () => new Ty { Kind = TyKind.Array, Elem = e, HasParams = e.HasParams });
     public static Ty PointerTo(Ty e) => Intern($"*{e.Id}", () => new Ty { Kind = TyKind.Pointer, Elem = e, HasParams = e.HasParams });
@@ -188,6 +193,7 @@ public sealed class Ty
     public Ty Bare => Kind is TyKind.View or TyKind.Ref ? Elem!.Bare : this;
     public bool IsBorrow => Kind is TyKind.View or TyKind.Ref;
     public bool IsObject => Kind is TyKind.Class or TyKind.Interface;
+    public bool IsDecimal => Kind == TyKind.Struct && Def!.SpecialType == SpecialType.System_Decimal;
     public bool IsNumeric => Kind is TyKind.Int or TyKind.Float or TyKind.Char or TyKind.Enum;
 
     public Ty? BaseClass => Kind == TyKind.Class && Def!.BaseType is { } b ? Of(b).Subst(Map) : null;
