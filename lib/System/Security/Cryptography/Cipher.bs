@@ -1,0 +1,89 @@
+namespace System.Security.Cryptography;
+
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Encryption that also detects any change to the text.
+public enum AeadAlgorithm
+{
+    /// AES with 16, 24 or 32 bytes of key and 12 of nonce. The usual choice of protocols.
+    AesGcm = 1,
+    /// As `AesGcm`, for protocols that ask for CCM.
+    AesCcm,
+    /// 32 bytes of key and 12 of nonce.
+    ChaCha20Poly1305,
+    /// 32 bytes of key and 24 of nonce: long enough to be drawn at random for every message.
+    XChaCha20Poly1305,
+}
+
+/// Encryption with the pieces a protocol dictates. The nonce must never repeat with the same key; when nothing dictates it, use `SealedBox`.
+/// The encrypted text is as long as the plain one plus a tag of 16 bytes at its end.
+public static class Aead
+{
+    [Native("bscrypto_aead")] private static extern byte[] Native(int algorithm, bool seal, byte[] key, byte[] nonce, byte[] extra, byte[] input, mut int error);
+
+    public static int NonceSize(AeadAlgorithm algorithm) => algorithm == AeadAlgorithm.XChaCha20Poly1305 ? 24 : 12;
+
+    /// `extra` is not encrypted, only protected against changes; the same must be given to decrypt.
+    public static byte[] Encrypt(AeadAlgorithm algorithm, byte[] key, byte[] nonce, byte[] text, byte[] extra) fails CryptoError => Run(true, algorithm, key, nonce, text, extra)?;
+    public static byte[] Encrypt(AeadAlgorithm algorithm, byte[] key, byte[] nonce, byte[] text) fails CryptoError => Run(true, algorithm, key, nonce, text, new byte[0])?;
+    public static byte[] Decrypt(AeadAlgorithm algorithm, byte[] key, byte[] nonce, byte[] text, byte[] extra) fails CryptoError => Run(false, algorithm, key, nonce, text, extra)?;
+    public static byte[] Decrypt(AeadAlgorithm algorithm, byte[] key, byte[] nonce, byte[] text) fails CryptoError => Run(false, algorithm, key, nonce, text, new byte[0])?;
+
+    private static byte[] Run(bool seal, AeadAlgorithm algorithm, byte[] key, byte[] nonce, byte[] text, byte[] extra) fails CryptoError
+    {
+        var operation = seal ? "encrypt" : "decrypt";
+        bool aes = algorithm == AeadAlgorithm.AesGcm || algorithm == AeadAlgorithm.AesCcm;
+        if (key.Length != 32 && !(aes && (key.Length == 16 || key.Length == 24))) fail new CryptoError(CryptoErrorKind.InvalidKey, operation);
+        if (nonce.Length != NonceSize(algorithm)) fail new CryptoError(CryptoErrorKind.InvalidData, operation);
+        int error = 0;
+        var result = Native((int)algorithm, seal, key, nonce, extra, text, mut error);
+        CryptoError.Check(error, operation)?;
+        return result;
+    }
+}
+
+/// Encrypts whole messages with one key. Each gets its own random nonce, which travels at its front.
+public static class SealedBox
+{
+    public const int KeySize = 32;
+    public static Secret NewKey() needs Random => new Secret(Random.NextBytes(KeySize));
+
+    public static byte[] Seal(Secret key, byte[] text, byte[] extra) fails CryptoError needs Random
+    {
+        var nonce = Random.NextBytes(24);
+        return Bytes.Concat(nonce, Aead.Encrypt(AeadAlgorithm.XChaCha20Poly1305, key.Reveal(), nonce, text, extra)?);
+    }
+    public static byte[] Seal(Secret key, byte[] text) fails CryptoError needs Random => Seal(key, text, new byte[0])?;
+    public static byte[] Seal(Secret key, string text) fails CryptoError needs Random => Seal(key, Utf8.View(text), new byte[0])?;
+
+    public static byte[] Open(Secret key, byte[] sealed_, byte[] extra) fails CryptoError
+    {
+        if (sealed_.Length < 40) fail new CryptoError(CryptoErrorKind.NotAuthentic, "decrypt");
+        return Aead.Decrypt(AeadAlgorithm.XChaCha20Poly1305, key.Reveal(), Bytes.Slice(sealed_, 0, 24), Bytes.Slice(sealed_, 24, sealed_.Length - 24), extra)?;
+    }
+    public static byte[] Open(Secret key, byte[] sealed_) fails CryptoError => Open(key, sealed_, new byte[0])?;
+}
+
+/// AES in the older modes, only for formats that ask for them. They do not notice changes to the text: add an HMAC, or use `Aead`.
+public static class LegacyAes
+{
+    [Native("bscrypto_cipher")] private static extern byte[] Native(int mode, bool encrypt, byte[] key, byte[] iv, byte[] input, mut int error);
+
+    /// CBC with PKCS #7 padding.
+    public static byte[] EncryptCbc(byte[] key, byte[] iv, byte[] text) fails CryptoError => Run(1, true, key, iv, text)?;
+    public static byte[] DecryptCbc(byte[] key, byte[] iv, byte[] text) fails CryptoError => Run(1, false, key, iv, text)?;
+    /// CTR: the same operation encrypts and decrypts. `counter` is the first block of the counter.
+    public static byte[] Ctr(byte[] key, byte[] counter, byte[] text) fails CryptoError => Run(2, true, key, counter, text)?;
+
+    private static byte[] Run(int mode, bool encrypt, byte[] key, byte[] iv, byte[] text) fails CryptoError
+    {
+        var operation = encrypt ? "encrypt" : "decrypt";
+        if (key.Length != 16 && key.Length != 24 && key.Length != 32) fail new CryptoError(CryptoErrorKind.InvalidKey, operation);
+        if (iv.Length != 16) fail new CryptoError(CryptoErrorKind.InvalidData, operation);
+        int error = 0;
+        var result = Native(mode, encrypt, key, iv, text, mut error);
+        CryptoError.Check(error, operation)?;
+        return result;
+    }
+}
