@@ -59,3 +59,27 @@ File-level functions are visible everywhere. `static` ones never capture; others
 ## Not in B#
 
 `dynamic`, reflection, finalizers that run at arbitrary times, `unsafe` outside the library, LINQ query syntax, exceptions.
+
+## Tasks
+
+There is no `async`/`await`. A task is a function running at the same time, and it never outlives the block that started it, so it can borrow what that block owns.
+
+```csharp
+var a = fork Sum(xs, 0, 500);                 // Task<long>
+var b = fork Sum(xs, 500, 1000);
+long total = (move a).Join() + (move b).Join();
+
+scope (8) { foreach (var u in urls) fork Fetch(u); }   // waits for all, at most 8 at once
+var (user, posts) = all { LoadUser(id), LoadPosts(id) }?;   // first error cancels the other
+var page = race { FromCache(u), FromNetwork(u) };           // first to finish cancels the other
+var ok = any { Mirror(1), Mirror(2) }?;                     // first success
+var r = Task.WithTimeout(TimeSpan.FromSeconds(2.0), () => Fetch(u))?;
+```
+
+- Two tasks cannot change the same variable: the borrow rules apply across tasks. Share with `Mutex<T>`, `Atomic<T>`, `Channel<T>` or `Shared<T>`.
+- A `service` belongs to one task at a time. A `shareable service` has no `mut` methods and can be used by many.
+- A `static` must be `readonly` and safe to share.
+- Cancelling is cooperative: waits (`Sleep`, `Receive`, `Send`, sockets) end early, and `Task.IsCancelled` tells the rest.
+- On WebAssembly a task runs to its end when it is created.
+
+`test` blocks run under a deterministic scheduler with virtual time. `bsharp test x.bs -- --seeds 100` tries other orders, `--seed N` repeats one, `--explore 2` visits every order with up to two preemptions, and `--threads` uses real threads.

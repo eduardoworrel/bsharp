@@ -1,0 +1,57 @@
+using System.Threading;
+using System.Threading.Tasks;
+
+class NotFound(string name) { public override string ToString() => $"{name} not found"; }
+shareable service Log { void Write(string text); }
+layer MemoryLog : Log { private readonly Mutex<List<string>> _lines = new(new List<string>()); public void Write(string text) { _lines.With((mut l) => l.Add(text.Clone())); } public int Count => _lines.With((mut l) => l.Count); }
+
+static long Sum(List<int> xs, int from, int to) { long s = 0; for (int i = from; i < to; i++) s += xs[i]; return s; }
+static int Find(string name) fails NotFound { if (name == "") fail new NotFound("empty"); return name.Length; }
+static int Slow(int ms, int value) { Task.Sleep(ms); return value; }
+
+// Borrowing from the creator.
+var xs = new List<int>();
+for (int i = 1; i <= 1000; i++) xs.Add(i);
+var a = fork Sum(xs, 0, 500);
+var b = fork Sum(xs, 500, 1000);
+Console.WriteLine((move a).Join() + (move b).Join());
+
+// Scope with a limit.
+var done = new Atomic<int>(0);
+scope (2) { for (int i = 0; i < 10; i++) fork { done.Add(i); Task.Sleep(1); }; }
+Console.WriteLine(done.Load());
+
+// all, race, any.
+var (x, y) = all { Slow(2, 10), Slow(1, 20) };
+Console.WriteLine($"{x} {y}");
+try { var (p, q) = all { Find("abc"), Find("") }?; Console.WriteLine(p + q); } catch (NotFound e) { Console.WriteLine(e); }
+Console.WriteLine(any { Find(""), Find("four") } ?? -1);
+
+// Timeout.
+Console.WriteLine(Task.WithTimeout(TimeSpan.FromSeconds(5.0), () => Slow(1, 7)) ?? -1);
+
+// Producer and consumers.
+var work = new Channel<int>();
+var total = new Atomic<long>(0);
+scope
+{
+    fork { for (int i = 1; i <= 100; i++) _ = work.Send(i); work.Close(); };
+    for (int w = 0; w < 3; w++) fork { while (work.Receive() is Some(var n)) total.Add((long)n); };
+}
+Console.WriteLine(total.Load());
+
+// Parallel work.
+var squares = Parallel.Map(xs, n => (long)n * n);
+long all2 = 0; foreach (var s in squares) all2 += s;
+Console.WriteLine(all2);
+Parallel.Update(mut xs, (mut n) => { n = n * 2; });
+Console.WriteLine(Sum(xs, 0, xs.Count));
+
+// Shareable service and shared owner.
+var log = new MemoryLog();
+provide (log) { scope { for (int i = 0; i < 5; i++) fork Log.Write($"line {i}"); } }
+Console.WriteLine(log.Count);
+var shared = new Shared<string>("sh" + 1);
+var other = shared.Share();
+var t = fork { return (move other).Value.Length; };
+Console.WriteLine((move t).Join() + shared.Value.Length);

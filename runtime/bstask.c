@@ -1,0 +1,634 @@
+// Structured concurrency: tasks on OS threads, cancellation, waiting, and a deterministic scheduler.
+//
+// Normal mode: every running task has a thread; finished threads are kept for reuse.
+// Deterministic mode (tests): the same threads pass a baton, so one task runs at a time. Every blocking or
+// synchronising call is a scheduling point, the next task comes from a seed or an explored prefix, and time is virtual.
+// WebAssembly has no threads here: a task runs to its end when it is created.
+#include "bsrt.h"
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+#ifndef __wasm__
+#include <pthread.h>
+#define THREADS 1
+#endif
+
+#define FOREVER INT64_MAX
+
+typedef struct bs_node bs_node;
+typedef struct thr thr;
+
+// Cancellation tree: tasks and scopes. Links are protected by `tree`.
+struct bs_node {
+    bs_node *parent, *child, *next, *prev;
+    thr* owner;               // who may be waiting inside this node
+    _Atomic int cancelled;
+    _Atomic int winner;       // race: 1 + index of the first to finish
+    int live, limit;          // statement forks still running, and the maximum allowed
+    thr* waiter;              // waiting for `live` to go down
+    bs_node* linked;          // next node cancelled by the same source
+    bs_node** source;         // head of that list
+};
+
+enum { RUNNABLE, BLOCKED, OUTSIDE };
+struct thr {
+#ifdef THREADS
+    pthread_mutex_t m;
+    pthread_cond_t c;
+#endif
+    bool token;
+    _Atomic int polling;      // inside `poll`: `unpark` writes to `pipe`
+    int pipe[2];
+    bs_node* node;            // innermost node of the running task
+    int state;                // deterministic mode
+    int64_t wake;
+    thr *next, *prev;
+    int id;
+    struct bs_task* job;
+    thr* idle;
+};
+
+typedef struct bs_task {
+    bs_node node;
+    bs_fn* body;
+    _Atomic int done;
+    thr* joiner;
+    bs_node* scope;           // statement fork: the scope that counts it
+    thr* on;
+} bs_task;
+
+static int64_t real_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
+static void real_sleep(int64_t ns) { struct timespec t = { ns / 1000000000, ns % 1000000000 }; while (nanosleep(&t, &t) && errno == EINTR) { } }
+
+#ifdef THREADS
+static pthread_mutex_t tree = PTHREAD_MUTEX_INITIALIZER, sched = PTHREAD_MUTEX_INITIALIZER, pool = PTHREAD_MUTEX_INITIALIZER;
+#define LOCK(x) pthread_mutex_lock(&(x))
+#define UNLOCK(x) pthread_mutex_unlock(&(x))
+static thr s_main = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+static _Thread_local thr* t_me;
+#else
+#define LOCK(x) ((void)0)
+#define UNLOCK(x) ((void)0)
+static thr s_main;
+static thr* t_me;
+#endif
+static bs_node s_root;
+
+static thr* self(void) {
+    if (!t_me) { t_me = &s_main; s_main.node = &s_root; s_root.owner = &s_main; }
+    return t_me;
+}
+
+// ---- deterministic scheduler ----
+
+static bool s_det;
+#ifdef THREADS
+static thr* s_all;            // tasks known to the scheduler, in creation order
+static thr* s_current;
+static int s_ids, s_outside, s_preemptions, s_bound = -1;
+static int64_t s_clock;
+static uint64_t s_seed;
+static bs_trace* s_trace;
+
+static int choose(int n) {
+    if (n < 2) return 0;
+    if (s_trace) {
+        int d = s_trace->len;
+        if (d == BS_TRACE_MAX) return 0;
+        int c = d < s_trace->prefix ? s_trace->pick[d] : 0;
+        if (c >= n) c = n - 1;
+        s_trace->pick[d] = (uint8_t)c;
+        s_trace->options[d] = (uint8_t)(n > 255 ? 255 : n);
+        s_trace->len++;
+        return c;
+    }
+    s_seed += 0x9e3779b97f4a7c15ull;
+    return (int)(bs_mix(s_seed) % (uint64_t)n);
+}
+
+// Chooses who runs next. `me` can go on if it is runnable: option 0 of an exploration, so other choices are preemptions.
+static void pick_next(thr* me) {
+    for (;;) {
+        int n = 0;
+        bool mine = me && me->state == RUNNABLE;
+        for (thr* t = s_all; t; t = t->next) n += t->state == RUNNABLE;
+        if (n > 0) {
+            int c = mine && s_bound >= 0 && s_preemptions >= s_bound ? 0 : choose(n);
+            thr* to = 0;
+            if (mine && c == 0) to = me;
+            else {
+                if (mine) { c--; s_preemptions++; }
+                for (thr* t = s_all; t; t = t->next) if (t->state == RUNNABLE && !(mine && t == me) && c-- == 0) { to = t; break; }
+            }
+            s_current = to;
+            if (to != me) pthread_cond_signal(&to->c);
+            return;
+        }
+        if (s_outside > 0) { s_current = 0; return; }
+        int64_t first = FOREVER;
+        for (thr* t = s_all; t; t = t->next) if (t->state == BLOCKED && t->wake < first) first = t->wake;
+        if (first == FOREVER) bs_fail("deadlock: every task is waiting");
+        if (first > s_clock) s_clock = first;
+        for (thr* t = s_all; t; t = t->next) if (t->state == BLOCKED && t->wake <= s_clock) t->state = RUNNABLE;
+    }
+}
+static void switch_away(thr* me) {
+    pick_next(me);
+    while (s_current != me) pthread_cond_wait(&me->c, &sched);
+}
+static void det_add(thr* t) {
+    t->id = s_ids++; t->state = RUNNABLE; t->token = false; t->next = 0;
+    thr** p = &s_all; thr* prev = 0;
+    while (*p) { prev = *p; p = &(*p)->next; }
+    *p = t; t->prev = prev;
+}
+static void det_remove(thr* t) {
+    if (t->prev) t->prev->next = t->next; else s_all = t->next;
+    if (t->next) t->next->prev = t->prev;
+}
+void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) {
+    thr* me = self();
+    s_det = true; s_seed = bs_mix(seed); s_bound = bound; s_trace = trace; s_clock = 0; s_ids = 0;
+    det_add(me);
+    s_current = me;
+}
+#else
+void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) { (void)seed; (void)bound; (void)trace; }
+#endif
+
+/// Scheduling point.
+void bs_yield(void) {
+#ifdef THREADS
+    if (!s_det) return;
+    thr* me = self();
+    LOCK(sched);
+    switch_away(me);
+    UNLOCK(sched);
+#endif
+}
+
+/// Around a blocking system call, so other tasks may run meanwhile.
+void bs_block_enter(void) {
+#ifdef THREADS
+    if (!s_det) return;
+    thr* me = self();
+    LOCK(sched);
+    me->state = OUTSIDE; s_outside++;
+    pick_next(me);
+    UNLOCK(sched);
+#endif
+}
+void bs_block_exit(void) {
+#ifdef THREADS
+    if (!s_det) return;
+    thr* me = self();
+    int e = errno;
+    LOCK(sched);
+    me->state = RUNNABLE; s_outside--;
+    if (!s_current) pick_next(0);
+    while (s_current != me) pthread_cond_wait(&me->c, &sched);
+    UNLOCK(sched);
+    errno = e;
+#endif
+}
+
+// ---- parking ----
+
+/// Waits for an `unpark` or the time limit. May wake up for no reason: callers check their condition in a loop.
+static void park(thr* me, int64_t ns) {
+#ifdef THREADS
+    if (s_det) {
+        LOCK(sched);
+        if (!me->token) {
+            me->state = BLOCKED;
+            me->wake = ns == FOREVER || ns > FOREVER - s_clock ? FOREVER : s_clock + ns;
+            switch_away(me);
+        }
+        me->token = false;
+        UNLOCK(sched);
+        return;
+    }
+    LOCK(me->m);
+    if (ns == FOREVER) while (!me->token) pthread_cond_wait(&me->c, &me->m);
+    else {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        if (ns > 1000000000ll * 86400 * 365) ns = 1000000000ll * 86400 * 365;
+        int64_t n = t.tv_nsec + ns % 1000000000;
+        t.tv_sec += ns / 1000000000 + n / 1000000000; t.tv_nsec = n % 1000000000;
+        while (!me->token && pthread_cond_timedwait(&me->c, &me->m, &t) != ETIMEDOUT) { }
+    }
+    me->token = false;
+    UNLOCK(me->m);
+#else
+    if (ns == FOREVER) bs_fail("deadlock: waiting for a task that cannot run (tasks run in turn on WebAssembly)");
+    real_sleep(ns);
+#endif
+}
+#ifdef THREADS
+static void wake_poll(thr* t) { if (t->polling && write(t->pipe[1], "", 1) < 0) { } }
+#endif
+static void unpark(thr* t) {
+    if (!t) return;
+#ifdef THREADS
+    if (s_det) {
+        LOCK(sched);
+        t->token = true;
+        if (t->state == BLOCKED) t->state = RUNNABLE;
+        UNLOCK(sched);
+        wake_poll(t);
+        return;
+    }
+    LOCK(t->m);
+    t->token = true;
+    pthread_cond_signal(&t->c);
+    UNLOCK(t->m);
+    wake_poll(t);
+#endif
+}
+
+/// Waits for a file descriptor (POLLIN, POLLOUT): 0 ready, 1 out of time, 2 cancelled, -1 error in errno.
+int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
+    thr* me = self();
+#ifdef THREADS
+    if (!me->pipe[1] && pipe(me->pipe)) return -1;
+#endif
+    for (;;) {
+        me->polling = 1;
+        int r = me->node->cancelled ? 2 : 0;
+        if (r == 0) {
+            int64_t left = deadline == FOREVER ? -1 : deadline - bs_now();
+            int ms = left < 0 ? (deadline == FOREVER ? -1 : 0) : left > 1000000000ll * 3600 ? 3600000 : (int)((left + 999999) / 1000000);
+            struct pollfd p[2] = { { fd, (short)events, 0 }, { 0, 0, 0 } };
+            int n = 1;
+#ifdef THREADS
+            p[1] = (struct pollfd){ me->pipe[0], POLLIN, 0 }; n = 2;
+            // A look without waiting first: under the deterministic scheduler, leaving it costs the fixed order.
+            int got = poll(p, 1, 0);
+            if (got == 0 && ms != 0) { bs_block_enter(); got = poll(p, (nfds_t)n, ms); bs_block_exit(); }
+#else
+            int got = poll(p, (nfds_t)n, ms);
+#endif
+            if (got < 0 && errno != EINTR) r = -1;
+            else if (got > 0 && p[0].revents) r = 3;
+            else if (deadline != FOREVER && bs_now() >= deadline) r = 1;
+        }
+        me->polling = 0;
+#ifdef THREADS
+        struct pollfd q = { me->pipe[0], POLLIN, 0 };
+        char b[16];
+        if (poll(&q, 1, 0) > 0 && read(me->pipe[0], b, sizeof b) < 0) { }
+#endif
+        if (r) return r == 3 ? 0 : r;
+    }
+}
+
+int64_t bs_now(void) {
+#ifdef THREADS
+    if (s_det) return s_clock;
+#endif
+    return real_now();
+}
+
+// ---- cancellation tree ----
+
+static void link_node(bs_node* n, bs_node* parent) {
+    n->parent = parent;
+    n->next = parent->child;
+    if (n->next) n->next->prev = n;
+    parent->child = n;
+    if (parent->cancelled) n->cancelled = 1;
+}
+static void unlink_node(bs_node* n) {
+    if (n->prev) n->prev->next = n->next; else n->parent->child = n->next;
+    if (n->next) n->next->prev = n->prev;
+}
+static void cancel(bs_node* n) {
+    n->cancelled = 1;
+    unpark(n->owner);
+    for (bs_node* c = n->child; c; c = c->next) if (!c->cancelled) cancel(c);
+}
+bool bs_cancelled(void) { bs_yield(); return self()->node->cancelled; }
+
+int64_t bs_scope_enter(void) {
+    thr* me = self();
+    bs_node* n = bs_alloc(sizeof *n);
+    n->owner = me;
+    LOCK(tree);
+    link_node(n, me->node);
+    UNLOCK(tree);
+    me->node = n;
+    return (int64_t)(intptr_t)n;
+}
+void bs_scope_limit(int32_t n) { if (n < 1) bs_fail("a scope needs room for at least one task"); self()->node->limit = n; }
+void bs_scope_cancel(int64_t h) {
+    LOCK(tree);
+    cancel((bs_node*)(intptr_t)h);
+    UNLOCK(tree);
+}
+static void wait_live(bs_node* n, int max) {
+    thr* me = self();
+    for (;;) {
+        LOCK(tree);
+        bool ok = n->live <= max;
+        n->waiter = ok ? 0 : me;
+        UNLOCK(tree);
+        if (ok) return;
+        park(me, FOREVER);
+    }
+}
+/// Waits for the statement forks and closes the scope.
+void bs_scope_exit(int64_t h) {
+    bs_node* n = (bs_node*)(intptr_t)h;
+    wait_live(n, 0);
+    LOCK(tree);
+    unlink_node(n);
+    if (n->source) for (bs_node** p = n->source; *p; p = &(*p)->linked) if (*p == n) { *p = n->linked; break; }
+    UNLOCK(tree);
+    self()->node = n->parent;
+    bs_free(n);
+}
+/// True for the first caller: the winner of a race.
+bool bs_scope_claim(int64_t h, int32_t index) {
+    int none = 0;
+    return __atomic_compare_exchange_n((int*)&((bs_node*)(intptr_t)h)->winner, &none, index + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+int32_t bs_scope_winner(int64_t h) { return ((bs_node*)(intptr_t)h)->winner - 1; }
+
+typedef struct { _Atomic int cancelled; bs_node* nodes; } source;
+int64_t bs_source_new(void) { return (int64_t)(intptr_t)bs_alloc(sizeof(source)); }
+void bs_source_free(int64_t h) { bs_free((void*)(intptr_t)h); }
+bool bs_source_cancelled(int64_t h) { bs_yield(); return ((source*)(intptr_t)h)->cancelled; }
+/// The current scope is cancelled together with the source.
+void bs_source_link(int64_t h) {
+    source* s = (source*)(intptr_t)h;
+    bs_node* n = self()->node;
+    LOCK(tree);
+    n->linked = s->nodes; s->nodes = n; n->source = &s->nodes;
+    if (s->cancelled) cancel(n);
+    UNLOCK(tree);
+}
+void bs_source_cancel(int64_t h) {
+    source* s = (source*)(intptr_t)h;
+    LOCK(tree);
+    s->cancelled = 1;
+    for (bs_node* n = s->nodes; n; n = n->linked) cancel(n);
+    UNLOCK(tree);
+}
+
+// ---- tasks ----
+
+static void run_task(bs_task* t, thr* me) {
+    me->node = &t->node;
+    ((void(*)(bs_fn*))t->body->code)(t->body);
+    bs_fn_drop(&t->body);
+    LOCK(tree);
+    unlink_node(&t->node);
+    thr* wake = 0;
+    if (t->scope) { t->scope->live--; wake = t->scope->waiter; }
+    else { wake = t->joiner; }
+    bool mine = t->scope != 0;
+    t->done = 1;
+    UNLOCK(tree); // from here on the joiner may free `t`
+    if (mine) bs_free(t);
+    unpark(wake);
+}
+
+#ifdef THREADS
+static thr* s_idle;
+static void* worker(void* p) {
+    thr* me = p;
+    t_me = me;
+    for (;;) {
+        if (s_det) { LOCK(sched); while (s_current != me) pthread_cond_wait(&me->c, &sched); UNLOCK(sched); }
+        run_task(me->job, me);
+        if (s_det) {
+            LOCK(sched);
+            det_remove(me);
+            me->state = BLOCKED; me->token = false;
+            pick_next(0);
+            UNLOCK(sched);
+        }
+        LOCK(pool);
+        me->job = 0;
+        me->idle = s_idle; s_idle = me;
+        while (!me->job) pthread_cond_wait(&me->c, &pool);
+        UNLOCK(pool);
+    }
+    return 0;
+}
+static void launch(bs_task* t) {
+    LOCK(pool);
+    thr* w = s_idle;
+    if (w) s_idle = w->idle;
+    UNLOCK(pool);
+    bool fresh = !w;
+    if (fresh) {
+        w = calloc(1, sizeof *w);
+        if (!w) bs_fail("out of memory");
+        pthread_mutex_init(&w->m, 0);
+        pthread_cond_init(&w->c, 0);
+    }
+    w->token = false;
+    LOCK(tree);
+    t->on = t->node.owner = w;
+    UNLOCK(tree);
+    if (s_det) { LOCK(sched); det_add(w); UNLOCK(sched); }
+    if (fresh) {
+        w->job = t;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 8 << 20);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        pthread_t id;
+        if (pthread_create(&id, &a, worker, w)) bs_fail("cannot create a thread");
+        pthread_attr_destroy(&a);
+    } else {
+        LOCK(pool);
+        w->job = t;
+        pthread_cond_signal(&w->c);
+        UNLOCK(pool);
+    }
+    bs_yield();
+}
+#else
+static void launch(bs_task* t) {
+    thr* me = self();
+    bs_node* saved = me->node;
+    t->on = t->node.owner = me;
+    run_task(t, me);
+    me->node = saved;
+}
+#endif
+
+static bs_task* new_task(bs_fn* body, bs_node* parent, bs_node* scope) {
+    bs_task* t = bs_alloc(sizeof *t);
+    t->body = body;
+    t->scope = scope;
+    LOCK(tree);
+    link_node(&t->node, parent);
+    if (scope) scope->live++;
+    UNLOCK(tree);
+    return t;
+}
+int64_t bs_task_start(bs_fn* body) {
+    bs_task* t = new_task(body, self()->node, 0);
+    launch(t);
+    return (int64_t)(intptr_t)t;
+}
+/// Statement fork: the scope waits for it.
+void bs_scope_spawn(int64_t scope, bs_fn* body) {
+    bs_node* s = (bs_node*)(intptr_t)scope;
+    if (s->limit) wait_live(s, s->limit - 1);
+    launch(new_task(body, s, s));
+}
+bool bs_task_done(int64_t h) { bs_yield(); return ((bs_task*)(intptr_t)h)->done; }
+void bs_task_cancel(int64_t h) {
+    bs_task* t = (bs_task*)(intptr_t)h;
+    LOCK(tree);
+    if (!t->done) cancel(&t->node);
+    UNLOCK(tree);
+}
+/// Waits for the end, up to `ns`. False when the time ran out.
+bool bs_task_join(int64_t h, int64_t ns) {
+    bs_task* t = (bs_task*)(intptr_t)h;
+    thr* me = self();
+    int64_t end = ns == FOREVER ? FOREVER : bs_now() + ns;
+    bs_yield();
+    for (;;) {
+        LOCK(tree);
+        bool done = t->done;
+        t->joiner = done ? 0 : me;
+        UNLOCK(tree);
+        if (done) return true;
+        int64_t left = end == FOREVER ? FOREVER : end - bs_now();
+        if (left <= 0) return false;
+        park(me, left);
+    }
+}
+void bs_task_free(int64_t h) { bs_free((void*)(intptr_t)h); }
+
+/// Returns false if the task was cancelled before the time passed.
+bool bs_sleep(int64_t ns) {
+    thr* me = self();
+    int64_t end = bs_now() + (ns < 0 ? 0 : ns);
+    bs_yield();
+    for (;;) {
+        if (me->node->cancelled) return false;
+        int64_t left = end - bs_now();
+        if (left <= 0) return true;
+        park(me, left);
+    }
+}
+
+int32_t bs_width(void) {
+#ifdef THREADS
+    if (s_det) return 3;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n < 1 ? 1 : n > 256 ? 256 : (int32_t)n;
+#else
+    return 1;
+#endif
+}
+
+// ---- monitors ----
+
+typedef struct waiter { thr* who; struct waiter* next; bool in; } waiter;
+typedef struct {
+#ifdef THREADS
+    pthread_mutex_t m;
+#endif
+    waiter *first, *last;
+} monitor;
+
+int64_t bs_mon_new(void) {
+    monitor* m = bs_alloc(sizeof *m);
+#ifdef THREADS
+    pthread_mutex_init(&m->m, 0);
+#endif
+    return (int64_t)(intptr_t)m;
+}
+void bs_mon_free(int64_t h) {
+    monitor* m = (monitor*)(intptr_t)h;
+#ifdef THREADS
+    pthread_mutex_destroy(&m->m);
+#endif
+    bs_free(m);
+}
+// Only the library holds a monitor, for a few instructions and never across a scheduling point.
+void bs_mon_enter(int64_t h) { bs_yield(); LOCK(((monitor*)(intptr_t)h)->m); }
+void bs_mon_exit(int64_t h) { UNLOCK(((monitor*)(intptr_t)h)->m); }
+/// Waits with the monitor released: 0 woken, 1 out of time, 2 cancelled.
+int32_t bs_mon_wait(int64_t h, int64_t deadline, bool cancellable) {
+    monitor* m = (monitor*)(intptr_t)h;
+    thr* me = self();
+    waiter w = { me, 0, true };
+    if (m->last) m->last->next = &w; else m->first = &w;
+    m->last = &w;
+    int r = 0;
+    while (w.in) {
+        if (cancellable && me->node->cancelled) { r = 2; break; }
+        int64_t left = deadline == FOREVER ? FOREVER : deadline - bs_now();
+        if (left <= 0) { r = 1; break; }
+        UNLOCK(m->m);
+        park(me, left);
+        LOCK(m->m);
+    }
+    if (w.in) {
+        waiter *p = 0, *q = m->first;
+        while (q != &w) { p = q; q = q->next; }
+        if (p) p->next = w.next; else m->first = w.next;
+        if (m->last == &w) m->last = p;
+    }
+    return r;
+}
+void bs_mon_notify(int64_t h, bool all) {
+    monitor* m = (monitor*)(intptr_t)h;
+    while (m->first) {
+        waiter* w = m->first;
+        thr* who = w->who;
+        m->first = w->next;
+        if (!m->first) m->last = 0;
+        w->in = false;
+        unpark(who);
+        if (!all) break;
+    }
+}
+
+// ---- locks ----
+
+typedef struct { _Atomic int state; thr* owner; int64_t mon; } lock; // state: 0 free, 1 taken, 2 taken with waiters
+int64_t bs_lock_new(void) { lock* l = bs_alloc(sizeof *l); l->mon = bs_mon_new(); return (int64_t)(intptr_t)l; }
+void bs_lock_free(int64_t h) { lock* l = (lock*)(intptr_t)h; bs_mon_free(l->mon); bs_free(l); }
+bool bs_lock_try(int64_t h) {
+    lock* l = (lock*)(intptr_t)h;
+    int none = 0;
+    bs_yield();
+    if (!__atomic_compare_exchange_n((int*)&l->state, &none, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return false;
+    __atomic_store_n(&l->owner, self(), __ATOMIC_RELAXED);
+    return true;
+}
+void bs_lock_enter(int64_t h) {
+    lock* l = (lock*)(intptr_t)h;
+    if (bs_lock_try(h)) return;
+    if (__atomic_load_n(&l->owner, __ATOMIC_RELAXED) == self()) bs_fail("the task already holds this mutex");
+    monitor* m = (monitor*)(intptr_t)l->mon;
+    (void)m;
+    LOCK(m->m);
+    while (__atomic_exchange_n((int*)&l->state, 2, __ATOMIC_ACQUIRE) != 0) bs_mon_wait(l->mon, FOREVER, false);
+    UNLOCK(m->m);
+    __atomic_store_n(&l->owner, self(), __ATOMIC_RELAXED);
+}
+void bs_lock_exit(int64_t h) {
+    lock* l = (lock*)(intptr_t)h;
+    monitor* m = (monitor*)(intptr_t)l->mon;
+    (void)m;
+    __atomic_store_n(&l->owner, 0, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n((int*)&l->state, 0, __ATOMIC_RELEASE) == 2) {
+        LOCK(m->m);
+        bs_mon_notify(l->mon, false);
+        UNLOCK(m->m);
+    }
+}

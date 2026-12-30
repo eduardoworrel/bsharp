@@ -33,6 +33,7 @@ public static class Driver
                 case "--wasm": o = o with { Wasm = true }; break;
                 case "--keep-c": o = o with { KeepC = true }; break;
                 case "--sanitize": o = o with { Sanitize = "address,undefined" }; break;
+                case "--sanitize-threads": o = o with { Sanitize = "thread" }; break;
                 case "--": rest.AddRange(args[(i + 1)..]); i = args.Length; break;
                 default:
                     if (Directory.Exists(args[i])) files.AddRange(Directory.EnumerateFiles(args[i], "*.bs", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
@@ -78,11 +79,11 @@ public static class Driver
         var cfile = o.Output + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, Path.Combine(rt, "bsrt.c"), "-o", o.Output, "-fno-strict-aliasing"];
+        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, Path.Combine(rt, "bsrt.c"), Path.Combine(rt, "bstask.c"), "-o", o.Output, "-fno-strict-aliasing"];
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
-        if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all"]);
+        if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"]);
-        else args.AddRange(["-fuse-ld=lld", "-lm"]);
+        else args.AddRange(["-fuse-ld=lld", "-lm", "-pthread"]);
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();

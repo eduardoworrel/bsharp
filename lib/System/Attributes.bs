@@ -18,6 +18,9 @@ namespace System
 public sealed class moveAttribute : global::System.Attribute { }
 /// `test "name" { }` block.
 public sealed class testAttribute : global::System.Attribute { public testAttribute(string name) { } }
+/// Type parameter: the type cannot hold borrows.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class OwnedAttribute : global::System.Attribute { }
 /// `@derive(Eq, Json)`.
 [global::System.AttributeUsage(global::System.AttributeTargets.All, AllowMultiple = true)]
 public sealed class deriveAttribute : global::System.Attribute { public deriveAttribute(params global::System.Type[] traits) { } }
@@ -51,6 +54,7 @@ namespace System.Runtime.InteropServices
 {
     public sealed class InAttribute : Attribute { }
     public sealed class OutAttribute : Attribute { }
+    public enum UnmanagedType { }
 }
 
 namespace System.Diagnostics.CodeAnalysis
@@ -63,4 +67,16 @@ namespace System.Diagnostics.CodeAnalysis
 namespace System.Reflection
 {
     public sealed class DefaultMemberAttribute : Attribute { public DefaultMemberAttribute(string name) { } }
+}
+
+namespace System.Threading.Tasks
+{
+    /// Parameter: a function run once by another task. It may borrow, because the task ends before its borrows do.
+    public sealed class TaskAttribute : Attribute { }
+    /// Parameter: a function called by several tasks at once. It cannot change what it captures.
+    public sealed class ConcurrentAttribute : Attribute { }
+    /// Type: every value may be used by several tasks at once.
+    public sealed class ShareableAttribute : Attribute { }
+    /// Type: keeps borrows its type does not show, and uses them when it is freed.
+    public sealed class HoldsBorrowsAttribute : Attribute { }
 }

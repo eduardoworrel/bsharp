@@ -1,0 +1,72 @@
+using System.Threading;
+using System.Threading.Tasks;
+
+static void Transfer(Atomic<int> from, Atomic<int> to) { from.Add(-1); to.Add(1); }
+
+test "time is virtual"
+{
+    var start = Task.Elapsed;
+    Task.Sleep(TimeSpan.FromHours(3.0));
+    Assert.Equal(TimeSpan.FromHours(3.0), Task.Elapsed - start);
+}
+test "race cancels the slower one"
+{
+    var start = Task.Elapsed;
+    int r = race { SleepThen(1, 1), SleepThen(1000000, 2) };
+    Assert.Equal(1, r);
+    Assert.True(Task.Elapsed - start < TimeSpan.FromSeconds(1.0));
+}
+static int SleepThen(int ms, int v) { Task.Sleep(ms); return v; }
+test "timeout"
+{
+    Assert.Equal(-1, Task.WithTimeout(TimeSpan.FromMilliseconds(5), () => SleepThen(1000, 1)) ?? -1);
+    Assert.Equal(1, Task.WithTimeout(TimeSpan.FromMilliseconds(5), () => SleepThen(1, 1)) ?? -1);
+}
+test "bounded channel keeps the order"
+{
+    var ch = new Channel<string>(2);
+    var got = new List<string>();
+    scope
+    {
+        fork { for (int i = 0; i < 6; i++) _ = ch.Send($"m{i}"); ch.Close(); };
+        while (ch.Receive() is Some(var m)) got.Add(move m);
+    }
+    Assert.Equal(6, got.Count);
+    for (int i = 0; i < 6; i++) Assert.Equal($"m{i}", got[i]);
+}
+test "a mutex keeps updates together"
+{
+    var m = new Mutex<int>(0);
+    scope { for (int w = 0; w < 3; w++) fork { var g = m.Lock(); int seen = g.Value; Task.Yield(); g.Value = seen + 1; }; }
+    Assert.Equal(3, m.Lock().Value);
+}
+test "cancel source stops a loop"
+{
+    var stop = new CancelSource();
+    var rounds = new Atomic<int>(0);
+    scope
+    {
+        fork { stop.Run(() => { while (Task.Sleep(10)) rounds.Add(1); return 0; }); };
+        Task.Sleep(35);
+        stop.Cancel();
+    }
+    Assert.Equal(3, rounds.Load());
+}
+test "semaphore and latch"
+{
+    var s = new Semaphore(1); var l = new Latch(2);
+    scope { for (int i = 0; i < 2; i++) fork { s.Acquire(); Task.Sleep(1); s.Release(); l.Signal(); }; l.Wait(); }
+    Assert.True(l.Wait(TimeSpan.Zero));
+}
+class Boom { }
+static int Bad() fails Boom => fail new Boom();
+static int Leaving(Atomic<int> n) fails Boom
+{
+    scope { fork { if (!Task.Sleep(1000)) n.Add(1); }; return Bad()?; }
+}
+test "leaving a scope with an error cancels its tasks"
+{
+    var n = new Atomic<int>(0);
+    Assert.Equal(0, Leaving(n) ?? 0);
+    Assert.Equal(1, n.Load());
+}

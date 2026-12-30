@@ -81,7 +81,15 @@ public sealed record RSum(int Case, Operand Payload, Ty Ty) : Rvalue(Ty);
 public sealed record RTag(Place Place, int Case) : Rvalue(Ty.Bool);
 public sealed record RArray(Operand Length, Ty Ty) : Rvalue(Ty);
 public sealed record RArrayLength(Place Array) : Rvalue(Ty.I32);
-public sealed record RClosure(MirBody Body, ImmutableArray<Operand> Captures, bool Owned, Ty Ty) : Rvalue(Ty);
+/// <summary>
+/// Borrowed: lives in the creator's frame. Owned: on the heap, owns its captures. Task: on the heap, runs once on another
+/// task and may borrow, because the task ends before the borrows do. Concurrent: borrowed, but called by several tasks at once.
+/// </summary>
+public enum ClosureMode { Borrowed, Owned, Task, Concurrent }
+public sealed record RClosure(MirBody Body, ImmutableArray<Operand> Captures, ClosureMode Mode, Ty Ty) : Rvalue(Ty)
+{
+    public bool OnHeap => Mode is ClosureMode.Owned or ClosureMode.Task;
+}
 public sealed record RMethodGroup(MethodRef Method, ImmutableArray<Operand> Receiver, Ty Ty) : Rvalue(Ty);
 public sealed record RBox(Operand A, Ty Ty) : Rvalue(Ty);
 public sealed record RIsType(Operand A, Ty Target) : Rvalue(Ty.Bool);
@@ -134,5 +142,7 @@ public sealed class MirBody
     /// <summary>Closure captures: name, type in the environment.</summary>
     public List<(ISymbol Symbol, Ty Ty)> Captures = [];
     public bool IsClosure;
+    /// <summary>Runs at most once, so it may move its captures out.</summary>
+    public bool Once;
     public Ty ReturnTy => Locals[0].Ty;
 }

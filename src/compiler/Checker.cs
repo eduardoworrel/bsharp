@@ -29,6 +29,8 @@ public sealed class Checker
             if (!active.Add(m)) return ByTypes(args, ret); // recursion
             try
             {
+                // Hides its borrows from the types on purpose (tasks, guards).
+                if (m.ContainingType.HasAttribute("HoldsBorrowsAttribute") || m.ReturnType.HasAttribute("HoldsBorrowsAttribute")) return ByTypes(args, ret);
                 var body = bodies(m);
                 s = body is null ? ByTypes(args, ret) : new Checker(body, this, null).Run();
                 // A result that depended on an unfinished caller is right but coarse: keep it only at the root.
@@ -107,6 +109,7 @@ public sealed class Checker
     private HashSet<int> _live = [];
     private State _s = null!;
     private Stmt? _stmt;
+    private SyntaxNode? _returnAt;
     private int _operand;
     private bool _reporting;
 
@@ -224,7 +227,7 @@ public sealed class Checker
     {
         if (!t.NeedsDrop || !t.HoldsViews || depth > 6) return false;
         if (s_userDrop.TryGetValue(t, out var known)) return known;
-        bool r = t.Kind switch
+        bool r = t.Def?.HasAttribute("HoldsBorrowsAttribute") == true || t.Kind switch
         {
             TyKind.Class or TyKind.Struct or TyKind.Case => t.Def!.ContainingAssembly.Name != "bsharp.core" && t.Def.GetMembers().OfType<IMethodSymbol>().Any(m => m.MethodKind == MethodKind.Destructor)
                 || t.Args.Any(a => RunsUserCode(a, depth + 1)) || t.OwnFields.Any(f => RunsUserCode(f.Type, depth + 1)),
@@ -259,7 +262,7 @@ public sealed class Checker
                 case SDead d: Dead(d.Local); break;
             }
         }
-        if (b.Term is TReturn) Return();
+        if (b.Term is TReturn) { _returnAt = b.Term.At; Return(); }
     }
 
     private static IEnumerable<int> LocalsOf(Rvalue v) => Operands(v).Where(o => o.Place is { Static: null }).Select(o => o.Place!.Local);
@@ -354,6 +357,11 @@ public sealed class Checker
                             foreach (var h in held) Store(new Place(i, [], _b.Locals[i].Ty), h.All);
                 s = ByTypes(args, v.Ty);
                 break;
+            case RInvoke:
+                // A function never returns borrows of its own storage (checked where it is written), only of what it borrowed.
+                s = ByTypes(args, v.Ty);
+                s = s with { Returns = [.. s.Returns.Where(f => f.From != 0 || f.FromInner)] };
+                break;
             default: s = ByTypes(args, v.Ty); break;
         }
         foreach (var (from, inner, to) in s.Stores)
@@ -419,7 +427,8 @@ public sealed class Checker
         foreach (int id in _s.Held[0].Inner) Leaves(_loans[id], true);
         void Leaves(Loan l, bool toInner)
         {
-            if (l.Param >= 0) _returns.Add(new(l.Param, l.Inner, toInner));
+            if (_b.IsClosure && l is { Param: 0, Inner: false }) Report("BS1006", _returnAt, null, "a captured value");
+            else if (l.Param >= 0) _returns.Add(new(l.Param, l.Inner, toInner));
             else if (l.Place is { Static: null } p && !ThroughBorrow(p)) Report("BS1006", l.At, null, Name(p));
         }
     }
@@ -431,6 +440,7 @@ public sealed class Checker
         if (o.Place is not { } p) return Held.None;
         int index = _operand++;
         var root = p.Static is null ? _s.Held[p.Local] : Held.None;
+        if (_reporting && p.Static is null && o.Use != Use.Move && p.Ty.Bare.Kind == TyKind.Delegate) NotInTask(p, root);
         switch (o.Use)
         {
             case Use.Copy:
@@ -441,7 +451,8 @@ public sealed class Checker
                 Read(p);
                 foreach (var (loan, holder) in Active(p.Static is null ? p.Local : -1))
                     if (Overlap(loan.Path, Path(p)) && holder != 0) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder)); break; }
-                if (p.Static is null && p.Projs.All(x => x.Kind is ProjKind.Field or ProjKind.Case)) _s.Moved = _s.Moved.SetItem(Path(p), _stmt?.At);
+                if (p.Static is null && p.Projs.All(x => x.Kind is ProjKind.Field or ProjKind.Case or ProjKind.Capture)) _s.Moved = _s.Moved.SetItem(Path(p), _stmt?.At);
+                if (p.IsLocal && p.Static is null) _s.Held[p.Local] = Held.None; // the borrows go with the value
                 return !p.Ty.HoldsViews ? Held.None : p.IsLocal ? root : Inside(p, root);
             case Use.Share or Use.RefShare:
                 Read(p);
@@ -452,6 +463,19 @@ public sealed class Checker
                 return Borrow(p, !returnRef, index, root, false);
         }
         return Held.None;
+    }
+
+    /// <summary>A function that changes its captures belongs to the task that is running it.</summary>
+    private void NotInTask(Place p, Held held)
+    {
+        if (_b.Locals[p.Local].Symbol is IParameterSymbol q && q.HasAttribute("ConcurrentAttribute")) return;
+        foreach (int l in _live)
+        {
+            if (l == p.Local || !RunsUserCode(_b.Locals[l].Ty)) continue;
+            var loans = _s.Held[l].All;
+            foreach (int id in held.All)
+                if ((_loans[id].Mut || _loans[id].Param >= 0) && loans.Contains(id)) { Report("BS1004", _stmt?.At, _loans[id], Name(p), HolderName(l)); return; }
+        }
     }
 
     /// <summary>Loans of a borrowing value copied out of a bigger one.</summary>
@@ -570,6 +594,7 @@ public sealed class Checker
         var t = _b.Locals[p.Local].Ty;
         foreach (var x in p.Projs)
         {
+            if (x.Kind == ProjKind.Capture && _b.Once && !x.Ty.IsBorrow) { t = x.Ty; continue; }
             if (t.IsBorrow) { Report("BS1003", _stmt?.At, null, Name(p)); return; }
             if (t.Kind == TyKind.Pointer) return;
             if (x.Kind == ProjKind.Index) { Report("BS1010", _stmt?.At, null, Name(new Place(p.Local, p.Projs[..p.Projs.IndexOf(x)], t))); return; }

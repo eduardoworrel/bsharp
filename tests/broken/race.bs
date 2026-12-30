@@ -1,0 +1,14 @@
+using System.Threading;
+using System.Threading.Tasks;
+// Correct in most orders: only exploration finds the lost update every time.
+test "lost update"
+{
+    var n = new Atomic<int>(0);
+    scope { for (int i = 0; i < 2; i++) fork { int v = n.Load(); n.Store(v + 1); }; }
+    Assert.Equal(2, n.Load());
+}
+test "deadlock"
+{
+    var a = new Mutex<int>(0); var b = new Mutex<int>(0);
+    scope { fork { var x = a.Lock(); var y = b.Lock(); }; fork { var y = b.Lock(); var x = a.Lock(); }; }
+}
