@@ -2,6 +2,7 @@ namespace System.Net.Http;
 
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Security;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
@@ -41,6 +42,8 @@ public sealed class HttpClientOptions
     public int MaxHeaderBytes = 65536;
     /// Sent when the request does not say another; empty sends none.
     public string UserAgent = "bsharp";
+    /// How servers of `https` addresses are checked. Without it, they need a certificate that the operating system trusts.
+    public TlsClientOptions? Tls;
     public HttpClientOptions() { }
 }
 
@@ -52,6 +55,9 @@ public layer HttpClient : Http
     private readonly Network _network;
     private readonly HttpClientOptions _options;
     private readonly HttpPool _pool;
+    private readonly TlsDialer _tls;
+    private readonly HostClock _clock = new();
+    private readonly HostRandom _random = new();
 
     public HttpClient() : this(new HostNetwork(), new HttpClientOptions()) { }
     public HttpClient(move HttpClientOptions options) : this(new HostNetwork(), move options) { }
@@ -60,6 +66,7 @@ public layer HttpClient : Http
     {
         _network = move network;
         _pool = new HttpPool(options.IdlePerServer, options.IdleTimeout);
+        _tls = new TlsDialer("http/1.1", Memory.Replace(mut options.Tls, null));
         _options = move options;
     }
 
@@ -120,7 +127,8 @@ public layer HttpClient : Http
     /// One request and its answer.
     private HttpResponse Exchange(move HttpRequest request) fails IoError
     {
-        if (request.Url.Scheme != "http") fail new IoError(IoErrorKind.Unsupported, "request", request.Url.ToString(), $"unknown scheme {request.Url.Scheme}");
+        bool secure = request.Url.Scheme == "https";
+        if (!secure && request.Url.Scheme != "http") fail new IoError(IoErrorKind.Unsupported, "request", request.Url.ToString(), $"unknown scheme {request.Url.Scheme}");
         var key = request.Url.Origin();
         // The server may close an idle connection just as it is used. Then nothing was processed, and trying again is safe
         // for methods that change nothing or give the same result twice.
@@ -132,6 +140,7 @@ public layer HttpClient : Http
         }
         var link = _network.Connect(request.Url.Host, request.Url.Port, _options.ConnectTimeout)?;
         link.WriteTimeout = _options.WriteTimeout;
+        if (secure) provide (_clock, _random) { link = _tls.Connect(move link, request.Url.Host)?; }
         return Try(new Shared<Mutex<HttpWire>>(new Mutex<HttpWire>(new HttpWire(move link))), mut request, key, false)?;
     }
 

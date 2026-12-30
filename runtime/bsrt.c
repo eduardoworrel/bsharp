@@ -402,7 +402,7 @@ void bs_write(int32_t fd, bs_str s) {
     if (fd != 1) { flush_out(); write_all(fd, s.p, (size_t)s.len); return; }
     static int tty = -1;
     lock_out();
-    if (tty < 0) tty = isatty(1);
+    if (tty < 0) tty = isatty(1) || getenv("BSHARP_FLUSH");
     if (s_out_len + (size_t)s.len > sizeof s_out) flush_out();
     if ((size_t)s.len > sizeof s_out) write_all(1, s.p, (size_t)s.len);
     else if (s.len) { memcpy(s_out + s_out_len, s.p, (size_t)s.len); s_out_len += (size_t)s.len; }

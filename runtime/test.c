@@ -310,6 +310,7 @@ static int spawn(const bs_test* t) {
     pid_t pid = fork();
     if (pid < 0) { perror("cannot start a process"); exit(2); }
     if (pid == 0) {
+        if (getenv("BSHARP_FLUSH")) dup2(1, 2); // an editor shows each test's panic before its result
         if (st->quiet) { freopen("/dev/null", "w", stdout); freopen("/dev/null", "w", stderr); }
         run_child(t);
         _exit(0);
@@ -337,7 +338,7 @@ static const bs_test* s_test;
 static tape s_best;
 static int s_code;           // exit code and kind of the failure being shrunk
 static uint64_t s_what;
-static int64_t s_probes, s_probe_max, s_shrink_end;
+static int64_t s_probes, s_probe_max, s_hung, s_shrink_end;
 
 static void save(tape* t) {
     if (!t->val) *t = (tape){ 0, 0, 0, malloc(sizeof st->val), malloc(sizeof st->max), malloc(sizeof st->span), malloc(sizeof st->sched.pick), malloc(sizeof st->sched.options) };
@@ -371,12 +372,14 @@ static bool simpler_than_best(void) {
     if (n != s_best.picks) return n < s_best.picks;
     return memcmp(st->sched.pick, s_best.pick, (size_t)n) < 0;
 }
-static bool shrinking(void) { return s_probes < s_probe_max && clock_ns() < s_shrink_end; }
+static bool shrinking(void) { return s_probes < s_probe_max && s_hung < 25 && clock_ns() < s_shrink_end; }
 /// Runs what `st` holds. If it fails in the same way and is simpler, it becomes the best.
 static bool probe(void) {
     if (!shrinking()) return false;
     s_probes++;
-    if (spawn(s_test) != s_code || st->what != s_what || !simpler_than_best()) return false;
+    int code = spawn(s_test);
+    s_hung += code == EXIT_TIMEOUT;
+    if (code != s_code || st->what != s_what || !simpler_than_best()) return false;
     save(&s_best);
     return true;
 }
@@ -593,14 +596,14 @@ static void reset(void) {
 
 /// Shrinks the failure in `st` and shows the result. Returns false when it cannot be repeated.
 static bool explain(const bs_test* t, int code, int64_t took) {
-    s_test = t; s_code = code; s_what = st->what; s_probes = 0;
+    s_test = t; s_code = code; s_what = st->what; s_probes = s_hung = 0;
     s_probe_max = s_opt.shrink;
-    s_shrink_end = clock_ns() + (code == EXIT_TIMEOUT ? 5 : 20) * 1000000000ll;
+    s_shrink_end = clock_ns() + 120 * 1000000000ll; // the counts end it first, so a slow machine finds the same case
     save(&s_best);
     int64_t trial = st->trial;
     int timeout = st->timeout_ms;
     // A candidate that loops forever should not take the whole limit.
-    int64_t limit = code == EXIT_TIMEOUT ? 200 : 250 + took / 1000000 * 20;
+    int64_t limit = code == EXIT_TIMEOUT ? 200 : 1000 + took / 1000000 * 20;
     if (timeout == 0 || limit < timeout) st->timeout_ms = (int)limit;
     st->quiet = true;
     st->first = trial; st->last = trial + 1;
@@ -618,9 +621,6 @@ static bool explain(const bs_test* t, int code, int64_t took) {
             any |= lower_schedule();
         }
     }
-    printf("FAIL %s", t->name);
-    if (t->property) printf(" (case %" PRId64 ")", trial + 1);
-    printf("\n");
     load(&s_best);
     st->quiet = false; st->show = true;
     if (code == EXIT_TIMEOUT) st->timeout_ms = timeout && timeout < 1000 ? timeout : 1000;
@@ -629,6 +629,9 @@ static bool explain(const bs_test* t, int code, int64_t took) {
     if (n) printf("  with %d task switch%s\n", n, n == 1 ? "" : "es");
     if (!repeats) printf("  this failure did not happen again: the test depends on something besides its input\n");
     else { printf("  replay: %s \"%s\" --replay ", s_opt.command, t->name); print_token(&s_best); printf("\n"); }
+    printf("FAIL %s", t->name);
+    if (t->property) printf(" (case %" PRId64 ")", trial + 1);
+    printf("\n");
     st->timeout_ms = timeout;
     return repeats;
 }
@@ -657,10 +660,10 @@ static bool check_reached(const bs_test* t) {
     bool ok = true;
     for (int i = 0; i < st->reaches; i++)
         if (st->reach[i].hits == 0) {
-            if (ok) printf("FAIL %s\n", t->name);
             printf("  \"%s\" never happened\n", st->reach[i].name);
             ok = false;
         }
+    if (!ok) printf("FAIL %s\n", t->name);
     return ok;
 }
 
@@ -672,7 +675,7 @@ static bool run_property(const bs_test* t, char* note, size_t size) {
     st->reaches = 0;
     for (const char* const* r = t->replays; r && *r; r++) {
         reset();
-        if (!load_token(*r)) { printf("FAIL %s\n  damaged replay token: %s\n", t->name, *r); return false; }
+        if (!load_token(*r)) { printf("  damaged replay token: %s\nFAIL %s\n", *r, t->name); return false; }
         st->quiet = true;
         int64_t began = clock_ns();
         int code = spawn(t);
@@ -694,7 +697,7 @@ static bool run_property(const bs_test* t, char* note, size_t size) {
         next = st->trial + 1;
         if (end && clock_ns() > end) break;
         if (rejected > 1000 && rejected > passed * 20) {
-            printf("FAIL %s\n  only %" PRId64 " of %" PRId64 " cases met the assumptions%s\n", t->name, passed, passed + rejected, st->full ? "; some drew too many values" : "");
+            printf("  only %" PRId64 " of %" PRId64 " cases met the assumptions%s\nFAIL %s\n", passed, passed + rejected, st->full ? "; some drew too many values" : "", t->name);
             return false;
         }
     }
@@ -735,6 +738,25 @@ static bool run_replay(const bs_test* t) {
     if (!load_token(s_opt.replay)) { printf("damaged replay token: %s\n", s_opt.replay); return false; }
     st->show = true;
     return spawn(t) == 0;
+}
+
+/// The debugger runs one test, by its full name, in the process it already controls.
+static int run_here(const bs_test* tests, int count, const char* name) {
+    for (int i = 0; i < count; i++) {
+        const bs_test* t = &tests[i];
+        if (strcmp(t->name, name) != 0) continue;
+        reset();
+        st->seed = (uint64_t)s_opt.seed;
+        st->threads = s_opt.threads;
+        st->timeout_ms = 0;
+        st->last = s_opt.trials ? s_opt.trials : t->property ? t->trials ? t->trials : 100 : 1;
+        if (s_opt.replay && !load_token(s_opt.replay)) { printf("damaged replay token: %s\n", s_opt.replay); return 1; }
+        run_child(t);
+        printf("ok   %s\n", name);
+        return 0;
+    }
+    printf("no test is called \"%s\"\n", name);
+    return 1;
 }
 
 static bool wanted(int i) {
@@ -786,6 +808,8 @@ int bs_test_main(const bs_test* tests, int count, int argc, char** argv) {
         else if (a[0] != '-' && !o->only) o->only = a;
         else { fprintf(stderr, "unknown or incomplete option: %s\n%s", a, usage); return 2; }
     }
+    const char* here = getenv("BSHARP_DEBUG_TEST");
+    if (here) { st = new_state(); return run_here(tests, count, here); }
     // A full name wins over the tests that merely contain it.
     bool exact = false;
     for (int i = 0; i < count && o->only; i++) exact |= strcmp(tests[i].name, o->only) == 0;

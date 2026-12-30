@@ -91,6 +91,8 @@ public static partial class Cli
         new("benchmark", "benchmark [FILES] [-k TEXT]", "time the `[Benchmark]` functions", Benchmark, BenchmarkHelp),
         new("profile", "profile [FILES] [-- ARGS]", "show where a program spends time or memory", Profile, ProfileHelp),
         new("pkg", "pkg COMMAND", "manage dependencies", Pkg, PkgHelp),
+        new("lsp", "lsp", "language server for editors, on standard input and output", BSharp.Tools.LanguageServer.Main),
+        new("dap", "dap", "debug adapter for editors, on standard input and output", BSharp.Tools.DebugAdapter.Main),
         new("corlib", "corlib", "check the base library", _ => CheckLibrary()),
     ];
 
@@ -230,6 +232,7 @@ public static partial class Cli
         var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads", "--all", "--list"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds?", "--explore?", "--trials", "--for", "--replay", "--shrink", "--timeout"] : Array.Empty<string>()]);
         var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"), Windows: a.Has("--windows"));
         if (o.Windows && o.Wasm) throw new CliError("--windows does not go with --wasm or --web");
+        o = o with { DebugMap = command == "build" && !o.Release && !o.Wasm };
         if (o.Web && command == "test") throw new CliError("`test` has no --web; use --wasm");
         var t = Select(a);
         var rest = a.Rest;
@@ -269,6 +272,23 @@ public static partial class Cli
         }
         if (command != "run" || failed != 0) return failed;
         return launch != null ? Launch(launch, o, rest) : throw new CliError("there is no program to run: no file has top-level statements or a `Main`");
+    }
+
+    /// <summary>
+    /// Builds what an editor asked to debug: a file, a folder or a package. Files of a package are built with the
+    /// whole package, as every command does. Null when there are errors, which are already printed.
+    /// </summary>
+    internal static bool BuildForDebugger(IReadOnlyList<string> paths, string output, bool tests)
+    {
+        var a = new Arguments(paths, s_targetFlags, s_targetValues);
+        var o = new BuildOptions(output, Tests: tests, DebugMap: true);
+        var t = Select(a);
+        if (t.Files is { } files) return Driver.Build(files, o, false, Console.Error);
+        var units = t.Units.Where(u => tests ? u.Sources.Count + u.Tests.Count > 0 : u.Sources.Count > 0 && Projects.IsProgram(Projects.Trees(u.Sources))).ToList();
+        if (units.Count != 1) throw new CliError(units.Count == 0 ? tests ? "there are no tests to debug" : "there is no program to debug: no file under src has top-level statements or a `Main`"
+            : $"the workspace has more than one package to debug ({string.Join(", ", units.Select(u => u.Name))}); name the folder of one");
+        var u = units[0];
+        return Check(t.Project!, u, tests ? [.. u.Sources, .. u.Tests] : u.Sources, tests) is { } program && Driver.Emit(program, o, Console.Error);
     }
 
     private static string OutputPath(Project p, Unit u, BuildOptions o, string suffix)

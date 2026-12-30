@@ -36,7 +36,7 @@ abstract class Process
     abstract mut Option<Stream> TakeErrors();
     /// Waits for the end. After `timeout` fails with `TimedOut`, and the child goes on.
     abstract mut ExitStatus Wait(TimeSpan? timeout = null) fails IoError;
-    /// Asks the child to end. It may take its time or refuse.
+    /// Asks the child to end. It may take its time or refuse, except on Windows, which has no such request and ends it at once.
     abstract mut void Terminate() fails IoError;
     abstract mut void Kill() fails IoError;
     /// Lets the child live on its own.

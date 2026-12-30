@@ -21,6 +21,7 @@ suite testing python3 eng/run-testing.py
 suite guide python3 eng/run-guide.py
 { command -v initdb || ls /usr/lib/postgresql/*/bin/initdb; } >/dev/null 2>&1 && suite postgres eng/postgres-tests.sh
 suite cli python3 tests/cli/run.py
+suite tools eng/run-tools.sh
 [ -e /dev/ptmx ] && [ -f eng/run-tty.py ] && suite tty python3 eng/run-tty.py
 if [ "$(uname)" = Linux ] && ! for t in Xvfb xdotool xclip setxkbmap xrdb import; do command -v $t || echo missing; done | grep -q missing; then suite window python3 eng/run-window.py; fi
 # WebAssembly needs the WASI libraries.

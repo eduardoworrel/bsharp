@@ -672,4 +672,95 @@ const mbedtls_pk_info_t mbedtls_rsa_opaque_info = {
 #endif /* MBEDTLS_ECP_RESTARTABLE */
 };
 
+/* B#: Ed25519, computed by Monocypher. */
+#include <monocypher-ed25519.h>
+
+static int ed25519_can_do(mbedtls_pk_type_t type)
+{
+    return type == MBEDTLS_PK_ED25519;
+}
+
+static int ed25519_verify_wrap(mbedtls_pk_context *pk, mbedtls_md_type_t md_alg,
+                               const unsigned char *message, size_t message_len,
+                               const unsigned char *sig, size_t sig_len)
+{
+    if (md_alg != MBEDTLS_MD_NONE || pk->pub_raw_len != 32) {
+        return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
+    }
+    if (sig_len != 64 || crypto_ed25519_check(sig, pk->pub_raw, message, message_len) != 0) {
+        return PSA_ERROR_INVALID_SIGNATURE;
+    }
+    return 0;
+}
+
+static int ed25519_sign_wrap(mbedtls_pk_context *pk, mbedtls_md_type_t md_alg,
+                             const unsigned char *message, size_t message_len,
+                             unsigned char *sig, size_t sig_size, size_t *sig_len)
+{
+    unsigned char seed[32], pair[64], pub[32];
+    size_t len = 0;
+
+    if (md_alg != MBEDTLS_MD_NONE) {
+        return MBEDTLS_ERR_PK_BAD_INPUT_DATA;
+    }
+    if (sig_size < 64) {
+        return MBEDTLS_ERR_PK_BUFFER_TOO_SMALL;
+    }
+    psa_status_t status = psa_export_key(pk->priv_id, seed, sizeof(seed), &len);
+    if (status != PSA_SUCCESS || len != sizeof(seed)) {
+        return PSA_PK_TO_MBEDTLS_ERR(status);
+    }
+    crypto_ed25519_key_pair(pair, pub, seed);
+    crypto_ed25519_sign(sig, pair, message, message_len);
+    *sig_len = 64;
+    mbedtls_platform_zeroize(seed, sizeof(seed));
+    mbedtls_platform_zeroize(pair, sizeof(pair));
+    return 0;
+}
+
+const mbedtls_pk_info_t mbedtls_ed25519_info = {
+    .type = MBEDTLS_PK_ED25519,
+    .name = "Ed25519",
+    .can_do = ed25519_can_do,
+    .verify_func = ed25519_verify_wrap,
+    .sign_func = ed25519_sign_wrap,
+};
+
+int mbedtls_pk_ed25519_set_pubkey(mbedtls_pk_context *pk, const unsigned char *key, size_t len)
+{
+    if (len != 32) {
+        return MBEDTLS_ERR_PK_INVALID_PUBKEY;
+    }
+    memcpy(pk->pub_raw, key, 32);
+    pk->pub_raw_len = 32;
+    pk->bits = 255;
+    pk->ec_family = PSA_ECC_FAMILY_TWISTED_EDWARDS;
+    pk->psa_type = PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_TWISTED_EDWARDS);
+    return 0;
+}
+
+/* The key store does not know the curve, so it keeps the seed as plain data. */
+int mbedtls_pk_ed25519_set_key(mbedtls_pk_context *pk, const unsigned char *seed, size_t len)
+{
+    unsigned char copy[32], pair[64], pub[32];
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+
+    if (len != 32) {
+        return MBEDTLS_ERR_PK_KEY_INVALID_FORMAT;
+    }
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_RAW_DATA);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT);
+    psa_status_t status = psa_import_key(&attributes, seed, len, &pk->priv_id);
+    if (status != PSA_SUCCESS) {
+        return PSA_PK_TO_MBEDTLS_ERR(status);
+    }
+    memcpy(copy, seed, 32);
+    crypto_ed25519_key_pair(pair, pub, copy);
+    mbedtls_platform_zeroize(copy, sizeof(copy));
+    mbedtls_platform_zeroize(pair, sizeof(pair));
+    mbedtls_pk_ed25519_set_pubkey(pk, pub, 32);
+    pk->psa_type = PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS);
+    return 0;
+}
+
 #endif /* MBEDTLS_PK_C */

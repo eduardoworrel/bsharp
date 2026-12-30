@@ -475,6 +475,7 @@
 #define MBEDTLS_SSL_SIG_ANON                 0
 #define MBEDTLS_SSL_SIG_RSA                  1
 #define MBEDTLS_SSL_SIG_ECDSA                3
+#define MBEDTLS_SSL_SIG_ED25519              7 /* B#: RFC 8422, together with 8 in place of the hash */
 
 /*
  * TLS 1.3 signature algorithms

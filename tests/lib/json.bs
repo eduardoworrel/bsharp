@@ -1,0 +1,82 @@
+// JSON without a type of its own.
+using System.Text;
+
+static JsonValue ReadAny(string text) fails JsonError => Json.Parse<JsonValue>(text)?;
+
+@derive(Json, Eq)
+record Order(int Id, List<string> Lines);
+@derive(Json)
+class Event { public string Kind { get; set; } = ""; public JsonValue Data { get; set; } = new(); }
+
+test "any JSON is read, asked and written back"
+{
+    const string text = "{\"user\":{\"name\":\"Ana\",\"age\":41,\"tags\":[\"a\",null,true,1.5]},\"empty\":[{},[]],\"big\":18446744073709551615,\"low\":-9223372036854775808}";
+    var v = ReadAny(text)?;
+    Assert.Equal(text, v.ToString());
+    Assert.Equal("Ana", v["user"]["name"].AsText() ?? "");
+    Assert.Equal(41L, v["user"]["age"].AsInt() ?? 0L);
+    Assert.True(v["user"]["tags"][1].IsNull);
+    Assert.True(v["user"]["tags"][2].AsBool() ?? false);
+    Assert.Equal(1.5, v["user"]["tags"][3].AsFloat() ?? 0.0);
+    Assert.Equal(4, v["user"]["tags"].Count);
+    Assert.True(v["big"].AsInt() == null);
+    // What is not there is null all the way
+    Assert.True(v["no"][3]["name"].IsNull);
+    Assert.True(v["user"]["name"].AsInt() == null);
+    Assert.Equal(0, v["user"]["name"].Items.Count);
+    var names = "";
+    foreach (var (name, _) in v.Members) names += name;
+    Assert.Equal("useremptybiglow", names);
+    foreach (var bad in new[] { "", "{", "[1,]", "{\"a\"}", "nul", "01", "-", "1 2", "{\"a\":1,\"a\":2}", "\"a", "+1", "[1 2]" })
+        if (ReadAny(bad).IsOk) Assert.Fail($"accepted {bad}");
+    foreach (var (number, same) in new[] { ("-0.5", "-0.5"), ("1e3", "1000"), ("123456789012345678901234567890", "1.2345678901234568E+29") }) Assert.Equal(same, ReadAny(number)?.ToString());
+}
+test "JSON is built, compared and copied"
+{
+    var v = JsonValue.Object();
+    v.Set("a", 1);
+    v.Set("b", "x\n");
+    var list = JsonValue.Array();
+    list.Add(1.5);
+    list.Add(new JsonValue());
+    list.Add(true);
+    v.Set("list", move list);
+    Assert.Equal("{\"a\":1,\"b\":\"x\\n\",\"list\":[1.5,null,true]}", v.ToString());
+    var copy = v.Clone();
+    Assert.True(copy.Equals(v));
+    copy.Set("a", 2);
+    Assert.True(!copy.Equals(v));
+    Assert.Equal(1L, v["a"].AsInt() ?? 0L);
+    Assert.True(ReadAny("{\"b\":1.0,\"a\":2}")?.Equals(ReadAny("{\"a\":2,\"b\":1}")?));
+    Assert.Equal(new Order(7, ["x"]), ReadAny("{\"Id\":7,\"Lines\":[\"x\"]}")?.To<Order>()?);
+    Assert.Equal("x", JsonValue.From(new Order(7, ["x"]))["Lines"][0].AsText() ?? "");
+    Assert.True(ReadAny("{\"Id\":\"7\",\"Lines\":[]}")?.To<Order>().IsError);
+}
+test "a member can hold any JSON"
+{
+    var e = Json.Parse<Event>("{\"Kind\":\"moved\",\"Data\":{\"x\":[1,2]}}")?;
+    Assert.Equal(2L, e.Data["x"][1].AsInt() ?? 0L);
+    Assert.Equal("{\"Kind\":\"moved\",\"Data\":{\"x\":[1,2]}}", Json.Write(e));
+    Assert.Equal("{\n  \"x\": [\n    1,\n    2\n  ]\n}", Json.Write(e.Data, new JsonOptions { Indented = true }));
+}
+test "depth is limited"
+{
+    var deep = new StringBuilder();
+    for (int i = 0; i < 100000; i++) deep.Append('[');
+    Assert.True(ReadAny(deep.ToString()).IsError);
+}
+
+@derive(Json, Eq)
+record Job(TimeSpan Every, DateTime Next);
+test "lengths of time"
+{
+    foreach (var (text, iso) in new[] { ("90s", "PT1M30S"), ("PT90S", "PT1M30S"), ("1h30m", "PT1H30M"), ("250ms", "PT0.25S"), ("-1.5s", "-PT1.5S"), ("P2DT3H", "P2DT3H"), ("P1W", "P7D"), ("1ns", "PT0.000000001S"), ("0s", "PT0S"), ("PT0.5H", "PT30M") })
+        Assert.Equal(iso, TimeSpan.Parse(text)?.ToIsoString());
+    foreach (var bad in new[] { "", "-", "P", "PT", "P1", "5", "s", "1s1s", "1s1m", "PT1D", "P1H", "1 s", "1.s", "99999999999d", "PT1s", "1sP" })
+        if (TimeSpan.Read(bad) is TimeSpan t) Assert.Fail($"accepted {bad} as {t}");
+    Assert.Equal("-P106751DT23H47M16.854775808S", new TimeSpan(long.MinValue).ToIsoString());
+    var job = new Job(TimeSpan.FromMinutes(5.0), new DateTime(2026, 12, 30, 17, 40));
+    Assert.Equal("{\"Every\":\"PT5M\",\"Next\":\"2026-12-30T17:40:00Z\"}", Json.Write(job));
+    Assert.Equal(job, Json.Parse<Job>(Json.Write(job))?);
+    Assert.True(Json.Parse<Job>("{\"Every\":5,\"Next\":\"2026-12-30T17:40:00Z\"}").IsError);
+}

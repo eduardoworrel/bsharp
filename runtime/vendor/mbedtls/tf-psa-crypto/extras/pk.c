@@ -116,6 +116,8 @@ const mbedtls_pk_info_t *mbedtls_pk_info_from_type(mbedtls_pk_type_t pk_type)
         case MBEDTLS_PK_ECDSA:
             return &mbedtls_ecdsa_info;
 #endif /* PSA_HAVE_ALG_SOME_ECDSA */
+        case MBEDTLS_PK_ED25519: /* B# */
+            return &mbedtls_ed25519_info;
         default:
             return NULL;
     }
@@ -456,6 +458,13 @@ int mbedtls_pk_can_do_psa(const mbedtls_pk_context *pk, psa_algorithm_t alg,
     /* A context with null pk_info is not set up yet and can't do anything. */
     if (pk == NULL || pk->pk_info == NULL) {
         return 0;
+    }
+
+    /* B#: PSA calls it a signature of a message, but callers here only tell signing from verifying. */
+    if (mbedtls_pk_get_type(pk) == MBEDTLS_PK_ED25519) {
+        return alg == PSA_ALG_PURE_EDDSA &&
+               (usage == PSA_KEY_USAGE_VERIFY_HASH ||
+                (usage == PSA_KEY_USAGE_SIGN_HASH && !mbedtls_svc_key_id_is_null(pk->priv_id)));
     }
 
     /* Check algorithm <-> usage compatibility. */

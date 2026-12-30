@@ -30,10 +30,10 @@ test "reversing twice changes nothing" (List<int> xs)
 When a case fails, the runner looks for a simpler one that fails in the same way, and prints it with a command that repeats it:
 
 ```
-FAIL number (case 1)
   x = 1000
 panic: expected true
   replay: bsharp test a.bs -k "number" --replay bs1_Ac8P
+FAIL number (case 1)
 ```
 
 Paste the token in `[Replay("bs1_Ac8P")]` to run that case first from then on.

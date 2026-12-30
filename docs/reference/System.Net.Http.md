@@ -130,6 +130,8 @@ class HttpClientOptions
     int MaxHeaderBytes;
     /// Sent when the request does not say another; empty sends none.
     string UserAgent;
+    /// How servers of `https` addresses are checked. Without it, they need a certificate that the operating system trusts.
+    TlsClientOptions? Tls;
     HttpClientOptions();
 }
 ```
@@ -213,6 +215,10 @@ class HttpRequest
     string? GetQuery(string name);
     string? GetCookie(string name);
     mut void SetContent(string type, move HttpBody body);
+    /// A request whose body is a value as JSON.
+    static HttpRequest Json<[Derives(typeof(System.Text.Json))] T>(string method, string url, T value) fails IoError;
+    /// The body as a type. `limit` is its largest size in bytes.
+    mut T ReadJson<[Derives(typeof(System.Text.Json))] T>(int limit = 16777216) fails IoError, JsonError;
     /// `Authorization: Basic`.
     mut void SetBasicAuth(string user, string password);
     mut void SetBearer(string token);
@@ -234,6 +240,7 @@ class HttpResponse
     HttpResponse(int status);
     HttpResponse(int status, string type, move HttpBody body) : this(status);
     static HttpResponse Text(string text, int status = 200);
+    static HttpResponse Json<[Derives(typeof(System.Text.Json))] T>(T value, int status = 200);
     static HttpResponse Html(string html, int status = 200);
     static HttpResponse Data(string type, move byte[] data);
     /// 204, for an operation with nothing to say.
@@ -245,6 +252,8 @@ class HttpResponse
     /// Goes on only with a 2xx status.
     move HttpResponse EnsureSuccess() fails HttpStatusError;
     mut string ReadText(int limit = int.MaxValue) fails IoError;
+    /// The body as a type, whatever the status is. `limit` is its largest size in bytes.
+    mut T ReadJson<[Derives(typeof(System.Text.Json))] T>(int limit = int.MaxValue) fails IoError, JsonError;
     mut void SetCookie(Cookie cookie);
 }
 ```
@@ -285,6 +294,7 @@ class HttpServer
     /// Listens on every address of this machine; port 0 picks a free one.
     static HttpServer Listen(int port) needs Network fails IoError;
     static HttpServer Listen(EndPoint at) needs Network fails IoError;
+    static HttpServer Listen(EndPoint at, move HttpServerOptions options) needs Network fails IoError;
     EndPoint Local { get; }
     /// Stops accepting. Requests being answered finish, and `Run` returns when they do.
     void Stop();
@@ -311,6 +321,8 @@ class HttpServerOptions
     TimeSpan BodyTimeout;
     /// How long a connection may wait for its next request.
     TimeSpan IdleTimeout;
+    /// Serves HTTPS, with this certificate, instead of HTTP.
+    TlsServerOptions? Tls;
     HttpServerOptions();
 }
 ```

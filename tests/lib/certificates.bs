@@ -110,7 +110,7 @@ test "writing certificates"
             Assert.True(q.Sign(key.PublicKey, middle, key).Error.Kind == CryptoErrorKind.InvalidKey);
         }
         var self = CertificateRequest.For("CN=dev", TimeSpan.FromHours(24));
-        Assert.True(self.SignSelf(PrivateKey.Generate(KeyAlgorithm.Ed25519)).Error.Kind == CryptoErrorKind.Unsupported);
+        Assert.True(self.SignSelf(PrivateKey.Generate(KeyAlgorithm.X25519)).Error.Kind == CryptoErrorKind.Unsupported);
         self.Names.Add(new CertificateName(CertificateNameKind.Address, "not an address"));
         Assert.True(self.SignSelf(PrivateKey.Generate(KeyAlgorithm.P256)).IsError);
     }
@@ -141,5 +141,33 @@ test "the certificates of the system"
         Directory.Create("/etc/ssl/certs")?;
         File.WriteAllText("/etc/ssl/certs/ca-certificates.crt", RootPem())?;
         Assert.Equal(1, TrustStore.System()?.Count);
+    }
+}
+test "Ed25519 certificates"
+{
+    provide (new ManualClock(new DateTime(2027, 5, 1)), new SeededRandom(1))
+    {
+        var rootKey = PrivateKey.Generate(KeyAlgorithm.Ed25519);
+        var forRoot = CertificateRequest.For("CN=Root", TimeSpan.FromHours(2400));
+        forRoot.IsAuthority = true;
+        var root = forRoot.SignSelf(rootKey)?;
+        var key = PrivateKey.Generate(KeyAlgorithm.Ed25519);
+        var q = CertificateRequest.For("CN=leaf", TimeSpan.FromHours(240));
+        q.AddDnsName("service.test");
+        var leaf = q.Sign(key.PublicKey, root, rootKey)?;
+        Assert.True(leaf.PublicKey.Equals(key.PublicKey));
+        var roots = new TrustStore();
+        roots.Add(root);
+        leaf.Verify(roots, "service.test")?;
+        Certificate.FromPem(leaf.ToPem())?.Verify(roots, "service.test")?;
+        Assert.True(WhyNot(leaf, roots, "other.test").Contains("another host"));
+
+        // No parameters after the algorithm, which other programs insist on (RFC 8410), and a signature that no other bytes have.
+        Assert.True(Hex.Encode(leaf.Der).ToLower().Contains("300506032b6570"));
+        var changed = Bytes.Clone(leaf.Der);
+        changed[changed.Length - 1] ^= 1;
+        Assert.True(WhyNot(Certificate.FromDer(changed)?, roots, "service.test").Contains("no trusted authority"));
+
+        Assert.True(q.ToPkcs10(key)?.StartsWith("-----BEGIN CERTIFICATE REQUEST-----\nMI"));
     }
 }

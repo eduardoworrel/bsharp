@@ -16,13 +16,13 @@ public sealed class TlsIdentity
     internal PrivateKey Key;
     private TlsIdentity(move CertificateChain chain, move PrivateKey key) { Chain = move chain; Key = move key; }
 
-    /// Fails if the key is not the one of the first certificate, or is Ed25519 or X25519, which TLS does not support here.
+    /// Fails if the key is not the one of the first certificate, or is X25519, which cannot sign.
     public static TlsIdentity Create(List<Certificate> certificates, PrivateKey key) fails CryptoError
     {
         const string operation = "use certificate for TLS";
         if (certificates.Count == 0) fail new CryptoError(CryptoErrorKind.InvalidData, operation);
         if (!certificates[0].PublicKey.Equals(key.PublicKey)) fail new CryptoError(CryptoErrorKind.InvalidKey, operation);
-        if (key.Algorithm == KeyAlgorithm.Ed25519 || key.Algorithm == KeyAlgorithm.X25519) fail new CryptoError(CryptoErrorKind.Unsupported, operation);
+        if (key.Algorithm == KeyAlgorithm.X25519) fail new CryptoError(CryptoErrorKind.Unsupported, operation);
         var chain = new CertificateChain();
         foreach (var c in certificates) chain.Add(c.Der)?;
         return new TlsIdentity(move chain, key.Clone());
@@ -37,6 +37,9 @@ public sealed class TlsClientOptions
     internal bool TrustAnyone;
     /// Protocols to offer (ALPN), the preferred one first, as in "h2" and "http/1.1".
     public List<string> Protocols = new();
+    /// Makes later connections to a server cheaper with what it gave in earlier ones of the same `TlsClient`. The server's certificate
+    /// was checked in the first one, for the same name, and must still be within its dates.
+    public bool ResumeSessions = true;
     /// For servers that ask who the client is.
     public List<TlsIdentity> Identities = new();
     public TlsVersion MinimumVersion = TlsVersion.Tls12;
@@ -60,6 +63,9 @@ public sealed class TlsServerOptions
     /// Protocols accepted (ALPN), the preferred one first. A client that offers only others is refused.
     public List<string> Protocols = new();
     public ClientCertificates ClientCertificates = global::System.Net.Security.ClientCertificates.Ignore;
+    /// Lets clients resume a session for up to a day, also when they come back in another connection. Servers that require certificates
+    /// of clients never do, so that each connection is checked.
+    public bool ResumeSessions = true;
     /// The authorities that sign the certificates of clients.
     public TrustStore ClientRoots = new();
     public TlsVersion MinimumVersion = TlsVersion.Tls12;
@@ -76,7 +82,7 @@ public sealed class TlsClient
 {
     private readonly Shared<TlsConfig> _config;
     public TlsClient(move TlsClientOptions options)
-        => _config = new Shared<TlsConfig>(new TlsConfig(false, move options.Roots, options.TrustAnyone ? 0 : 2, move options.Identities, options.Protocols, options.MinimumVersion, options.MaximumVersion, options.HandshakeTimeout));
+        => _config = new Shared<TlsConfig>(new TlsConfig(false, move options.Roots, options.TrustAnyone ? 0 : 2, move options.Identities, options.Protocols, options.MinimumVersion, options.MaximumVersion, options.HandshakeTimeout, options.ResumeSessions));
 
     /// Agrees on the encryption and checks that the server is `host`, a name or an address. Nothing is sent to a server that fails the check.
     public TlsConnection Connect(move Connection inner, string host) fails IoError needs Clock, Random
@@ -98,7 +104,7 @@ public sealed class TlsServer
     public TlsServer(move TlsServerOptions options)
     {
         if (options.Identities.Count == 0) Rt.Panic("a TLS server needs a certificate");
-        _config = new Shared<TlsConfig>(new TlsConfig(true, move options.ClientRoots, options.ClientCertificates == ClientCertificates.Require ? 2 : 0, move options.Identities, options.Protocols, options.MinimumVersion, options.MaximumVersion, options.HandshakeTimeout));
+        _config = new Shared<TlsConfig>(new TlsConfig(true, move options.ClientRoots, options.ClientCertificates == ClientCertificates.Require ? 2 : 0, move options.Identities, options.Protocols, options.MinimumVersion, options.MaximumVersion, options.HandshakeTimeout, options.ResumeSessions && options.ClientCertificates == ClientCertificates.Ignore));
     }
     /// Waits for the client's side of the exchange, so call it in the task that serves the connection, not in the one that accepts others.
     public TlsConnection Accept(move Connection inner) fails IoError needs Clock, Random
@@ -147,6 +153,8 @@ public sealed class TlsConnection : Connection
     public string Protocol() { var e = _session.Value.Engine.Lock(); return TlsNative.Text(e.Value.Handle, true); }
     public string CipherSuite() { var e = _session.Value.Engine.Lock(); return TlsNative.Text(e.Value.Handle, false); }
     public TlsVersion Version { get { var e = _session.Value.Engine.Lock(); return (TlsVersion)TlsNative.Version(e.Value.Handle); } }
+    /// Whether this connection goes on from the keys of an earlier one instead of checking the certificate again.
+    public bool IsResumed { get { var e = _session.Value.Engine.Lock(); return TlsNative.Resumed(e.Value.Handle); } }
     /// What the other side sent, its own certificate first. Empty on servers that do not ask for one.
     public List<Certificate> PeerCertificates()
     {
@@ -171,11 +179,12 @@ internal sealed class TlsConfig
     private readonly TrustStore _roots;
     private readonly List<TlsIdentity> _identities;
 
-    internal TlsConfig(bool server, move TrustStore roots, int check, move List<TlsIdentity> identities, List<string> protocols, TlsVersion minimum, TlsVersion maximum, TimeSpan? timeout)
+    internal TlsConfig(bool server, move TrustStore roots, int check, move List<TlsIdentity> identities, List<string> protocols, TlsVersion minimum, TlsVersion maximum, TimeSpan? timeout, bool resume)
     {
         if (minimum > maximum) Rt.Panic("the minimum TLS version is above the maximum");
         Handle = TlsNative.NewConfig(server);
         Timeout = timeout;
+        if (resume) TlsNative.Resume(Handle);
         TlsNative.Versions(Handle, (int)minimum, (int)maximum);
         TlsNative.Trust(Handle, roots.Chain.Handle, check);
         foreach (var i in identities)
@@ -351,6 +360,8 @@ internal static class TlsNative
     [Native("bstls_config_free")] internal static extern void FreeConfig(long config);
     [Native("bstls_config_versions")] internal static extern void Versions(long config, int minimum, int maximum);
     [Native("bstls_config_trust")] internal static extern void Trust(long config, long roots, int mode);
+    [Native("bstls_config_resume")] internal static extern void Resume(long config);
+    [Native("bstls_resumed")] internal static extern bool Resumed(long engine);
     [Native("bstls_config_identity")] internal static extern int Identity(long config, long chain, int algorithm, byte[] secret, byte[] open);
     [Native("bstls_config_protocols")] internal static extern int Protocols(long config, byte[] packed);
     [Native("bstls_open")] internal static extern long Open(long config, string host, byte[] address, long now, byte[] seed);

@@ -1,0 +1,4 @@
+int n = 21;
+string text = $"{Twice(n)}";
+Console.WriteLine(text);
+return 3;
