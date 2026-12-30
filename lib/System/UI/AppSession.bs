@@ -1,0 +1,96 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+/// An app shown by a terminal or a window, one event at a time. Sizes and positions are in the units of `metrics`.
+internal sealed class AppSession<[Owned] M>
+{
+    private Host<M> _host;
+    private Scene _scene = new();
+    private TextMetrics _metrics;
+    private int _lineUnits;
+    private int _width;
+    private int _height;
+    private bool _stale = true;
+
+    public AppSession(move App<M> app, move TextMetrics metrics, int lineUnits, int width, int height, long now)
+    {
+        _host = new Host<M>(move app, now);
+        _metrics = move metrics;
+        _lineUnits = lineUnits;
+        _width = width;
+        _height = height;
+    }
+
+    public view Scene Scene => _scene;
+    public bool IsRunning => _host.IsRunning;
+    public int Wait(long now) => _host.Wait(now);
+    public mut void Stop() => _host.Stop();
+
+    private mut void Refresh(long now)
+    {
+        var scrolls = new List<ScrollPosition>();
+        foreach (var n in _scene.Tree.Nodes)
+            if (n.Kind == NodeKind.Scroll && n.Key.Length > 0) { var at = _scene.ScrollOf(n.Key); scrolls.Add(new ScrollPosition(n.Key.Hash(), at.Item1 / _metrics.UnitY, at.Item2 / _metrics.UnitY)); }
+        _scene.Show(_host.View(_width / _metrics.UnitX, _height / _metrics.UnitY, _lineUnits, move scrolls, now), _metrics, _width, _height);
+        _stale = false;
+    }
+
+    /// Brings the elements up to date with the app: needed before drawing.
+    public mut void Prepare(long now) { if (_stale) Refresh(now); }
+
+    /// Runs one thing that is due. Returns false when there is nothing left to do now.
+    public mut bool Step(long now)
+    {
+        if (_stale) { Refresh(now); return true; }
+        if (!_host.Advance(now)) return false;
+        _stale = true;
+        return true;
+    }
+
+    public bool HasEffects => !_stale && _host.HasEffects;
+    /// Next request of the app that the scene cannot handle by itself.
+    public mut Option<Effect> TakeEffect()
+    {
+        var e = _host.TakeEffect();
+        switch (e)
+        {
+            case Focus(var key): if (_scene.FocusKey(key)) _stale = true; return Option<Effect>.None;
+            case Quit: _host.Stop(); return Option<Effect>.None;
+            default: return Option<Effect>.Some(move e);
+        }
+    }
+
+    private mut void Act(long now)
+    {
+        while (_scene.HasActions) if (_host.Do(_scene.TakeAction(), now)) break;
+        _stale = true;
+    }
+
+    /// Returns whether the key did something.
+    public mut bool Press(Key key, long now)
+    {
+        if (_stale) Refresh(now);
+        int f = _scene.Focused;
+        bool typing = f >= 0 && _scene.Tree.Nodes[f].IsEditor;
+        if (typing && _scene.Press(_metrics, key)) { Act(now); return true; }
+        if (_host.Shortcut(key, now)) { _stale = true; return true; }
+        if (!typing && _scene.Press(_metrics, key)) { Act(now); return true; }
+        return false;
+    }
+    public mut void Point(Pointer p, long now)
+    {
+        if (_stale) Refresh(now);
+        if (_scene.Point(_metrics, p)) Act(now);
+    }
+    public mut void Paste(string text, long now)
+    {
+        if (_stale) Refresh(now);
+        if (_scene.Insert(text)) Act(now);
+    }
+    public mut void Answer(int request, move Response response, long now) { if (_host.Answer(request, move response, now)) _stale = true; }
+    public mut void Resize(int width, int height) { _width = width; _height = height; _stale = true; }
+    /// The size of everything changed: the window went to a screen with another density.
+    public mut void Rescale(move TextMetrics metrics) { _metrics = move metrics; _stale = true; }
+}

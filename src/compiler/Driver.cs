@@ -83,11 +83,16 @@ public static class Driver
         var cfile = target + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", target, "-fno-strict-aliasing"];
+        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c).SelectMany(f => OperatingSystem.IsMacOS() && !o.Wasm && Path.GetFileName(f) == "win.c" ? (string[])["-x", "objective-c", f, "-x", "none"] : [f]), "-o", target, "-fno-strict-aliasing"];
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi", "-Wl,-z,stack-size=1048576"]);
         else args.AddRange(["-fuse-ld=lld", "-lm", "-pthread"]);
+        if (!o.Wasm && c.Contains("bs_win_"))
+        {
+            if (OperatingSystem.IsWindows()) args.AddRange(["-lgdi32", "-luser32", "-lshell32", "-ladvapi32"]);
+            if (OperatingSystem.IsMacOS()) args.AddRange(["-framework", "Cocoa"]);
+        }
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();

@@ -185,6 +185,32 @@ void bs_web_focus(int32_t id, bool inside);
 void bs_web_ask(int32_t what, int32_t number, bs_str a, bs_str b);
 int32_t bs_web_size(bool height);
 
+int64_t bs_gfx_new(int32_t w, int32_t h);
+int64_t bs_gfx_copy(int64_t picture);
+void bs_gfx_free(int64_t picture);
+void bs_gfx_size(int64_t picture, int32_t* w, int32_t* h);
+int32_t bs_gfx_pixel(int64_t picture, int32_t x, int32_t y);
+const uint32_t* bs_gfx_pixels(int64_t picture);
+void bs_gfx_clip(int64_t picture, int32_t l, int32_t t, int32_t r, int32_t b);
+void bs_gfx_rect(int64_t picture, int32_t x, int32_t y, int32_t w, int32_t h, int32_t color);
+void bs_gfx_box(int64_t picture, double x, double y, double w, double h, double radius, double stroke, int32_t color);
+void bs_gfx_line(int64_t picture, double x1, double y1, double x2, double y2, double thickness, int32_t color);
+void bs_gfx_text(int64_t picture, double x, double y, bs_str text, double size, int32_t style, int32_t color);
+double bs_gfx_text_width(bs_str text, double size, int32_t style);
+bool bs_gfx_save(int64_t picture, bs_str path);
+
+bool bs_win_open(bs_str title, int32_t w, int32_t h);
+void bs_win_close(void);
+void bs_win_size(int32_t* w, int32_t* h);
+double bs_win_scale(void);
+bool bs_win_dark(void);
+void bs_win_title(bs_str title);
+void bs_win_copy(bs_str text);
+void bs_win_browse(bs_str address);
+void bs_win_cursor(int32_t kind);
+void bs_win_show(int64_t picture);
+int32_t bs_win_read(int32_t timeout, int32_t* code, int32_t* c, int32_t* mods, int32_t* x, int32_t* y, bs_str* text);
+
 // ---- tasks (bstask.c) ----
 
 // Scheduling decisions of a deterministic run: `prefix` of them are imposed, the rest are recorded.
