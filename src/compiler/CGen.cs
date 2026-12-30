@@ -17,6 +17,9 @@ public sealed partial class CGen
     private readonly Dictionary<ISymbol, Ty> _staticFields = new(SymbolEqualityComparer.Default);
     private int _next;
 
+    /// <summary>C name and B# name of every generated function.</summary>
+    public IEnumerable<(string C, string Name)> FunctionNames => _functions.Select(f => (f.Value, f.Key.Def.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)));
+
     public CGen(Func<IMethodSymbol, MirBody?> bodies, List<Diag> diags, bool lines) { _bodies = bodies; _diags = diags; _lines = lines; }
 
     // ---- program ----
@@ -126,6 +129,7 @@ public sealed partial class CGen
 
         public void Write(string head)
         {
+            Position(body.Method is null ? null : SymbolFacts.Syntax(body.Method));
             _sb.Append("static ").Append(head).Append(" {\n");
             int declarations = _sb.Length;
             foreach (var l in body.Locals)
@@ -140,7 +144,7 @@ public sealed partial class CGen
                     continue;
                 }
                 if (l.Ty.Kind == TyKind.Void) continue;
-                _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? " // " + l.Name : "")}\n");
+                _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? $" /* {l.Name} */" : "")}\n");
             }
             foreach (var b in Reachable())
             {
@@ -156,7 +160,17 @@ public sealed partial class CGen
                 }).Append('\n');
             }
             _sb.Append("}\n").Insert(declarations, _decls);
-            g._code.Append(_sb);
+            if (!g._lines) { g._code.Append(_sb); return; }
+            // The C compiler adds one to the line at every line break, so what comes from one line of B# stays in one line of C.
+            bool open = false;
+            foreach (var l in _sb.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                bool directive = l[0] == '#';
+                if (directive && open) g._code.Append('\n');
+                g._code.Append(l).Append(directive ? '\n' : ' ');
+                open = !directive;
+            }
+            g._code.Append("\n#line 1 \"<generated>\"\n");
         }
 
         private IEnumerable<Block> Reachable()
@@ -173,15 +187,14 @@ public sealed partial class CGen
             return order;
         }
 
-        private int _line = -1;
+        private string? _file;
         private void Position(SyntaxNode? at)
         {
             if (!g._lines || at is null) return;
             var p = at.SyntaxTree.GetLineSpan(at.Span);
             int line = p.StartLinePosition.Line + 1;
-            if (line == _line) return;
-            _line = line;
-            _sb.Append($"#line {line} {CStr(p.Path)}\n");
+            _sb.Append(p.Path == _file ? $"#line {line}\n" : $"#line {line} {CStr(p.Path)}\n");
+            _file = p.Path;
         }
 
         public static string Zero(Ty t) => t.Kind switch

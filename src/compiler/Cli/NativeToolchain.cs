@@ -32,7 +32,7 @@ public static class NativeToolchain
         if (o.Sanitize != null) a.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         // The sampler walks frame pointers and reads line tables.
         if (o.Measure >= Measure.Profile) a.AddRange(["-g", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls"]);
-        if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup"]);
+        if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup", "-D_Exit=bs_perf_exit"]);
         if (o.Wasm) a.AddRange(Wasi());
         else if (OperatingSystem.IsWindows()) a.AddRange(["-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS"]);
         
@@ -62,15 +62,17 @@ public static class NativeToolchain
     {
         var flags = CompileFlags(o);
         // The runtime rarely changes, so its objects are kept between builds.
-        var (objects, error) = Runtime(flags, o);
+        bool perf = o.Measure != Measure.None || File.ReadAllText(cfile).Contains("bs_perf_");
+        var (objects, error) = Runtime(flags, perf);
         if (error != null) return error;
+        if (perf) flags.AddRange(["-include", Path.Combine(RuntimeDir, "perf.h")]);
         var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. objects, "-o", o.Output, .. LinkFlags(o)]);
         return code == 0 ? null : err;
     }
 
-    private static (List<string> Objects, string? Error) Runtime(List<string> flags, BuildOptions o)
+    private static (List<string> Objects, string? Error) Runtime(List<string> flags, bool perf)
     {
-        var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => o.Measure != Measure.None || Path.GetFileName(f) != "perf.c").Order(StringComparer.Ordinal).ToList();
+        var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => perf || Path.GetFileName(f) != "perf.c").Order(StringComparer.Ordinal).ToList();
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var cc = new FileInfo(Compiler);
         h.AppendData(Encoding.UTF8.GetBytes(string.Join('\0', flags) + $"\0{cc.FullName}\0{(cc.ResolveLinkTarget(true) ?? cc).LastWriteTimeUtc.Ticks}"));

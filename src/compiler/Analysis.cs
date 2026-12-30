@@ -57,6 +57,9 @@ public sealed class Analysis
         return a;
     }
 
+    /// <summary>Makes another function the entry point: a class without namespace and one of its methods.</summary>
+    public void StartAt(string type, string method) => Main = _bodies.Keys.First(m => m.Name == method && m.ContainingType.Name == type);
+
     private static void Register(CSharpCompilation c)
     {
         Models.Register(c);

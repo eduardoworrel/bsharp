@@ -37,6 +37,7 @@ public static class Driver
         var cfile = o.Output + ".c";
         File.WriteAllText(cfile, c);
         if (NativeToolchain.Compile(cfile, o) is { } err) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
+        if (o.Measure >= Measure.Profile) File.WriteAllLines(o.Output + ".names", gen.FunctionNames.Select(n => $"{n.C}\t{n.Name}"));
         if (!o.KeepC) File.Delete(cfile);
         return true;
     }

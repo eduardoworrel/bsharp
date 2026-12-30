@@ -78,6 +78,9 @@ public static partial class Cli
           --explore [N]        try every order with at most N interruptions (default 2)
           --threads            use real threads instead of the deterministic scheduler
         """),
+        new("lint", "lint [FILES] [--fix]", "find code that compiles but can be better", Lint, LintHelp),
+        new("benchmark", "benchmark [FILES] [-k TEXT]", "time the `[Benchmark]` functions", Benchmark, BenchmarkHelp),
+        new("profile", "profile [FILES] [-- ARGS]", "show where a program spends time or memory", Profile, ProfileHelp),
         new("pkg", "pkg COMMAND", "manage dependencies", Pkg, PkgHelp),
         new("corlib", "corlib", "check the base library", _ => CheckLibrary()),
     ];
