@@ -175,13 +175,14 @@ public sealed class TestPlan
     /// <summary>Nothing to compile or run.</summary>
     public bool Nothing => _run.Count == 0 && _keys.Count > 0;
 
+    /// <param name="package">Equal tests of two packages are two tests.</param>
     /// <param name="all">Run every test, even the unchanged ones.</param>
-    public TestPlan(string c, IReadOnlyList<(string Row, string Entry)> tests, BuildOptions o, IReadOnlyList<string> args, bool all)
+    public TestPlan(string package, string c, IReadOnlyList<(string Row, string Entry)> tests, BuildOptions o, IReadOnlyList<string> args, bool all)
     {
         bool named = args.Count > 0 && !args[0].StartsWith('-');
         _all = all || named || args.Any(s_unrepeatable.Contains);
         if (args.Any(s_unrepeatable.Contains)) return;
-        var affected = new Affected(c, Affected.Setup(o, named ? args.Skip(1) : args));
+        var affected = new Affected(c, package + "\n" + Affected.Setup(o, named ? args.Skip(1) : args));
         _keys = tests.Select(t => affected.Key(t.Row, t.Entry)).ToList();
         var passed = _all ? [] : Affected.Passed();
         for (int i = 0; i < _keys.Count; i++) if (_keys[i] is { } k && passed.Contains(k)) Unchanged++; else _run.Add(i);

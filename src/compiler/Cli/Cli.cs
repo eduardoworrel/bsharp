@@ -253,7 +253,7 @@ public static partial class Cli
                 if (t.Only != null) p.Tests.RemoveAll(x => !t.Only.Contains(Path.GetFullPath(x.Method.Locations[0].SourceTree!.FilePath)));
                 if (t.Units.Count > 1) Console.WriteLine($"{u.Name}:");
                 var output = OutputPath(project, u, o, "-tests");
-                failed |= tests.Run(output, wanted => Driver.Emit(p, o with { Output = output }, Console.Error, wanted));
+                failed |= tests.Run(u.Name, output, wanted => Driver.Emit(p, o with { Output = output }, Console.Error, wanted));
                 continue;
             }
             if (Check(project, u, command == "check" ? u.Files : u.Sources, command == "check") is not { } program) { failed = 1; continue; }
@@ -284,7 +284,7 @@ public static partial class Cli
         o = o with { Output = Path.GetFullPath(output) };
         try
         {
-            if (command == "test") return tests.Run(o.Output, wanted => Driver.Build(files, o, false, Console.Error, wanted));
+            if (command == "test") return tests.Run("", o.Output, wanted => Driver.Build(files, o, false, Console.Error, wanted));
             if (!Driver.Build(files, o, command == "check", Console.Error)) return 1;
             return command == "run" ? Launch(o.Output, o, rest) : 0;
         }
@@ -294,10 +294,10 @@ public static partial class Cli
     /// <summary>Runs the tests that something changed for.</summary>
     private sealed record TestRun(BuildOptions Options, IReadOnlyList<string> Args, bool All, string Repeat)
     {
-        public int Run(string program, Func<Func<string, IReadOnlyList<(string Row, string Entry)>, bool>, bool> build)
+        public int Run(string package, string program, Func<Func<string, IReadOnlyList<(string Row, string Entry)>, bool>, bool> build)
         {
             TestPlan? plan = null;
-            if (!build((c, tests) => { plan = new TestPlan(c, tests, Options, Args, All); return !plan.Nothing; })) return 1;
+            if (!build((c, tests) => { plan = new TestPlan(package, c, tests, Options, Args, All); return !plan.Nothing; })) return 1;
             if (plan!.Nothing) { Console.WriteLine($"0 passed, 0 failed, {plan.Unchanged} unchanged"); return 0; }
             var report = program + ".passed";
             int code = Launch(program, Options, [.. Args, "--command", Repeat, .. plan.Arguments(report)]);
