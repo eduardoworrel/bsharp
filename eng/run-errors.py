@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Checks tests/errors/*.bs: a line ending in `//! CODE...` must give exactly those codes; other lines none."""
+"""Checks tests/errors/*.bs and examples/rejected/*.bs: a line ending in `//! CODE...` must give exactly those codes; other lines none."""
 import glob, os, re, subprocess, sys
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 bsharp = os.environ.get("BSHARP") or root + "/bsharp"
 bad = 0
-for f in sorted(glob.glob(root + "/tests/errors/*.bs")):
+for f in sorted(glob.glob(root + "/tests/errors/*.bs")) + sorted(glob.glob(root + "/examples/rejected/*.bs")):
     if sys.argv[1:] and os.path.basename(f)[:-3] not in sys.argv[1:]: continue
     text = open(f).read().split("\n")
     out = subprocess.run([bsharp, "check", f], capture_output=True, text=True)

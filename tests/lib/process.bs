@@ -1,12 +1,16 @@
 using System.Diagnostics;
 using System.IO;
 
+// These run the usual programs of a POSIX system. tests/run/child.bs checks the same things on every system, with itself as the child.
+static bool HasShell() needs Environment => Environment.Platform() != Platform.Windows;
+
 static string ProcessKind<T>(Result<T, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
 
 test "running programs on the host"
 {
-    provide (new HostProcesses())
+    provide (new HostProcesses(), new HostEnvironment())
     {
+        if (!HasShell()) return;
         var r = Processes.Run(new ProcessStart("printf", "%s|", "a b", "\"c\"", "", "$HOME"))?;
         Assert.Equal("a b|\"c\"||$HOME|", r.OutputText());
         Assert.True(r.Status.IsSuccess);
@@ -25,8 +29,9 @@ test "running programs on the host"
 }
 test "much data in every direction does not block"
 {
-    provide (new HostProcesses())
+    provide (new HostProcesses(), new HostEnvironment())
     {
+        if (!HasShell()) return;
         var big = new byte[3000000];
         Bytes.Fill(mut big, 0, big.Length, 120);
         var r = Processes.Run(new ProcessStart("sh", "-c", "tee /dev/stderr"), big, null)?;
@@ -38,8 +43,9 @@ test "much data in every direction does not block"
 }
 test "directory and variables"
 {
-    provide (new HostProcesses())
+    provide (new HostProcesses(), new HostEnvironment())
     {
+        if (!HasShell()) return;
         var p = new ProcessStart("sh", "-c", "pwd; echo \"$A-$B-${PATH:+path}\"");
         p.WorkingDirectory = "/";
         p.SetVariable("A", "1");
@@ -58,8 +64,9 @@ test "directory and variables"
 }
 test "time limits kill the child"
 {
-    provide (new HostProcesses())
+    provide (new HostProcesses(), new HostEnvironment())
     {
+        if (!HasShell()) return;
         Assert.Equal("TimedOut", ProcessKind(Processes.Run(new ProcessStart("sleep", "60"), new byte[0], TimeSpan.FromMilliseconds(50))));
         var p = Processes.Start(new ProcessStart("sleep", "60"))?;
         Assert.Equal("TimedOut", ProcessKind(p.Wait(TimeSpan.FromMilliseconds(20))));
@@ -72,8 +79,9 @@ test "time limits kill the child"
 }
 test "talking to a child through pipes"
 {
-    provide (new HostProcesses())
+    provide (new HostProcesses(), new HostEnvironment())
     {
+        if (!HasShell()) return;
         var start = new ProcessStart("sh", "-c", "while read x; do echo \"[$x]\"; done; echo end >&2");
         start.Input = StreamMode.Pipe;
         start.Output = StreamMode.Pipe;

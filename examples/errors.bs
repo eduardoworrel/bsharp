@@ -1,0 +1,60 @@
+// Errors are values: a function lists what can go wrong, and a caller has to deal with it. There are no exceptions.
+//   bsharp run examples/errors.bs
+
+record UnknownItem(string Name);
+record OutOfStock(string Name, int Left);
+
+class Shop
+{
+    private Dictionary<string, int> _stock = new() { { "nail", 100 }, { "saw", 1 } };
+
+    public int Left(string item) fails UnknownItem
+    {
+        if (_stock.Get(item) is Some(var n)) return n;
+        fail new UnknownItem(item.Clone());
+    }
+
+    // `?` hands the error of the inner call to the caller. Both errors are part of the signature.
+    public mut int Take(string item, int count) fails UnknownItem, OutOfStock
+    {
+        int left = Left(item)?;
+        if (left < count) fail new OutOfStock(item.Clone(), left);
+        _stock[item] = left - count;
+        return left - count;
+    }
+}
+
+static string Order(mut Shop shop, string item, int count)
+{
+    try
+    {
+        return $"{count} of {item}, {shop.Take(item, count)?} left";
+    }
+    catch (UnknownItem e) { return $"no such item: {e.Name}"; }
+    catch (OutOfStock e) { return $"only {e.Left} of {e.Name}"; }
+}
+
+// `defer` runs on every way out, `errdefer` only when leaving with an error.
+static void Deliver(mut Shop shop, string item) fails UnknownItem, OutOfStock
+{
+    Console.WriteLine("van leaves");
+    defer { Console.WriteLine("van is back"); }
+    errdefer { Console.WriteLine("customer told"); }
+    shop.Take(item, 1)?;
+    Console.WriteLine($"{item} delivered");
+}
+
+var shop = new Shop();
+Console.WriteLine(Order(mut shop, "nail", 30));
+Console.WriteLine(Order(mut shop, "saw", 2));
+Console.WriteLine(Order(mut shop, "boat", 1));
+Console.WriteLine(shop.Left("boat") ?? 0);
+_ = Deliver(mut shop, "saw");
+_ = Deliver(mut shop, "saw");
+
+test "a failed order takes nothing"
+{
+    var s = new Shop();
+    Assert.True(s.Take("nail", 101).IsError);
+    Assert.Equal(100, s.Left("nail")?);
+}

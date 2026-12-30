@@ -4,6 +4,7 @@
 #include <mbedtls/platform_time.h>
 #include <mbedtls/platform_util.h>
 #include <mbedtls/psa_util.h>
+#include <mbedtls/threading.h>
 #include <monocypher-ed25519.h>
 #include <time.h>
 

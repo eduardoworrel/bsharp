@@ -261,6 +261,20 @@ public layer HostFileSystem : FileSystem
 /// Mirrors `bsio_stat_t`.
 internal struct FileStat { public long Size; public long Seconds; public int Nanos; public int Kind; public int Mode; }
 
+/// Input, output or errors of this program. The system closes them.
+internal sealed class StandardStream : Stream
+{
+    private readonly int _which;
+    internal StandardStream(int which) { _which = which; }
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError => (int)Sys.Check(Native.Read(Native.Standard(_which), mut buffer, offset, count), "read", "standard input")?;
+    public override mut void Write(byte[] data, int offset, int count) fails IoError
+    {
+        // What `Console` keeps goes first.
+        Native.FlushConsole();
+        Sys.Check(Native.Write(Native.Standard(_which), data, offset, count), "write", _which == 2 ? "standard error" : "standard output")?;
+    }
+}
+
 internal sealed class HostFile : FileStream
 {
     private long _handle;
@@ -289,6 +303,8 @@ internal sealed class HostFile : FileStream
 
 internal static class Native
 {
+    [Native("bs_flush")] internal static extern void FlushConsole();
+    [Native("bsio_standard")] internal static extern long Standard(int which);
     [Native("bsio_open")] internal static extern long Open(string path, int mode);
     [Native("bsio_close")] internal static extern long Close(long handle);
     [Native("bsio_read")] internal static extern long Read(long handle, mut byte[] buffer, long offset, long count);

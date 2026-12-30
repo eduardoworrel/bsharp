@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs every test suite, or the given ones, all at once, and prints what failed.
+"""Runs every test suite, or the given ones, several at once, and prints what failed.
 
 BSHARP names the compiler to test. Without it, one is built ahead of time, because the suites start it hundreds of times.
 A suite that this machine cannot run is reported as skipped; --require makes that a failure, which is how CI
@@ -32,6 +32,11 @@ def dotnet(): return None if "Microsoft.AspNetCore.App 10" in output("dotnet", "
 def postgres():
     if windows: return "needs a Unix system"
     return missing("openssl") or (None if shutil.which("initdb") or glob.glob("/usr/lib/postgresql/*/bin/initdb") or os.environ.get("PG_BIN") else "needs PostgreSQL")
+def wine():
+    if windows: return "the other suites already run on Windows"
+    # The first start of Wine prints what it sets up.
+    if shutil.which("wine"): os.environ["WINEDEBUG"] = "-all"; output("wineboot", "-i")
+    return missing("wine") or (None if os.path.isdir("/usr/x86_64-w64-mingw32") else "needs MinGW-w64")
 def window():
     if sys.platform != "linux": return "drives an X server, so it needs Linux"
     return missing("Xvfb", "xdotool", "xclip", "setxkbmap", "xrdb", "import")
@@ -43,13 +48,15 @@ suites = {
     "corlib": (["BSHARP", "corlib"], None),
     "programs": ([python, "eng/run-tests.py"], None),
     "errors": ([python, "eng/run-errors.py"], None),
-    "examples": ([python, "eng/run-examples.py"], None),
+    "guide": ([python, "eng/run-guide.py"], None),
     "library": (["BSHARP", "test", "tests/lib"], None),
     "postgres": (["bash", "eng/postgres-tests.sh"], postgres),
     "cli": ([python, "tests/cli/run.py"], None),
     "tty": ([python, "eng/run-tty.py"], lambda: "Windows has no pseudo-terminal devices" if windows else None),
     "window": ([python, "eng/run-window.py"], window),
     "wasm": ([python, "eng/run-tests.py", "-w"], lambda: wasi() or missing("node")),
+    "windows": ([python, "eng/run-tests.py", "-W"], wine),
+    "windows-library": (["BSHARP", "test", "--windows", "tests/lib"], wine),
     "web": (["node", "eng/run-web.mjs"], web),
     "dotnet": ([python, "eng/run-tests.py", "-d", "tests/dotnet"], dotnet),
     "dotnet-library": (["BSHARP", "test", "tests/dotnet/tests"], dotnet),
@@ -73,11 +80,14 @@ def run(name):
     return name, "FAIL" if bad else "ok", "\n".join(l for l in text.splitlines() if not l.startswith("ok ")), time.time() - started
 
 failed = []
+# These talk to a screen or a browser and notice a slow machine, so they wait until the others are done.
+interactive = ("tty", "window", "web")
 chosen = [s for s in (a.suites or suites) if s not in a.without]
-with futures.ThreadPoolExecutor(len(chosen)) as pool:
-    for job in futures.as_completed([pool.submit(run, s) for s in chosen]):
-        name, state, text, took = job.result()
-        print(f"{state:4} {name}" + (f" ({text})" if state == "skip" else f" ({took:.0f} s)"), flush=True)
-        if state == "FAIL": print("\n".join("     " + l for l in text.splitlines()[:int(os.environ.get("LINES_SHOWN", 80))]), flush=True)
-        if state == "FAIL" or state == "skip" and a.require: failed.append(name)
+for group in ([s for s in chosen if s not in interactive], [s for s in chosen if s in interactive]):
+    with futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 1)) as pool:
+        for job in futures.as_completed([pool.submit(run, s) for s in group]):
+            name, state, text, took = job.result()
+            print(f"{state:4} {name}" + (f" ({text})" if state == "skip" else f" ({took:.0f} s)"), flush=True)
+            if state == "FAIL": print("\n".join("     " + l for l in text.splitlines()[:int(os.environ.get("LINES_SHOWN", 80))]), flush=True)
+            if state == "FAIL" or state == "skip" and a.require: failed.append(name)
 sys.exit(f"failed: {', '.join(failed)}" if failed else 0)

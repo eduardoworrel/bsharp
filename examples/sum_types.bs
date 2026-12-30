@@ -1,0 +1,67 @@
+// Sum types: a value is exactly one of the listed cases, and a `switch` that forgets one does not compile.
+//   bsharp run examples/sum_types.bs
+
+enum Payment
+{
+    Cash,
+    Card(string Last4, int Installments),
+    Transfer(string Bank);
+
+    public string Describe() => this switch
+    {
+        Cash => "cash",
+        Card(var last4, 1) => $"card ending in {last4}",
+        Card(var last4, var n) => $"card ending in {last4}, {n} times",
+        Transfer(var bank) => $"transfer from {bank}",
+    };
+}
+
+// Cases can hold the type itself. There is no null to check for and no base class to inherit from.
+enum Expr
+{
+    Num(long Value),
+    Var(string Name),
+    Add(Expr Left, Expr Right),
+    Mul(Expr Left, Expr Right),
+}
+
+static Expr Simplify(move Expr e) => (move e) switch
+{
+    Add(var l, var r) => (Simplify(move l), Simplify(move r)) switch
+    {
+        (Num(0), var x) => move x,
+        (var x, Num(0)) => move x,
+        (Num(var a), Num(var b)) => Expr.Num(a + b),
+        (var a, var b) => Expr.Add(move a, move b),
+    },
+    Mul(var l, var r) => (Simplify(move l), Simplify(move r)) switch
+    {
+        (Num(0), _) or (_, Num(0)) => Expr.Num(0),
+        (Num(1), var x) => move x,
+        (var x, Num(1)) => move x,
+        (Num(var a), Num(var b)) => Expr.Num(a * b),
+        (var a, var b) => Expr.Mul(move a, move b),
+    },
+    var other => move other,
+};
+
+static string Text(Expr e) => e switch
+{
+    Num(var v) => v.ToString(),
+    Var(var name) => name.Clone(),
+    Add(var l, var r) => $"({Text(l)} + {Text(r)})",
+    Mul(var l, var r) => $"{Text(l)} * {Text(r)}",
+};
+
+foreach (var p in new[] { Payment.Cash, Payment.Card("4242", 1), Payment.Card("4242", 3), Payment.Transfer("Bank of B#") })
+    Console.WriteLine(p.Describe());
+
+var e = Expr.Add(Expr.Mul(Expr.Num(1), Expr.Var("x")), Expr.Mul(Expr.Num(0), Expr.Var("y")));
+Console.Write(Text(e));
+Console.WriteLine($" = {Text(Simplify(move e))}");
+
+test "constants are folded"
+{
+    var e = Expr.Mul(Expr.Add(Expr.Num(2), Expr.Num(3)), Expr.Var("x"));
+    Assert.Equal(Expr.Mul(Expr.Num(5), Expr.Var("x")), Simplify(move e));
+}
