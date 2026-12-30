@@ -1,0 +1,225 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+/// Decimal number with up to 28 digits, for money and other values that must not change when written in decimal.
+/// Holds a 96-bit whole number and how many of its digits are decimals, so `1.50` keeps its zero.
+/// Results are exact when they fit, or rounded half to even. Overflow and division by zero end the program.
+public struct Decimal : IEquatable<decimal>, IHashable, IComparable<decimal>, INumber<decimal>, IFormattable
+{
+    // The layout is the one of `bs_dec` in runtime/bsdecimal.c.
+    private uint _flags;   // sign in bit 31, decimals in bits 16 to 23
+    private uint _high;
+    private ulong _low;
+
+    public static readonly decimal Zero = new Decimal(0, 0, 0, false, (byte)0);
+    public static readonly decimal One = new Decimal(1, 0, 0, false, (byte)0);
+    public static readonly decimal MinusOne = new Decimal(1, 0, 0, true, (byte)0);
+    public static readonly decimal MaxValue = new Decimal(-1, -1, -1, false, (byte)0);
+    public static readonly decimal MinValue = new Decimal(-1, -1, -1, true, (byte)0);
+
+    /// Three parts of the whole number, 32 bits each, the sign, and the number of decimals from 0 to 28.
+    public Decimal(int lo, int mid, int hi, bool isNegative, byte scale)
+    {
+        if (scale > 28) Rt.Panic("a decimal has at most 28 decimals");
+        _flags = (isNegative ? 0x80000000U : 0U) | (uint)scale << 16;
+        _high = unchecked((uint)hi);
+        _low = (ulong)unchecked((uint)mid) << 32 | (ulong)unchecked((uint)lo);
+    }
+    private Decimal(ulong value, bool negative) { _flags = negative ? 0x80000000U : 0U; _high = 0U; _low = value; }
+
+    /// How many digits come after the point.
+    public byte Scale => (byte)(_flags >> 16 & 0xffU);
+    public static bool IsNegative(decimal value) => value._flags >> 31 != 0U;
+    private bool HoldsZero => _high == 0U && _low == 0UL;
+
+    // ---- arithmetic ----
+
+    public static decimal Add(decimal a, decimal b)
+    {
+        var r = new Decimal(0UL, false);
+        var x = a;
+        var y = b;
+        if (!DecimalNative.Add(mut r, mut x, mut y, false)) Rt.Panic("decimal overflow");
+        return r;
+    }
+    public static decimal Subtract(decimal a, decimal b)
+    {
+        var r = new Decimal(0UL, false);
+        var x = a;
+        var y = b;
+        if (!DecimalNative.Add(mut r, mut x, mut y, true)) Rt.Panic("decimal overflow");
+        return r;
+    }
+    public static decimal Multiply(decimal a, decimal b)
+    {
+        var r = new Decimal(0UL, false);
+        var x = a;
+        var y = b;
+        if (!DecimalNative.Multiply(mut r, mut x, mut y)) Rt.Panic("decimal overflow");
+        return r;
+    }
+    public static decimal Divide(decimal a, decimal b)
+    {
+        if (b.HoldsZero) Rt.Panic("division by zero");
+        var r = new Decimal(0UL, false);
+        var x = a;
+        var y = b;
+        if (!DecimalNative.Divide(mut r, mut x, mut y)) Rt.Panic("decimal overflow");
+        return r;
+    }
+    /// Has the sign of `a`.
+    public static decimal Remainder(decimal a, decimal b)
+    {
+        if (b.HoldsZero) Rt.Panic("division by zero");
+        var r = new Decimal(0UL, false);
+        var x = a;
+        var y = b;
+        DecimalNative.Remainder(mut r, mut x, mut y);
+        return r;
+    }
+    public static decimal Negate(decimal value) { var r = value; r._flags ^= 0x80000000U; return r; }
+    public static decimal Abs(decimal value) { var r = value; r._flags &= 0x7fffffffU; return r; }
+    public static int Sign(decimal value) => value.HoldsZero ? 0 : value._flags >> 31 != 0U ? -1 : 1;
+    public static int Compare(decimal a, decimal b)
+    {
+        var x = a;
+        var y = b;
+        return DecimalNative.Compare(mut x, mut y);
+    }
+
+    public static decimal operator +(decimal a, decimal b) => Add(a, b);
+    public static decimal operator -(decimal a, decimal b) => Subtract(a, b);
+    public static decimal operator *(decimal a, decimal b) => Multiply(a, b);
+    public static decimal operator /(decimal a, decimal b) => Divide(a, b);
+    public static decimal operator %(decimal a, decimal b) => Remainder(a, b);
+    public static decimal operator +(decimal a) => a;
+    public static decimal operator -(decimal a) => Negate(a);
+    public static decimal operator ++(decimal a) => Add(a, new Decimal(1UL, false));
+    public static decimal operator --(decimal a) => Subtract(a, new Decimal(1UL, false));
+    public static bool operator ==(decimal a, decimal b) => Compare(a, b) == 0;
+    public static bool operator !=(decimal a, decimal b) => Compare(a, b) != 0;
+    public static bool operator <(decimal a, decimal b) => Compare(a, b) < 0;
+    public static bool operator >(decimal a, decimal b) => Compare(a, b) > 0;
+    public static bool operator <=(decimal a, decimal b) => Compare(a, b) <= 0;
+    public static bool operator >=(decimal a, decimal b) => Compare(a, b) >= 0;
+
+    // ---- rounding ----
+
+    private static decimal Rounded(decimal value, int decimals, int mode)
+    {
+        if (decimals < 0 || decimals > 28) Rt.Panic("a decimal rounds to 0 to 28 decimals");
+        var r = value;
+        DecimalNative.Round(mut r, decimals, mode);
+        return r;
+    }
+    /// Half to even, unless another way is given.
+    public static decimal Round(decimal value, int decimals = 0, MidpointRounding mode = MidpointRounding.ToEven) => Rounded(value, decimals, (int)mode);
+    public static decimal Floor(decimal value) => Rounded(value, 0, 3);
+    public static decimal Ceiling(decimal value) => Rounded(value, 0, 4);
+    public static decimal Truncate(decimal value) => Rounded(value, 0, 2);
+    /// The same number without zeros at the end of the decimals.
+    public static decimal Normalize(decimal value) { var r = value; DecimalNative.Normalize(mut r); return r; }
+
+    // ---- conversions ----
+
+    private static decimal OfLong(long v) => new Decimal(v < 0L ? unchecked(0UL - (ulong)v) : (ulong)v, v < 0L);
+    public static implicit operator decimal(sbyte v) => OfLong((long)v);
+    public static implicit operator decimal(short v) => OfLong((long)v);
+    public static implicit operator decimal(int v) => OfLong((long)v);
+    public static implicit operator decimal(long v) => OfLong(v);
+    public static implicit operator decimal(byte v) => new Decimal((ulong)v, false);
+    public static implicit operator decimal(ushort v) => new Decimal((ulong)v, false);
+    public static implicit operator decimal(uint v) => new Decimal((ulong)v, false);
+    public static implicit operator decimal(ulong v) => new Decimal(v, false);
+    public static implicit operator decimal(char v) => new Decimal((ulong)(uint)v, false);
+    /// Keeps 15 digits, the ones that a `double` is sure of: `(decimal)0.1` is `0.1`.
+    public static explicit operator decimal(double v) => OfDouble(v, 15);
+    /// Keeps 7 digits.
+    public static explicit operator decimal(float v) => OfDouble((double)v, 7);
+    private static decimal OfDouble(double v, int digits)
+    {
+        var r = new Decimal(0UL, false);
+        if (!DecimalNative.FromDouble(v, digits, mut r)) Rt.Panic($"{v} does not fit in a decimal");
+        return r;
+    }
+
+    private long ToLong(long min, long max, string type)
+    {
+        ulong size = 0;
+        var self = this;
+        bool fits = DecimalNative.ToWhole(mut self, mut size);
+        bool negative = _flags >> 31 != 0U;
+        if (!fits || (negative ? size > unchecked(0UL - (ulong)min) : size > (ulong)max)) Rt.Panic($"{this} does not fit in `{type}`");
+        return negative ? unchecked((long)(0UL - size)) : (long)size;
+    }
+    private ulong ToULong(ulong max, string type)
+    {
+        ulong size = 0;
+        var self = this;
+        if (!DecimalNative.ToWhole(mut self, mut size) || size > max || _flags >> 31 != 0U && size != 0UL) Rt.Panic($"{this} does not fit in `{type}`");
+        return size;
+    }
+    // Drop the decimals; end the program if the number does not fit.
+    public static explicit operator sbyte(decimal v) => (sbyte)v.ToLong(-128L, 127L, "sbyte");
+    public static explicit operator short(decimal v) => (short)v.ToLong(-32768L, 32767L, "short");
+    public static explicit operator int(decimal v) => (int)v.ToLong(int.MinValue, int.MaxValue, "int");
+    public static explicit operator long(decimal v) => v.ToLong(long.MinValue, long.MaxValue, "long");
+    public static explicit operator byte(decimal v) => (byte)v.ToULong(255UL, "byte");
+    public static explicit operator ushort(decimal v) => (ushort)v.ToULong(65535UL, "ushort");
+    public static explicit operator uint(decimal v) => (uint)v.ToULong(uint.MaxValue, "uint");
+    public static explicit operator ulong(decimal v) => v.ToULong(ulong.MaxValue, "ulong");
+    public static explicit operator char(decimal v) => (char)(uint)v.ToULong(0x10ffffUL, "char");
+    public static explicit operator double(decimal v) => v.ToDouble();
+    public static explicit operator float(decimal v) => (float)v.ToDouble();
+    /// The nearest `double`.
+    public double ToDouble() { var self = this; return DecimalNative.ToDouble(mut self); }
+
+    // ---- text ----
+
+    private NumberDigits Digits()
+    {
+        var self = this;
+        string digits = DecimalNative.Digits(mut self);
+        int scale = digits.Length - (int)Scale;
+        bool zero = digits.Length == 0;
+        return new NumberDigits(move digits, zero ? 0 : scale, !zero && _flags >> 31 != 0U);
+    }
+    /// All the decimals, also zeros at the end.
+    public override string ToString() => NumberFormat.Fixed(Digits(), (int)Scale, false);
+    /// The formats of floating-point numbers. Half rounds away from zero.
+    public string ToString(string format) => NumberFormat.Decimal(Digits(), (int)Scale, format);
+
+    /// Parses decimal text, with an optional exponent. More digits than fit are rounded.
+    public static decimal Parse(string text) fails FormatError
+    {
+        var r = new Decimal(0UL, false);
+        if (!DecimalNative.Parse(text, mut r)) fail new FormatError(text.Clone(), "decimal");
+        return r;
+    }
+
+    public bool Equals(decimal other) => Compare(this, other) == 0;
+    public int CompareTo(decimal other) => Compare(this, other);
+    /// Equal numbers have the same hash: `1.0` and `1.00`.
+    public ulong Hash() { var n = Normalize(this); return Rt.Mix(unchecked((n._low * 31UL + (ulong)n._high) * 31UL + (ulong)n._flags)); }
+    public decimal Plus(decimal other) => Add(this, other);
+}
+
+/// Where a number halfway between two others goes.
+public enum MidpointRounding { ToEven, AwayFromZero, ToZero, ToNegativeInfinity, ToPositiveInfinity }
+
+internal static unsafe class DecimalNative
+{
+    [Native("bsdecimal_add")] internal static extern bool Add(mut Decimal result, mut Decimal a, mut Decimal b, bool subtract);
+    [Native("bsdecimal_mul")] internal static extern bool Multiply(mut Decimal result, mut Decimal a, mut Decimal b);
+    [Native("bsdecimal_div")] internal static extern bool Divide(mut Decimal result, mut Decimal a, mut Decimal b);
+    [Native("bsdecimal_rem")] internal static extern void Remainder(mut Decimal result, mut Decimal a, mut Decimal b);
+    [Native("bsdecimal_compare")] internal static extern int Compare(mut Decimal a, mut Decimal b);
+    [Native("bsdecimal_normalize")] internal static extern void Normalize(mut Decimal value);
+    [Native("bsdecimal_round")] internal static extern void Round(mut Decimal value, int decimals, int mode);
+    [Native("bsdecimal_digits")] internal static extern string Digits(mut Decimal value);
+    [Native("bsdecimal_parse")] internal static extern bool Parse(string text, mut Decimal result);
+    [Native("bsdecimal_from_double")] internal static extern bool FromDouble(double value, int digits, mut Decimal result);
+    [Native("bsdecimal_to_double")] internal static extern double ToDouble(mut Decimal value);
+    [Native("bsdecimal_to_whole")] internal static extern bool ToWhole(mut Decimal value, mut ulong size);
+}

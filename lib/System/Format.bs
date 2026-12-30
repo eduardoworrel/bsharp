@@ -1,0 +1,401 @@
+namespace System;
+
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+
+/// Text in a format chosen by the caller: `$"{price:N2}"` is `price.ToString("N2")`.
+public interface IFormattable { string ToString(string format); }
+
+/// A number as decimal digits, the common form behind every number format.
+internal struct NumberDigits(move string digits, int scale, bool negative)
+{
+    /// Without zeros at the start; empty for zero.
+    internal string Digits = move digits;
+    /// Digits before the point: `123.4` is "1234" and 3, `0.05` is "5" and -1.
+    internal int Scale = scale;
+    internal bool Negative = negative;
+
+    internal static NumberDigits Of(ulong value, bool negative)
+    {
+        string text = value == 0UL ? "" : Rt.UIntToString(value);
+        int scale = text.Length;
+        return new NumberDigits(move text, scale, negative);
+    }
+
+    /// Reads `ddd.ddd` with or without an exponent, the way the C library writes numbers.
+    internal static NumberDigits Read(string text)
+    {
+        var digits = new System.Text.StringBuilder();
+        int scale = 0;
+        bool point = false;
+        bool negative = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = (char)text[i];
+            if (c == '-') negative = true;
+            else if (c == '.') point = true;
+            else if (c == 'e')
+            {
+                long exponent = 0;
+                Rt.ParseInt(text.Slice(i + 1, text.Length - i - 1), mut exponent);
+                scale += (int)exponent;
+                break;
+            }
+            else
+            {
+                bool leading = c == '0' && digits.Length == 0;
+                if (!leading) digits.Append(c);
+                if (point ? leading : !leading) scale += point ? -1 : 1;
+            }
+        }
+        if (digits.Length == 0) scale = 0;
+        return new NumberDigits(digits.ToString(), scale, negative);
+    }
+
+    /// Keeps `count` digits from the start; half rounds away from zero.
+    internal mut void Round(int count)
+    {
+        if (count >= Digits.Length) return;
+        if (count < 0) { Digits = ""; Scale = 0; Negative = false; return; }
+        bool up = Digits[count] >= '5';
+        int keep = count;
+        if (up)
+        {
+            while (keep > 0 && Digits[keep - 1] == '9') keep--;
+            if (keep == 0) { Digits = "1"; Scale++; return; }
+            Digits = $"{Digits.Slice(0, keep - 1)}{(char)(Digits[keep - 1] + 1)}";
+            return;
+        }
+        while (keep > 0 && Digits[keep - 1] == '0') keep--;
+        Digits = Digits.Slice(0, keep).Clone();
+        if (keep == 0) { Scale = 0; Negative = false; }
+    }
+
+    internal bool IsZero => Digits.Length == 0;
+    /// Digit at a power of ten: 0 for units, -1 for tenths.
+    internal char At(int power)
+    {
+        int i = Scale - 1 - power;
+        return i >= 0 && i < Digits.Length ? (char)Digits[i] : '0';
+    }
+}
+
+/// What a custom pattern asks for.
+internal struct NumberPattern
+{
+    internal int Whole;           // places before the point
+    internal int Decimals;
+    internal int Needed;          // whole digits from the first `0` on
+    internal int LastZero;        // decimals up to the last `0`
+    internal bool Grouped;
+    internal int Exponent;        // where `E+0` is, or -1
+    private int _scale;           // power of ten that `%` and final commas multiply by
+
+    internal static NumberPattern Of(string pattern)
+    {
+        var s = new NumberPattern();
+        s.Exponent = -1;
+        int firstZero = -1;
+        int commas = 0;
+        bool point = false;
+        for (int at = 0; at < pattern.Length; at = NumberFormat.Next(pattern, at))
+        {
+            switch ((char)pattern[at])
+            {
+                case '0' or '#':
+                    bool zero = pattern[at] == '0';
+                    if (point) { s.Decimals++; if (zero) s.LastZero = s.Decimals; }
+                    else { s.Whole++; if (commas > 0) { s.Grouped = true; commas = 0; } if (zero && firstZero < 0) firstZero = s.Whole - 1; }
+                    break;
+                case '.': point = true; break;
+                case ',': if (s.Whole > 0 && !point) commas++; break;
+                case '%': s._scale += 2; break;
+                case 'E' or 'e':
+                    if (s.Exponent < 0 && NumberFormat.IsExponent(pattern, at)) { s.Exponent = at; at = NumberFormat.ExponentEnd(pattern, at) - 1; }
+                    break;
+            }
+        }
+        // Commas right before the point divide by a thousand each.
+        s._scale -= commas * 3;
+        s.Needed = firstZero < 0 ? 0 : s.Whole - firstZero;
+        return s;
+    }
+
+    /// Leaves the digits that have a place, and gives the power of ten to write after `E`.
+    internal int Round(mut NumberDigits number)
+    {
+        number.Scale += _scale;
+        if (Exponent < 0) { number.Round(number.Scale + Decimals); return 0; }
+        number.Round(Whole + Decimals);
+        int power = number.Scale - Whole;
+        number.Scale = Whole;
+        return power;
+    }
+}
+
+internal static class NumberFormat
+{
+    [DoesNotReturn] private static void Wrong(string format, string kind) => Rt.Panic($"`{format}` is not a format for {kind}");
+
+    /// Letter and precision of a standard format, or false for a custom one such as `#,##0.00`.
+    private static bool Standard(string format, mut char letter, mut int precision)
+    {
+        if (format.Length == 0 || !char.IsLetter((char)format[0]) || format.Length > 4) return false;
+        int n = 0;
+        for (int i = 1; i < format.Length; i++) { if (format[i] < '0' || format[i] > '9') return false; n = n * 10 + (format[i] - '0'); }
+        letter = (char)format[0];
+        precision = format.Length == 1 ? -1 : n;
+        return true;
+    }
+
+    internal static string Int(long value, int bits, string format)
+    {
+        ulong mask = bits == 64 ? ulong.MaxValue : (1UL << bits) - 1UL;
+        ulong size = unchecked((ulong)value);
+        return Whole(value < 0L ? unchecked(0UL - size) : size, value < 0L, size & mask, format);
+    }
+    internal static string UInt(ulong value, string format) => Whole(value, false, value, format);
+
+    private static string Whole(ulong size, bool negative, ulong pattern, string format)
+    {
+        char letter = 'G';
+        int precision = -1;
+        if (format.Length > 0 && !Standard(format, mut letter, mut precision)) return Custom(NumberDigits.Of(size, negative), format, false);
+        string digits;
+        switch (letter)
+        {
+            case 'D' or 'd': digits = Rt.UIntToString(size); return $"{(negative ? "-" : "")}{Zeros(precision - digits.Length)}{digits}";
+            case 'X' or 'x': digits = InBase(pattern, 16, letter == 'X' ? 'A' : 'a'); return $"{Zeros(precision - digits.Length)}{digits}";
+            case 'B' or 'b': digits = InBase(pattern, 2, 'A'); return $"{Zeros(precision - digits.Length)}{digits}";
+            case 'R' or 'r': return $"{(negative ? "-" : "")}{size}";
+            case 'G' or 'g' when precision <= 0: return $"{(negative ? "-" : "")}{size}";
+        }
+        return Written(NumberDigits.Of(size, negative), letter, precision, format, "an integer");
+    }
+
+    internal static string InBase(ulong value, int radix, char ten)
+    {
+        var text = new System.Text.StringBuilder();
+        ulong left = value;
+        do
+        {
+            int d = (int)(left % (ulong)radix);
+            text.Insert(0, ((char)(d < 10 ? '0' + d : ten + d - 10)).ToString());
+            left /= (ulong)radix;
+        } while (left != 0UL);
+        return text.ToString();
+    }
+
+    /// Standard formats round what the number holds exactly, half to even. Custom ones round its shortest text.
+    internal static string Real(double value, bool single, string format)
+    {
+        if (value != value || value == double.PositiveInfinity || value == double.NegativeInfinity) return Rt.DoubleToString(value);
+        char letter = 'G';
+        int precision = -1;
+        if (format.Length > 0 && !Standard(format, mut letter, mut precision)) return Custom(NumberDigits.Read(Rt.DoubleDigits(value, -1, false, single)), format, true);
+        if (letter is 'R' or 'r' || letter is 'G' or 'g' && precision <= 0) return single ? Rt.SingleToString((float)value) : Rt.DoubleToString(value);
+        int decimals = precision < 0 ? 2 : precision;
+        string digits = letter switch
+        {
+            'F' or 'f' or 'N' or 'n' => Rt.DoubleDigits(value, decimals, false, single),
+            'P' or 'p' => Rt.DoubleDigits(value, decimals + 2, false, single),
+            'E' or 'e' => Rt.DoubleDigits(value, precision < 0 ? 7 : precision + 1, true, single),
+            _ => Rt.DoubleDigits(value, Math.Max(precision, 1), true, single),
+        };
+        return Written(NumberDigits.Read(digits), letter, precision, format, "a floating-point number");
+    }
+
+    internal static string Decimal(move NumberDigits number, int scale, string format)
+    {
+        char letter = 'G';
+        int precision = -1;
+        if (format.Length > 0 && !Standard(format, mut letter, mut precision)) return Custom(move number, format, false);
+        if (letter is 'G' or 'g' && precision <= 0) return Fixed(move number, scale, false);
+        return Written(move number, letter, precision, format, "a decimal number");
+    }
+
+    /// The formats that every number has.
+    internal static string Written(move NumberDigits number, char letter, int precision, string format, string kind)
+    {
+        int decimals = precision < 0 ? 2 : precision;
+        switch (letter)
+        {
+            case 'F' or 'f': return Fixed(move number, decimals, false);
+            case 'N' or 'n': return Fixed(move number, decimals, true);
+            case 'P' or 'p': if (!number.IsZero) number.Scale += 2; return $"{Fixed(move number, decimals, true)}%";
+            case 'E' or 'e': return Scientific(move number, precision < 0 ? 6 : precision, letter, 3);
+            case 'G' or 'g':
+                int digits = precision <= 0 ? 29 : precision;
+                number.Round(digits);
+                if (number.IsZero) return number.Negative ? "-0" : "0";
+                if (number.Scale > digits || number.Scale < -3) return Scientific(move number, -1, letter == 'G' ? 'E' : 'e', 2);
+                int shown = Math.Max(number.Digits.TrimEnd('0').Length - number.Scale, 0);
+                return Fixed(move number, shown, false);
+        }
+        Wrong(format, kind);
+        return "";
+    }
+
+    private static string Zeros(int count) => "0".Repeat(Math.Max(count, 0));
+
+    internal static string Fixed(move NumberDigits number, int decimals, bool grouped)
+    {
+        number.Round(number.Scale + decimals);
+        var text = new System.Text.StringBuilder();
+        if (number.Negative) text.Append('-');
+        for (int power = Math.Max(number.Scale, 1) - 1; power >= 0; power--)
+        {
+            text.Append(number.At(power));
+            if (grouped && power > 0 && power % 3 == 0) text.Append(',');
+        }
+        if (decimals > 0) text.Append('.');
+        for (int i = 1; i <= decimals; i++) text.Append(number.At(-i));
+        return text.ToString();
+    }
+
+    /// With -1 decimals, as many as there are digits.
+    private static string Scientific(move NumberDigits number, int decimals, char letter, int width)
+    {
+        if (decimals >= 0) number.Round(decimals + 1);
+        var text = new System.Text.StringBuilder();
+        if (number.Negative) text.Append('-');
+        int top = number.Scale - 1;
+        text.Append(number.At(top));
+        int count = decimals >= 0 ? decimals : number.Digits.TrimEnd('0').Length - 1;
+        if (count > 0) text.Append('.');
+        for (int i = 1; i <= count; i++) text.Append(number.At(top - i));
+        int exponent = number.IsZero ? 0 : top;
+        text.Append(letter);
+        text.Append(exponent < 0 ? '-' : '+');
+        string digits = Math.Abs(exponent).ToString();
+        text.Append(Zeros(width - digits.Length));
+        text.Append(digits);
+        return text.ToString();
+    }
+
+    // ---- custom formats ----
+
+    /// Position after a quoted text, an escaped character or one other character.
+    internal static int Next(string format, int at)
+    {
+        if (format[at] == '\\') return Math.Min(at + 2, format.Length);
+        if (format[at] == '\'' || format[at] == '"')
+        {
+            int end = format.IndexOf(((char)format[at]).ToString(), at + 1);
+            return end < 0 ? format.Length : end + 1;
+        }
+        return at + 1;
+    }
+
+    /// Sections for positive numbers, negative ones and zero, separated by `;`. An empty section leaves its numbers to
+    /// the first one. `real` numbers keep the sign of a zero.
+    internal static string Custom(move NumberDigits number, string format, bool real)
+    {
+        int first = Section(format, 0);
+        int second = first < format.Length ? Section(format, first + 1) : first;
+        int third = second < format.Length ? Section(format, second + 1) : second;
+        view string positive = format.Slice(0, first);
+        view string negative = format.Slice(Math.Min(first + 1, second), second - Math.Min(first + 1, second));
+        view string zero = format.Slice(Math.Min(second + 1, third), third - Math.Min(second + 1, third));
+        bool minus = number.Negative;
+        if (!number.IsZero)
+        {
+            bool own = number.Negative && negative.Length > 0;
+            var shape = NumberPattern.Of(own ? negative : positive);
+            int power = shape.Round(mut number);
+            if (!number.IsZero)
+            {
+                if (own) number.Negative = false;
+                return Pattern(number, shape, own ? negative : positive, power);
+            }
+        }
+        // Zero, or a number that rounds to it.
+        number.Negative = minus && real && zero.Length == 0;
+        return Pattern(number, NumberPattern.Of(zero.Length > 0 ? zero : positive), zero.Length > 0 ? zero : positive, 0);
+    }
+    private static int Section(string format, int from)
+    {
+        int at = from;
+        while (at < format.Length && format[at] != ';') at = Next(format, at);
+        return at;
+    }
+
+    private static string Pattern(NumberDigits number, NumberPattern shape, string pattern, int power)
+    {
+        var text = new System.Text.StringBuilder();
+        int whole = shape.Whole;
+        int digits = Math.Max(number.IsZero ? 0 : number.Scale, shape.Needed);
+        int shown = Math.Max(shape.LastZero, number.Digits.TrimEnd('0').Length - number.Scale);
+        // A zero without any digit has no sign.
+        if (number.Negative && (digits > 0 || shown > 0)) text.Append('-');
+        int left = whole;      // whole places of the pattern not written yet
+        int right = 0;         // decimals written
+        bool point = false;
+        for (int at = 0; at < pattern.Length; )
+        {
+            char c = (char)pattern[at];
+            int next = Next(pattern, at);
+            switch (c)
+            {
+                case '0' or '#':
+                    if (point) { right++; if (right <= shown) text.Append(number.At(-right)); }
+                    else
+                    {
+                        // The first place also takes every digit that has no place.
+                        for (int p = left == whole ? Math.Max(digits, left) - 1 : left - 1; p >= left - 1; p--)
+                        {
+                            if (p >= digits) continue;
+                            text.Append(number.At(p));
+                            if (shape.Grouped && p > 0 && p % 3 == 0) text.Append(',');
+                        }
+                        left--;
+                    }
+                    break;
+                case '.':
+                    if (!point)
+                    {
+                        // Without places before the point, the whole part still shows.
+                        if (whole == 0) for (int p = digits - 1; p >= 0; p--) text.Append(number.At(p));
+                        if (shown > 0 && shape.Decimals > 0) text.Append('.');
+                    }
+                    point = true;
+                    break;
+                case ',': break;
+                case '%': text.Append('%'); break;
+                case '\\': if (next - at == 2) text.Append(pattern.Slice(at + 1, 1)); break;
+                case '\'' or '"': text.Append(pattern.Slice(at + 1, Math.Max(next - at - 2, 0))); break;
+                default:
+                    if (at == shape.Exponent)
+                    {
+                        next = ExponentEnd(pattern, at);
+                        text.Append(c);
+                        bool plus = pattern[at + 1] == '+';
+                        if (power < 0) text.Append('-');
+                        else if (plus) text.Append('+');
+                        int width = next - at - (pattern[at + 1] == '0' ? 1 : 2);
+                        string e = Math.Abs(power).ToString();
+                        text.Append(Zeros(width - e.Length));
+                        text.Append(e);
+                    }
+                    else text.Append(pattern.Slice(at, next - at));
+                    break;
+            }
+            at = next;
+        }
+        return text.ToString();
+    }
+
+    internal static bool IsExponent(string p, int at)
+    {
+        int i = at + 1;
+        if (i < p.Length && (p[i] == '+' || p[i] == '-')) i++;
+        return i < p.Length && p[i] == '0';
+    }
+    internal static int ExponentEnd(string p, int at)
+    {
+        int i = at + 1;
+        if (p[i] == '+' || p[i] == '-') i++;
+        while (i < p.Length && p[i] == '0') i++;
+        return i;
+    }
+}

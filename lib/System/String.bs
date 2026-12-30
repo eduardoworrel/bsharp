@@ -91,6 +91,20 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
         return StringOps.Slice(this, from, to - from);
     }
     /// What follows `prefix`, or the whole text if it does not start with it.
+    public view string TrimStart(char c)
+    {
+        view string edge = c.ToString();
+        int from = 0;
+        while (from < Length && StringOps.Slice(this, from, Length - from).StartsWith(edge)) from += edge.Length;
+        return StringOps.Slice(this, from, Length - from);
+    }
+    public view string TrimEnd(char c)
+    {
+        view string edge = c.ToString();
+        int to = Length;
+        while (to > 0 && StringOps.Slice(this, 0, to).EndsWith(edge)) to -= edge.Length;
+        return StringOps.Slice(this, 0, to);
+    }
     public view string TrimPrefix(string prefix) { int n = StartsWith(prefix) ? prefix.Length : 0; return StringOps.Slice(this, n, Length - n); }
     public view string TrimSuffix(string suffix) => StringOps.Slice(this, 0, EndsWith(suffix) ? Length - suffix.Length : Length);
 
@@ -346,16 +360,10 @@ internal static class FormatOps
     {
         if (value == null) return "";
         if (spec.Length == 0) return value.ToString();
-        return value switch
-        {
-            int n => FormatInt((long)n, spec), long n => FormatInt(n, spec), uint n => FormatInt((long)n, spec), short n => FormatInt((long)n, spec),
-            ushort n => FormatInt((long)n, spec), byte n => FormatInt((long)n, spec), sbyte n => FormatInt((long)n, spec),
-            double n => FormatDouble(n, spec), float n => FormatDouble((double)n, spec),
-            _ => value.ToString(),
-        };
+        if (value is IFormattable f) return f.ToString(spec);
+        Rt.Panic($"`{spec}`: {Rt.TypeName(value)} has no formats");
+        return "";
     }
-    [Native("bs_format_int")] private static extern string FormatInt(long value, string format);
-    [Native("bs_format_double")] private static extern string FormatDouble(double value, string format);
 }
 
 internal static unsafe class StringOps
