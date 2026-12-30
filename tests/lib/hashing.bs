@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using Hash = System.Security.Cryptography.Hash; // `System.Hash` is the @derive trait
 
 // Expected values come from the RFCs and FIPS documents, and from CPython's hashlib over OpenSSL.
 

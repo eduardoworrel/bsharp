@@ -46,6 +46,6 @@ var names = people.Where(p => p.Age > 20)
 | The items themselves | `(move xs).Drain()` |
 | Computed values | `Enumerable.Range`, `Repeat`, `Empty`, `One`, `Unfold` |
 
-A type of your own gets all the methods by implementing `IEnumerable<T>`, whose only required member is `Seq<T> Iter()`. A parameter `IEnumerable<view int>` accepts any collection of `int`.
+A type of your own gets all the methods by implementing `IEnumerable<T>`, whose only required member is `Seq<T> Iter()`. A parameter `IEnumerable<int>` accepts any collection of `int`.
 
 `Structural.Same`, `Hash`, `CompareTo` and `Clone` do for any type what the collections do for their items.
