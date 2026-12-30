@@ -371,14 +371,17 @@ static bool lower_values(void) {
     for (int i = 0; i < s_best.len && shrinking(); i++) {
         if (s_best.val[i] == 0) continue;
         if (set(i, 0)) { any = true; continue; }
-        // Binary search for the smallest that still fails, then steps of one and two (signs and parity alternate).
-        uint64_t lo = 0;
-        while (i < s_best.len && s_best.val[i] - lo > 1 && shrinking()) {
-            uint64_t mid = lo + (s_best.val[i] - lo) / 2;
-            if (set(i, mid)) any = true; else lo = mid;
+        // Binary search for the smallest that still fails. Steps are even first, because the last bit is the sign of a signed number.
+        for (uint64_t step = 2; step > 0; step--) {
+            uint64_t passes = s_best.val[i] / step + 1; // in steps below the current value
+            while (i < s_best.len && passes > 1 && shrinking()) {
+                uint64_t d = passes / 2, v = s_best.val[i];
+                if (d * step > v) d = v / step;
+                if (d == 0) break;
+                if (set(i, v - d * step)) { any = true; passes -= d; } else passes = d;
+            }
+            if (i >= s_best.len) break;
         }
-        for (uint64_t k = 1; k <= 2; k++)
-            while (i < s_best.len && s_best.val[i] >= k && set(i, s_best.val[i] - k)) any = true;
     }
     return any;
 }
@@ -523,12 +526,12 @@ static void reset(void) {
 static bool explain(const bs_test* t, int code, int64_t took) {
     s_test = t; s_code = code; s_what = st->what; s_probes = 0;
     s_probe_max = s_opt.shrink;
-    s_shrink_end = clock_ns() + 20000000000ll;
+    s_shrink_end = clock_ns() + (code == EXIT_TIMEOUT ? 5 : 20) * 1000000000ll;
     save(&s_best);
     int64_t trial = st->trial;
     int timeout = st->timeout_ms;
     // A candidate that loops forever should not take the whole limit.
-    int64_t limit = code == EXIT_TIMEOUT ? 1000 : 250 + took / 1000000 * 20;
+    int64_t limit = code == EXIT_TIMEOUT ? 200 : 250 + took / 1000000 * 20;
     if (timeout == 0 || limit < timeout) st->timeout_ms = (int)limit;
     st->quiet = true;
     st->first = trial; st->last = trial + 1;
@@ -551,7 +554,7 @@ static bool explain(const bs_test* t, int code, int64_t took) {
     printf("\n");
     load(&s_best);
     st->quiet = false; st->show = true;
-    if (code == EXIT_TIMEOUT) st->timeout_ms = 1000;
+    if (code == EXIT_TIMEOUT) st->timeout_ms = timeout && timeout < 1000 ? timeout : 1000;
     spawn(t);
     int n = switches(s_best.pick, s_best.picks);
     if (n) printf("  with %d task switch%s\n", n, n == 1 ? "" : "es");
@@ -718,7 +721,7 @@ int bs_run_tests(const bs_test* tests, int count, int argc, char** argv) {
     int failed = 0, ran = 0, skipped = 0;
     for (int i = 0; i < count; i++) {
         const bs_test* t = &tests[i];
-        if (o->only && (exact ? strcmp(t->name, o->only) != 0 : !strstr(t->name, o->only)) || !wanted(i)) continue;
+        if (!wanted(i) || (o->only && (exact ? strcmp(t->name, o->only) != 0 : !strstr(t->name, o->only)))) continue;
         if (o->list) { printf("%s\n", t->name); ran++; continue; }
         if (t->skip && !o->replay) { printf("skip %s: %s\n", t->name, t->skip); skipped++; continue; }
         ran++;
