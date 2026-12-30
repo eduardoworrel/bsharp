@@ -10,8 +10,8 @@ public static class Permissions
     /// <summary>Allowed null means the package is trusted with every service.</summary>
     public static List<Diag> Check(string package, CSharpCompilation compilation, HashSet<string>? allowed, bool nativeCode)
     {
-        var diags = new List<Diag>();
-        if (allowed is null && nativeCode) return diags;
+        var diags = CheckDotnet(package, compilation.SyntaxTrees, allowed);
+        if (allowed is null && nativeCode || diags.Count > 0) return diags;
         foreach (var tree in compilation.SyntaxTrees)
         {
             var model = compilation.GetSemanticModel(tree);
@@ -43,6 +43,25 @@ public static class Permissions
         }
         return diags;
     }
+
+    /// <summary>
+    /// .NET reaches everything on the machine, and restoring its libraries runs their build scripts.
+    /// So this looks only at the text, before anything else does.
+    /// </summary>
+    public static List<Diag> CheckDotnet(string package, IEnumerable<SyntaxTree> trees, HashSet<string>? allowed)
+    {
+        if (allowed is null || allowed.Contains(DotnetService)) return [];
+        var diags = new List<Diag>();
+        foreach (var root in trees.Where(t => t.FilePath != "<usings>").Select(t => t.GetRoot()))
+        {
+            if (root.DescendantTrivia().FirstOrDefault(t => t.IsKind(SyntaxKind.IgnoredDirectiveTrivia)) is { RawKind: not 0 } directive)
+                diags.Add(Diag.Create("BS8501", directive.GetLocation(), package, directive.ToString().Trim(), DotnetService));
+            else if (root.DescendantTokens().FirstOrDefault(t => t.IsKind(SyntaxKind.IdentifierToken) && t.ValueText == "Dotnet") is { RawKind: not 0 } name)
+                diags.Add(Diag.Create("BS8501", name.GetLocation(), package, "Dotnet", DotnetService));
+        }
+        return diags;
+    }
+    private const string DotnetService = "DotnetRuntime";
 
     private static IEnumerable<INamedTypeSymbol> Types(SemanticModel model, SyntaxNode n)
     {

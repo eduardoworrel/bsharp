@@ -93,7 +93,11 @@ public sealed class DotnetReferences
     private static DotnetReferences Restore(List<Directive> all, List<Diag> diags)
     {
         static string X(string s) => System.Security.SecurityElement.Escape(s);
-        string sdk = "Microsoft.NET.Sdk";
+        const string plain = "Microsoft.NET.Sdk";
+        Directive? sdk = null;
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var packages = new Dictionary<string, (string Name, string Version)>(StringComparer.OrdinalIgnoreCase);
+        var paths = new HashSet<string>();
         var properties = new StringBuilder();
         var items = new StringBuilder();
         bool local = false;
@@ -102,21 +106,34 @@ public sealed class DotnetReferences
             string Full() => Path.GetFullPath(Path.Combine(d.Directory, d.Text));
             switch (d.Kind)
             {
-                case "sdk": sdk = d.Text.Replace('@', '/'); break;
+                case "sdk":
+                    // The plain one is part of every other.
+                    if (sdk is null || sdk.Text == plain) sdk = d;
+                    else if (d.Text != plain && d.Text != sdk.Text) diags.Add(new Diag("BS7001", d.At, $"the program already uses the SDK `{sdk.Text}`, and it can have only one"));
+                    break;
                 case "property":
                     var p = d.Text.Split('=', 2);
                     if (p.Length != 2 || !System.Xml.XmlReader.IsName(p[0])) diags.Add(new Diag("BS7001", d.At, "`#:property` needs the form `Name=Value`"));
-                    else properties.Append($"    <{p[0]}>{X(p[1])}</{p[0]}>\n");
+                    else if (values.TryGetValue(p[0], out var other)) { if (other != p[1]) diags.Add(new Diag("BS7001", d.At, $"the program already sets the property `{p[0]}` to `{other}`")); }
+                    else if (values.TryAdd(p[0], p[1])) properties.Append($"    <{p[0]}>{X(p[1])}</{p[0]}>\n");
                     break;
                 case "package":
                     var v = d.Text.Split('@', 2);
                     if (v.Length != 2 || v[1].Length == 0) diags.Add(new Diag("BS7001", d.At, "`#:package` needs a version", $"write `#:package {v[0]}@1.0.0`"));
-                    else items.Append($"    <PackageReference Include=\"{X(v[0])}\" Version=\"{X(v[1])}\" />\n");
+                    else if (!packages.TryGetValue(v[0], out var known)) packages.Add(v[0], (v[0], v[1]));
+                    // Two parts of a program may ask for different versions: like NuGet, the higher one serves both.
+                    else if (known.Version != v[1])
+                    {
+                        if (Order(known.Version) is not { } a || Order(v[1]) is not { } b)
+                            diags.Add(new Diag("BS7001", d.At, $"the program already uses `{known.Name}` {known.Version}, which cannot be compared with {v[1]}", "ask for the same version in both places"));
+                        else if (b.CompareTo(a) > 0) packages[v[0]] = (known.Name, v[1]);
+                    }
                     break;
                 case "project" or "reference":
                     var path = Full();
                     if (d.Kind == "project" && Directory.Exists(path) && Directory.GetFiles(path, "*.*proj") is [var only]) path = only;
                     if (!File.Exists(path)) { diags.Add(new Diag("BS7001", d.At, $"`{d.Text}` does not exist")); break; }
+                    if (!paths.Add(d.Kind + path)) break;
                     // Their contents may change without any change in the directives.
                     local = true;
                     items.Append(d.Kind == "project" ? $"    <ProjectReference Include=\"{X(path)}\" />\n" : $"    <Reference Include=\"{X(Path.GetFileNameWithoutExtension(path))}\" HintPath=\"{X(path)}\" />\n");
@@ -124,9 +141,10 @@ public sealed class DotnetReferences
             }
         }
         if (diags.Count > 0) return new();
+        foreach (var (name, version) in packages.Values) items.Append($"    <PackageReference Include=\"{X(name)}\" Version=\"{X(version)}\" />\n");
 
         var project = $"""
-            <Project Sdk="{X(sdk)}">
+            <Project Sdk="{X((sdk?.Text ?? plain).Replace('@', '/'))}">
               <PropertyGroup>
                 <TargetFramework>net{Environment.Version.Major}.0</TargetFramework>
                 <OutputType>Library</OutputType>
@@ -160,11 +178,22 @@ public sealed class DotnetReferences
             if (Directory.Exists(published)) Directory.Delete(published, true);
             foreach (var old in Directory.GetDirectories(dir, "out-*")) if (Directory.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddHours(-1)) Directory.Delete(old, true);
             File.WriteAllText(Path.Combine(dir, BridgeName + ".csproj"), project);
-            var log = Run(dir, "publish", BridgeName + ".csproj", "-c", "Release", "-o", published, "-v", "q", "-nologo");
+            var log = Run(dir, "publish", BridgeName + ".csproj", "-c", "Release", "-o", published, "-v", "q", "-nologo",
+                // C# projects are built here, not in their own folders, which may belong to a package that must not change.
+                "--artifacts-path", Path.Combine(dir, "artifacts"));
             if (log != null) { diags.Add(new Diag("BS7003", all[0].At, "the .NET libraries could not be restored:\n" + log)); return new(); }
             File.WriteAllText(done, "");
         }
         return new() { Assemblies = [.. File.ReadLines(Path.Combine(dir, "references.txt")).Where(File.Exists).Distinct()], Published = published };
+    }
+
+    /// <summary>The position of an exact NuGet version, which has up to four numbers. Null for ranges and patterns.</summary>
+    private static (Version Numbers, SemVersion Pre)? Order(string version)
+    {
+        var parts = version.Split('+')[0].Split('-', 2);
+        var numbers = parts[0].Split('.');
+        if (numbers.Length > 4 || !numbers.All(n => int.TryParse(n, System.Globalization.NumberStyles.None, null, out _))) return null;
+        return (Version.Parse(string.Join('.', numbers.Concat(Enumerable.Repeat("0", 4 - numbers.Length)))), new SemVersion(0, 0, 0, parts.ElementAtOrDefault(1) ?? ""));
     }
 
     private static string Cache => Path.Combine(Environment.GetEnvironmentVariable("BSHARP_CACHE") is { Length: > 0 } c ? c

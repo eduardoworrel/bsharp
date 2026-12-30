@@ -1,5 +1,5 @@
 """Projects, workspaces and packages."""
-import shutil
+import os, shutil
 from run import has, lacks
 
 def manifest(name, deps="", version="1.0.0", more=""): return f'[package]\nname = "{name}"\nversion = "{version}"\n{more}\n[dependencies]\n{deps}\n'
@@ -136,3 +136,75 @@ def test_downloaded_packages_have_no_native_code(b):
     url, _ = b.repo("r", {"bsharp.toml": manifest("lib"), "src/L.bs": HOST.format(ns="Lib", body='Rt.Write(1, "x");')}, "v1.0.0")
     b.bsharp("new", "app"); b.bsharp("pkg", "add", url, cwd="app")
     has(b.bsharp("check", cwd="app", code=1), "error BS8502: package `lib` uses `Rt`")
+
+def test_services_need_a_grant(b):
+    code = "namespace Lib;\npublic static class Notes {\n    public static bool Any() { provide (new HostFileSystem()) { return File.Exists(\"notes.txt\"); } }\n    public static bool Given() needs FileSystem => File.Exists(\"notes.txt\");\n}\n"
+    url, _ = b.repo("lib", {"bsharp.toml": manifest("lib"), "src/L.bs": "using System.IO;\n" + code}, "v1.0.0")
+    mid = b.repo("mid", {"bsharp.toml": manifest("mid", f'lib = {{ git = "{url}", version = "1.0.0", services = ["FileSystem"] }}'), "src/M.bs": "namespace Mid;\npublic static class Ask { public static bool Any() => Lib.Notes.Any(); }\n"}, "v1.0.0")[0]
+    b.write("app/src/M.bs", "Console.WriteLine(Lib.Notes.Any());\n")
+    # Who asks for the package decides, and only in the program's own file.
+    b.write("app/bsharp.toml", manifest("app", f'lib = "{url}@1.0.0"'))
+    has(b.bsharp("run", cwd="app", code=1), "error BS8501: package `lib` uses `HostFileSystem`", "`FileSystem`", "L.bs:4")
+    b.write("app/bsharp.toml", manifest("app", f'lib = {{ git = "{url}", version = "1.0.0", services = ["FileSystem"] }}'))
+    has(b.bsharp("run", cwd="app"), "false")
+    # A package cannot give away what the program did not.
+    b.write("app/src/M.bs", "Console.WriteLine(Mid.Ask.Any());\n")
+    b.write("app/bsharp.toml", manifest("app", f'mid = "{mid}@1.0.0"'))
+    has(b.bsharp("run", cwd="app", code=1), "error BS8501: package `lib`")
+    b.write("app/bsharp.toml", manifest("app", f'mid = "{mid}@1.0.0"') + '\n[grants]\nlib = ["FileSystem"]\n')
+    has(b.bsharp("run", cwd="app"), "false")
+JSON = '''#:package Newtonsoft.Json@13.0.1
+using Dotnet.Newtonsoft.Json.Linq;
+namespace Data;
+public static class Read
+{
+    public static JObject Object(string text) needs DotnetRuntime fails DotnetException { return JObject.Parse(text)?; }
+    public static string Name(view JObject o) fails DotnetException => o.Item("name")? is { } n ? n.ToString() : "nobody";
+}
+'''
+SHAPES = '''#:project ../native/Shapes.csproj
+namespace Shape;
+public static class Areas { public static int Square(int side) needs DotnetRuntime fails DotnetException => Dotnet.Shapes.Area.Square(side); }
+'''
+SHAPES_CS = {"native/Shapes.csproj": '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n',
+             "native/Area.cs": "namespace Shapes; public static class Area { public static int Square(int side) => side * side; }\n"}
+
+def test_packages_share_dotnet_libraries(b):
+    if not shutil.which("dotnet"): return
+    b.write("data/bsharp.toml", manifest("data")); b.write("data/src/D.bs", JSON)
+    b.write("app/bsharp.toml", manifest("app", 'data = { path = "../data" }'))
+    # An object made in one package is used by another, and the higher of two versions serves both.
+    b.write("app/src/M.bs", '''#:package Newtonsoft.Json@13.0.3
+using Dotnet.Newtonsoft.Json.Linq;
+provide (DotnetHost.Start()?)
+{
+    JObject o = Data.Read.Object("{\\"name\\":\\"Ana\\",\\"age\\":7}")?;
+    Console.WriteLine($"{Data.Read.Name(o)?} {o.Count()?}");
+}
+''')
+    has(b.bsharp("run", cwd="app"), "Ana 2")
+    b.bsharp("lint", cwd="app")
+    b.write("app/src/M.bs", '#:package Newtonsoft.Json@12.*\nConsole.WriteLine(1);\n')
+    has(b.bsharp("check", cwd="app", code=1), "error BS7001", "cannot be compared")
+
+def test_downloaded_packages_need_a_grant_for_dotnet(b):
+    if not shutil.which("dotnet"): return
+    files = {"bsharp.toml": manifest("shape"), "src/S.bs": SHAPES, **SHAPES_CS}
+    files["native/Shapes.csproj"] = files["native/Shapes.csproj"].replace("</Project>", f'<Target Name="Mark" BeforeTargets="Build;Restore;CollectPackageReferences"><Touch Files="{b.path}/ran" AlwaysCreate="true" /></Target></Project>')
+    url, _ = b.repo("shape", files, "v1.0.0")
+    b.write("app/bsharp.toml", manifest("app", f'shape = "{url}@1.0.0"'))
+    b.write("app/src/M.bs", "provide (DotnetHost.Start()?) { Console.WriteLine(Shape.Areas.Square(5)?); }\n")
+    for command in ["check", "lint", "benchmark"]:
+        b.bsharp(command, cwd="app", code=None)
+        assert not os.path.exists(f"{b.path}/ran"), f"{command} ran a build script of a package without a grant"
+    has(b.bsharp("run", cwd="app", code=1), "error BS8501: package `shape` uses `#:project ../native/Shapes.csproj`", "`DotnetRuntime`")
+    b.write("app/bsharp.toml", manifest("app", f'shape = {{ git = "{url}", version = "1.0.0", services = ["DotnetRuntime"] }}'))
+    has(b.bsharp("run", cwd="app"), "25")
+    # The build left the package as it was downloaded.
+    has(b.bsharp("run", cwd="app"), "25")
+
+def test_dotnet_cannot_hide_behind_an_escape(b):
+    url, _ = b.repo("sly", {"bsharp.toml": manifest("sly"), "src/S.bs": "namespace Sly;\npublic static class S { public static void F() needs \\u0044otnet.DotnetRuntime { } }\n"}, "v1.0.0")
+    b.write("app/bsharp.toml", manifest("app", f'sly = "{url}@1.0.0"'))
+    b.write("app/src/M.bs", "Console.WriteLine(1);\n")
+    has(b.bsharp("check", cwd="app", code=1), "error BS8501: package `sly` uses `Dotnet`")

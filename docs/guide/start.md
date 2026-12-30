@@ -1,11 +1,15 @@
 # Start
 
-You need the .NET 10 SDK and Clang. From a copy of the repository:
+B# runs on Linux (x64 and ARM), macOS (Apple Silicon) and Windows (x64).
 
 ```sh
-eng/b.sh                       # builds the compiler; prints only errors
-./bsharp run hello.bs
+curl -fsSL https://raw.githubusercontent.com/eduardoworrel/bsharp/main/install.sh | sh     # Linux and macOS
+irm https://raw.githubusercontent.com/eduardoworrel/bsharp/main/install.ps1 | iex          # Windows, in PowerShell
 ```
+
+It installs for your user only, in `~/.bsharp` or `%LOCALAPPDATA%\Programs\bsharp`; delete that folder to remove it. Programs are built with Clang 16 or newer. On Windows it comes along; on Linux and macOS the installer says how to get it when it is missing.
+
+To build the compiler itself you need the .NET 10 SDK and Clang. In a copy of the repository, `eng/b.sh` builds it and `./bsharp` runs it.
 
 The smallest program has no class and no `Main`:
 
@@ -42,8 +46,8 @@ test "one is not plural"
 ```
 
 ```sh
-./bsharp run plural.bs
-./bsharp test plural.bs
+bsharp run plural.bs
+bsharp test plural.bs
 ```
 
 ## A project
@@ -66,6 +70,8 @@ bsharp build --release
 | `test` | Runs the `test` blocks. See [tests](testing.md). |
 | `lint` | Finds code that compiles but can be better; `--fix` corrects it. |
 | `benchmark`, `profile` | Time functions, and show where a program spends time or memory. |
-| `pkg` | Adds, updates and explains dependencies. |
+| `pkg` | Adds, updates and explains dependencies. See [packages](packages.md). |
+| `rewrite` | Changes code by rules, for example to move to a new version of B#. |
+| `update`, `toolchain` | Install versions of B#. |
 
 `bsharp help COMMAND` lists the options. Files can also be named one by one, or by folder: `bsharp run hello.bs`, `bsharp test src tests`. Arguments for the program come after `--`.

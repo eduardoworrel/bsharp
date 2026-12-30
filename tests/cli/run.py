@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the bsharp command. Run all, or give names: tests/cli/run.py packages_versions lint
 Each test gets an empty folder and its own cache. BSHARP chooses the executable to test."""
-import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile, traceback
+import concurrent.futures, errno, os, pathlib, shutil, subprocess, sys, tempfile, time, traceback
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 ROOT = HERE.parent.parent
@@ -25,7 +25,13 @@ class Box:
         return f
     def read(self, name): return (self.path / name).read_text(encoding="utf-8")
     def exec(self, args, cwd=".", env=None, code=0):
-        r = subprocess.run(args, cwd=self.path / cwd, env={**self.env, **(env or {})}, capture_output=True, text=True, encoding="utf-8", timeout=180)
+        for wait in [0.05, 0.2, 1, None]:
+            try: r = subprocess.run(args, cwd=self.path / cwd, env={**self.env, **(env or {})}, capture_output=True, text=True, encoding="utf-8", timeout=180)
+            except OSError as e:
+                # A process that another test starts holds, until it runs its own program, the files this one was writing.
+                if e.errno != errno.ETXTBSY or wait is None: raise
+                time.sleep(wait)
+            else: break
         out = (r.stdout + r.stderr).replace("\r\n", "\n")
         if code is not None and r.returncode != code: raise AssertionError(f"{' '.join(map(str, args))}: exit {r.returncode}, expected {code}\n{out}")
         return out
