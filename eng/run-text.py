@@ -37,6 +37,37 @@ def glyphs(line):  # glyph, advance and offset; without the empty glyphs of invi
     out = [(int(g), int(x or 0), int(y or 0), int(a)) for g, x, y, a in re.findall(r"(-?\d+)(?:@(-?\d+),(-?\d+))?\+(-?\d+)", line)]
     return [g for g in out if g[0] != -1 and not (g[0] in (1, 2, 3) and g[1:] == (0, 0, 0))]
 
+def color_font(path, version):
+    """A font whose letters are gradients and layers (COLR), with the colours that the middle of some cells must have."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.colorLib.builder import buildCOLR, buildCPAL
+    from fontTools.ttLib.tables.otTables import PaintFormat as F
+    def box(x0, y0, x1, y1):
+        p = TTGlyphPen(None); p.moveTo((x0, y0)); p.lineTo((x0, y1)); p.lineTo((x1, y1)); p.lineTo((x1, y0)); p.closePath(); return p.glyph()
+    line = {"Extend": "pad", "ColorStop": [{"StopOffset": 0.0, "PaletteIndex": 0, "Alpha": 1.0}, {"StopOffset": 1.0, "PaletteIndex": 1, "Alpha": 1.0}]}
+    fill = lambda g, p: {"Format": F.PaintGlyph, "Glyph": g, "Paint": p}
+    solid = lambda i, a=1.0: {"Format": F.PaintSolid, "PaletteIndex": i, "Alpha": a}
+    half = {"a": fill("big", {"Format": F.PaintLinearGradient, "ColorLine": line, "x0": 0, "y0": 0, "x1": 1000, "y1": 0, "x2": 0, "y2": 1000}),
+            "b": fill("big", {"Format": F.PaintRadialGradient, "ColorLine": line, "x0": 550, "y0": 450, "r0": 0, "x1": 550, "y1": 450, "r1": 400}),
+            "c": fill("big", {"Format": F.PaintSweepGradient, "ColorLine": line, "centerX": 500, "centerY": 500, "startAngle": 0, "endAngle": 360}),
+            "d": {"Format": F.PaintColrLayers, "Layers": [fill("big", solid(0)), {"Format": F.PaintRotateAroundCenter, "Paint": fill("left", solid(1, 0.5)), "angle": 90, "centerX": 500, "centerY": 500}]},
+            "e": {"Format": F.PaintComposite, "SourcePaint": fill("big", solid(0)), "CompositeMode": "src_out", "BackdropPaint": fill("left", solid(1))}}
+    names = [".notdef", "big", "left", *half]
+    fb = FontBuilder(1000, isTTF=True); fb.setupGlyphOrder(names); fb.setupCharacterMap({ord(k): k for k in half})
+    fb.setupGlyf({n: box(0, 0, 500 if n == "left" else 1000, 1000) for n in names}); fb.setupHorizontalMetrics({n: (1000, 0) for n in names})
+    fb.setupHorizontalHeader(ascent=1000, descent=0); fb.setupOS2(); fb.setupPost(); fb.setupNameTable({"familyName": "Colours", "styleName": "Regular"})
+    layers = half if version else {k: [("big", 0), ("left", 1)] for k in half}
+    fb.font["COLR"] = buildCOLR(layers, version=version, glyphMap=fb.font.getReverseGlyphMap()); fb.font["CPAL"] = buildCPAL([[(1, 0, 0, 1), (0, 0, 1, 1)]]); fb.save(path)
+    red, blue, mixed, white = (255, 0, 0), (0, 0, 255), (128, 0, 128), (255, 255, 255)
+    if not version: return {(k, x, y): blue if x < 5 else red for k in range(5) for x in (0, 4, 5, 9) for y in (0, 9)}
+    return {(0, 0, 3): (242, 0, 13), (0, 9, 3): (13, 0, 242), (0, 4, 8): (140, 0, 115), (1, 5, 5): red, (1, 3, 5): mixed, (1, 0, 0): blue,
+            (2, 9, 4): (250, 0, 5), (2, 0, 5): (124, 0, 131), (2, 9, 5): (5, 0, 250), (3, 2, 2): red, (3, 7, 2): red, (3, 2, 7): mixed, (3, 7, 7): mixed, (4, 2, 5): white, (4, 7, 5): red}
+
+def colors_of(program, font, text):
+    r = subprocess.run([program, "--colors", font, text], capture_output=True, text=True)
+    return [[tuple(bytes.fromhex(c)) for c in l.split()] for l in r.stdout.splitlines()], r.stderr[:2000]
+
 def main():
     if not shutil.which("hb-shape") or not all(os.path.exists(FONTS + f) for f, _, _ in WORDS.values()):
         print("skipped: needs hb-shape (libharfbuzz-bin) and the Noto fonts (fonts-noto-core)"); return 0
@@ -59,6 +90,16 @@ def main():
             r = subprocess.run([ours, "--order", icu[0], icu[0].rsplit(".", 1)[1]], capture_output=True, text=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
             print("ok  " if r.returncode == 0 else "FAIL", "order of mixed directions"); failed += r.returncode != 0
             if r.returncode: print(r.stdout[:3000], r.stderr[:2000])
+        try: import fontTools
+        except ImportError: fontTools = None
+        for version in (0, 1) if fontTools else ():
+            path = os.path.join(work, f"colours{version}.ttf"); want = color_font(path, version); got, err = colors_of(ours, path, "abcde")
+            wrong = [(k, c, got[k[0]][k[2] * 10 + k[1]] if len(got) == 5 else err) for k, c in want.items() if len(got) != 5 or max(abs(a - b) for a, b in zip(c, got[k[0]][k[2] * 10 + k[1]])) > 6]
+            print("FAIL" if wrong else "ok  ", f"colours, version {version}", *wrong); failed += bool(wrong)
+        if os.path.exists(FONTS + "NotoColorEmoji.ttf"):
+            got, err = colors_of(ours, FONTS + "NotoColorEmoji.ttf", "\U0001f600\U0001f49a"); face, heart = got[0][55] if got else (0, 0, 0), got[1][55] if got else (0, 0, 0)
+            ok = face[0] > 200 and face[1] > 120 and face[2] < 120 and heart[1] > heart[0] + 40
+            print("ok  " if ok else "FAIL", "emoji", *(() if ok else (face, heart, err))); failed += not ok
     return 1 if failed else 0
 
 sys.exit(main())

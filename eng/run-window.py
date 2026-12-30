@@ -91,10 +91,11 @@ def resizing(a):
 def dense(a):
     assert "Width: 800" in run("xdotool", "getwindowgeometry", "--shell", a.w).replace("WIDTH=", "Width: ")
     assert a.pixel(20, 120) == "ECEEF2", a.pixel(20, 120)
+may_answer = threading.Event()
 class Echo(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
-        time.sleep(0.3)
+        may_answer.wait(30)
         self.send_response(201); self.end_headers(); self.wfile.write(f"{self.path} {body}".encode())
     def log_message(self, *_): pass
 def requests(a):
@@ -103,7 +104,7 @@ def requests(a):
     run("xdotool", "type", f"http://127.0.0.1:{server.server_port}/there"); a.until("/there]")
     key("ctrl+l"); key("ctrl+k"); a.until("keys=1 ")
     assert "201" not in a.title()  # the window did not wait for the answer
-    a.until('201:/there {"q": 1}')
+    may_answer.set(); a.until('201:/there {"q": 1}')
     server.shutdown(); server.server_close()
     key("ctrl+l"); a.until(" 0:")
 def dark(a): assert a.pixel(390, 250) == "16181C", a.pixel(390, 250)

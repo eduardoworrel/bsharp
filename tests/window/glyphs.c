@@ -66,4 +66,21 @@ static int order(const char* library, const char* version) {
     }
     return wrong > 0;
 }
-int main(int argc, char** argv) { return argc == 4 && !strcmp(argv[1], "--order") ? order(argv[2], argv[3]) : argc == 3 ? show(argv[1], argv[2][0] == '1') : 2; }
+// glyphs --colors FONT TEXT: the picture of each character at 100 pixels, as the colour of the middle of each cell of 10 by 10.
+static int colors(const char* path, bs_str text) {
+    start_fonts();
+    span d = open_file(path); int fi = d.n ? add_font(d.d, d.n, 0) : -1;
+    if (fi < 0) return 1;
+    for (int32_t i = 0; i < text.len;) {
+        uint32_t c = next_char(text, &i); int64_t p = bs_gfx_new(100, 100);
+        bs_gfx_rect(p, 0, 0, 100, 100, (int32_t)0xffffffff);
+        draw_glyph((surface*)(intptr_t)p, 0, 100, fi, glyph_of(s_fonts[fi], c), 100, 0, 0xff000000);
+        for (int k = 0; k < 100; k++) printf("%s%06x", k ? " " : "", (unsigned)bs_gfx_pixel(p, k % 10 * 10 + 5, k / 10 * 10 + 5) & 0xffffff);
+        puts(""); bs_gfx_free(p);
+    }
+    return 0;
+}
+int main(int argc, char** argv) {
+    if (argc == 4 && !strcmp(argv[1], "--colors")) return colors(argv[2], (bs_str){ argv[3], (int32_t)strlen(argv[3]), 0 });
+    return argc == 4 && !strcmp(argv[1], "--order") ? order(argv[2], argv[3]) : argc == 3 ? show(argv[1], argv[2][0] == '1') : 2;
+}

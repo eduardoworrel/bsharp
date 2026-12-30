@@ -62,6 +62,7 @@ typedef struct {
     int cmap_format, long_loca, upem, hmetrics, glyphs;
     double ascent, descent;
     span gsub, gpos, gdef;
+    span cblc, cbdt, sbix, colr, cpal; // colours
     span chars, gsubrs, fdselect, fdarray; // CFF: INDEX data; empty when the outlines are TrueType
     span lsubrs[256];
 } font;
@@ -150,11 +151,16 @@ static bool load_font(font* f, const uint8_t* data, uint32_t len, uint32_t face)
             case 0x47535542: f->gsub = part(s, at, u32(s, e + 12)); break;
             case 0x47504f53: f->gpos = part(s, at, u32(s, e + 12)); break;
             case 0x47444546: f->gdef = part(s, at, u32(s, e + 12)); break;
+            case 0x43424c43: f->cblc = part(s, at, u32(s, e + 12)); break;
+            case 0x43424454: f->cbdt = part(s, at, u32(s, e + 12)); break;
+            case 0x73626978: f->sbix = part(s, at, u32(s, e + 12)); break;
+            case 0x434f4c52: f->colr = part(s, at, u32(s, e + 12)); break;
+            case 0x4350414c: f->cpal = part(s, at, u32(s, e + 12)); break;
             case 0x43464620: cff = part(s, at, u32(s, e + 12)); break;
         }
     }
     f->upem = (int)u16(s, head + 18);
-    if (!head || !hhea || !cmap || !f->hmtx || f->upem < 16 || (!cff.n && (!f->glyf || !f->loca))) return false;
+    if (!head || !hhea || !cmap || !f->hmtx || f->upem < 16 || (!cff.n && (!f->glyf || !f->loca) && !f->cbdt.n && !f->sbix.n)) return false;
     f->long_loca = u16(s, head + 50) != 0;
     f->ascent = (double)i16(s, hhea + 4) / f->upem; f->descent = -(double)i16(s, hhea + 6) / f->upem;
     f->hmetrics = (int)u16(s, hhea + 34); f->glyphs = (int)u16(s, maxp + 4);
@@ -440,7 +446,7 @@ static void add_segment(float* a, int w, int h, float x0, float y0, float x1, fl
     }
 }
 
-typedef struct { uint64_t key; uint8_t* a; int16_t x, y, w, h; } glyph; // x, y: from the pen position
+typedef struct { uint64_t key; uint8_t* a; uint32_t* rgba; int16_t x, y, w, h; } glyph; // x, y: from the pen position; rgba: a glyph with its own colours
 
 static font** s_fonts; static int s_font_count; // regular, bold, mono, then the system's, as needed
 static glyph* s_glyphs; static uint32_t s_glyph_cap, s_glyph_count; static int64_t s_glyph_bytes;
@@ -470,10 +476,13 @@ static void raster(const font* f, uint32_t g, double size, double shift, bool sl
     bs_free(a); bs_free(o.p);
 }
 
+#include "gfx/color.h"
+
 static void forget_glyphs(void) {
-    for (uint32_t i = 0; i < s_glyph_cap; i++) free(s_glyphs[i].a);
+    for (uint32_t i = 0; i < s_glyph_cap; i++) { free(s_glyphs[i].a); free(s_glyphs[i].rgba); }
     free(s_glyphs); s_glyphs = 0; s_glyph_cap = s_glyph_count = 0; s_glyph_bytes = 0;
 }
+static bool has_colors(const font* f) { return f->colr.n || f->cbdt.n || f->sbix.n; }
 static uint64_t mix(uint64_t x) { x ^= x >> 31; x *= 0x9e3779b97f4a7c15u; return x ^ x >> 29; }
 static const glyph* glyph_at(int fi, uint32_t g, double size, int sub, bool slant, bool thicken) {
     uint64_t key = (uint64_t)(fi & 0xfff) << 52 | (uint64_t)(g & 0xffff) << 36 | (uint64_t)(uint32_t)(size * 16) << 8 | (uint64_t)(sub << 3 | slant << 2 | thicken << 1 | 1);
@@ -487,7 +496,11 @@ static const glyph* glyph_at(int fi, uint32_t g, double size, int sub, bool slan
     uint32_t at = (uint32_t)mix(key) & (s_glyph_cap - 1);
     while (s_glyphs[at].key && s_glyphs[at].key != key) at = (at + 1) & (s_glyph_cap - 1);
     glyph* e = &s_glyphs[at];
-    if (!e->key) { e->key = key; s_glyph_count++; raster(s_fonts[fi], g, size, sub / 4.0, slant, thicken, e); s_glyph_bytes += (int64_t)e->w * e->h + 64; }
+    if (!e->key) { e->key = key; s_glyph_count++; 
+        const font* f = s_fonts[fi];
+        if (!has_colors(f) || !(outline_glyph(f, g, size, sub / 4.0, 0xff808080, e) || bitmap_glyph(f, g, size, e))) if (f->glyf || f->chars.n) raster(f, g, size, sub / 4.0, slant, thicken, e);
+        s_glyph_bytes += (int64_t)e->w * e->h * (e->rgba ? 4 : 1) + 64;
+    }
     return e;
 }
 
@@ -579,6 +592,19 @@ static const font* font_at(int i) {
     while (i >= s_font_count && s_files_seen < s_file_count && s_font_count < 4000) { span d = open_file(s_files[s_files_seen++]); if (d.n) add_font(d.d, d.n, 0); }
     return i < s_font_count ? s_fonts[i] : 0;
 }
+// The font for emoji; -1 when the system has none.
+static int emoji_font(void) {
+    static int found = -2;
+    if (found > -2) return found;
+    if (!s_file_count) list_files();
+    found = -1;
+    for (int i = 0; i < s_file_count && found < 0; i++) {
+        if (!strstr(s_files[i], "moji") && !strstr(s_files[i], "seguiemj")) continue;
+        span d = open_file(s_files[i]); int at = d.n ? add_font(d.d, d.n, 0) : -1;
+        if (at >= 0 && has_colors(s_fonts[at])) found = at;
+    }
+    return found;
+}
 static bool resolve(uint32_t c, int want, int* fi, uint32_t* g) {
     start_fonts();
     if (!s_font_count) return false;
@@ -588,7 +614,8 @@ static bool resolve(uint32_t c, int want, int* fi, uint32_t* g) {
     if (k->c != c) {
         *k = (known){ c, -1, 0 };
         const font* f;
-        for (int i = 3; k->font < 0 && (f = font_at(i)); i++) if ((*g = glyph_of(f, c))) { k->font = (int16_t)i; k->glyph = (uint16_t)*g; }
+        for (int i = 3; k->font < 0 && (f = font_at(i)); i++) if (!has_colors(f) && (*g = glyph_of(f, c))) { k->font = (int16_t)i; k->glyph = (uint16_t)*g; }
+        if (k->font < 0 && emoji_font() >= 0 && (*g = glyph_of(s_fonts[emoji_font()], c))) { k->font = (int16_t)emoji_font(); k->glyph = (uint16_t)*g; }
     }
     if (k->font < 0) { *fi = 0; *g = glyph_of(s_fonts[0], 0xfffd); return true; }
     *fi = k->font; *g = k->glyph;
@@ -742,6 +769,7 @@ static bool is_plain(bs_str t) {
     }
     return true;
 }
+static bool flag(uint32_t c) { return c >= 0x1f1e6 && c <= 0x1f1ff; } // two make the flag of a country
 static int base_of(int32_t style) { return style & TEXT_RIGHT ? 1 : style & TEXT_LEFT ? 0 : -1; }
 
 static void lay_out(layout* o, bs_str t, double size, int32_t style) {
@@ -755,9 +783,10 @@ static void lay_out(layout* o, bs_str t, double size, int32_t style) {
     join_letters(c, n, form);
     for (int i = 0, sc = SC_COMMON; i < n; i++) {
         const char_info* k = char_of(c[i]); int fi = 0; uint32_t g;
-        bool follows = i && (k->flags & (CH_MARK | CH_HIDDEN) || c[i - 1] == 0x200d || (c[i] >= 0x1f3fb && c[i] <= 0x1f3ff));
+        bool follows = i && (k->flags & (CH_MARK | CH_HIDDEN) || c[i - 1] == 0x200d || (c[i] >= 0x1f3fb && c[i] <= 0x1f3ff) || (flag(c[i]) && flag(c[i - 1]) && !(i > 1 && at[i - 1] == at[i - 2])));
         if (follows) at[i] = at[i - 1]; // the caret does not stop between a letter and its marks
         if (follows && (k->flags & CH_HIDDEN || glyph_of(s_fonts[font_of[i - 1]], c[i]))) fi = font_of[i - 1];
+        else if ((k->flags & CH_EMOJI || (i + 1 < n && c[i + 1] == 0xfe0f)) && emoji_font() >= 0 && glyph_of(s_fonts[emoji_font()], c[i])) fi = emoji_font();
         else {
             resolve(c[i], want, &fi, &g);
             int first = i;
@@ -836,6 +865,15 @@ static void draw_glyph(surface* s, double px, double y, int fi, uint32_t g, doub
     int l = gx < s->l ? s->l - gx : 0, r = gx + m->w > s->r ? s->r - gx : m->w, top = gy < s->t ? s->t - gy : 0, b = gy + m->h > s->b ? s->b - gy : m->h;
     for (int j = top; j < b; j++) {
         uint32_t* q = &s->px[(size_t)(gy + j) * (size_t)s->w];
+        if (m->rgba) {
+            const uint32_t* v = m->rgba + (size_t)j * (size_t)m->w;
+            for (int k = l; k < r; k++) if (v[k] >> 24) {
+                uint32_t under = q[gx + k], keep = 255 - (v[k] >> 24) * a / 255, o = 0xff000000;
+                for (int i = 0; i < 24; i += 8) { uint32_t p = ((v[k] >> i & 255) * a + (under >> i & 255) * keep + 127) / 255; o |= (p > 255 ? 255 : p) << i; }
+                q[gx + k] = o;
+            }
+            continue;
+        }
         const uint8_t* cov = m->a + (size_t)j * (size_t)m->w;
         for (int k = l; k < r; k++) if (cov[k]) q[gx + k] = blend(q[gx + k], c, cov[k] * a / 255);
     }
