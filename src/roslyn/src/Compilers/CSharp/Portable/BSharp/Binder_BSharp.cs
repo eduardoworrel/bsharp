@@ -61,13 +61,15 @@ namespace Microsoft.CodeAnalysis.CSharp
             return conversion.Exists ? CreateConversion(value, conversion, sum, diagnostics) : value;
         }
 
-        /// <summary>`==` between two values of an enum with payload or of a type with `@derive(Eq)` compares contents.</summary>
+        /// <summary>`==` between two values of an enum with payload or of a type with `@derive(Eq)` compares contents; `@derive(Ord)` gives `<` and the others.</summary>
         private BoundExpression? BindStructuralEquality(BinaryExpressionSyntax node, BinaryOperatorKind kind, BoundExpression left, BoundExpression right, BindingDiagnosticBag diagnostics)
         {
+            bool equality = kind is BinaryOperatorKind.Equal or BinaryOperatorKind.NotEqual;
+            if (!equality && kind is not (BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual)) return null;
             left = UnwrapView(left, diagnostics);
             right = UnwrapView(right, diagnostics);
             if (left.Type is not NamedTypeSymbol type || !TypeSymbol.Equals(type, right.Type, TypeCompareKind.AllIgnoreOptions)) return null;
-            if (!type.IsSumType() && !type.Derives("Eq")) return null;
+            if (equality ? !type.IsSumType() && !type.Derives("Eq") : !type.Derives("Ord")) return null;
             return new BoundBinaryOperator(node, kind | BinaryOperatorKind.Object, ConstantValue.NotAvailable, methodOpt: null, constrainedToTypeOpt: null, LookupResultKind.Viable, left, right, GetSpecialType(SpecialType.System_Boolean, diagnostics, node));
         }
 

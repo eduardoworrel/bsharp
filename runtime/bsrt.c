@@ -478,3 +478,20 @@ int bs_run_tests(const bs_test* tests, int count) {
     fflush(stdout);
     return failed ? 1 : 0;
 }
+
+// ---- shapes ----
+
+const bs_shape_member* bs_shape_at(void* s, int32_t i) { return &((const bs_shape*)s)->members[bs_index(i, ((const bs_shape*)s)->count)]; }
+
+bs_str bs_shape_attribute(const bs_shape* s, int32_t member, bs_str name, bs_str argument) {
+    int32_t n = member < 0 ? s->attr_count : bs_shape_at((void*)s, member)->attr_count;
+    const bs_shape_attr* a = member < 0 ? s->attrs : s->members[member].attrs;
+    for (int32_t i = 0; i < n; i++)
+        if (bs_string_equal(a[i].name, name) && bs_string_equal(a[i].argument, argument)) return a[i].value;
+    return (bs_str){0};
+}
+
+int32_t bs_shape_find(const bs_shape* s, bs_str name) {
+    for (int32_t i = 0; i < s->count; i++) if (bs_string_equal(s->members[i].name, name)) return i;
+    return -1;
+}

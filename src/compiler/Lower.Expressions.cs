@@ -115,6 +115,8 @@ public sealed partial class Lowering
 
     private Place Materialize(IOperation op, Ty ty)
     {
+        // A literal belongs to the program, so it outlives everything that borrows it.
+        if (op.ConstantValue is { HasValue: true, Value: string }) return Hold(new RUse(Operand.Const(op.ConstantValue.Value, Ty.ViewOf(ty))));
         if (Category(op) == Cat.Place && !ty.IsCopy)
         {
             var b = Borrowed(op, ty);

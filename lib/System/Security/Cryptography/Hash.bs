@@ -1,0 +1,88 @@
+namespace System.Security.Cryptography;
+
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// The numbers are shared with runtime/bscrypto.c.
+public enum HashAlgorithm
+{
+    /// Broken; only for old protocols.
+    MD5 = 1,
+    /// Broken; only for old protocols.
+    SHA1,
+    SHA224, SHA256, SHA384, SHA512, SHA3_224, SHA3_256, SHA3_384, SHA3_512,
+    /// With 64 bytes of result; see `Hash.Blake2b` for other sizes.
+    BLAKE2b,
+}
+
+public static class Hash
+{
+    [Native("bscrypto_hash_size")] private static extern int SizeOf(int algorithm);
+    [Native("bscrypto_hash")] private static extern byte[] Native(int algorithm, byte[] data);
+    [Native("bscrypto_blake2b")] private static extern byte[] NativeBlake2b(byte[] data, byte[] key, int size);
+
+    /// How many bytes the result has.
+    public static int Size(HashAlgorithm algorithm) => SizeOf((int)algorithm);
+    public static byte[] Compute(HashAlgorithm algorithm, byte[] data) => Native((int)algorithm, data);
+    public static byte[] Compute(HashAlgorithm algorithm, string text) => Native((int)algorithm, Utf8.View(text));
+    /// Hash of everything left in a stream.
+    public static byte[] Compute<[Owned] S>(HashAlgorithm algorithm, mut S stream) fails IoError where S : Stream
+    {
+        var hash = new IncrementalHash(algorithm);
+        var buffer = new byte[16384];
+        while (true)
+        {
+            int n = stream.Read(mut buffer, 0, buffer.Length)?;
+            if (n == 0) return hash.Result();
+            hash.Append(buffer, 0, n);
+        }
+    }
+
+    public static byte[] SHA256(byte[] data) => Compute(HashAlgorithm.SHA256, data);
+    public static byte[] SHA256(string text) => Compute(HashAlgorithm.SHA256, text);
+    public static byte[] SHA512(byte[] data) => Compute(HashAlgorithm.SHA512, data);
+    public static byte[] SHA512(string text) => Compute(HashAlgorithm.SHA512, text);
+    /// BLAKE2b with 1 to 64 bytes of result and, for a keyed hash, a key of up to 64 bytes.
+    public static byte[] Blake2b(byte[] data, int size, byte[] key)
+    {
+        if (size < 1 || size > 64 || key.Length > 64) Rt.Panic("BLAKE2b gives 1 to 64 bytes and takes keys of up to 64");
+        return NativeBlake2b(data, key, size);
+    }
+    public static byte[] Blake2b(byte[] data, int size = 64) => Blake2b(data, size, new byte[0]);
+}
+
+/// Hash, or HMAC when it has a key, of data that comes in parts.
+public sealed class IncrementalHash
+{
+    private readonly long _state;
+    public IncrementalHash(HashAlgorithm algorithm) { _state = New((int)algorithm, false, new byte[0]); }
+    public IncrementalHash(HashAlgorithm algorithm, byte[] key) { _state = New((int)algorithm, true, key); }
+    ~IncrementalHash() { Free(_state); }
+
+    public mut void Append(byte[] data) => Add(_state, data, 0, data.Length);
+    public mut void Append(byte[] data, int offset, int count) => Add(_state, data, offset, count);
+    public mut void Append(string text) => Add(_state, Utf8.View(text), 0, text.Length);
+    /// The result up to here. More data may follow.
+    public byte[] Result() => End(_state, false);
+    /// The result up to here; then starts again with the same algorithm and key.
+    public mut byte[] ResultAndReset() => End(_state, true);
+
+    [Native("bscrypto_digest_new")] private static extern long New(int algorithm, bool keyed, byte[] key);
+    [Native("bscrypto_digest_add")] private static extern void Add(long state, byte[] data, long at, long count);
+    [Native("bscrypto_digest_result")] private static extern byte[] End(long state, bool restart);
+    [Native("bscrypto_digest_free")] private static extern void Free(long state);
+}
+
+/// Proof that data came from someone who has the key.
+public static class Hmac
+{
+    public static byte[] Compute(HashAlgorithm algorithm, byte[] key, byte[] data)
+    {
+        var hash = new IncrementalHash(algorithm, key);
+        hash.Append(data);
+        return hash.Result();
+    }
+    public static byte[] Compute(HashAlgorithm algorithm, byte[] key, string text) => Compute(algorithm, key, Utf8.View(text));
+    public static bool Verify(HashAlgorithm algorithm, byte[] key, byte[] data, byte[] mac) => FixedTime.Equal(Compute(algorithm, key, data), mac);
+}
