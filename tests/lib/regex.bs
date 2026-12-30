@@ -1,0 +1,194 @@
+// Regular expressions. The tables hold what .NET answers for the same pattern and text, with positions in bytes.
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+static class Rx
+{
+    /// Every match as `start,end`, followed by its groups as `:start,end`, or `:-` for one that did not take part.
+    public static string All(string pattern, string text, RegexOptions options = RegexOptions.None)
+    {
+        var re = new Regex(pattern, options);
+        var result = new StringBuilder();
+        foreach (var m in re.Matches(text))
+        {
+            if (result.Length > 0) result.Append(" ");
+            result.Append($"{m.Index},{m.End}");
+            for (int g = 1; g < re.GroupCount; g++) result.Append(m.Span(g) is Some(var (a, b)) ? $":{a},{b}" : ":-");
+        }
+        return result.ToString();
+    }
+
+    public static void Check(string pattern, string text, string expected) => Assert.Equal($"{pattern} on {text}: {expected}", $"{pattern} on {text}: {All(pattern, text)}");
+
+    public static string Error(string pattern)
+    {
+        try { return $"no error in {Regex.Parse(pattern)?}"; }
+        catch (RegexError e) { return $"{e.Message} @{e.Position}"; }
+    }
+}
+
+test "matching: letters, sets and repetitions"
+{
+    Rx.Check("a", "banana", "1,2 3,4 5,6");
+    Rx.Check("a*", "baaac", "0,0 1,4 4,4 5,5");
+    Rx.Check("a+?", "aa", "0,1 1,2");
+    Rx.Check("a{2,3}", "aaaaaa a", "0,3 3,6");
+    Rx.Check("a{2,3}?", "aaaa", "0,2 2,4");
+    Rx.Check("a{,3}", "a{,3}", "0,5");
+    Rx.Check("a{x", "a{x", "0,3");
+    Rx.Check("[^a-c]+", "abcdefabc", "3,6");
+    Rx.Check("[]a]+", "a]b", "0,2");
+    Rx.Check("[a-]+", "a-b", "0,2");
+    Rx.Check("[a-z-[aeiou]]+", "hello", "0,1 2,4");
+    Rx.Check("[\\]\\-x]+", "]-x", "0,3");
+    Rx.Check("a|ab|abc", "abc", "0,1");
+    Rx.Check("(?:a|ab)c", "abc", "0,3");
+    Rx.Check("", "ab", "0,0 1,1 2,2");
+    Rx.Check("x", "", "");
+    Rx.Check("a.c", "abc a\nc", "0,3");
+    Rx.Check("(?s)a.c", "abc a\nc", "0,3 4,7");
+}
+
+test "matching: Unicode"
+{
+    Rx.Check(".", "é世🎉", "0,2 2,5 5,9");
+    Rx.Check("\\w+", "olá, 世界_1!", "0,4 6,14");
+    Rx.Check("\\p{Lu}", "aÉB", "1,3 3,4");
+    Rx.Check("\\P{L}+", "a12é", "1,3");
+    Rx.Check("[\\p{Nd}x]+", "x٣", "0,3");
+    Rx.Check("\\d", "٣3", "2,3"); // 0 to 9 only, unlike .NET: these are the digits int.Parse reads
+    Rx.Check("\\s+", "a\u00a0\t\u2003b", "1,7");
+    Rx.Check("\\u00e9|\\u{1F389}|\\x41", "é🎉A", "0,2 2,6 6,7");
+    Rx.Check("(?i)ÉCOLE", "école", "0,6");
+    Rx.Check("(?i)[à-ê]", "É", "0,2");
+    Rx.Check("(?i)\\P{Lu}+", "aA-1", "2,4");
+    Rx.Check("(?i)k", "\u212a", "0,3"); // the Kelvin sign
+}
+
+test "matching: positions"
+{
+    Rx.Check("^a|b$", "ab\n", "0,1 1,2");
+    Rx.Check("\\Aa|a\\z", "aaa", "0,1 2,3");
+    Rx.Check("b\\Z", "b\n", "0,1");
+    Rx.Check("(?m)^\\w+$", "ab\ncd\n", "0,2 3,5");
+    Rx.Check("\\bfoo\\b", "foo foobar foo", "0,3 11,14");
+    Rx.Check("\\Boo", "foo", "1,3");
+    Rx.Check("\\G\\d", "12a3", "0,1 1,2");
+    Rx.Check("\\bé", "é aé", "0,2");
+}
+
+test "matching: groups"
+{
+    Rx.Check("(a)|(b)", "ab", "0,1:0,1:- 1,2:-:1,2");
+    Rx.Check("(?:(a)|b)*", "ab", "0,2:0,1 2,2:-");
+    Rx.Check("((a)(b))+", "abab", "0,4:2,4:2,3:3,4");
+    Rx.Check("(a*)*", "b", "0,0:0,0 1,1:1,1");
+    Rx.Check("(a|b)*?c", "abc", "0,3:1,2");
+    Assert.Equal("0,2", Rx.All("(a)(?:b)", "ab", RegexOptions.ExplicitCapture));
+    var re = new Regex("(?<year>\\d{4})-(?'month'\\d\\d)(?P<rest>.*)");
+    Assert.Equal("year month rest", re.GroupNames().Join(" "));
+    Assert.True(re.Match("on 2026-12-30") is Some(var m) && m["month"] == "12" && m[1] == "2026" && m["rest"] == "-30" && m.Before == "on " && m.After == "");
+    Assert.Equal(2, re.GroupNumber("month"));
+    Assert.Equal(-1, re.GroupNumber("day"));
+}
+
+test "matching: look-around, atomic groups and references"
+{
+    Rx.Check("\\w+(?=;)", "ab;cd", "0,2");
+    Rx.Check("\\b(?!no)\\w+", "no yes", "3,6");
+    Rx.Check("(?<=\\$)\\d+", "5 $12", "3,5");
+    Rx.Check("(?<!\\$)\\b\\d+", "5 $12", "0,1");
+    Rx.Check("(?<=é+)a", "ééa a", "4,5");
+    Rx.Check("(?<=^|,)\\w*", "a,,b", "0,1 2,2 3,4");
+    Rx.Check("(?=(a+))a", "aa", "0,1:0,2 1,2:1,2");
+    Rx.Check("(?!(a)b)a", "ac", "0,1:-");
+    Rx.Check("(?>a+)b|a", "aab aa", "0,3 4,5 5,6");
+    Rx.Check("a++a", "aaa", "");
+    Rx.Check("(\\w)\\1", "hello", "2,4:2,3");
+    Rx.Check("(?i)(a)\\1", "aA", "0,2:0,1");
+    Rx.Check("(?<q>['\"]).*?\\k<q>", "'a\"' \"b\"", "0,4:0,1 5,8:5,6");
+    Rx.Check("\\1(a)", "aa", "");
+    Rx.Check("(?:\\2b|(a)(c))+", "accb", "0,4:0,1:1,2");
+    Assert.True(new Regex("(a)(b)*").IsLinear && !new Regex("(a)\\1").IsLinear && !new Regex("a(?=b)").IsLinear);
+}
+
+test "options"
+{
+    Assert.Equal("0,2 3,5", Rx.All("AB", "ab aB", RegexOptions.IgnoreCase));
+    Assert.Equal("0,1 2,3", Rx.All("^.", "a\nb", RegexOptions.Multiline));
+    Assert.Equal("0,3", Rx.All(".+", "a\nb", RegexOptions.Singleline));
+    Assert.Equal("0,3", Rx.All("a b # note\n c [ ]?", "abc", RegexOptions.IgnorePatternWhitespace));
+    Rx.Check("a(?i)b(?-i)c", "aBc aBC", "0,3");
+    Rx.Check("(?i:a)b", "Ab AB", "0,2");
+    Rx.Check("(?:(?i)a)b", "Ab AB", "0,2");
+    Rx.Check("a(?#comment)b", "ab", "0,2");
+}
+
+test "replace, split, count and escape"
+{
+    var date = new Regex("(\\d+)-(?<m>\\d+)");
+    Assert.Equal("12/2026 and 1/99!", date.Replace("2026-12 and 99-1!", "$2/$1"));
+    Assert.Equal("[12] $ 20260", date.Replace("2026-12", "[${m}] $$ $10"));
+    Assert.Equal("$5 ${x} 1-2 $", date.Replace("1-2", "$5 ${x} $0 $"));
+    Assert.Equal("x b-b", new Regex("a-a").Replace("a-a b-b", "x"));
+    Assert.Equal("#, 2-2", date.Replace("1-1, 2-2", "#", 1));
+    Assert.Equal("4 6", new Regex("\\d").Replace("2 3", m => $"{(int)m.Value[0] * 2 - 96}"));
+    Assert.Equal("-a-b-", new Regex("").Replace("ab", "-"));
+    Assert.Equal("[a, b, , c]", $"{new Regex("\\s*[,;]\\s*").Split("a , b;;c")}");
+    Assert.Equal("[abc]", $"{new Regex("x").Split("abc")}");
+    Assert.Equal(3, new Regex("an|b").Count("banana"));
+    string odd = "a.b*c[d]\n(e) é $^#{}|\\?+";
+    Assert.True(new Regex($"^{Regex.Escape(odd)}$").IsMatch(odd));
+    Assert.True(new Regex(Regex.Escape(odd), RegexOptions.IgnorePatternWhitespace).IsMatch(odd));
+}
+
+test "searching from a position"
+{
+    var re = new Regex("\\bb|^a");
+    Assert.True(re.Match("ab b", 1) is Some(var m) && m.Index == 3);
+    Assert.True(re.Match("aa", 1).IsNone);
+    Assert.True(re.Match("", 0).IsNone);
+}
+
+test "wrong patterns are errors with a position"
+{
+    Assert.Equal("the group is not closed @1", Rx.Error("a(b"));
+    Assert.Equal("`)` closes no group @1", Rx.Error("a)"));
+    Assert.Equal("there is nothing to repeat @0", Rx.Error("*a"));
+    Assert.Equal("there is nothing to repeat @2", Rx.Error("a|{2}"));
+    Assert.Equal("a quantifier follows another one @2", Rx.Error("a**"));
+    Assert.Equal("the limits of the quantifier are reversed @1", Rx.Error("a{3,2}"));
+    Assert.Equal("a quantifier may repeat at most 1000 times @2", Rx.Error("a{1001}"));
+    Assert.Equal("the pattern is too large @0", Rx.Error("((a{1000}){1000}){1000}"));
+    Assert.Equal("the character class is not closed @0", Rx.Error("[a"));
+    Assert.Equal("the range is reversed @1", Rx.Error("[z-a]"));
+    Assert.Equal("`\\q` has no meaning @0", Rx.Error("\\q"));
+    Assert.Equal("the pattern ends with `\\` @1", Rx.Error("a\\"));
+    Assert.Equal("there is no group `2` @3", Rx.Error("(a)\\2"));
+    Assert.Equal("there is no group `x` @0", Rx.Error("\\k<x>"));
+    Assert.Equal("there is no Unicode category `Xx` @0", Rx.Error("\\p{Xx}"));
+    Assert.Equal("the escape needs 4 hexadecimal digits @0", Rx.Error("\\u12"));
+    Assert.Equal("the group options are not valid @0", Rx.Error("(?z)a"));
+    Assert.Equal("the name of a group cannot be a number @3", Rx.Error("(?<1>a)"));
+    Assert.Equal("the pattern has too many nested groups @200", Rx.Error("(".Repeat(300)));
+    try { Regex.Parse("(")?; } catch (RegexError e) { Assert.Equal("the group is not closed at position 0 of the pattern `(`", $"{e}"); }
+}
+
+test "patterns that make other engines explode stay fast"
+{
+    string many = "a".Repeat(3000);
+    Assert.True(!new Regex("(a*)*b").IsMatch(many));
+    Assert.True(!new Regex("(a|aa)+$b").IsMatch(many));
+    Assert.True(!new Regex("(.*)*(.*)*x").IsMatch(many));
+    Assert.Equal(1, new Regex("(a?){500}a*").Count(many) - 1);
+}
+
+test "many tasks can share one pattern"
+{
+    var re = new Regex("(\\w)(\\d)");
+    var texts = new List<string> { "a1", "b2c3", "none", "d4e5f6" };
+    var counts = new List<int> { 0, 0, 0, 0 };
+    Parallel.Update(mut counts, (mut int n) => n += re.Count("a1 b2"));
+    Assert.Equal("[2, 2, 2, 2]", $"{counts}");
+    Assert.Equal(6, texts.Sum(t => re.Count(t)));
+}

@@ -26,6 +26,8 @@ foreach (var word in text.Words()) counts.GetOrAdd(word.Clone(), 0)++;
 
 `char.IsLetter`, `IsUpper`, `IsNumber`, `IsPunctuation`, `IsWhiteSpace` and the others follow the Unicode categories. `ToUpper`, `ToLower`, `EqualsIgnoreCase` and `CompareIgnoreCase` map one character to one character and depend on no language: `ß` stays `ß` in upper case, and `İ` is not treated as in Turkish. `CompareTo` and sorting follow character order.
 
+For patterns, see [regular expressions](regex.md).
+
 Texts are compared byte by byte, so `é` written as one character differs from `e` followed by an accent.
 
 ## Bytes
