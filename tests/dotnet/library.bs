@@ -5,7 +5,7 @@ static void Plain() needs DotnetRuntime fails DotnetException
 {
     Console.WriteLine(Shapes.Numbers(-1, 255, -300, 60000, -7, 4000000000, -5000000000, 18446744073709551615, 1.5f, 2.25, true, 'ç', 12)?);
     Console.WriteLine($"{Shapes.Next('a')?} {Shapes.Not(true)?} {Shapes.Big()?} {Shapes.Limit} {Shapes.Motto.Length} {Shapes.Ratio()?}");
-    try { Shapes.Next('😀')?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
+    foreach (var c in "😀") { try { Shapes.Next(c)?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); } }
     Shapes.SetShared(8)?;
     Console.WriteLine(Shapes.Shared()?);
     Console.WriteLine($"{Shapes.Raise(Level.Low)?} {(int)Level.High} {Shapes.Mix(Marks.Bold, Marks.Wide)? == (Marks.Bold | Marks.Wide)}");
@@ -61,7 +61,7 @@ static void Objects() needs DotnetRuntime fails DotnetException
     rex.SetName("max")?;
     rex.SetTricks(3)?;
     rex.SetFriend(Dog.New("bit")?)?;
-    Console.WriteLine($"{rex.Describe()?} {rex.Tricks()?} {(rex.MakeCollar()?).Text()?}");
+    Console.WriteLine($"{rex.Describe()?} {rex.Tricks()?} {rex.MakeCollar()?.Text()?}");
     var friend = rex.Friend()?;
     if (friend != null)
     {
@@ -83,13 +83,13 @@ static void Generics() needs DotnetRuntime fails DotnetException
     var b = Box<int>.New(20)?;
     b.SetValue(21)?;
     var text = b.Map(move x => $"<{x * 2}>")?;
-    Console.WriteLine($"{b.Value()?} {b.Twice()?} {text.Value()?} {text.Twice()?} {(b.MakeLid()?).Text()?} {text.Other()? == null}");
+    Console.WriteLine($"{b.Value()?} {b.Twice()?} {text.Value()?} {text.Twice()?} {b.MakeLid()?.Text()?} {text.Other()? == null}");
     var nested = Box<Box<string>>.New(text)?;
-    Console.WriteLine((nested.Value()?).Value()?);
+    Console.WriteLine(nested.Value()?.Value()?);
     var dogs = Box<Dog>.New(Dog.New("ace")?)?;
-    Console.WriteLine($"{(dogs.Value()?).Name()?} {(dogs.Twice()?).Length}");
+    Console.WriteLine($"{dogs.Value()?.Name()?} {dogs.Twice()?.Length}");
     Console.WriteLine($"{Shapes.Pick(false, 1, 2)?} {Shapes.Pick(true, "a", "b")?} {Shapes.TypeName<Dog>()?} {Shapes.TypeName<int[]>()?}");
-    Console.WriteLine((Shapes.Create<Counter>()?).Value()?);
+    Console.WriteLine(Shapes.Create<Counter>()?.Value()?);
     try { Shapes.TypeName<StringBuilder>()?; } catch (DotnetException e) { Console.WriteLine(e.Message()); }
     try { Shapes.Create<Dog>()?; } catch (DotnetException e) { Console.WriteLine(e.TypeName()); }
 }
@@ -100,7 +100,7 @@ static void Callbacks() needs DotnetRuntime fails DotnetException
     string suffix = "!" + 1;
     string[] words = ["a", "b"];
     Console.WriteLine(Shapes.Each(words, move s => s + suffix)?);
-    Console.WriteLine((Shapes.Rename(Dog.New("old")?, move d => d.Share())?).Name()?);
+    Console.WriteLine(Shapes.Rename(Dog.New("old")?, move d => d.Share())?.Name()?);
     Console.WriteLine($"{Shapes.Try(move x => x + 1)? ?? -1} {Shapes.Try(move x => null)? ?? -1}");
     var button = Button.New()?;
     var clicks = button.AddClicked(move (who, n) => Console.WriteLine($"click {who} {n}"))?;
@@ -119,9 +119,9 @@ static void Callbacks() needs DotnetRuntime fails DotnetException
 
 static void Async() needs DotnetRuntime fails DotnetException
 {
-    Console.WriteLine(((Shapes.Later("zed")?).Await()?).Name()?);
-    Console.WriteLine((Shapes.Quick()?).Await()?);
-    try { (Shapes.Broken()?).Await()?; } catch (DotnetException e) { Console.WriteLine(e); }
+    Console.WriteLine(Shapes.Later("zed")?.Await()?.Name()?);
+    Console.WriteLine(Shapes.Quick()?.Await()?);
+    try { Shapes.Broken()?.Await()?; } catch (DotnetException e) { Console.WriteLine(e); }
     try { Shapes.Fail("bad")?; } catch (DotnetException e) { Console.WriteLine(e.Message()); }
 }
 

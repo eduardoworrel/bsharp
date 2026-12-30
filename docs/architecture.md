@@ -29,7 +29,10 @@ The C# lexer runs over the whole file, then the rewriter edits the token list be
 | `expr?` | `expr.Propagate()` |
 | `provide (a, b) { }` | nested `lock` |
 | `defer`, `errdefer`, `scope` | `unsafe { }` with that text |
-| `fork e` | `System.Threading.Tasks.Task.Fork(() => e)` |
+| `fork e` | `Task.Fork(() => e)`; as a statement, the lowering gives it to the enclosing scope |
+| `all { a, b }`, `race`, `any` | `Task.All(() => a, () => b)`, … |
+| `scope (n) { }` | `unsafe { Task.Limit(n); { } }` |
+| `shareable service` | `unsafe interface` with those texts |
 | `service`, `layer` | `interface`, `class` |
 | `enum` with payload or type parameters | `union` with one nested `record` per case |
 | `type P = T where value …;` | struct with `Value`, conversions and `Check` |
@@ -54,6 +57,12 @@ A plain parameter is a read-only borrow. `mut` is an exclusive borrow, repeated 
 ## Checker
 
 Each borrow is a loan on a place. Each local carries the loans its value may hold, split in *outer* (the borrow itself) and *inner* (borrows stored inside the value). A loan matters only while a live local holds it. Calls apply a summary computed by the same analysis on the callee: which parameters flow to the result and which are stored in other parameters. Virtual calls, closures and native code use a conservative summary based on types.
+
+## Tasks
+
+`runtime/bstask.c` runs each task on a reused OS thread. In tests the same threads pass a baton: one runs at a time, every wait or lock is a scheduling point, and the next task comes from a seed or from the prefix being explored. C code that blocks must use `bs_wait_fd`, `bs_sleep` or `bs_block_enter`/`bs_block_exit`.
+
+Library attributes the compiler knows: `[Task]` parameter (closure runs once on another task and may borrow), `[Concurrent]` parameter (called by several tasks, so no `mut` captures), `[Shareable]` type (safe to share), `[HoldsBorrows]` type (keeps borrows its fields do not show, used until freed), `[Owned]` type parameter (cannot hold borrows). `CGen.Shared` checks captures after monomorphisation.
 
 ## Generated intrinsics
 

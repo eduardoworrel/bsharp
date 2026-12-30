@@ -949,6 +949,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Symbols
 
                     if (_refKind != RefKind.None)
                     {
+                        if (!CSharpSyntaxNode.IsBSharp()) // B#: `x[k] = v` uses `set`, any other change uses the reference
                         diagnostics.Add(ErrorCode.ERR_RefPropertyCannotHaveSetAccessor, _setMethod.GetFirstLocation());
                     }
                     else if ((_getMethod.LocalAccessibility != Accessibility.NotApplicable) &&

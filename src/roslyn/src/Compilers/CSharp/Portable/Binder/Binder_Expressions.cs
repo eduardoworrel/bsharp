@@ -12334,7 +12334,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 => location ?? GetAnonymousFunctionLocation(node);
         }
 
-        private BoundConditionalAccess BindConditionalAccessExpression(ConditionalAccessExpressionSyntax node, BindingDiagnosticBag diagnostics)
+        private BoundExpression BindConditionalAccessExpression(ConditionalAccessExpressionSyntax node, BindingDiagnosticBag diagnostics)
         {
             MessageID.IDS_FeatureNullPropagatingOperator.CheckFeatureAvailability(diagnostics, node.OperatorToken);
 
@@ -12346,6 +12346,9 @@ namespace Microsoft.CodeAnalysis.CSharp
             {
                 MessageID.IDS_FeatureNullConditionalAssignment.CheckFeatureAvailability(diagnostics, assignment.OperatorToken);
             }
+
+            // B#: `f()?.X` on a Result or Option is `f()?` followed by `.X`.
+            if (IsPropagation(receiver)) return access;
 
             if (receiver.HasAnyErrors || access.HasAnyErrors)
             {
@@ -12499,6 +12502,8 @@ namespace Microsoft.CodeAnalysis.CSharp
                 receiver = BindConditionalAccessReceiver(conditionalAccessNode, diagnostics);
             }
 
+            if (IsPropagation(receiver)) return receiver;
+
             // create surrogate receiver
             var receiverType = receiver.Type;
             if (receiverType?.IsNullableType() == true)
@@ -12515,6 +12520,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             var receiverSyntax = node.Expression;
             var receiver = BindRValueWithoutTargetType(receiverSyntax, diagnostics);
             receiver = MakeMemberAccessValue(receiver, diagnostics);
+            if (CanPropagate(receiver, out var propagated, diagnostics)) return propagated;
 
             if (receiver.HasAnyErrors)
             {

@@ -152,3 +152,46 @@ bs_str* bs_args(void);
 int64_t bs_arg_count(void);
 int bs_finish(int code);
 int bs_run_tests(const bs_test* tests, int count);
+
+// ---- tasks (bstask.c) ----
+
+// Scheduling decisions of a deterministic run: `prefix` of them are imposed, the rest are recorded.
+#define BS_TRACE_MAX 4096
+typedef struct { int len, prefix; uint8_t pick[BS_TRACE_MAX], options[BS_TRACE_MAX]; } bs_trace;
+void bs_deterministic(uint64_t seed, int bound, bs_trace* trace);
+void bs_yield(void);
+void bs_block_enter(void);
+void bs_block_exit(void);
+int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline);
+int64_t bs_now(void);
+bool bs_sleep(int64_t ns);
+int32_t bs_width(void);
+bool bs_cancelled(void);
+int64_t bs_scope_enter(void);
+void bs_scope_limit(int32_t n);
+void bs_scope_cancel(int64_t scope);
+void bs_scope_exit(int64_t scope);
+bool bs_scope_claim(int64_t scope, int32_t index);
+int32_t bs_scope_winner(int64_t scope);
+void bs_scope_spawn(int64_t scope, bs_fn* body);
+int64_t bs_source_new(void);
+void bs_source_free(int64_t source);
+bool bs_source_cancelled(int64_t source);
+void bs_source_link(int64_t source);
+void bs_source_cancel(int64_t source);
+int64_t bs_task_start(bs_fn* body);
+bool bs_task_done(int64_t task);
+void bs_task_cancel(int64_t task);
+bool bs_task_join(int64_t task, int64_t ns);
+void bs_task_free(int64_t task);
+int64_t bs_mon_new(void);
+void bs_mon_free(int64_t mon);
+void bs_mon_enter(int64_t mon);
+void bs_mon_exit(int64_t mon);
+int32_t bs_mon_wait(int64_t mon, int64_t deadline, bool cancellable);
+void bs_mon_notify(int64_t mon, bool all);
+int64_t bs_lock_new(void);
+void bs_lock_free(int64_t lock);
+bool bs_lock_try(int64_t lock);
+void bs_lock_enter(int64_t lock);
+void bs_lock_exit(int64_t lock);

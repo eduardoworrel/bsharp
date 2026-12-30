@@ -1,0 +1,61 @@
+namespace System.Threading.Tasks;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+/// Work on every processor. The function runs on several tasks at once, so it cannot change what it captures.
+public static unsafe class Parallel
+{
+    /// Tasks that can really run at the same time.
+    public static int Width => Sched.Width();
+
+    /// Calls `body` for start..end, in blocks taken by whoever is free.
+    public static void For(int start, int end, [Concurrent] Action<int> body)
+    {
+        int n = end - start;
+        if (n <= 0) return;
+        int workers = Math.Min(Width, n);
+        int block = Math.Max(1, n / (workers * 8));
+        var next = new Atomic<int>(0);
+        scope
+        {
+            for (int w = 1; w < workers; w++) fork Work(next, start, n, block, body);
+            Work(next, start, n, block, body);
+        }
+    }
+    private static void Work(Atomic<int> next, int start, int n, int block, [Concurrent] Action<int> body)
+    {
+        while (true)
+        {
+            int at = next.Load();
+            if (at >= n) return;
+            int to = Math.Min(n, at + block);
+            if (!next.CompareExchange(at, to)) continue;
+            for (int i = at; i < to; i++) body(start + i);
+        }
+    }
+
+    public static void ForEach<T>(List<T> items, [Concurrent] Action<T> body) => For(0, items.Count, i => body(items[i]));
+    public static void ForEach<T>(T[] items, [Concurrent] Action<T> body) => For(0, items.Length, i => body(items[i]));
+    /// Changes every element in place; each one belongs to a single call.
+    public static void Update<T>(mut List<T> items, [Concurrent] MutAction<T> body)
+    {
+        if (items.Count == 0) return;
+        T* p = Raw.AddressOf(mut items[0]);
+        For(0, items.Count, i => body(mut p[i]));
+    }
+
+    /// The results, in the order of the items.
+    public static List<R> Map<T, R>(List<T> items, [Concurrent] Func<T, R> body)
+    {
+        R* r = Raw.Alloc<R>(items.Count);
+        For(0, items.Count, i => { Raw.Put(r + i, body(items[i])); });
+        return List<R>.FromRaw(r, items.Count);
+    }
+    public static List<R> Map<T, R>(T[] items, [Concurrent] Func<T, R> body)
+    {
+        R* r = Raw.Alloc<R>(items.Length);
+        For(0, items.Length, i => { Raw.Put(r + i, body(items[i])); });
+        return List<R>.FromRaw(r, items.Length);
+    }
+}

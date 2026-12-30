@@ -1,0 +1,27 @@
+using System.Threading;
+using System.Threading.Tasks;
+class Oops { }
+service Log { void Write(string s); }
+shareable service Counter { void Add(int n); }
+layer BadCounter : Counter { private int _n; public mut void Add(int n) { _n += n; } } //! BS6005
+layer Button : Counter { private Action _f = move () => { }; public void Add(int n) { } }
+static class State { public static int Count; public static readonly int Ok = 1; } //! BS6004
+static void Work(int n) { }
+static void Add(mut int n) { n++; }
+static int Fails() fails Oops => 1;
+static void NoScope() { fork Work(1); } //! BS6001
+static void Ignored() { scope { fork Fails(); } } //! BS3002
+static void Kept() { var t = fork Fails(); Console.WriteLine((move t).Join() ?? 0); }
+static void TwoWriters() { int n = 0; scope { fork Add(mut n); fork Add(mut n); } } //! BS1004
+static void WriterReader() { int n = 0; var t = fork Add(mut n); Console.WriteLine(n); (move t).Join(); } //! BS1005
+static void AfterJoin() { int n = 0; var t = fork Add(mut n); (move t).Join(); Console.WriteLine(n); }
+static void LoopLocal() { scope { for (int i = 0; i < 3; i++) { string s = "a" + i; fork Console.WriteLine(s); } } } //! BS1006
+static void LoopMoved() { scope { for (int i = 0; i < 3; i++) { string s = "a" + i; fork Console.WriteLine(move s); } } }
+static Task<int> Escapes() { string s = "a" + 1; return fork s.IndexOf("a"); } //! BS1006
+static void Twice() { string s = "a" + 1; scope { fork Console.WriteLine(move s); fork Console.WriteLine(move s); } } //! BS1001
+static void Counting() { int n = 0; Action inc = () => { n++; }; scope { fork inc(); fork inc(); } } //! BS1004
+static void ParallelSum(List<int> xs) { int sum = 0; Parallel.ForEach(xs, x => { sum += x; }); } //! BS6003
+static void Logs() needs Log { scope { fork Log.Write("a"); fork Log.Write("b"); } } //! BS1004
+static void Counts() needs Counter { scope { fork Counter.Add(1); fork Counter.Add(2); } }
+static void Provides() { provide (new Button()) { Counts(); } } //! BS6002
+static void Guarded() { var m = new Mutex<List<int>>(new List<int>()); view List<int> v = m.With((mut xs) => { view List<int> r = xs; return r; }); } //! BS1013

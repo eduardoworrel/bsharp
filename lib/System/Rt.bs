@@ -40,8 +40,14 @@ public static unsafe class Raw
     public static extern bool NeedsDrop<T>();
     public static extern T* AddressOf<T>(mut T place);
     public static extern long SizeOf<T>();
-    /// The type descriptor (`bs_type*`) of T; value types give the descriptor of their box.
+    /// Type descriptor, for C code that creates a `T`.
     public static extern void* TypeOf<T>();
+    // Sequentially consistent, for types of up to 8 bytes.
+    public static extern T AtomicLoad<T>(T* p);
+    public static extern void AtomicStore<T>(T* p, T value);
+    public static extern T AtomicExchange<T>(T* p, T value);
+    public static extern bool AtomicCompareExchange<T>(T* p, T expected, T value);
+    public static extern T AtomicAdd<T>(T* p, T value);
 }
 
 /// Ownership operations that the safe language cannot express.
