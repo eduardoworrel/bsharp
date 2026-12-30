@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 namespace BSharp;
 
 /// <summary>What one build produces.</summary>
-public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, Measure Measure = Measure.None, bool Web = false, bool Windows = false)
+public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, Measure Measure = Measure.None, bool Web = false, bool Windows = false, bool DebugMap = false)
 {
     /// <summary>Whether the program is for Windows, built there or from another system.</summary>
     public bool ForWindows => Windows || OperatingSystem.IsWindows() && !Wasm;
@@ -41,6 +41,11 @@ public static class Driver
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
 
+        if (o.DebugMap)
+        {
+            c += gen.LayoutChecks();
+            File.WriteAllText(o.Output + ".bsdbg", gen.DebugMap());
+        }
         if (o.Web) Directory.CreateDirectory(o.Output);
         var target = o.Web ? WebBundle.Program(o.Output) : o.Output;
         var cfile = target + ".c";

@@ -1,0 +1,7 @@
+static void Keep(move string s) { }
+static void Broken()
+{
+    string s = "a" + 1;
+    Keep(move s);
+    Console.WriteLine(s);
+}

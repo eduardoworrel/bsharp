@@ -473,6 +473,10 @@ static const oid_sig_alg_t oid_sig_alg[] =
     },
 #endif /* PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC */
     {
+        OID_DESCRIPTOR("\x2B\x65\x70", "id-Ed25519", "Ed25519"), /* B# */
+        MBEDTLS_MD_NONE,     MBEDTLS_PK_SIGALG_ED25519,
+    },
+    {
         NULL_OID_DESCRIPTOR,
         MBEDTLS_MD_NONE, MBEDTLS_PK_SIGALG_NONE,
     },

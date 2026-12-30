@@ -130,7 +130,8 @@ public sealed partial class CGen
 
         public void Write(string head)
         {
-            Position(body.Method is null ? null : SymbolFacts.Syntax(body.Method));
+            g._emitted.Add((name, body, map));
+            Position(BodySyntax());
             _sb.Append("static ").Append(head).Append(" {\n");
             int declarations = _sb.Length;
             foreach (var l in body.Locals)
@@ -148,6 +149,7 @@ public sealed partial class CGen
                 _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? $" /* {l.Name} */" : "")}\n");
             }
             Blocks();
+            Position(BodySyntax(), true);
             _sb.Append("}\n").Insert(declarations, _decls);
             Finish();
         }
@@ -178,12 +180,14 @@ public sealed partial class CGen
         /// </summary>
         public void WriteIterator(string head, Ty seq)
         {
+            g._emitted.Add((name + "_next", body, map));
             var item = T(body.ReturnTy);
             var (frame, next) = ("struct fr_" + name, name + "_next");
             var locals = body.Locals.Where(l => l.Ty.Kind != TyKind.Void).ToList();
             foreach (var l in locals) C(l.Ty);
             g._protos.Append($"static bool {next}(bs_obj* self, {g.C(item)}* slot);\n");
             Blocks();
+            Position(BodySyntax(), true);
             var entry = string.Concat(_yields.Select((y, i) => $"    case {i}: if (slot) goto B{y.Resume.Id}; else goto B{y.Abandon.Id};\n"));
             // Variables and closure frames live in the object, under the names the code already uses.
             var kept = _decls.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(d => d.Trim().TrimEnd(';')).Select(d => (Type: d[..d.LastIndexOf(' ')], Name: d[(d.LastIndexOf(' ') + 1)..]))
@@ -207,8 +211,8 @@ public sealed partial class CGen
             foreach (var b in Reachable())
             {
                 _sb.Append($"B{b.Id}:;\n");
-                foreach (var s in b.Stmts) { Position(s.At); Statement(s); }
-                Position(b.Term?.At);
+                foreach (var s in b.Stmts) { Position(s.At, s is SDrop or SDead); Statement(s); }
+                Position(b.Term?.At, b.Term is TReturn);
                 _sb.Append("  ").Append(b.Term switch
                 {
                     TGoto t => $"goto B{t.To.Id};",
@@ -241,12 +245,20 @@ public sealed partial class CGen
             return order;
         }
 
+        private SyntaxNode? _last;
         private string? _file;
-        private void Position(SyntaxNode? at)
+        private SyntaxNode? BodySyntax() => body.Method is null ? null : SymbolFacts.Syntax(body.Method);
+
+        /// <summary>Gives the C written from here on the position of the code it comes from. Cleanups belong to the closing brace of their block.</summary>
+        private void Position(SyntaxNode? at, bool end = false)
         {
-            if (!g._lines || at is null) return;
+            if (!g._lines) return;
+            // A constructor nobody wrote has no syntax: what is not in an initializer belongs to the one before, or to the type.
+            if (at is null) (at, end) = (_last ?? (body.Method?.ContainingType is { } t ? SymbolFacts.Syntax(t) : null), false);
+            if (at is null) return;
+            _last = at;
             var p = at.SyntaxTree.GetLineSpan(at.Span);
-            int line = p.StartLinePosition.Line + 1;
+            int line = (end ? p.EndLinePosition.Line : p.StartLinePosition.Line) + 1;
             _sb.Append(p.Path == _file ? $"#line {line}\n" : $"#line {line} {CStr(p.Path)}\n");
             _file = p.Path;
         }

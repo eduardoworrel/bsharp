@@ -31,6 +31,10 @@ test "the page size comes from a file"
 
 A B# program can call .NET, NuGet packages and C# projects without writing bindings. See [docs/dotnet.md](docs/dotnet.md).
 
+## Editors and debugging
+
+A language server, a debugger and a VS Code extension are included. See [docs/editors.md](docs/editors.md).
+
 ## User interfaces
 
 The same app runs in a terminal, in a native window and in a browser page through WebAssembly. See [docs/ui.md](docs/ui.md) and [examples/ui](examples/ui).
