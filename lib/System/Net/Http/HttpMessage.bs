@@ -1,0 +1,209 @@
+namespace System.Net.Http;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Content produced while it is sent, for bodies that are long or never end.
+public abstract class BodySource
+{
+    /// Writes everything. `Flush` sends what was written so far. Sending fails when the other side goes away.
+    public abstract mut void WriteTo(mut HttpOutput to) fails IoError;
+}
+
+/// Content of a request or response. It is read once, as a stream; content in memory can also be sent again.
+public sealed class HttpBody : Stream
+{
+    private byte[] _data = new byte[0];
+    private int _at;
+    private Stream? _from;
+    private BodySource? _source;
+    private long _length;
+
+    /// No content.
+    public HttpBody() { }
+    public static HttpBody Of(string text) => Of(Utf8.GetBytes(text));
+    public static HttpBody Of(move byte[] data) { var b = new HttpBody(); b._length = data.Length; b._data = move data; return b; }
+    /// Content from a file or another connection. Without a length it goes out in chunks.
+    public static HttpBody From(move Stream stream, long? length = null)
+    {
+        var b = new HttpBody();
+        b._from = move stream;
+        b._length = length ?? -1;
+        return b;
+    }
+    public static HttpBody From(move BodySource source) { var b = new HttpBody(); b._source = move source; b._length = -1; return b; }
+
+    /// How many bytes it has, when that is known before reading.
+    public long? Length { get { if (_length < 0) return null; return _length; } }
+    public bool IsEmpty => _length == 0;
+    /// The content is in memory, so sending it twice is possible.
+    internal bool InMemory => _from == null && _source == null;
+    internal view byte[] Data => _data;
+
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        if (_source != null)
+        {
+            var all = new HttpOutput();
+            var source = Memory.Replace(mut _source, null)!;
+            source.WriteTo(mut all)?;
+            _from = new MemoryStream(all.Take());
+        }
+        if (_from != null) return _from.Read(mut buffer, offset, count)?;
+        int n = Math.Min(count, _data.Length - _at);
+        Bytes.Copy(_data, _at, mut buffer, offset, n);
+        _at += n;
+        return n;
+    }
+    public override mut void Write(byte[] data, int offset, int count) fails IoError => fail new IoError(IoErrorKind.Unsupported, "write to", "", "the body of a message can only be read");
+
+    /// Sends everything that is left.
+    internal mut void SendTo(mut HttpOutput to) fails IoError
+    {
+        if (_source != null) { var source = Memory.Replace(mut _source, null)!; source.WriteTo(mut to)?; }
+        else if (_from != null) _ = _from.CopyTo(mut to)?;
+        else { to.Write(_data, _at, _data.Length - _at)?; _at = _data.Length; }
+    }
+    internal HttpBody Copy() => Of(Bytes.Clone(_data));
+}
+
+public sealed class HttpRequest
+{
+    /// `GET`, `POST`…, in upper case.
+    public string Method;
+    public Url Url;
+    public HttpHeaders Headers = new();
+    public HttpBody Body = new();
+    /// On a server, who sent it.
+    public EndPoint? Remote;
+    internal List<(string Name, string Value)> Values = new();
+
+    public HttpRequest(string method, move Url url)
+    {
+        if (!HttpText.IsToken(method)) Rt.Panic($"\"{method}\" is not a valid method");
+        Method = method.Clone();
+        Url = move url;
+    }
+    public static HttpRequest Create(string method, string url) fails IoError
+    {
+        try { return new HttpRequest(method, Url.Parse(url)?); }
+        catch (FormatError e) { fail new IoError(IoErrorKind.InvalidInput, "request", url, "not a valid URL"); }
+    }
+
+    /// Value of a `{name}` in the route that matched, or empty when the route has no such part.
+    public view string Route(string name)
+    {
+        for (int i = 0; i < Values.Count; i++) if (Values[i].Name == name) return Values[i].Value;
+        return "";
+    }
+    public string? GetQuery(string name) => Url.GetQuery(name);
+    public string? GetCookie(string name)
+    {
+        foreach (var line in Headers.GetAll("Cookie"))
+            foreach (var part in line.Split(";"))
+            {
+                int eq = part.IndexOf("=");
+                if (eq > 0 && part.Slice(0, eq).Trim() == name) return Cookie.Unquote(part.Substring(eq + 1).Trim()).Clone();
+            }
+        return null;
+    }
+    public mut void SetContent(string type, move HttpBody body) { Headers.Set("Content-Type", type); Body = move body; }
+    /// `Authorization: Basic`.
+    public mut void SetBasicAuth(string user, string password) => Headers.Set("Authorization", $"Basic {Base64.Encode(Utf8.View($"{user}:{password}"))}");
+    public mut void SetBearer(string token) => Headers.Set("Authorization", $"Bearer {token}");
+    /// Fields of a simple HTML form in the body.
+    public mut List<(string Name, string Value)> ReadForm(int limit = 1048576) fails IoError => FormData.Read(Body.ReadTextToEnd(limit)?);
+}
+
+/// A response whose status is not 2xx, from `EnsureSuccess`.
+public sealed class HttpStatusError
+{
+    public readonly int Status;
+    public readonly string Url;
+    /// Start of the body, for messages.
+    public readonly string Body;
+    internal HttpStatusError(int status, move string url, move string body) { Status = status; Url = move url; Body = move body; }
+    public override string ToString() => $"{Url} answered {Status} {HttpStatus.Describe(Status)}{(Body.Length == 0 ? "" : ": ")}{Body}";
+}
+
+public sealed class HttpResponse
+{
+    public int Status;
+    public HttpHeaders Headers = new();
+    public HttpBody Body = new();
+    /// On a client, the address that answered, after redirects.
+    public Url? Url;
+
+    public HttpResponse(int status) { if (status < 100 || status > 999) Rt.Panic($"{status} is not an HTTP status"); Status = status; }
+    public HttpResponse(int status, string type, move HttpBody body) : this(status) { Headers.Add("Content-Type", type); Body = move body; }
+
+    public static HttpResponse Text(string text, int status = 200) => new HttpResponse(status, "text/plain; charset=utf-8", HttpBody.Of(text));
+    public static HttpResponse Html(string html, int status = 200) => new HttpResponse(status, "text/html; charset=utf-8", HttpBody.Of(html));
+    public static HttpResponse Data(string type, move byte[] data) => new HttpResponse(200, type, HttpBody.Of(move data));
+    /// 204, for an operation with nothing to say.
+    public static HttpResponse NoContent() => new HttpResponse(204);
+    public static HttpResponse NotFound() => Text("Not Found", 404);
+    public static HttpResponse Error(int status) => Text(HttpStatus.Describe(status), status);
+    public static HttpResponse Redirect(string to, int status = 303) { var r = new HttpResponse(status); r.Headers.Add("Location", to); return r; }
+
+    public bool IsSuccess => Status >= 200 && Status < 300;
+    /// Goes on only with a 2xx status.
+    public move HttpResponse EnsureSuccess() fails HttpStatusError
+    {
+        if (IsSuccess) return move this;
+        var buffer = new byte[500];
+        int n = 0;
+        while (n < buffer.Length)
+        {
+            int got = Body.Read(mut buffer, n, buffer.Length - n) ?? 0;
+            if (got == 0) break;
+            n += got;
+        }
+        fail new HttpStatusError(Status, Url == null ? "" : Url.ToString(), HttpText.ToText(Bytes.Slice(buffer, 0, n)));
+    }
+    public mut string ReadText(int limit = int.MaxValue) fails IoError => Body.ReadTextToEnd(limit)?;
+    public mut void SetCookie(Cookie cookie) => Headers.Add("Set-Cookie", cookie.ToString());
+}
+
+public enum SameSite { Default, Lax, Strict, None }
+
+/// A cookie that a server gives to a client.
+public sealed class Cookie
+{
+    public readonly string Name;
+    public readonly string Value;
+    public string Path = "/";
+    /// Empty limits it to the host that sent it.
+    public string Domain = "";
+    /// null ends it with the browser session; zero deletes it.
+    public TimeSpan? MaxAge;
+    public bool Secure;
+    /// Hidden from scripts, unless changed.
+    public bool HttpOnly = true;
+    public SameSite SameSite = SameSite.Lax;
+
+    /// The value may not have spaces, quotes, commas, semicolons or anything outside ASCII: encode it before, with `Url.Encode` for example.
+    public Cookie(string name, string value)
+    {
+        if (!HttpText.IsToken(name)) Rt.Panic($"\"{name}\" is not a valid cookie name");
+        for (int i = 0; i < value.Length; i++)
+            if (value[i] <= 32 || value[i] >= 127 || value[i] == '"' || value[i] == ',' || value[i] == ';' || value[i] == '\\') Rt.Panic($"the value of the cookie \"{name}\" has characters that cookies cannot carry");
+        Name = name.Clone();
+        Value = value.Clone();
+    }
+    public override string ToString()
+    {
+        var sb = new StringBuilder();
+        sb.Append($"{Name}={Value}");
+        if (Path.Length > 0) sb.Append($"; Path={Path}");
+        if (Domain.Length > 0) sb.Append($"; Domain={Domain}");
+        if (MaxAge is TimeSpan t) sb.Append($"; Max-Age={t.Nanoseconds / 1000000000}");
+        if (Secure || SameSite == SameSite.None) sb.Append("; Secure");
+        if (HttpOnly) sb.Append("; HttpOnly");
+        if (SameSite != SameSite.Default) sb.Append($"; SameSite={SameSite}");
+        return sb.ToString();
+    }
+    internal static view string Unquote(string value) => value.Length >= 2 && value[0] == '"' && value[value.Length - 1] == '"' ? value.Slice(1, value.Length - 2) : value.Substring(0);
+}

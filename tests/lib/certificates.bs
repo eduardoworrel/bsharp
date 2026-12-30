@@ -1,0 +1,145 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+
+// Made by OpenSSL for these tests: an authority and a server certificate signed by it.
+static string RootPem() => "-----BEGIN CERTIFICATE-----\nMIIBmTCCAT+gAwIBAgIUZHk9J1IZhVfJhb0UXg/2RV1d/e8wCgYIKoZIzj0EAwIw\nITESMBAGA1UEAwwJVGVzdCBSb290MQswCQYDVQQKDAJCIzAgFw0yNjEyMzAxNzAy\nMjdaGA8yMDgxMTAwMjE3MDIyN1owITESMBAGA1UEAwwJVGVzdCBSb290MQswCQYD\nVQQKDAJCIzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABELD3KddpHi/U1AIMPbK\nNpNuyz4YRbGY3s6BLpN0YTh80b9CPROncYfl2AnRwsmXzEciJnhdQqdSCQVWp6Ud\nGFajUzBRMB0GA1UdDgQWBBSQXmWRKKYiW32Fupo0pEtinp5/MjAfBgNVHSMEGDAW\ngBSQXmWRKKYiW32Fupo0pEtinp5/MjAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49\nBAMCA0gAMEUCIA2+Y2IOVoqpgnEABe6AgVYMnvKZhzjzl7S9cy6syAS5AiEApVww\nAcG8TcD+2z6jFNURZXIJUYM4BVfngFa1MlUcHcg=\n-----END CERTIFICATE-----\n";
+static string ServerPem() => "-----BEGIN CERTIFICATE-----\nMIICujCCAmCgAwIBAgIUb64J89qa4nC3QYlNeII/hTv2/6owCgYIKoZIzj0EAwIw\nITESMBAGA1UEAwwJVGVzdCBSb290MQswCQYDVQQKDAJCIzAgFw0yNjEyMzAxNzAy\nMjdaGA8yMDU0MDUxNzE3MDIyN1owFjEUMBIGA1UEAwwLZXhhbXBsZS5jb20wggEi\nMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDgMJF1ReZOU+P5d6gbwOLfPTci\nwhBNj4dJlqWtltTc2JFiKjOH2/TTaNQKWgmipzyUXMnMyakVFvBv4+KKSGt5E0hw\nyseCg416OVW2pEgTycc6GciTiXFDszzSQ/F2SGKlKrBD0sFsEj0ITlo4h4jiDop/\njITkLkwZQ54qxVLzVfpvRI0lqZuT3lkmYxFyw6eMwKQ08/nfmUWeqwG5HQcI4EMV\n4OW3sulJ4jIgNAorByLe+BDd1dRW6WCywuhyCygHLUeLbYXE00RB8teIXg07zEpK\naq7MvsgS+N08pEESq1fAeVlgoIzdlmZ9c1q9at80Ihbxjip5cXmn+rFBb9sNAgMB\nAAGjgbMwgbAwYwYDVR0RBFwwWoILZXhhbXBsZS5jb22CDSouZXhhbXBsZS5vcmeH\nBAoAAAGHEAAAAAAAAAAAAAAAAAAAAAGGFWh0dHBzOi8vZXhhbXBsZS5jb20veIEN\nYUBleGFtcGxlLmNvbTAJBgNVHRMEAjAAMB0GA1UdDgQWBBQezDLKUiivp6373c7q\nAgpq+ru9pTAfBgNVHSMEGDAWgBSQXmWRKKYiW32Fupo0pEtinp5/MjAKBggqhkjO\nPQQDAgNIADBFAiEAvY3QBnTMrYYgF1DwFxb+7G4XXe0XxIoRBeTCc0Xj+HkCIFiJ\np+cQ+bScpzHIw0cRcBG/Q8flv0HhxcXSUIozqoHV\n-----END CERTIFICATE-----\n";
+
+static string WhyNot(Certificate c, TrustStore roots, string host) needs Clock
+{
+    var r = c.Verify(roots, host);
+    return r.IsOk ? "" : r.Error.ToString();
+}
+
+test "reading a certificate made by OpenSSL"
+{
+    var c = Certificate.FromPem(ServerPem())?;
+    Assert.Equal("CN=example.com", c.Subject);
+    Assert.Equal("CN=Test Root, O=B#", c.Issuer.Replace("\\#", "#"));
+    Assert.Equal("6F:AE:09:F3:DA:9A:E2:70:B7:41:89:4D:78:82:3F:85:3B:F6:FF:AA", c.SerialNumber);
+    Assert.Equal("2026-12-30T17:02:27Z", c.NotBefore.ToString());
+    Assert.Equal("2054-05-17T17:02:27Z", c.NotAfter.ToString());
+    Assert.Equal("3d1f619305f3b3975a71d1a0ffd2325391d9bc2b887b4dac694c05becb75848f", Hex.Encode(c.Fingerprint()));
+    Assert.False(c.IsAuthority);
+    Assert.True(c.PublicKey.Algorithm == KeyAlgorithm.Rsa);
+    Assert.Equal(2048, c.PublicKey.Bits);
+    var names = "";
+    foreach (var n in c.Names()) names = $"{names}{n.Kind} {n.Value}\n";
+    Assert.Equal("Dns example.com\nDns *.example.org\nAddress 10.0.0.1\nAddress ::1\nUri https://example.com/x\nMail a@example.com\n", names);
+    Assert.Equal(ServerPem(), c.ToPem());
+    Assert.True(Certificate.FromPem(RootPem())?.IsAuthority);
+    Assert.Equal(2, Certificate.ReadPem(ServerPem() + RootPem())?.Count);
+    Assert.True(Certificate.FromDer(Bytes.Slice(c.Der, 0, 100)).IsError);
+    Assert.True(Certificate.FromPem("").IsError);
+}
+test "who a certificate belongs to, and when"
+{
+    var clock = new ManualClock(new DateTime(2030, 1, 1));
+    provide (clock)
+    {
+        var c = Certificate.FromPem(ServerPem())?;
+        var roots = new TrustStore();
+        Assert.Equal("cannot verify certificate \"example.com\": security failure (no trusted authority signed the certificate)", WhyNot(c, roots, "example.com"));
+        Assert.Equal(1, roots.AddPem("junk\n" + RootPem()));
+        Assert.Equal(1, roots.Count);
+        Assert.Equal("", WhyNot(c, roots, ""));
+        Assert.Equal("", WhyNot(c, roots, "example.com"));
+        Assert.Equal("", WhyNot(c, roots, "EXAMPLE.com"));
+        Assert.Equal("", WhyNot(c, roots, "www.example.org"));
+        Assert.Equal("", WhyNot(c, roots, "10.0.0.1"));
+        Assert.Equal("", WhyNot(c, roots, "::1"));
+        foreach (var other in new string[] { "www.example.com", "example.org", "a.b.example.org", "10.0.0.2", "::2", "example.com.evil.test" })
+            Assert.Equal($"cannot verify certificate \"{other}\": security failure (the certificate belongs to another host)", WhyNot(c, roots, other));
+        clock.Advance(TimeSpan.FromHours(876000));
+        Assert.True(WhyNot(c, roots, "example.com").Contains("the certificate has expired"));
+    }
+    provide (new ManualClock(new DateTime(2020, 1, 1)))
+    {
+        var roots = new TrustStore();
+        roots.AddPem(RootPem());
+        Assert.True(WhyNot(Certificate.FromPem(ServerPem())?, roots, "example.com").Contains("the certificate is not valid yet"));
+    }
+}
+test "writing certificates"
+{
+    provide (new ManualClock(new DateTime(2027, 5, 1)), new SeededRandom(1))
+    {
+        foreach (var algorithm in new KeyAlgorithm[] { KeyAlgorithm.P256, KeyAlgorithm.P384, KeyAlgorithm.P521, KeyAlgorithm.Rsa })
+        {
+            var rootKey = PrivateKey.Generate(algorithm, 2048);
+            var forRoot = CertificateRequest.For("CN=Root,O=Tests\\, Inc.", TimeSpan.FromHours(87600));
+            forRoot.IsAuthority = true;
+            var root = forRoot.SignSelf(rootKey)?;
+            Assert.True(root.IsAuthority);
+            Assert.Equal("CN=Root, O=Tests\\, Inc.", root.Subject);
+
+            var middleKey = PrivateKey.Generate(KeyAlgorithm.P256);
+            var forMiddle = CertificateRequest.For("CN=Middle", TimeSpan.FromHours(24000));
+            forMiddle.IsAuthority = true;
+            forMiddle.PathLength = 0;
+            var middle = forMiddle.Sign(middleKey.PublicKey, root, rootKey)?;
+
+            var key = PrivateKey.Generate(KeyAlgorithm.P256);
+            var q = CertificateRequest.For("CN=service", TimeSpan.FromHours(2160));
+            q.AddDnsName("service.test");
+            q.AddAddress(IpAddress.Loopback);
+            var leaf = q.Sign(key.PublicKey, middle, middleKey)?;
+            Assert.Equal(2, leaf.Names().Count);
+            Assert.Equal("2027-07-30T00:00:00Z", leaf.NotAfter.ToString());
+            Assert.True(leaf.PublicKey.Equals(key.PublicKey));
+
+            var roots = new TrustStore();
+            roots.Add(root);
+            Assert.True(WhyNot(leaf, roots, "service.test").Contains("no trusted authority"));
+            var between = new List<Certificate>();
+            between.Add(middle.Clone());
+            leaf.Verify(roots, "service.test", between)?;
+            leaf.Verify(roots, "127.0.0.1", between)?;
+            Assert.True(leaf.Verify(roots, "other.test", between).IsError);
+
+            // The one in the middle may sign servers, not other authorities.
+            var tooDeep = forMiddle.Sign(key.PublicKey, middle, middleKey)?;
+            Assert.True(tooDeep.IsAuthority);
+            var last = q.Sign(key.PublicKey, tooDeep, key)?;
+            between.Add(move tooDeep);
+            Assert.True(last.Verify(roots, "service.test", between).IsError);
+
+            Assert.True(q.Sign(key.PublicKey, middle, key).Error.Kind == CryptoErrorKind.InvalidKey);
+        }
+        var self = CertificateRequest.For("CN=dev", TimeSpan.FromHours(24));
+        Assert.True(self.SignSelf(PrivateKey.Generate(KeyAlgorithm.Ed25519)).Error.Kind == CryptoErrorKind.Unsupported);
+        self.Names.Add(new CertificateName(CertificateNameKind.Address, "not an address"));
+        Assert.True(self.SignSelf(PrivateKey.Generate(KeyAlgorithm.P256)).IsError);
+    }
+}
+test "a request for an authority"
+{
+    provide (new ManualClock(new DateTime(2027, 5, 1)), new SeededRandom(1))
+    {
+        var q = CertificateRequest.For("CN=example.com", TimeSpan.FromHours(2160));
+        q.AddDnsName("example.com");
+        var text = q.ToPkcs10(PrivateKey.Generate(KeyAlgorithm.P256))?;
+        Assert.True(text.StartsWith("-----BEGIN CERTIFICATE REQUEST-----\nMI"));
+    }
+}
+test "the certificates of the system"
+{
+    var files = new MemoryFileSystem();
+    var environment = new MemoryEnvironment();
+    provide (files, environment)
+    {
+        Assert.True(TrustStore.System().Error.Kind == IoErrorKind.NotFound);
+        File.WriteAllText("/bundle.pem", RootPem() + ServerPem())?;
+        environment.SetVariable("SSL_CERT_FILE", "/bundle.pem");
+        Assert.Equal(2, TrustStore.System()?.Count);
+        environment.SetVariable("SSL_CERT_FILE", "/missing.pem");
+        Assert.True(TrustStore.System().Error.Kind == IoErrorKind.NotFound);
+        environment.RemoveVariable("SSL_CERT_FILE");
+        Directory.Create("/etc/ssl/certs")?;
+        File.WriteAllText("/etc/ssl/certs/ca-certificates.crt", RootPem())?;
+        Assert.Equal(1, TrustStore.System()?.Count);
+    }
+}
