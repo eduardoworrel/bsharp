@@ -65,6 +65,18 @@ internal record struct Shortcut(Key Key, int Message);
 /// Where a keyed scroll area is, from the last time it was shown, in units.
 internal record struct ScrollPosition(ulong Key, int Offset, int Height);
 
+/// A number on its way to another, from one view to the next.
+internal record struct Movement(ulong Name, double From, double To, long Start, int Length, bool Seen)
+{
+    public bool IsMoving(long now) => now < Start + Length;
+    public double At(long now)
+    {
+        if (!IsMoving(now) || Length <= 0) return To;
+        double left = 1.0 - (double)(now - Start) / (double)Length;
+        return To + (From - To) * left * left * left;
+    }
+}
+
 /// Describes what is on screen. An app's `View` calls it from top to bottom every time something changes.
 public struct Ui<[Owned] M>
 {
@@ -77,6 +89,8 @@ public struct Ui<[Owned] M>
     internal List<Timer> Timers = new();
     internal List<ScrollPosition> Scrolls = new();
     internal int LineUnits = 1;
+    internal List<Movement> Movements = new();
+    internal long Now;
     /// Room available, in units, for views that adapt to it.
     public int Width { get; internal set; }
     public int Height { get; internal set; }
@@ -252,6 +266,23 @@ public struct Ui<[Owned] M>
     private mut void TableRow(string[] cells, int[] widths, Style style)
     {
         Row((mut ui) => { for (int i = 0; i < cells.Length; i++) ui.Text(cells[i], style with { Grow = i < widths.Length ? widths[i] : 1 }); }, new Style { Gap = 2 });
+    }
+
+    /// A number that moves smoothly to `target` whenever the app gives another one, fast at first and slower at the end.
+    /// The first time it is already there. The name tells movements apart.
+    public mut double Motion(string name, double target, int milliseconds = 200)
+    {
+        ulong hash = name.Hash();
+        for (int i = 0; i < Movements.Count; i++)
+        {
+            if (Movements[i].Name != hash) continue;
+            double now = Movements[i].At(Now);
+            var m = Movements[i];
+            Movements[i] = m.To == target ? new Movement(hash, m.From, m.To, m.Start, m.Length, true) : new Movement(hash, now, target, Now, milliseconds, true);
+            return Movements[i].At(Now);
+        }
+        Movements.Add(new Movement(hash, target, target, Now, 0, true));
+        return target;
     }
 
     // ---- events that belong to no element ----

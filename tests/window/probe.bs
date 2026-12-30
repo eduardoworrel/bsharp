@@ -1,7 +1,7 @@
 // Driven by eng/run-window.py on a real screen. Its state goes to the title of the window, where the script reads it.
 using System.UI;
 
-enum Msg { Name(string Text), Press, Copy, Key, Tick, Leave }
+enum Msg { Name(string Text), Press, Copy, Key, Tick, Load, Loaded(Response Response), Leave }
 
 class Probe : App<Msg>
 {
@@ -9,8 +9,9 @@ class Probe : App<Msg>
     private int _presses;
     private int _keys;
     private int _ticks;
+    private string _loaded = "";
 
-    private void Report(mut Commands<Msg> commands) => commands.SetTitle($"probe [{_name}] presses={_presses} keys={_keys} ticks={_ticks}");
+    private void Report(mut Commands<Msg> commands) => commands.SetTitle($"probe [{_name}] presses={_presses} keys={_keys} ticks={_ticks} {_loaded}");
     public mut void Start(mut Commands<Msg> commands) => Report(mut commands);
     public void View(mut Ui<Msg> ui)
     {
@@ -19,6 +20,7 @@ class Probe : App<Msg>
         ui.Button("Press", Msg.Press, new Style { Height = 5, Self = Align.Stretch });
         ui.Shortcut(Key.Ctrl('b'), Msg.Copy);
         ui.Shortcut(Key.Ctrl('k'), Msg.Key);
+        ui.Shortcut(Key.Ctrl('l'), Msg.Load);
         ui.Shortcut(Key.Escape, Msg.Leave);
         ui.Text($"{ui.Width}x{ui.Height}");
         if (_presses == 2 && _ticks < 5) ui.Every("tick", 20, Msg.Tick);
@@ -32,6 +34,8 @@ class Probe : App<Msg>
             case Copy: commands.Copy(_name); break;
             case Key: _keys++; break;
             case Tick: _ticks++; break;
+            case Load: commands.Fetch("POST", _name, "{\"q\": 1}", r => Msg.Loaded(move r)); break;
+            case Loaded(var r): _loaded = $"{r.Status}:{r.Body}"; break;
             case Leave: commands.Quit(); break;
         }
         Report(mut commands);

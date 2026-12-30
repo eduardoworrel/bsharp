@@ -81,6 +81,10 @@ The generator writes display, equality, hashing, cloning and comparison for any 
 `Deriving.cs` decides which members count, which constructor builds the value and why a trait does not fit (BS7001 to BS7003). A type that needs
 its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `List<T>` does.
 
+## User interfaces
+
+`lib/System/UI` and `lib/System/Tty`. How the parts fit is in [ui.md](ui.md#how-it-works).
+
 ## Adding to the library
 
 Write `.bs` files under `lib/`. Raw memory (`Raw`) and `unsafe` belong only there. C support goes in `runtime/`. `./bsharp corlib` binds and checks the whole library.
