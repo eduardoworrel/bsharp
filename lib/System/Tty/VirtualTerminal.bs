@@ -176,8 +176,8 @@ public sealed class Emulator
 
     private mut void Mode(string number, bool on)
     {
-        if (number.StartsWith("25") && number.Length == 3) CursorVisible = on;
-        if (!number.StartsWith("1049") || on == FullScreen) return;
+        if (number == "25") CursorVisible = on;
+        if (number != "1049" || on == FullScreen) return;
         FullScreen = on;
         Memory.Swap(mut _screen, mut _other);
         if (on) _screen.Clear();
