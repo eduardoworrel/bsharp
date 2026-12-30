@@ -32,7 +32,11 @@ These variables change what it does:
     # On ARM, Windows runs the x64 programs.
     $version = $env:BSHARP_VERSION
     if (-not $version) {
-        if ($env:BSHARP_DOWNLOADS) { $version = "$((Invoke-WebRequest -UseBasicParsing "$downloads/latest").Content)".Trim() }
+        if ($env:BSHARP_DOWNLOADS) {
+            # Through a file, since the server may not say that this is text.
+            $file = New-TemporaryFile
+            try { Fetch "$downloads/latest" $file; $version = "$(Get-Content $file)".Trim() } finally { Remove-Item $file }
+        }
         else { $version = (Invoke-RestMethod 'https://api.github.com/repos/eduardoworrel/bsharp/releases/latest').tag_name }
     }
     $version = $version -replace '^v', ''
