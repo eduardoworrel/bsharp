@@ -110,6 +110,15 @@ public sealed class HttpRequest
         return null;
     }
     public mut void SetContent(string type, move HttpBody body) { Headers.Set("Content-Type", type); Body = move body; }
+    /// A request whose body is a value as JSON.
+    public static HttpRequest Json<[Derives(typeof(global::System.Text.Json))] T>(string method, string url, T value) fails IoError
+    {
+        var r = Create(method, url)?;
+        r.SetContent("application/json", HttpBody.Of(global::System.Text.Json.Write(value)));
+        return r;
+    }
+    /// The body as a type. `limit` is its largest size in bytes.
+    public mut T ReadJson<[Derives(typeof(global::System.Text.Json))] T>(int limit = 16777216) fails IoError, JsonError => global::System.Text.Json.Parse<T>(Body.ReadTextToEnd(limit)?)?;
     /// `Authorization: Basic`.
     public mut void SetBasicAuth(string user, string password) => Headers.Set("Authorization", $"Basic {Base64.Encode(Utf8.View($"{user}:{password}"))}");
     public mut void SetBearer(string token) => Headers.Set("Authorization", $"Bearer {token}");
@@ -140,6 +149,7 @@ public sealed class HttpResponse
     public HttpResponse(int status, string type, move HttpBody body) : this(status) { Headers.Add("Content-Type", type); Body = move body; }
 
     public static HttpResponse Text(string text, int status = 200) => new HttpResponse(status, "text/plain; charset=utf-8", HttpBody.Of(text));
+    public static HttpResponse Json<[Derives(typeof(global::System.Text.Json))] T>(T value, int status = 200) => new HttpResponse(status, "application/json", HttpBody.Of(global::System.Text.Json.Write(value)));
     public static HttpResponse Html(string html, int status = 200) => new HttpResponse(status, "text/html; charset=utf-8", HttpBody.Of(html));
     public static HttpResponse Data(string type, move byte[] data) => new HttpResponse(200, type, HttpBody.Of(move data));
     /// 204, for an operation with nothing to say.
@@ -164,6 +174,8 @@ public sealed class HttpResponse
         fail new HttpStatusError(Status, Url == null ? "" : Url.ToString(), HttpText.ToText(Bytes.Slice(buffer, 0, n)));
     }
     public mut string ReadText(int limit = int.MaxValue) fails IoError => Body.ReadTextToEnd(limit)?;
+    /// The body as a type, whatever the status is. `limit` is its largest size in bytes.
+    public mut T ReadJson<[Derives(typeof(global::System.Text.Json))] T>(int limit = int.MaxValue) fails IoError, JsonError => global::System.Text.Json.Parse<T>(Body.ReadTextToEnd(limit)?)?;
     public mut void SetCookie(Cookie cookie) => Headers.Add("Set-Cookie", cookie.ToString());
 }
 
