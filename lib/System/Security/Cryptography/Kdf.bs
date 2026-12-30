@@ -14,7 +14,7 @@ public static class Kdf
     /// HKDF (RFC 5869): keys from a secret that is already strong, such as the result of a key agreement. `info` separates one use from another.
     public static byte[] Hkdf(HashAlgorithm algorithm, byte[] secret, byte[] salt, byte[] info, int size)
     {
-        if (size < 1 || size > 255 * Hash.Size(algorithm)) Rt.Panic($"HKDF cannot give {size} bytes");
+        if (size < 1 || size > 255 * Digest.Size(algorithm)) Rt.Panic($"HKDF cannot give {size} bytes");
         return NativeHkdf((int)algorithm, secret, salt, info, size);
     }
     /// PBKDF2 (RFC 8018), for protocols that ask for it. For new passwords use `Password`.
