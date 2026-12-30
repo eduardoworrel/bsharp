@@ -1,0 +1,214 @@
+namespace System.Net;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// The network as a service. `HostNetwork` is the real one; `MemoryNetwork` joins tasks of the same test.
+public shareable service Network
+{
+    /// Addresses of a host name, in the order to try them.
+    List<IpAddress> Resolve(string host) fails IoError;
+    Connection Connect(EndPoint to, TimeSpan? timeout) fails IoError;
+    Listener Listen(EndPoint at, int backlog) fails IoError;
+    UdpSocket Bind(EndPoint at) fails IoError;
+
+    Listener Listen(EndPoint at) fails IoError => Listen(at, 511)?;
+
+    /// Connects to a name or an address in text. Every address of the name is tried until one answers.
+    Connection Connect(string host, int port, TimeSpan? timeout = null) fails IoError
+    {
+        if (IpAddress.Read(host) is IpAddress literal) return Connect(new EndPoint(literal, port), timeout)?;
+        var all = Resolve(host)?;
+        if (all.Count == 0) fail new IoError(IoErrorKind.HostNotFound, "connect to", host);
+        for (int i = 0; ; i++)
+        {
+            // The time is split evenly, so that one dead address does not use it all.
+            TimeSpan? share = null;
+            if (timeout is TimeSpan t) share = new TimeSpan(t.Nanoseconds / all.Count);
+            var tried = Connect(new EndPoint(all[i], port), share);
+            if (tried.IsOk || i == all.Count - 1 || tried.Error.Kind == IoErrorKind.Cancelled) return (move tried)?;
+        }
+    }
+}
+
+/// A TCP connection, or what stands for one. Closed when its last owner's scope ends.
+public abstract class Connection : Stream
+{
+    public abstract EndPoint Local { get; }
+    public abstract EndPoint Remote { get; }
+    /// Longest wait of one read or one write; null waits forever. Passing it fails with `TimedOut`.
+    public TimeSpan? ReadTimeout;
+    public TimeSpan? WriteTimeout;
+    /// Another handle to the same connection, so that one task can read while another writes.
+    public abstract Connection Share();
+    /// Tells the other side that nothing more will come. Reading still works.
+    public abstract mut void CloseWrite() fails IoError;
+    /// Small writes go out at once (the default) or are gathered.
+    public virtual mut void SetNoDelay(bool on) fails IoError { }
+    public virtual mut void SetKeepAlive(bool on) fails IoError { }
+}
+
+[Shareable]
+public abstract class Listener
+{
+    public abstract EndPoint Local { get; }
+    /// Waits for the next connection. Several tasks may accept from one listener.
+    public abstract Connection Accept(TimeSpan? timeout = null) fails IoError;
+}
+
+/// A message received by a `UdpSocket`.
+public sealed class Datagram
+{
+    public readonly byte[] Data;
+    public readonly EndPoint From;
+    public Datagram(move byte[] data, EndPoint from) { Data = move data; From = from; }
+}
+
+[Shareable]
+public abstract class UdpSocket
+{
+    public abstract EndPoint Local { get; }
+    /// Sends one message. As UDP goes, it may never arrive.
+    public abstract void Send(byte[] data, EndPoint to) fails IoError;
+    public abstract Datagram Receive(TimeSpan? timeout = null) fails IoError;
+    public virtual void SetBroadcast(bool on) fails IoError { }
+}
+
+[Shareable]
+internal sealed class Socket
+{
+    public readonly long Handle;
+    public Socket(long handle) { Handle = handle; }
+    ~Socket() { NetNative.Close(Handle); }
+
+    public EndPoint Name(bool peer)
+    {
+        IpAddress a = IpAddress.Any;
+        int port = 0;
+        NetNative.Name(Handle, peer, mut a, mut port);
+        return new EndPoint(a, port);
+    }
+}
+
+[Host]
+public layer HostNetwork : Network
+{
+    public List<IpAddress> Resolve(string host) fails IoError
+    {
+        var all = new List<IpAddress>();
+        if (IpAddress.Read(host) is IpAddress literal) { all.Add(literal); return all; }
+        var found = new byte[17 * 32];
+        int n = (int)Sys.Check(NetNative.Resolve(host, mut found), "resolve", host)?;
+        for (int i = 0; i < n; i++)
+            if (IpAddress.FromBytes(found, i * 17 + 1, found[i * 17] == 6 ? 16 : 4) is IpAddress a) all.Add(a);
+        return all;
+    }
+    public Connection Connect(EndPoint to, TimeSpan? timeout) fails IoError
+    {
+        var address = to.Address;
+        long s = NetNative.Connect(mut address, to.Port, Sys.Deadline(timeout));
+        if (s < 0) Sys.Check(s, "connect to", to.ToString())?;
+        return HostConnection.Open(s);
+    }
+    public Listener Listen(EndPoint at, int backlog) fails IoError
+    {
+        var address = at.Address;
+        long s = NetNative.Listen(mut address, at.Port, backlog);
+        if (s < 0) Sys.Check(s, "listen on", at.ToString())?;
+        return new HostListener(s);
+    }
+    public UdpSocket Bind(EndPoint at) fails IoError
+    {
+        var address = at.Address;
+        long s = NetNative.Udp(mut address, at.Port);
+        if (s < 0) Sys.Check(s, "bind to", at.ToString())?;
+        return new HostUdpSocket(s);
+    }
+}
+
+internal sealed class HostConnection : Connection
+{
+    private readonly Shared<Socket> _socket;
+    private HostConnection(move Shared<Socket> socket) { _socket = move socket; }
+    internal static HostConnection Open(long handle)
+    {
+        NetNative.Option(handle, 0, 1);
+        return new HostConnection(new Shared<Socket>(new Socket(handle)));
+    }
+    private long Handle => _socket.Value.Handle;
+    private void Check(long r, string operation) fails IoError { if (r < 0) Sys.Check(r, operation, Remote.ToString())?; }
+
+    public override EndPoint Local => _socket.Value.Name(false);
+    public override EndPoint Remote => _socket.Value.Name(true);
+    public override Connection Share()
+    {
+        var c = new HostConnection(_socket.Share());
+        c.ReadTimeout = ReadTimeout;
+        c.WriteTimeout = WriteTimeout;
+        return c;
+    }
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        long n = NetNative.Receive(Handle, mut buffer, offset, count, Sys.Deadline(ReadTimeout));
+        Check(n, "read from")?;
+        return (int)n;
+    }
+    public override mut void Write(byte[] data, int offset, int count) fails IoError { Check(NetNative.Send(Handle, data, offset, count, Sys.Deadline(WriteTimeout)), "write to")?; }
+    public override mut void CloseWrite() fails IoError { Check(NetNative.ShutdownWrite(Handle), "close")?; }
+    public override mut void SetNoDelay(bool on) fails IoError { Check(NetNative.Option(Handle, 0, on ? 1 : 0), "configure")?; }
+    public override mut void SetKeepAlive(bool on) fails IoError { Check(NetNative.Option(Handle, 1, on ? 1 : 0), "configure")?; }
+}
+
+[Shareable]
+internal sealed class HostListener : Listener
+{
+    private readonly Socket _socket;
+    private readonly EndPoint _local;
+    internal HostListener(long handle) { _socket = new Socket(handle); _local = _socket.Name(false); }
+    public override EndPoint Local => _local;
+    public override Connection Accept(TimeSpan? timeout = null) fails IoError
+        => HostConnection.Open(Sys.Check(NetNative.Accept(_socket.Handle, Sys.Deadline(timeout)), "accept", "")?);
+}
+
+[Shareable]
+internal sealed class HostUdpSocket : UdpSocket
+{
+    private readonly Socket _socket;
+    internal HostUdpSocket(long handle) { _socket = new Socket(handle); }
+    public override EndPoint Local => _socket.Name(false);
+    public override void Send(byte[] data, EndPoint to) fails IoError
+    {
+        var address = to.Address;
+        long n = NetNative.SendTo(_socket.Handle, data, mut address, to.Port, Sched.Forever);
+        if (n < 0) Sys.Check(n, "send to", to.ToString())?;
+    }
+    public override Datagram Receive(TimeSpan? timeout = null) fails IoError
+    {
+        var buffer = new byte[65536];
+        IpAddress a = IpAddress.Any;
+        int port = 0;
+        int n = (int)Sys.Check(NetNative.ReceiveFrom(_socket.Handle, mut buffer, mut a, mut port, Sys.Deadline(timeout)), "receive", "")?;
+        return new Datagram(Bytes.Slice(buffer, 0, n), new EndPoint(a, port));
+    }
+    public override void SetBroadcast(bool on) fails IoError { Sys.Check(NetNative.Option(_socket.Handle, 2, on ? 1 : 0), "configure", "")?; }
+}
+
+internal static class NetNative
+{
+    [Native("bsio_close_socket")] internal static extern void Close(long socket);
+    [Native("bsio_resolve")] internal static extern long Resolve(string host, mut byte[] found);
+    [Native("bsio_connect")] internal static extern long Connect(mut IpAddress address, int port, long deadline);
+    [Native("bsio_listen")] internal static extern long Listen(mut IpAddress address, int port, int backlog);
+    [Native("bsio_accept")] internal static extern long Accept(long socket, long deadline);
+    [Native("bsio_socket_name")] internal static extern long Name(long socket, bool peer, mut IpAddress address, mut int port);
+    [Native("bsio_recv")] internal static extern long Receive(long socket, mut byte[] buffer, long offset, long count, long deadline);
+    [Native("bsio_send")] internal static extern long Send(long socket, byte[] data, long offset, long count, long deadline);
+    [Native("bsio_shutdown_write")] internal static extern long ShutdownWrite(long socket);
+    [Native("bsio_set_option")] internal static extern long Option(long socket, int option, int value);
+    [Native("bsio_udp")] internal static extern long Udp(mut IpAddress address, int port);
+    [Native("bsio_send_to")] internal static extern long SendTo(long socket, byte[] data, mut IpAddress address, int port, long deadline);
+    [Native("bsio_recv_from")] internal static extern long ReceiveFrom(long socket, mut byte[] buffer, mut IpAddress address, mut int port, long deadline);
+}

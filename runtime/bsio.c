@@ -95,8 +95,8 @@ static char* cstr(bs_str s, char* b, size_t room) {
 static void set_str(bs_str* out, const char* p, int64_t len) { bs_str_drop(out); *out = bs_string_new(p, len); }
 
 int64_t bsio_wait(int64_t fd, int32_t events, int64_t deadline) {
-    int r = bs_wait_fd((int)fd, events, deadline);
-    return r == 0 ? 0 : r == 1 ? IO_FAIL(IO_TIMEOUT, ETIMEDOUT) : IO_FAIL(IO_CANCELLED, ECANCELED);
+    int r = bs_wait_fd((int)fd, events == WAIT_READ ? POLLIN : POLLOUT, deadline);
+    return r == 0 ? 0 : r < 0 ? last() : r == 1 ? IO_FAIL(IO_TIMEOUT, ETIMEDOUT) : IO_FAIL(IO_CANCELLED, ECANCELED);
 }
 
 #ifdef __wasm__
@@ -425,6 +425,8 @@ static int64_t nonblocking(int fd) {
     return f < 0 || fcntl(fd, F_SETFL, f | O_NONBLOCK) || fcntl(fd, F_SETFD, FD_CLOEXEC) ? last() : 0;
 }
 #endif
+
+void bsio_close_socket(int64_t s) { close((int)s); }
 
 // ---- pipes and sockets: never block outside bsio_wait ----
 
