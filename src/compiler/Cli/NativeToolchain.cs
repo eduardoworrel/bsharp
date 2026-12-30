@@ -89,7 +89,7 @@ public static class NativeToolchain
         if (error != null) return error;
         if (vendor) objects.AddRange(Vendor.Objects(RuntimeDir, Platform(o)));
 
-        if (sqlite) objects.AddRange(Vendor.Sqlite(RuntimeDir, o.Wasm ? Wasi() : []));
+        if (sqlite) objects.AddRange(Vendor.Sqlite(RuntimeDir, Platform(o)));
 
         // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
         // TLS builds on cryptography; that and SQLite build on bsio.
