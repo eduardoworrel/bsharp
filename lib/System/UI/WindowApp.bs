@@ -60,6 +60,8 @@ internal sealed class WindowPainter
     private Clip _ring;
     private Clip _ringView;
     private double _ringRadius;
+    /// Where the person types, when it is in a field that shows what it holds.
+    public Option<Area> Typing { get; private set; } = Option<Area>.None;
 
     public WindowPainter(double scale, bool dark, bool keyboard) { _m = new WindowMetrics(scale); _dark = dark; _keyboard = keyboard; }
 
@@ -332,7 +334,25 @@ internal sealed class WindowPainter
             Selected(start, y, shown, n.Secret ? Scene.Dots(n, Math.Min(n.Caret, n.Anchor)) : Math.Min(n.Caret, n.Anchor), n.Secret ? Scene.Dots(n, Math.Max(n.Caret, n.Anchor)) : Math.Max(n.Caret, n.Anchor), n.Style, _m.FromRight(shown));
         }
         Line((double)start, y, shown, n.Style, fg);
-        if (focused) Caret(start + Scene.CaretX(_m, n, n.Caret), y, line);
+        if (!focused) return;
+        Composed(start, y, n, 0, n.Text.Length, _m.FromRight(shown));
+        Caret(start + Scene.CaretX(_m, n, n.Caret), y, line);
+        if (n.Secret) Typing = Option<Area>.None;
+    }
+    /// Underlines what an input method is still building; twice as thick the part being converted.
+    private mut void Composed(int x, int y, Node n, int start, int length, bool right)
+    {
+        for (int part = 0; part < 2; part++)
+        {
+            int from = Math.Max(part == 0 ? n.ComposedFrom : n.ConvertedFrom, start) - start;
+            int to = Math.Min(part == 0 ? n.ComposedTo : n.ConvertedTo, start + length) - start;
+            if (from >= to) continue;
+            int thick = Math.Max(1, _m.Px(1.0)) * (part + 1);
+            double l = 0.0;
+            double r = 0.0;
+            for (int k = 0; Picture.TextSpan(n.Text.Slice(start, length), from, to, k, _m.FontSize(n.Style), WindowMetrics.Look(n.Style) | WindowMetrics.Direction(right), mut l, mut r); k++)
+                _p.Fill(x + (int)l, y + _m.LineHeight(n.Style) - thick, (int)Math.Ceiling(r) - (int)l, thick, Theme(Role.Text));
+        }
     }
     /// Marks a part of a line. A part of a line that mixes directions may be in several places.
     private mut void Selected(int x, int y, string line, int from, int to, Style s, bool right)
@@ -345,7 +365,11 @@ internal sealed class WindowPainter
             _p.Fill(x + a, y, (int)Math.Ceiling(r - 0.2) - a, _m.LineHeight(s), Selection);
         }
     }
-    private mut void Caret(int x, int y, int line) => _p.Fill(x, y + _m.Px(1.0), Math.Max(1, _m.Px(1.3)), line - 2 * _m.Px(1.0), Theme(Role.Text));
+    private mut void Caret(int x, int y, int line)
+    {
+        _p.Fill(x, y + _m.Px(1.0), Math.Max(1, _m.Px(1.3)), line - 2 * _m.Px(1.0), Theme(Role.Text));
+        Typing = Option<Area>.Some(new Area(x, y, 1, line));
+    }
 
     private mut void TextArea(Node n, Clip clip, bool focused, Color fg)
     {
@@ -371,6 +395,7 @@ internal sealed class WindowPainter
                 if (to > end) _p.Fill(t.Right ? x - _m.Px(5.0) : x + t.Width, y, _m.Px(5.0), line, Selection);
             }
             Line((double)x, y, n.Text.Slice(t.Start, t.Length), n.Style, fg, WindowMetrics.Direction(t.Right));
+            if (focused) Composed(x, y, n, t.Start, t.Length, t.Right);
         }
         if (focused)
         {
@@ -432,6 +457,7 @@ public static class WindowApp
         var session = new AppSession<M>(move app, new WindowMetrics(scale), LineUnits, size.Width, size.Height, Window.Now());
         long drawn = Window.Now();
         bool changed = true;
+        ulong typing = 0;
         while (session.IsRunning)
         {
             long now = Window.Now();
@@ -446,7 +472,11 @@ public static class WindowApp
                 if (changed)
                 {
                     session.Prepare(now);
-                    Window.Show(new WindowPainter(scale, dark, keyboard).Paint(session.Scene, size.Width, size.Height));
+                    var painter = new WindowPainter(scale, dark, keyboard);
+                    Window.Show(painter.Paint(session.Scene, size.Width, size.Height));
+                    // What was being written in one field does not go on in another.
+                    if (session.Scene.Focus != typing) { typing = session.Scene.Focus; Window.SetCaret(Option<Area>.None); }
+                    Window.SetCaret(painter.Typing);
                     Window.SetPointer(ShapeOf(session.Scene));
                     changed = false;
                     drawn = Window.Now();
@@ -485,10 +515,11 @@ public static class WindowApp
 
     private static void Handle<[Owned] M>(mut AppSession<M> session, move WindowEvent e, long now)
     {
-        switch (e)
+        switch (move e)
         {
             case Press(var key): session.Press(key, now); break;
             case Paste(var text): session.Paste(text, now); break;
+            case Compose(var c): session.Compose(move c, now); break;
             // A step of the wheel moves about two lines.
             case Mouse(var p): session.Point(new Pointer(p.Kind, p.Button, p.X, p.Y, p.WheelX * 2, p.WheelY * 2, p.Mods), now); break;
             case Closed: session.Stop(); break;

@@ -68,10 +68,24 @@ internal sealed class AppSession<[Owned] M>
         _stale = true;
     }
 
+    /// An input method shows what it is building.
+    public mut void Compose(move Composition c, long now)
+    {
+        if (_stale) Refresh(now);
+        _scene.Compose(move c);
+        _stale = true;
+    }
+    // The fields have to hold only their own text before anything changes it.
+    private mut void Settle(long now)
+    {
+        if (_scene.IsComposing) { _scene.EndComposition(); _stale = true; }
+        if (_stale) Refresh(now);
+    }
+
     /// Returns whether the key did something.
     public mut bool Press(Key key, long now)
     {
-        if (_stale) Refresh(now);
+        Settle(now);
         int f = _scene.Focused;
         bool typing = f >= 0 && _scene.Tree.Nodes[f].IsEditor;
         if (typing && _scene.Press(_metrics, key)) { Act(now); return true; }
@@ -81,12 +95,12 @@ internal sealed class AppSession<[Owned] M>
     }
     public mut void Point(Pointer p, long now)
     {
-        if (_stale) Refresh(now);
+        if (p.Kind == PointerKind.Down) Settle(now); else if (_stale) Refresh(now);
         if (_scene.Point(_metrics, p)) Act(now);
     }
     public mut void Paste(string text, long now)
     {
-        if (_stale) Refresh(now);
+        Settle(now);
         if (_scene.Insert(text)) Act(now);
     }
     public mut void Answer(int request, move Response response, long now) { if (_host.Answer(request, move response, now)) _stale = true; }

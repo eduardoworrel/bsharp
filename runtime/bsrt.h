@@ -279,6 +279,7 @@ void bs_win_title(bs_str title);
 void bs_win_copy(bs_str text);
 void bs_win_browse(bs_str address);
 void bs_win_cursor(int32_t kind);
+void bs_win_caret(bool on, int32_t x, int32_t y, int32_t w, int32_t h);
 void bs_win_show(int64_t picture);
 int32_t bs_win_read(int32_t timeout, int32_t* code, int32_t* c, int32_t* mods, int32_t* x, int32_t* y, bs_str* text);
 

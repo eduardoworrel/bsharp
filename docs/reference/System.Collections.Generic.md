@@ -307,7 +307,7 @@ class List<T> : IEnumerable<view T>, IEquatable<List<T>>, IHashable, ICloneable<
     mut void Swap(int i, int j);
     /// Sorts by the natural order. The sort is stable.
     mut void Sort();
-    /// Stable merge sort.
+    /// Sorts by a function that returns a negative number when the first item comes before the second, and zero when either may. The sort is stable.
     mut void Sort(Func<T, T, int> compare);
     ListEnumerator<T> GetEnumerator();
     Seq<view T> Iter();

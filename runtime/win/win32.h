@@ -1,12 +1,15 @@
 // Windows.
 #include <windowsx.h>
 #include <shellapi.h>
+#include <imm.h>
 
 static HWND s_hwnd;
 static HCURSOR s_cursor;
 static WCHAR s_high; // first half of a character outside the basic plane
 static int s_buttons;
 static bool s_tracking;
+
+static bool s_typing, s_composing; static area s_caret; static HIMC s_context;
 
 static WCHAR* wide(const char* t, int n) { int k = MultiByteToWideChar(CP_UTF8, 0, t, n, 0, 0); WCHAR* w = calloc((size_t)k + 1, sizeof *w); MultiByteToWideChar(CP_UTF8, 0, t, n, w, k); return w; }
 static int32_t mods_now(void) {
@@ -78,6 +81,79 @@ static bool on_key(WPARAM k, int32_t mods) {
     return true;
 }
 
+// ---- input methods: how people write Chinese, Japanese, Korean and others ----
+
+static HIMC(WINAPI* ime_get)(HWND); static BOOL(WINAPI* ime_release)(HWND, HIMC); static HIMC(WINAPI* ime_associate)(HWND, HIMC);
+static LONG(WINAPI* ime_string)(HIMC, DWORD, void*, DWORD); static BOOL(WINAPI* ime_notify)(HIMC, DWORD, DWORD, DWORD);
+static BOOL(WINAPI* ime_candidates)(HIMC, CANDIDATEFORM*); static BOOL(WINAPI* ime_window)(HIMC, COMPOSITIONFORM*);
+static void ime_load(void) {
+    HMODULE m = LoadLibraryW(L"imm32.dll");
+    if (!m) return;
+#define FIND(to, name) to = (void*)GetProcAddress(m, name)
+    FIND(ime_get, "ImmGetContext"); FIND(ime_release, "ImmReleaseContext"); FIND(ime_associate, "ImmAssociateContext"); FIND(ime_string, "ImmGetCompositionStringW");
+    FIND(ime_notify, "ImmNotifyIME"); FIND(ime_candidates, "ImmSetCandidateWindow"); FIND(ime_window, "ImmSetCompositionWindow");
+#undef FIND
+}
+static void ime_compose(const WCHAR* w, int n, int caret, int from, int to) {
+    if (!n && !s_composing) return;
+    s_composing = n > 0;
+#define BYTES(chars) ((chars) > 0 ? WideCharToMultiByte(CP_UTF8, 0, w, chars, 0, 0, 0, 0) : 0)
+    int len = BYTES(n); char* t = malloc((size_t)len + 1);
+    if (n) WideCharToMultiByte(CP_UTF8, 0, w, n, t, len, 0, 0);
+    push_text(EV_COMPOSE, t, len); free(t);
+    event* e = &s_queue[s_last - 1]; e->code = BYTES(caret); e->x = BYTES(from); e->y = BYTES(to);
+#undef BYTES
+}
+static void ime_place(HIMC c) {
+    POINT at = { s_caret.x, s_caret.y };
+    CANDIDATEFORM f = { 0, CFS_EXCLUDE, at, { s_caret.x, s_caret.y, s_caret.x + s_caret.w, s_caret.y + s_caret.h } }; ime_candidates(c, &f);
+    COMPOSITIONFORM p = { CFS_POINT, at, { 0, 0, 0, 0 } }; ime_window(c, &p);
+}
+static void ime_changed(HWND w, LPARAM what) {
+    HIMC c = ime_get(w);
+    if (!c) return;
+    if (what & GCS_RESULTSTR) {
+        int n = (int)(ime_string(c, GCS_RESULTSTR, 0, 0) / 2); WCHAR* t = calloc((size_t)(n > 0 ? n : 0) + 1, 2);
+        if (n > 0) ime_string(c, GCS_RESULTSTR, t, (DWORD)n * 2);
+        for (int i = 0; i < n; i++) {
+            uint32_t k = t[i];
+            if (k >= 0xd800 && k < 0xdc00 && i + 1 < n) k = 0x10000 + ((k - 0xd800) << 10) + (t[++i] - 0xdc00u);
+            if (k >= 32 && k != 127) push((event){ .kind = EV_KEY, .c = (int32_t)k });
+        }
+        free(t);
+    }
+    if (what & GCS_COMPSTR) {
+        int n = (int)(ime_string(c, GCS_COMPSTR, 0, 0) / 2), from = 0, to = 0; WCHAR* t = calloc((size_t)(n > 0 ? n : 0) + 1, 2);
+        if (n > 0) ime_string(c, GCS_COMPSTR, t, (DWORD)n * 2); else n = 0;
+        int caret = (int)(ime_string(c, GCS_CURSORPOS, 0, 0) & 0xffff); BYTE* look = calloc((size_t)n + 1, 1);
+        ime_string(c, GCS_COMPATTR, look, (DWORD)n);
+        // The part being converted.
+        while (from < n && look[from] != ATTR_TARGET_CONVERTED && look[from] != ATTR_TARGET_NOTCONVERTED) from++;
+        for (to = from; to < n && (look[to] == ATTR_TARGET_CONVERTED || look[to] == ATTR_TARGET_NOTCONVERTED);) to++;
+        ime_compose(t, n, caret > n ? n : caret, from, to);
+        free(look); free(t);
+    }
+    else if (what & GCS_RESULTSTR || !what) ime_compose(L"", 0, 0, 0, 0);
+    ime_place(c);
+    ime_release(w, c);
+}
+static void ime_finish(HWND w, DWORD how) {
+    HIMC c = s_composing && ime_get ? ime_get(w) : 0;
+    if (c) { ime_notify(c, NI_COMPOSITIONSTR, how, 0); ime_release(w, c); }
+}
+static void sys_caret(const area* a) {
+    if (!ime_get || !s_hwnd) return;
+    if (!a) ime_finish(s_hwnd, CPS_CANCEL);
+    // Without a field the keys are commands: no input method takes them.
+    if (!a && s_typing) s_context = ime_associate(s_hwnd, 0);
+    if (a && !s_typing && s_context) ime_associate(s_hwnd, s_context);
+    s_typing = a != 0;
+    if (!a) return;
+    s_caret = *a;
+    HIMC c = ime_get(s_hwnd);
+    if (c) { ime_place(c); ime_release(s_hwnd, c); }
+}
+
 static LRESULT CALLBACK on_message(HWND w, UINT m, WPARAM a, LPARAM b) {
     switch (m) {
         case WM_CLOSE: push((event){ .kind = EV_CLOSE }); return 0;
@@ -98,6 +174,12 @@ static LRESULT CALLBACK on_message(HWND w, UINT m, WPARAM a, LPARAM b) {
             if (on_key(a, mods_now())) { MSG skip; while (PeekMessageW(&skip, w, m == WM_KEYDOWN ? WM_CHAR : WM_SYSCHAR, m == WM_KEYDOWN ? WM_DEADCHAR : WM_SYSDEADCHAR, PM_REMOVE)) { } }
             return 0;
         case WM_SYSCHAR: return 0;
+        // The text being composed is shown in its field, not in a window of the system.
+        case WM_IME_SETCONTEXT: b &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW; break;
+        case WM_IME_STARTCOMPOSITION: if (ime_get) return 0; break;
+        case WM_IME_COMPOSITION: if (ime_get) { ime_changed(w, b); return 0; } break;
+        case WM_IME_ENDCOMPOSITION: if (ime_get) { ime_compose(L"", 0, 0, 0, 0); return 0; } break;
+        case WM_KILLFOCUS: ime_finish(w, CPS_COMPLETE); break;
         case WM_CHAR: {
             uint32_t c = (uint32_t)a;
             if (c >= 0xd800 && c < 0xdc00) { s_high = (WCHAR)c; return 0; }
@@ -108,6 +190,7 @@ static LRESULT CALLBACK on_message(HWND w, UINT m, WPARAM a, LPARAM b) {
         case WM_LBUTTONDOWN: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: {
             bool down = m == WM_LBUTTONDOWN || m == WM_MBUTTONDOWN || m == WM_RBUTTONDOWN;
             int which = m == WM_LBUTTONDOWN || m == WM_LBUTTONUP ? 1 : m == WM_MBUTTONDOWN || m == WM_MBUTTONUP ? 2 : 3;
+            if (down) ime_finish(w, CPS_COMPLETE);
             // Dragging goes on outside the window.
             if (down) { if (!s_buttons++) SetCapture(w); } else if (s_buttons && !--s_buttons) ReleaseCapture();
             push((event){ .kind = down ? EV_DOWN : EV_UP, .code = which, .mods = mods_now(), .x = GET_X_LPARAM(b), .y = GET_Y_LPARAM(b) });
@@ -163,6 +246,8 @@ static bool sys_open(const char* title, int32_t w, int32_t h) {
     s_hwnd = CreateWindowExW(0, L"BSharpWindow", t, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, 0, 0, me, 0);
     free(t);
     if (!s_hwnd) return false;
+    ime_load();
+    if (ime_get) s_context = ime_associate(s_hwnd, 0);
     BOOL dark = sys_dark(); HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
     HRESULT(WINAPI* set)(HWND, DWORD, const void*, DWORD) = dwm ? (HRESULT(WINAPI*)(HWND, DWORD, const void*, DWORD))(void*)GetProcAddress(dwm, "DwmSetWindowAttribute") : 0;
     if (set) set(s_hwnd, 20, &dark, sizeof dark); // the title bar follows the theme
@@ -170,4 +255,4 @@ static bool sys_open(const char* title, int32_t w, int32_t h) {
     ShowWindow(s_hwnd, SW_SHOWDEFAULT);
     return true;
 }
-static void sys_close(void) { if (s_hwnd) DestroyWindow(s_hwnd); s_hwnd = 0; }
+static void sys_close(void) { if (s_hwnd) { if (s_context) ime_associate(s_hwnd, s_context); DestroyWindow(s_hwnd); } s_hwnd = 0; s_context = 0; s_typing = s_composing = false; }

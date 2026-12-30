@@ -11,6 +11,8 @@ public enum WindowEvent
     Paste(string Text),
     Mouse(Pointer Pointer),
     Resized,
+    /// An input method is building text, as people do to write Chinese or Japanese: it shows at the cursor and is not part of the field yet. Empty when it ends.
+    Compose(Composition Text),
     /// The system changed between light and dark.
     ThemeChanged,
     /// The person asked to close the window.
@@ -18,6 +20,19 @@ public enum WindowEvent
 }
 
 public enum PointerShape { Arrow, Text, Hand }
+
+/// Text that an input method is still building. Positions count bytes of the text.
+public struct Composition
+{
+    public string Text;
+    public int Caret;
+    /// The part being converted; empty when there is none.
+    public int From;
+    public int To;
+}
+
+/// A rectangle of the window, in pixels.
+public record struct Area(int X, int Y, int Width, int Height);
 
 /// The window of a program. Sizes and positions are in pixels of the screen.
 public service Window
@@ -35,6 +50,8 @@ public service Window
     /// Opens an address in the program that the system uses for it.
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
+    /// Where the person types, so that input methods show their candidates beside it. None when no field takes text: the keys are commands then.
+    mut void SetCaret(Option<Area> caret);
     /// Next event, or none after `timeout` milliseconds (-1 waits forever).
     mut Option<WindowEvent> Read(int timeout);
     /// Milliseconds of a clock that only moves forward.
@@ -68,6 +85,11 @@ public sealed layer SystemWindow : Window
     public mut void Copy(string text) { if (_open) Native.Copy(text); }
     public mut void Browse(string address) => Native.Browse(address);
     public mut void SetPointer(PointerShape shape) { if (_open) Native.Cursor((int)shape); }
+    public mut void SetCaret(Option<Area> caret)
+    {
+        if (!_open) return;
+        if (caret is Some(var a)) Native.Caret(true, a.X, a.Y, a.Width, a.Height); else Native.Caret(false, 0, 0, 0, 0);
+    }
     public long Now() => Task.Elapsed.Nanoseconds / 1000000;
 
     public mut Option<WindowEvent> Read(int timeout)
@@ -92,6 +114,7 @@ public sealed layer SystemWindow : Window
             case 7: return Option<WindowEvent>.Some(WindowEvent.Resized);
             case 8: return Option<WindowEvent>.Some(WindowEvent.ThemeChanged);
             case 9: return Option<WindowEvent>.Some(WindowEvent.Closed);
+            case 10: return Option<WindowEvent>.Some(WindowEvent.Compose(new Composition { Text = move text, Caret = code, From = x, To = y }));
             default: return Option<WindowEvent>.None;
         }
     }
@@ -108,6 +131,7 @@ public sealed layer SystemWindow : Window
         [Native("bs_win_copy")] internal static extern void Copy(string text);
         [Native("bs_win_browse")] internal static extern void Browse(string address);
         [Native("bs_win_cursor")] internal static extern void Cursor(int shape);
+        [Native("bs_win_caret")] internal static extern void Caret(bool on, int x, int y, int width, int height);
         [Native("bs_win_read")] internal static extern int Read(int timeout, mut int code, mut int c, mut int mods, mut int x, mut int y, mut string text);
     }
 }
@@ -127,6 +151,8 @@ public sealed layer FakeWindow : Window
     public string Clipboard = "";
     public string Opened = "";
     public PointerShape Shape { get; private set; }
+    /// Where the program says that the person types.
+    public Option<Area> Caret { get; private set; } = Option<Area>.None;
     /// How many pictures the program showed.
     public int Shown { get; private set; }
     private Picture _last = new Picture(1, 1);
@@ -138,6 +164,8 @@ public sealed layer FakeWindow : Window
     public mut void Send(Key key) => _script.Add(WindowStep.Happen(WindowEvent.Press(key)));
     public mut void Type(string text) { foreach (var c in text) Send(Key.Of(c)); }
     public mut void Send(move WindowEvent e) => _script.Add(WindowStep.Happen(move e));
+    /// An input method shows text that is not finished, with the cursor after it.
+    public mut void Compose(string text) => Send(WindowEvent.Compose(new Composition { Text = text.Clone(), Caret = text.Length }));
     public mut void Click(int x, int y)
     {
         Send(WindowEvent.Mouse(new Pointer(PointerKind.Move, PointerButton.None, x, y, 0, 0, KeyMods.None)));
@@ -161,6 +189,7 @@ public sealed layer FakeWindow : Window
     public mut void Copy(string text) { Clipboard = text.Clone(); }
     public mut void Browse(string address) { Opened = address.Clone(); }
     public mut void SetPointer(PointerShape shape) { Shape = shape; }
+    public mut void SetCaret(Option<Area> caret) { Caret = caret; }
     public long Now() => Task.Elapsed.Nanoseconds / 1000000;
     public mut Option<WindowEvent> Read(int timeout)
     {
