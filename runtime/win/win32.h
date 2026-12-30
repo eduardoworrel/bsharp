@@ -154,10 +154,14 @@ static void sys_caret(const area* a) {
     if (c) { ime_place(c); ime_release(s_hwnd, c); }
 }
 
+#include "uia.h"
+
 static LRESULT CALLBACK on_message(HWND w, UINT m, WPARAM a, LPARAM b) {
     switch (m) {
         case WM_CLOSE: push((event){ .kind = EV_CLOSE }); return 0;
         case WM_ERASEBKGND: return 1;
+        case WM_GETOBJECT: if (uia_event && (LONG)b == -25 /* UiaRootObjectId */) return uia_answer(w, a, b); break;
+        case WM_SETFOCUS: uia_window_focus(); break;
         case WM_PAINT: { PAINTSTRUCT p; HDC dc = BeginPaint(w, &p); draw(dc, 0, 0, s_shown_w, s_shown_h); EndPaint(w, &p); return 0; }
         case WM_SIZE:
             if (a != SIZE_MINIMIZED && (LOWORD(b) != s_w || HIWORD(b) != s_h)) { s_w = LOWORD(b); s_h = HIWORD(b); push((event){ .kind = EV_RESIZED }); }
@@ -229,8 +233,6 @@ static void sys_title(const char* t) { WCHAR* w = wide(t, -1); SetWindowTextW(s_
 static void sys_browse(const char* t) { WCHAR* w = wide(t, -1); ShellExecuteW(s_hwnd, L"open", w, 0, 0, SW_SHOWNORMAL); free(w); }
 static void sys_cursor(int32_t kind) { s_cursor = LoadCursorW(0, kind == CURSOR_TEXT ? (LPCWSTR)IDC_IBEAM : kind == CURSOR_HAND ? (LPCWSTR)IDC_HAND : (LPCWSTR)IDC_ARROW); SetCursor(s_cursor); }
 
-static bool sys_is_read(void) { return false; }
-static void sys_news(int what, const part* now, const part* was, int32_t from, int32_t gone, int32_t come) { (void)what; (void)now; (void)was; (void)from; (void)gone; (void)come; }
 static bool sys_open(const char* title, int32_t w, int32_t h) {
     // Newer functions are looked up, so that older versions of Windows can still run the program.
     HMODULE user = GetModuleHandleW(L"user32.dll");
@@ -248,7 +250,7 @@ static bool sys_open(const char* title, int32_t w, int32_t h) {
     s_hwnd = CreateWindowExW(0, L"BSharpWindow", t, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, 0, 0, me, 0);
     free(t);
     if (!s_hwnd) return false;
-    ime_load();
+    ime_load(); uia_open();
     if (ime_get) s_context = ime_associate(s_hwnd, 0);
     BOOL dark = sys_dark(); HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
     HRESULT(WINAPI* set)(HWND, DWORD, const void*, DWORD) = dwm ? (HRESULT(WINAPI*)(HWND, DWORD, const void*, DWORD))(void*)GetProcAddress(dwm, "DwmSetWindowAttribute") : 0;
@@ -257,4 +259,4 @@ static bool sys_open(const char* title, int32_t w, int32_t h) {
     ShowWindow(s_hwnd, SW_SHOWDEFAULT);
     return true;
 }
-static void sys_close(void) { if (s_hwnd) { if (s_context) ime_associate(s_hwnd, s_context); DestroyWindow(s_hwnd); } s_hwnd = 0; s_context = 0; s_typing = s_composing = false; }
+static void sys_close(void) { if (s_hwnd) { uia_close(); if (s_context) ime_associate(s_hwnd, s_context); DestroyWindow(s_hwnd); } s_hwnd = 0; s_context = 0; s_typing = s_composing = false; }
