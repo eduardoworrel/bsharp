@@ -240,6 +240,7 @@ public sealed class Ty
         switch (Kind)
         {
             case TyKind.Void or TyKind.Bool or TyKind.Char or TyKind.Int or TyKind.Float or TyKind.Enum or TyKind.Pointer or TyKind.Error: return true;
+            case TyKind.Param: return Param!.HasUnmanagedTypeConstraint;
             case TyKind.View: return !Mut;
             case TyKind.Ref: return !Mut;
             case TyKind.Struct or TyKind.Case: _copy = false; return !Def!.IsLinear() && OwnFields.All(f => f.Type.IsCopy);
@@ -253,7 +254,8 @@ public sealed class Ty
     {
         switch (Kind)
         {
-            case TyKind.String or TyKind.Array or TyKind.Class or TyKind.Interface or TyKind.Delegate or TyKind.Param: return true;
+            case TyKind.String or TyKind.Array or TyKind.Class or TyKind.Interface or TyKind.Delegate: return true;
+            case TyKind.Param: return !Param!.HasUnmanagedTypeConstraint;
             case TyKind.Struct or TyKind.Case: _drop = true; return OwnFields.Any(f => f.Type.NeedsDrop);
             case TyKind.Sum: _drop = true; return Cases.Any(c => c.NeedsDrop) || IsRecursiveSum;
             default: return false;
@@ -266,15 +268,62 @@ public sealed class Ty
     {
         switch (Kind)
         {
-            case TyKind.View or TyKind.Ref or TyKind.Param or TyKind.Pointer or TyKind.Delegate: return true;
+            case TyKind.Param: return !Param!.HasUnmanagedTypeConstraint && !Param.HasAttribute("OwnedAttribute");
+            case TyKind.View or TyKind.Ref or TyKind.Pointer or TyKind.Delegate: return true;
             case TyKind.Array: return Elem!.HoldsViews;
-            case TyKind.Interface: return Args.Any(a => a.HoldsViews);
+            case TyKind.Interface: _holds = false; return Args.Any(a => a.HoldsViews) || ShowsBorrow;
             case TyKind.Struct or TyKind.Class or TyKind.Case:
                 _holds = false;
+                if (Def!.HasAttribute("HoldsBorrowsAttribute")) return true;
                 // A raw pointer inside a type is an implementation detail: type arguments and safe fields are what count.
-                return Args.Any(a => a.HoldsViews) || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.HoldsViews) || (BaseClass?.HoldsViews ?? false);
+                return Args.Any(a => a.HoldsViews) || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.HoldsViews) || (BaseClass is { Def.SpecialType: not SpecialType.System_Object } b && b.HoldsViews) || ShowsBorrow;
             case TyKind.Sum: _holds = false; return Cases.Any(c => c.HoldsViews);
             default: return false;
+        }
+    }
+
+    private bool? _shows;
+    /// <summary>Some borrow is written in the type or in the classes it may stand for, whatever its type parameters are.</summary>
+    public bool ShowsBorrow => _shows ??= Shows([]);
+    private bool Shows(HashSet<Ty> seen, bool asBase = false)
+    {
+        if (!seen.Add(this)) return false;
+        return Kind switch
+        {
+            TyKind.View or TyKind.Ref or TyKind.Delegate => true,
+            TyKind.Array => Elem!.Shows(seen),
+            TyKind.Sum => Cases.Any(c => c.Shows(seen)),
+            TyKind.Struct or TyKind.Class or TyKind.Case or TyKind.Interface => Def!.HasAttribute("HoldsBorrowsAttribute") || Args.Any(a => a.Shows(seen))
+                || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.Shows(seen)) || BaseClass?.Shows(seen, true) == true
+                || !asBase && (Kind == TyKind.Interface || Kind == TyKind.Class && !Def.IsSealed) && Models.Derived(Def).Any(d => Of(d).Shows(seen)),
+            _ => false,
+        };
+    }
+
+    private string? _notShareable;
+    private bool _shareKnown;
+    /// <summary>Null when several tasks may read the value at the same time; otherwise the reason they may not.</summary>
+    public string? WhyNotShareable()
+    {
+        if (_shareKnown) return _notShareable;
+        _shareKnown = true; // recursive types
+        return _notShareable = ComputeShare();
+    }
+    private string? ComputeShare()
+    {
+        switch (Kind)
+        {
+            case TyKind.Delegate: return "a stored function may change what it captured";
+            case TyKind.Array or TyKind.Pointer or TyKind.View or TyKind.Ref: return Elem!.WhyNotShareable();
+            case TyKind.Sum: return Cases.Select(c => c.WhyNotShareable()).FirstOrDefault(x => x != null);
+            case TyKind.Struct or TyKind.Case or TyKind.Class or TyKind.Interface:
+                if (Def!.HasAttribute("ShareableAttribute") || Def.IsShareableService()) return null;
+                if (Def.IsService()) return $"`{Def.Name}` is not a `shareable service`";
+                foreach (var f in OwnFields) if (f.Type.WhyNotShareable() is { } w) return $"`{Def.Name}.{f.Symbol?.AssociatedSymbol?.Name ?? f.Symbol?.Name ?? f.Name}`: {w}";
+                if (BaseClass is { } b && b.Def!.SpecialType != SpecialType.System_Object && b.WhyNotShareable() is { } bw) return bw;
+                if (Kind == TyKind.Struct || Kind == TyKind.Case || Def.IsSealed) return null;
+                return Models.Derived(Def).Select(d => Of(d).WhyNotShareable()).FirstOrDefault(x => x != null);
+            default: return null;
         }
     }
 
@@ -338,6 +387,8 @@ public static class SymbolFacts
 
     public static bool IsService(this ITypeSymbol? t) => t is INamedTypeSymbol { TypeKind: TypeKind.Interface } n
         && Syntax(n) is Microsoft.CodeAnalysis.CSharp.Syntax.InterfaceDeclarationSyntax { Keyword.Text: "service" };
+
+    public static bool IsShareableService(this ITypeSymbol? t) => t.IsService() && ((Microsoft.CodeAnalysis.CSharp.Syntax.InterfaceDeclarationSyntax)Syntax(t!)!).Modifiers.Any(m => m.Text == "shareable");
 
     public static bool IsRefinement(this ITypeSymbol? t) => t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n
         && Syntax(n) is Microsoft.CodeAnalysis.CSharp.Syntax.StructDeclarationSyntax { Keyword.Text: "type" };

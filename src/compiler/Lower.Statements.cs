@@ -14,9 +14,11 @@ public sealed partial class Lowering
         switch (op)
         {
             case IBlockOperation b: BlockStatement(b); break;
+            case IExpressionStatementOperation e when IsFork(e.Operation): WithTemps(e.Syntax, () => ForkStatement((IInvocationOperation)e.Operation)); break;
             case IExpressionStatementOperation e: WithTemps(e.Syntax, () => Discard(e.Operation, true)); break;
             case IVariableDeclarationGroupOperation g: foreach (var d in g.Declarations) foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
             case IVariableDeclarationOperation d: foreach (var v in d.Declarators) Declarator(v, d.Initializer); break;
+            case IReturnOperation { Kind: not OperationKind.Return } y: Report("BS9001", y, "`yield`"); break;
             case IReturnOperation r: Return(r); break;
             case IConditionalOperation c: If(c); break;
             case IWhileLoopOperation w: While(w); break;
@@ -67,10 +69,31 @@ public sealed partial class Lowering
         if (t is null) return;
         int i = NewLocal("$scope", t, LocalKind.Temp);
         Top.Items.Add(new DropLocal(i));
+        Top.TaskScope = i;
         var ctor = t.Def!.InstanceConstructors.First(c => c.Parameters.IsEmpty);
         Emit(LocalPlace(i), new RNew(t));
         Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(i))], null, [], Ty.Void));
     }
+
+    private void ScopeCall(string name, int scope, params Operand[] args)
+    {
+        var m = TaskScopeType()!.Def!.GetMembers(name).OfType<IMethodSymbol>().First();
+        Emit(null, new RCall(MethodRef.Of(m), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(scope)), .. args], null, [], Ty.Void));
+    }
+
+    /// <summary>`fork work();` as a statement: the innermost `scope` owns the task.</summary>
+    private void ForkStatement(IInvocationOperation i)
+    {
+        var scope = _scopes.FindLast(s => s.TaskScope >= 0);
+        if (scope is null) { Report("BS6001", i); return; }
+        if (i.TargetMethod.TypeArguments is [INamedTypeSymbol r] && r.IsSystem("Result", 2)) Report("BS3002", i);
+        var m = TaskScopeType()!.Def!.GetMembers("Spawn").OfType<IMethodSymbol>().First(x => x.Arity == i.TargetMethod.Arity);
+        if (m.Arity > 0) m = m.Construct([.. i.TargetMethod.TypeArguments]);
+        var body = Argument(m.Parameters[0], i.Arguments[0].Value);
+        Emit(null, new RCall(MethodRef.Of(m), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(scope.TaskScope)), body], null, [], Ty.Void));
+    }
+
+    private static bool IsFork(IOperation op) => op is IInvocationOperation { TargetMethod.Name: "Fork" } i && i.TargetMethod.ContainingType.IsIn("System.Threading.Tasks", "Task") && i.TargetMethod.ContainingType.Arity == 0;
 
     private static Ty? TaskScopeType() => Frontend.Library.GetTypeByMetadataName("System.Threading.Tasks.TaskScope") is { } t ? Ty.Of(t) : null;
 
@@ -285,7 +308,7 @@ public sealed partial class Lowering
         {
             var body = NewBlock();
             Goto(next); _cur = next;
-            var more = Hold(new RCall(MethodRef.Of(moveNext), CallKind.Direct, [Operand.Of(Use.RefMut, en)], null, [], Ty.Bool));
+            var more = Hold(new RCall(MethodRef.Of(moveNext), KindOf(moveNext, en.Ty.Bare), [ReceiverOf(en, moveNext, true)], en.Ty.Bare, [], Ty.Bool));
             Branch(Operand.Of(Use.Copy, more), body, exit);
             _cur = body;
             PushScope();
@@ -293,7 +316,7 @@ public sealed partial class Lowering
             var gm = MethodRef.Of(getter);
             var cty = Signature.ReturnTy(getter).Subst(gm.Map);
             var item = Temp(cty);
-            Emit(item, new RCall(gm, CallKind.Direct, [Operand.Of(Use.RefShare, en)], null, [], cty));
+            Emit(item, new RCall(gm, KindOf(getter, en.Ty.Bare), [ReceiverOf(en, getter)], en.Ty.Bare, [], cty));
             BindLoopVariable(f, local, Strip(item));
             Statement(f.Body);
             PopScope();
@@ -354,7 +377,15 @@ public sealed partial class Lowering
         var services = (l.LockedValue.Type as INamedTypeSymbol)?.AllInterfaces.Where(i => i.IsService()).ToList() ?? [];
         if (l.LockedValue.Type.IsService()) services.Add((INamedTypeSymbol)l.LockedValue.Type!);
         if (services.Count == 0) Report("BS2002", l.LockedValue, l.LockedValue.Type?.Name);
-        Top.Provided = services.Select(s => (s, held.Local)).ToList();
+        Top.Provided = [];
+        foreach (var s in services)
+        {
+            if (!s.IsShareableService()) { Top.Provided.Add((s, held.Local)); continue; }
+            var shared = Temp(ServiceTy(s), block: true);
+            Assign(shared, Operand.Of(Use.Copy, held with { Ty = Ty.ViewOf(held.Ty.Elem!) }), true);
+            Top.Provided.Add((s, shared.Local));
+            if (Ty.Of(l.LockedValue.Type).Bare.WhyNotShareable() is { } why) Report("BS6002", l.LockedValue, l.LockedValue.Type!.Name, why);
+        }
         Statement(l.Body);
         PopScope();
     }
@@ -501,14 +532,21 @@ public sealed partial class Lowering
 
 internal static class Signature2
 {
+    /// <summary>Member of the type, its base classes or its interfaces.</summary>
+    private static T? Find<T>(ITypeSymbol? type, string name, Func<T, bool> ok) where T : class, ISymbol
+    {
+        for (var t = type; t != null; t = t.BaseType) if (t.GetMembers(name).OfType<T>().FirstOrDefault(ok) is { } m) return m;
+        return type?.AllInterfaces.SelectMany(i => i.GetMembers(name).OfType<T>()).FirstOrDefault(ok);
+    }
+
     /// <summary>GetEnumerator, MoveNext and Current of a pattern-based foreach.</summary>
     public static (IMethodSymbol, IMethodSymbol, IPropertySymbol)? ForEach(IForEachLoopOperation f, IOperation source)
     {
         var type = source.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : source.Type;
-        var get = type?.GetMembers("GetEnumerator").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty);
+        var get = Find<IMethodSymbol>(type, "GetEnumerator", m => m.Parameters.IsEmpty);
         if (get is null) return null;
-        var move = get.ReturnType.GetMembers("MoveNext").OfType<IMethodSymbol>().FirstOrDefault(m => m.Parameters.IsEmpty);
-        var cur = get.ReturnType.GetMembers("Current").OfType<IPropertySymbol>().FirstOrDefault();
+        var move = Find<IMethodSymbol>(get.ReturnType, "MoveNext", m => m.Parameters.IsEmpty);
+        var cur = Find<IPropertySymbol>(get.ReturnType, "Current", _ => true);
         return move is null || cur is null ? null : (get, move, cur);
     }
 }

@@ -1,0 +1,212 @@
+namespace System.Threading;
+
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+
+public delegate void MutAction<T>(mut T value);
+public delegate R MutFunc<T, R>(mut T value);
+
+/// A value that one task at a time may use.
+[Shareable]
+public sealed unsafe class Mutex<T>
+{
+    private readonly long _lock;
+    private readonly T* _value;
+    public Mutex(move T value)
+    {
+        _lock = Sched.LockNew();
+        _value = Raw.Alloc<T>(1);
+        Raw.Put(_value, move value);
+    }
+    /// Locks until the guard goes out of scope: `var g = m.Lock(); g.Value.Add(1);`.
+    public MutexGuard<T> Lock() { Sched.LockEnter(_lock); return new MutexGuard<T>(_lock, _value); }
+    public Option<MutexGuard<T>> TryLock() => Sched.LockTry(_lock) ? Option.Some(new MutexGuard<T>(_lock, _value)) : Option.None<MutexGuard<T>>();
+    public R With<[Owned] R>(MutFunc<T, R> body) { var g = Lock(); return body(mut g.Value); }
+    public void With(MutAction<T> body) { var g = Lock(); body(mut g.Value); }
+    public move T IntoInner() { T* p = _value; return Raw.Take(p); }
+    ~Mutex() { Raw.Drop(_value); Raw.Free(_value); Sched.LockFree(_lock); }
+}
+
+[HoldsBorrows]
+public sealed unsafe class MutexGuard<T>
+{
+    private readonly long _lock;
+    private readonly T* _value;
+    internal MutexGuard(long l, T* value) { _lock = l; _value = value; }
+    public ref T Value => ref *_value;
+    ~MutexGuard() { Sched.LockExit(_lock); }
+}
+
+/// Number, bool or enum changed without a lock.
+[Shareable]
+public sealed unsafe class Atomic<T> where T : unmanaged
+{
+    private readonly T* _value;
+    public Atomic(T value) { _value = Raw.Alloc<T>(1); Raw.Put(_value, value); }
+    public T Load() { Sched.Yield(); return Raw.AtomicLoad(_value); }
+    public void Store(T value) { Sched.Yield(); Raw.AtomicStore(_value, value); }
+    /// Stores and returns the previous value.
+    public T Exchange(T value) { Sched.Yield(); return Raw.AtomicExchange(_value, value); }
+    /// Stores `value` if the current one is `expected`; returns whether it did.
+    public bool CompareExchange(T expected, T value) { Sched.Yield(); return Raw.AtomicCompareExchange(_value, expected, value); }
+    /// Adds (wrapping) and returns the previous value.
+    public T Add(T value) { Sched.Yield(); return Raw.AtomicAdd(_value, value); }
+    ~Atomic() { Raw.Free(_value); }
+}
+
+/// One value with several owners, freed by the last. Read-only: put a `Mutex` or `Atomic` inside to change it.
+[Shareable]
+public sealed unsafe class Shared<T>
+{
+    private readonly T* _value;
+    private readonly long* _owners;
+    public Shared(move T value)
+    {
+        _value = Raw.Alloc<T>(1);
+        Raw.Put(_value, move value);
+        _owners = Raw.Alloc<long>(1);
+        Raw.Put(_owners, 1L);
+    }
+    private Shared(T* value, long* owners) { _value = value; _owners = owners; }
+    public view T Value => *_value;
+    /// Another owner of the same value.
+    public Shared<T> Share() { Raw.AtomicAdd(_owners, 1L); return new Shared<T>(_value, _owners); }
+    ~Shared()
+    {
+        if (Raw.AtomicAdd(_owners, -1L) != 1L) return;
+        Raw.Drop(_value); Raw.Free(_value); Raw.Free(_owners);
+    }
+}
+
+/// The channel was closed.
+public sealed class ChannelClosed { public override string ToString() => "the channel is closed"; }
+
+/// First-in, first-out queue between tasks. With a capacity, `Send` waits for room.
+[Shareable]
+public sealed unsafe class Channel<T>
+{
+    // Ring buffer behind a pointer, so tasks that share the channel can change it.
+    private struct Ring { public T* Items; public int Head; public int Count; public int Size; public bool Closed; }
+    private readonly long _mon;
+    private readonly int _capacity;
+    private readonly Ring* _ring;
+
+    /// `capacity` 0 has no limit.
+    public Channel(int capacity = 0)
+    {
+        if (capacity < 0) Rt.Panic("negative channel capacity");
+        _mon = Sched.MonNew();
+        _capacity = capacity;
+        _ring = Raw.Alloc<Ring>(1);
+        Raw.Put(_ring, new Ring());
+    }
+
+    /// Waits for room. Fails when the channel is closed or the task cancelled.
+    public void Send(move T item) fails ChannelClosed
+    {
+        Sched.MonEnter(_mon);
+        while (!_ring->Closed && _capacity > 0 && _ring->Count == _capacity)
+            if (Sched.MonWait(_mon, Sched.Forever, true) == 2) break;
+        if (_ring->Closed || _capacity > 0 && _ring->Count == _capacity) { Sched.MonExit(_mon); fail new ChannelClosed(); }
+        Push(move item);
+        Sched.MonExit(_mon);
+    }
+    /// Gives the item back when there is no room or the channel is closed.
+    public Option<T> TrySend(move T item)
+    {
+        Sched.MonEnter(_mon);
+        if (_ring->Closed || _capacity > 0 && _ring->Count == _capacity) { Sched.MonExit(_mon); return Option.Some(move item); }
+        Push(move item);
+        Sched.MonExit(_mon);
+        return Option.None<T>();
+    }
+    /// Waits for an item. None when the channel is closed and empty, or the task cancelled.
+    public Option<T> Receive() => ReceiveUntil(Sched.Forever);
+    /// Same, with a time limit.
+    public Option<T> Receive(TimeSpan limit) => ReceiveUntil(Sched.Deadline(limit));
+    public Option<T> TryReceive() => ReceiveUntil(0);
+    /// No more items go in; those inside can still be received.
+    public void Close() { Sched.MonEnter(_mon); _ring->Closed = true; Sched.MonNotify(_mon, true); Sched.MonExit(_mon); }
+    public bool IsClosed { get { Sched.MonEnter(_mon); bool r = _ring->Closed; Sched.MonExit(_mon); return r; } }
+    public int Count { get { Sched.MonEnter(_mon); int r = _ring->Count; Sched.MonExit(_mon); return r; } }
+
+    private Option<T> ReceiveUntil(long deadline)
+    {
+        Sched.MonEnter(_mon);
+        while (_ring->Count == 0 && !_ring->Closed)
+            if (Sched.MonWait(_mon, deadline, true) != 0) break;
+        if (_ring->Count == 0) { Sched.MonExit(_mon); return Option.None<T>(); }
+        T item = Raw.Take(_ring->Items + _ring->Head);
+        _ring->Head = (_ring->Head + 1) % _ring->Size;
+        _ring->Count--;
+        Sched.MonNotify(_mon, _capacity > 0);
+        Sched.MonExit(_mon);
+        return Option.Some(move item);
+    }
+    private void Push(move T item)
+    {
+        if (_ring->Count == _ring->Size)
+        {
+            int size = _ring->Size == 0 ? 8 : _ring->Size * 2;
+            T* items = Raw.Alloc<T>(size);
+            int first = _ring->Size - _ring->Head;
+            Raw.Move(items, _ring->Items + _ring->Head, first);
+            Raw.Move(items + first, _ring->Items, _ring->Head);
+            Raw.Free(_ring->Items);
+            _ring->Items = items; _ring->Head = 0; _ring->Size = size;
+        }
+        Raw.Put(_ring->Items + (_ring->Head + _ring->Count) % _ring->Size, move item);
+        _ring->Count++;
+        Sched.MonNotify(_mon, _capacity > 0);
+    }
+    ~Channel()
+    {
+        for (int i = 0; i < _ring->Count; i++) Raw.Drop(_ring->Items + (_ring->Head + i) % _ring->Size);
+        Raw.Free(_ring->Items); Raw.Free(_ring); Sched.MonFree(_mon);
+    }
+}
+
+/// Permits: `Acquire` waits while there are none.
+[Shareable]
+public sealed unsafe class Semaphore
+{
+    private readonly long _mon = Sched.MonNew();
+    private readonly int* _permits;
+    public Semaphore(int permits) { _permits = Raw.Alloc<int>(1); Raw.Put(_permits, permits); }
+    /// False if the task is cancelled first.
+    public bool Acquire() => AcquireUntil(Sched.Forever);
+    public bool Acquire(TimeSpan limit) => AcquireUntil(Sched.Deadline(limit));
+    private bool AcquireUntil(long deadline)
+    {
+        Sched.MonEnter(_mon);
+        while (*_permits == 0) if (Sched.MonWait(_mon, deadline, true) != 0) break;
+        bool ok = *_permits > 0;
+        if (ok) *_permits -= 1;
+        Sched.MonExit(_mon);
+        return ok;
+    }
+    public void Release(int permits = 1) { Sched.MonEnter(_mon); *_permits += permits; Sched.MonNotify(_mon, true); Sched.MonExit(_mon); }
+    ~Semaphore() { Raw.Free(_permits); Sched.MonFree(_mon); }
+}
+
+/// Opens when it has been signalled `count` times, and stays open.
+[Shareable]
+public sealed unsafe class Latch
+{
+    private readonly long _mon = Sched.MonNew();
+    private readonly int* _left;
+    public Latch(int count) { _left = Raw.Alloc<int>(1); Raw.Put(_left, count); }
+    public void Signal() { Sched.MonEnter(_mon); if (*_left > 0) { *_left -= 1; if (*_left == 0) Sched.MonNotify(_mon, true); } Sched.MonExit(_mon); }
+    /// False if the task is cancelled first.
+    public bool Wait() => WaitUntil(Sched.Forever);
+    public bool Wait(TimeSpan limit) => WaitUntil(Sched.Deadline(limit));
+    private bool WaitUntil(long deadline)
+    {
+        Sched.MonEnter(_mon);
+        while (*_left > 0) if (Sched.MonWait(_mon, deadline, true) != 0) break;
+        bool ok = *_left == 0;
+        Sched.MonExit(_mon);
+        return ok;
+    }
+    ~Latch() { Raw.Free(_left); Sched.MonFree(_mon); }
+}

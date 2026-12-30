@@ -16,7 +16,8 @@ public sealed partial class Lowering
     private readonly IMethodSymbol _method;
     private readonly List<Diag> _diags;
     private readonly Lowering? _parent;
-    private readonly bool _owned; // closure that stores its captures
+    private readonly ClosureMode _mode;
+    private bool _owned => _mode == ClosureMode.Owned; // `move`: takes its captures
     private Block _cur;
     private Block _exit = null!;
     private readonly Dictionary<ISymbol, int> _vars = new(SymbolEqualityComparer.Default);
@@ -37,6 +38,8 @@ public sealed partial class Lowering
         public ITryOperation? Try;
         public List<(ICatchClauseOperation Clause, Block Block, int Var, Ty Ty)>? Catches;
         public List<(INamedTypeSymbol Service, int Local)>? Provided;
+        /// <summary>`scope { }`: local with the runtime handle.</summary>
+        public int TaskScope = -1;
     }
 
     private abstract record Cleanup;
@@ -44,12 +47,12 @@ public sealed partial class Lowering
     private sealed record Deferred(IOperation Body, bool OnlyOnError) : Cleanup;
     private sealed record DisposeLocal(int Local, IMethodSymbol Method) : Cleanup;
 
-    private Lowering(IMethodSymbol method, string name, List<Diag> diags, Lowering? parent, bool owned)
+    private Lowering(IMethodSymbol method, string name, List<Diag> diags, Lowering? parent, ClosureMode mode)
     {
         _method = method;
         _diags = diags;
         _parent = parent;
-        _owned = owned;
+        _mode = mode;
         _body = new MirBody { Method = method, Name = name };
         _cur = NewBlock();
     }
@@ -58,7 +61,7 @@ public sealed partial class Lowering
 
     public static MirBody? Lower(IMethodSymbol method, List<Diag> diags)
     {
-        var l = new Lowering(method, method.ToDisplayString(), diags, null, false);
+        var l = new Lowering(method, method.ToDisplayString(), diags, null, ClosureMode.Borrowed);
         l._body.Needs = Signature.Needs(method);
         l.AddSignature();
         if (!l.LowerRoot()) return null;
@@ -208,6 +211,8 @@ public sealed partial class Lowering
 
     private void RunCleanup(Scope s, bool error)
     {
+        // Leaving with an error cancels the tasks before waiting for them.
+        if (error && s.TaskScope >= 0) ScopeCall("Cancel", s.TaskScope);
         for (int i = s.Items.Count - 1; i >= 0; i--)
         {
             switch (s.Items[i])
@@ -232,7 +237,7 @@ public sealed partial class Lowering
                 case DisposeLocal d:
                     var m = MethodRef.Of(d.Method);
                     var self = Strip(LocalPlace(d.Local));
-                    Emit(null, new RCall(m, CallKind.Constrained, [Operand.Of(Use.RefMut, self)], self.Ty.Bare, [], Ty.Void));
+                    Emit(null, new RCall(m, KindOf(d.Method, self.Ty.Bare), [ReceiverOf(self, d.Method, true)], self.Ty.Bare, [], Ty.Void));
                     break;
             }
         }
@@ -372,7 +377,7 @@ public sealed partial class Lowering
         Ty ty;
         bool mutated = _mutated.Contains(s);
         if (outer.Ty.IsBorrow) ty = outer.Ty is { Kind: TyKind.View, Mut: true } && !mutated && s is not INamedTypeSymbol ? Ty.ViewOf(outer.Ty.Elem!) : outer.Ty;
-        else if (_owned) ty = outer.Ty;
+        else if (_owned || _movedOut.Contains(s)) ty = outer.Ty;
         else if (outer.Ty.IsCopy && !mutated) ty = outer.Ty;
         else ty = Ty.RefTo(outer.Ty, mutated);
         _body.Captures.Add((s, ty));
@@ -380,6 +385,7 @@ public sealed partial class Lowering
         return CapturePlace(_body.Captures.Count - 1);
     }
 
+    private readonly HashSet<ISymbol> _movedOut = new(SymbolEqualityComparer.Default);
     private HashSet<ISymbol> _mutated = new(SymbolEqualityComparer.Default);
 
     // ---- services ----
@@ -395,17 +401,19 @@ public sealed partial class Lowering
         if (_parent != null) return _parent.ServicePlace(service) is null ? null : Capture(service);
         if (_body.Needs.Any(n => SymbolEqualityComparer.Default.Equals(n.Def, service)))
         {
-            int i = NewLocal("$svc_" + service.Name, Ty.ViewOf(Ty.Of(service), true), LocalKind.Param, service);
+            int i = NewLocal("$svc_" + service.Name, ServiceTy(service), LocalKind.Param, service);
             _vars[service] = i;
             return LocalPlace(i);
         }
         return null;
     }
 
+    public static Ty ServiceTy(ITypeSymbol service) => Ty.ViewOf(Ty.Of(service), !service.IsShareableService());
+
     private Operand ServiceOperand(ITypeSymbol service, IOperation at, string user)
     {
         if (ServicePlace((INamedTypeSymbol)service) is { } p)
-            return Operand.Of(Use.Mut, p);
+            return service.IsShareableService() ? Borrow(p) : Operand.Of(Use.Mut, p);
         Report("BS2001", at, user, service.Name, OwnerName());
         return Operand.Const(null, Ty.Of(service));
     }
@@ -450,7 +458,7 @@ public static class Signature
         return (s as MemberDeclarationSyntax ?? s?.FirstAncestorOrSelf<BasePropertyDeclarationSyntax>())?.Modifiers.Any(x => x.Text == text) ?? false;
     }
 
-    public static bool IsMut(IMethodSymbol m) => m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet or MethodKind.Destructor || Modifier(m, "mut") || m.ContainingType.IsService();
+    public static bool IsMut(IMethodSymbol m) => m.MethodKind is MethodKind.Constructor or MethodKind.PropertySet or MethodKind.Destructor || Modifier(m, "mut") || m.ContainingType.IsService() && !m.ContainingType.IsShareableService();
 
     /// <summary>Receiver type, or null for static methods.</summary>
     public static Ty? ThisTy(IMethodSymbol m)
@@ -505,6 +513,20 @@ public static class Models
     }
 
     public static void Register(CSharpCompilation c) { lock (s_compilations) if (!s_compilations.Contains(c)) s_compilations.Add(c); }
+
+    /// <summary>Every type of the program and library that extends or implements `t`.</summary>
+    public static IEnumerable<INamedTypeSymbol> Derived(INamedTypeSymbol t)
+    {
+        static IEnumerable<INamedTypeSymbol> All(INamespaceOrTypeSymbol s) => s.GetMembers().SelectMany(m => m switch { INamespaceSymbol n => All(n), INamedTypeSymbol x => All(x).Prepend(x), _ => [] });
+        List<CSharpCompilation> cs;
+        lock (s_compilations) cs = [.. s_compilations];
+        foreach (var x in cs.SelectMany(c => All(((Compilation)c).Assembly.GlobalNamespace)))
+        {
+            bool derived = x.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, t.OriginalDefinition));
+            for (var b = x.BaseType; b != null && !derived; b = b.BaseType) derived = SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, t.OriginalDefinition);
+            if (derived) yield return x;
+        }
+    }
 
     public static SemanticModel For(SyntaxTree tree) => s_models.GetOrAdd(tree, static t =>
     {

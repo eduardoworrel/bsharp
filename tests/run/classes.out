@@ -13,3 +13,5 @@ Pair { A = 5, B = x } true
 dog q
 true
 true
+Person { Name = ann, Age = 3 } true false Student { Name = cy, Age = 9, School = x }
+true

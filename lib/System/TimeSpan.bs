@@ -1,0 +1,25 @@
+namespace System;
+
+/// Length of time in nanoseconds.
+public readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>
+{
+    public static TimeSpan Zero => new TimeSpan(0);
+    public static TimeSpan MaxValue => new TimeSpan(long.MaxValue);
+    public static TimeSpan FromMicroseconds(long n) => new TimeSpan(n * 1000);
+    public static TimeSpan FromMilliseconds(long n) => new TimeSpan(n * 1000000);
+    public static TimeSpan FromSeconds(double n) => new TimeSpan((long)(n * 1000000000.0));
+    public static TimeSpan FromMinutes(double n) => FromSeconds(n * 60.0);
+    public static TimeSpan FromHours(double n) => FromSeconds(n * 3600.0);
+    public long Milliseconds => Nanoseconds / 1000000;
+    public double TotalMilliseconds => (double)Nanoseconds / 1000000.0;
+    public double TotalSeconds => (double)Nanoseconds / 1000000000.0;
+    public int CompareTo(TimeSpan other) => Nanoseconds.CompareTo(other.Nanoseconds);
+    public static TimeSpan operator +(TimeSpan a, TimeSpan b) => new TimeSpan(a.Nanoseconds + b.Nanoseconds);
+    public static TimeSpan operator -(TimeSpan a, TimeSpan b) => new TimeSpan(a.Nanoseconds - b.Nanoseconds);
+    public static TimeSpan operator *(TimeSpan a, long n) => new TimeSpan(a.Nanoseconds * n);
+    public static bool operator <(TimeSpan a, TimeSpan b) => a.Nanoseconds < b.Nanoseconds;
+    public static bool operator >(TimeSpan a, TimeSpan b) => a.Nanoseconds > b.Nanoseconds;
+    public static bool operator <=(TimeSpan a, TimeSpan b) => a.Nanoseconds <= b.Nanoseconds;
+    public static bool operator >=(TimeSpan a, TimeSpan b) => a.Nanoseconds >= b.Nanoseconds;
+    public override string ToString() => Nanoseconds % 1000000000 == 0 ? $"{Nanoseconds / 1000000000}s" : $"{TotalMilliseconds}ms";
+}

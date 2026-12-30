@@ -274,8 +274,8 @@ public sealed partial class CGen
                     var entries = new List<string>();
                     foreach (var m in slots)
                     {
-                        var impl = m.TypeParameters.Length > 0 ? null : Implementation(t, i, m);
-                        entries.Add(impl is null ? "0" : "(void*)" + (t.IsObject ? Function(impl) : BoxThunk(t, impl)));
+                        var impl = m.TypeParameters.Length > 0 || m.Name == "Clone" && !t.Args.All(CanClone) ? null : Implementation(t, i, m);
+                        entries.Add(impl is null ? "0" : t.IsObject && impl.Def.IsImplicitlyDeclared && m.Name == "Equals" ? "(void*)" + Fn("req", t, "bool $(bs_obj* a, bs_obj* b)", () => $"  return {Equal(t, "a", "b")};\n") : "(void*)" + (t.IsObject ? Function(impl) : BoxThunk(t, impl)));
                     }
                     ifaces.Add($"{{ {TypeInfo(i)}, (void*[]){{ {string.Join(", ", entries.DefaultIfEmpty("0"))} }} }}");
                 }
@@ -361,8 +361,16 @@ public sealed partial class CGen
         }) + $"(&{place})";
     }
 
+    /// <summary>Name as written in the source, from the name of the C field.</summary>
+    private static string DisplayName(Ty t, string field)
+    {
+        for (var c = t; c != null; c = c.BaseClass)
+            foreach (var f in c.OwnFields) if (f.Name == field && f.Symbol is { } s) return (s.CorrespondingTupleField ?? s).AssociatedSymbol?.Name ?? s.Name;
+        return field[2..];
+    }
+
     private string ShowFields(Ty t, string prefix, IEnumerable<(string Name, Ty Type)> fields)
-        => $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, {CStr(t.Def!.Name + " { ")});\n" + string.Join("  bs_buf_lit(&b, \", \");\n", fields.Select(f => $"  bs_buf_lit(&b, {CStr(f.Name[2..] + " = ")}); bs_buf_take(&b, {Show(f.Type, prefix + f.Name)});\n")) + "  bs_buf_lit(&b, \" }\"); return bs_buf_done(&b);\n";
+        => $"  bs_sbuf b = {{0}}; bs_buf_lit(&b, {CStr(t.Def!.Name + " { ")});\n" + string.Join("  bs_buf_lit(&b, \", \");\n", fields.Select(f => $"  bs_buf_lit(&b, {CStr(DisplayName(t, f.Name) + " = ")}); bs_buf_take(&b, {Show(f.Type, prefix + f.Name)});\n")) + "  bs_buf_lit(&b, \" }\"); return bs_buf_done(&b);\n";
 
     private string CaseAt(Ty sum, string place, int i) => sum.IsRecursiveSum ? $"(*({C(sum.Cases[i])}*){place}.box)" : $"{place}.u.c{i}";
 
@@ -417,6 +425,25 @@ public sealed partial class CGen
             };
             return $"  uint64_t h = 7;\n{body}  return h;\n";
         }) + $"(&{a})";
+    }
+
+    private readonly Dictionary<Ty, bool> _canClone = [];
+    /// <summary>`Clone` exists for the type. A generic container of something else keeps its other methods.</summary>
+    private bool CanClone(Ty t)
+    {
+        t = t.Bare;
+        if (t.IsCopy || t.Kind == TyKind.String) return true;
+        if (_canClone.TryGetValue(t, out var known)) return known;
+        _canClone[t] = true;
+        if (t.Kind is not (TyKind.Array or TyKind.Delegate) && Via(t, SystemInterface("ICloneable", t), "Clone") != null) return _canClone[t] = t.Args.All(CanClone);
+        return _canClone[t] = t.Kind switch
+        {
+            TyKind.Array => CanClone(t.Elem!),
+            TyKind.Sum => t.Cases.All(CanClone),
+            TyKind.Struct or TyKind.Case => t.OwnFields.All(f => CanClone(f.Type)),
+            TyKind.Class => (t.Def!.IsRecord || t.Derives("Clone")) && Fields(t).All(f => CanClone(f.Type)),
+            _ => false,
+        };
     }
 
     private string Clone(Ty t, string a)
