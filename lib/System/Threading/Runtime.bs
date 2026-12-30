@@ -10,6 +10,7 @@ internal static class Sched
     [Native("bs_sleep")] public static extern bool Sleep(long ns);
     [Native("bs_width")] public static extern int Width();
     [Native("bs_yield")] public static extern void Yield();
+    [Native("bs_task_yield")] public static extern void GiveTurn();
     [Native("bs_cancelled")] public static extern bool Cancelled();
     [Native("bs_scope_enter")] public static extern long ScopeEnter();
     [Native("bs_scope_limit")] public static extern void ScopeLimit(int n);

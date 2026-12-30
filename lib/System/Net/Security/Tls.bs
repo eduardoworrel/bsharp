@@ -1,0 +1,370 @@
+namespace System.Net.Security;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+
+public enum TlsVersion { Tls12 = 12, Tls13 = 13 }
+
+/// A private key with the certificates that vouch for it, the owner's first and then those of the authorities below the root.
+public sealed class TlsIdentity
+{
+    internal CertificateChain Chain;
+    internal PrivateKey Key;
+    private TlsIdentity(move CertificateChain chain, move PrivateKey key) { Chain = move chain; Key = move key; }
+
+    /// Fails if the key is not the one of the first certificate, or is Ed25519 or X25519, which TLS does not support here.
+    public static TlsIdentity Create(List<Certificate> certificates, PrivateKey key) fails CryptoError
+    {
+        const string operation = "use certificate for TLS";
+        if (certificates.Count == 0) fail new CryptoError(CryptoErrorKind.InvalidData, operation);
+        if (!certificates[0].PublicKey.Equals(key.PublicKey)) fail new CryptoError(CryptoErrorKind.InvalidKey, operation);
+        if (key.Algorithm == KeyAlgorithm.Ed25519 || key.Algorithm == KeyAlgorithm.X25519) fail new CryptoError(CryptoErrorKind.Unsupported, operation);
+        var chain = new CertificateChain();
+        foreach (var c in certificates) chain.Add(c.Der)?;
+        return new TlsIdentity(move chain, key.Clone());
+    }
+    public static TlsIdentity FromPem(string certificates, string key, string password = "") fails CryptoError
+        => Create(Certificate.ReadPem(certificates)?, PrivateKey.FromPem(key, password)?)?;
+}
+
+public sealed class TlsClientOptions
+{
+    internal TrustStore Roots;
+    internal bool TrustAnyone;
+    /// Protocols to offer (ALPN), the preferred one first, as in "h2" and "http/1.1".
+    public List<string> Protocols = new();
+    /// For servers that ask who the client is.
+    public List<TlsIdentity> Identities = new();
+    public TlsVersion MinimumVersion = TlsVersion.Tls12;
+    public TlsVersion MaximumVersion = TlsVersion.Tls13;
+    /// Longest time for the first exchange; null waits forever.
+    public TimeSpan? HandshakeTimeout = TimeSpan.FromSeconds(30.0);
+
+    /// Servers must have a certificate that leads to one of `roots`. `TrustStore.System()` gives those of the operating system.
+    public TlsClientOptions(move TrustStore roots) { Roots = move roots; }
+    /// Encrypts without checking who the server is: anyone on the way can read and change everything. To accept one certificate that
+    /// no authority signed, add it to a `TrustStore` instead.
+    public static TlsClientOptions DangerouslyTrustAnyServer() { var o = new TlsClientOptions(new TrustStore()); o.TrustAnyone = true; return o; }
+}
+
+public enum ClientCertificates { Ignore, Require }
+
+public sealed class TlsServerOptions
+{
+    /// The first one whose certificate has the name that the client asks for is used, or else the first of all.
+    public List<TlsIdentity> Identities = new();
+    /// Protocols accepted (ALPN), the preferred one first. A client that offers only others is refused.
+    public List<string> Protocols = new();
+    public ClientCertificates ClientCertificates = global::System.Net.Security.ClientCertificates.Ignore;
+    /// The authorities that sign the certificates of clients.
+    public TrustStore ClientRoots = new();
+    public TlsVersion MinimumVersion = TlsVersion.Tls12;
+    public TlsVersion MaximumVersion = TlsVersion.Tls13;
+    /// Longest time for the first exchange; null waits forever.
+    public TimeSpan? HandshakeTimeout = TimeSpan.FromSeconds(30.0);
+
+    public TlsServerOptions(move TlsIdentity identity) { Identities.Add(move identity); }
+}
+
+/// Puts TLS over connections to servers. Make one and share it.
+[Shareable]
+public sealed class TlsClient
+{
+    private readonly Shared<TlsConfig> _config;
+    public TlsClient(move TlsClientOptions options)
+        => _config = new Shared<TlsConfig>(new TlsConfig(false, move options.Roots, options.TrustAnyone ? 0 : 2, move options.Identities, options.Protocols, options.MinimumVersion, options.MaximumVersion, options.HandshakeTimeout));
+
+    /// Agrees on the encryption and checks that the server is `host`, a name or an address. Nothing is sent to a server that fails the check.
+    public TlsConnection Connect(move Connection inner, string host) fails IoError needs Clock, Random
+    {
+        const string operation = "secure the connection to";
+        if (host.Length == 0) fail new IoError(IoErrorKind.InvalidInput, operation, host);
+        var address = IpAddress.Read(host) is IpAddress a ? a.ToBytes() : new byte[0];
+        long engine = TlsNative.Open(_config.Value.Handle, address.Length > 0 ? "" : host, address, Clock.Now().ToUnixTimeSeconds(), Random.NextBytes(32));
+        if (engine == 0) fail new IoError(IoErrorKind.InvalidInput, operation, host);
+        return TlsConnection.Start(new TlsEngine(engine, _config.Share()), move inner, operation, host)?;
+    }
+}
+
+/// Puts TLS over connections that a listener accepted. Make one and share it.
+[Shareable]
+public sealed class TlsServer
+{
+    private readonly Shared<TlsConfig> _config;
+    public TlsServer(move TlsServerOptions options)
+    {
+        if (options.Identities.Count == 0) Rt.Panic("a TLS server needs a certificate");
+        _config = new Shared<TlsConfig>(new TlsConfig(true, move options.ClientRoots, options.ClientCertificates == ClientCertificates.Require ? 2 : 0, move options.Identities, options.Protocols, options.MinimumVersion, options.MaximumVersion, options.HandshakeTimeout));
+    }
+    /// Waits for the client's side of the exchange, so call it in the task that serves the connection, not in the one that accepts others.
+    public TlsConnection Accept(move Connection inner) fails IoError needs Clock, Random
+    {
+        long engine = TlsNative.Open(_config.Value.Handle, "", new byte[0], Clock.Now().ToUnixTimeSeconds(), Random.NextBytes(32));
+        var from = inner.Remote.ToString();
+        return TlsConnection.Start(new TlsEngine(engine, _config.Share()), move inner, "secure the connection from", from)?;
+    }
+}
+
+/// An encrypted connection. Dropping its last handle says goodbye to the other side.
+public sealed class TlsConnection : Connection
+{
+    private readonly Shared<TlsSession> _session;
+    private TlsConnection(move Shared<TlsSession> session) { _session = move session; }
+
+    internal static TlsConnection Start(move TlsEngine engine, move Connection inner, string operation, string target) fails IoError
+    {
+        var timeout = engine.Config.Value.Timeout;
+        var readTimeout = inner.ReadTimeout;
+        var writeTimeout = inner.WriteTimeout;
+        var c = new TlsConnection(new Shared<TlsSession>(new TlsSession(move engine, move inner)));
+        _ = c._session.Value.Handshake(timeout, operation, target)?;
+        c.ReadTimeout = readTimeout;
+        c.WriteTimeout = writeTimeout;
+        return c;
+    }
+
+    public override EndPoint Local => _session.Value.Local;
+    public override EndPoint Remote => _session.Value.Remote;
+    public override Connection Share()
+    {
+        var c = new TlsConnection(_session.Share());
+        c.ReadTimeout = ReadTimeout;
+        c.WriteTimeout = WriteTimeout;
+        return c;
+    }
+    /// 0 only after the other side said goodbye. If the connection just ends, someone may have cut it, and the read fails with `UnexpectedEnd`.
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError => _session.Value.Read(mut buffer, offset, count, ReadTimeout, WriteTimeout)?;
+    public override mut void Write(byte[] data, int offset, int count) fails IoError { _session.Value.Write(data, offset, count, WriteTimeout)?; }
+    public override mut void CloseWrite() fails IoError { _session.Value.CloseWrite(WriteTimeout)?; }
+    public override mut void SetNoDelay(bool on) fails IoError { _session.Value.SetNoDelay(on)?; }
+    public override mut void SetKeepAlive(bool on) fails IoError { _session.Value.SetKeepAlive(on)?; }
+
+    /// The protocol both sides agreed on (ALPN); empty if none.
+    public string Protocol() { var e = _session.Value.Engine.Lock(); return TlsNative.Text(e.Value.Handle, true); }
+    public string CipherSuite() { var e = _session.Value.Engine.Lock(); return TlsNative.Text(e.Value.Handle, false); }
+    public TlsVersion Version { get { var e = _session.Value.Engine.Lock(); return (TlsVersion)TlsNative.Version(e.Value.Handle); } }
+    /// What the other side sent, its own certificate first. Empty on servers that do not ask for one.
+    public List<Certificate> PeerCertificates()
+    {
+        var all = new List<Certificate>();
+        var e = _session.Value.Engine.Lock();
+        for (int i = 0; ; i++)
+        {
+            var der = TlsNative.Peer(e.Value.Handle, i);
+            if (der.Length == 0) return all;
+            var c = Certificate.FromDer(der);
+            if (c.IsOk) all.Add(c.Value.Clone());
+        }
+    }
+}
+
+/// Settings in the form that the C side uses, with everything they point to.
+[Shareable]
+internal sealed class TlsConfig
+{
+    internal readonly long Handle;
+    internal readonly TimeSpan? Timeout;
+    private readonly TrustStore _roots;
+    private readonly List<TlsIdentity> _identities;
+
+    internal TlsConfig(bool server, move TrustStore roots, int check, move List<TlsIdentity> identities, List<string> protocols, TlsVersion minimum, TlsVersion maximum, TimeSpan? timeout)
+    {
+        if (minimum > maximum) Rt.Panic("the minimum TLS version is above the maximum");
+        Handle = TlsNative.NewConfig(server);
+        Timeout = timeout;
+        TlsNative.Versions(Handle, (int)minimum, (int)maximum);
+        TlsNative.Trust(Handle, roots.Chain.Handle, check);
+        foreach (var i in identities)
+            if (TlsNative.Identity(Handle, i.Chain.Handle, (int)i.Key.Algorithm, i.Key.RevealRaw(), i.Key.PublicKey.Raw) != 0) Rt.Panic("a TLS identity did not load");
+        var packed = new ByteBuffer();
+        foreach (var p in protocols)
+        {
+            if (p.Length < 1 || p.Length > 255) Rt.Panic("the name of a protocol has 1 to 255 bytes");
+            packed.Add((byte)p.Length);
+            packed.Add(p);
+        }
+        if (TlsNative.Protocols(Handle, packed.Take()) != 0) Rt.Panic("the names of the protocols are not valid");
+        _roots = move roots;
+        _identities = move identities;
+    }
+    ~TlsConfig() { TlsNative.FreeConfig(Handle); }
+}
+
+internal sealed class TlsEngine
+{
+    internal readonly long Handle;
+    internal readonly Shared<TlsConfig> Config;
+    internal TlsEngine(long handle, move Shared<TlsConfig> config) { Handle = handle; Config = move config; }
+    ~TlsEngine() { TlsNative.Free(Handle); }
+}
+
+/// One task may read while another writes. The engine is locked only while it computes, never while bytes travel.
+/// Locks are always taken in the order `_in`, `_out`, `Engine`; what the engine produces is sent under `_out`, so records keep their order.
+[Shareable]
+internal sealed class TlsSession
+{
+    private const int Done = 0;
+    private const int WantInput = -1;
+    private const int Closed = -3;
+
+    internal readonly Mutex<TlsEngine> Engine;
+    private readonly Mutex<Connection> _in;
+    private readonly Mutex<Connection> _out;
+    private readonly Atomic<bool> _open = new(false);
+    internal readonly EndPoint Local;
+    internal readonly EndPoint Remote;
+
+    internal TlsSession(move TlsEngine engine, move Connection inner)
+    {
+        Local = inner.Local;
+        Remote = inner.Remote;
+        _out = new Mutex<Connection>(inner.Share());
+        _in = new Mutex<Connection>(move inner);
+        Engine = new Mutex<TlsEngine>(move engine);
+    }
+    ~TlsSession()
+    {
+        // The goodbye fits in the system's buffer; if it does not, the other side sees a cut connection.
+        if (_open.Load()) _ = Goodbye(TimeSpan.FromMilliseconds(100));
+    }
+
+    private IoError Failure(string operation, string target)
+    {
+        var e = Engine.Lock();
+        if (TlsNative.Cut(e.Value.Handle)) return new IoError(IoErrorKind.UnexpectedEnd, operation, target);
+        return new IoError(IoErrorKind.Security, operation, target, TlsNative.Error(e.Value.Handle));
+    }
+    private byte[] Output() { var e = Engine.Lock(); return TlsNative.Take(e.Value.Handle); }
+    private void Flush(TimeSpan? timeout) fails IoError
+    {
+        var to = _out.Lock();
+        var data = Output();
+        if (data.Length == 0) return;
+        to.Value.WriteTimeout = timeout;
+        to.Value.Write(data)?;
+    }
+    private static TimeSpan? Left(TimeSpan? timeout, TimeSpan start)
+    {
+        if (timeout is not TimeSpan t) return null;
+        var left = start + t - Task.Elapsed;
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+    private void Feed(byte[] data, int count) { var e = Engine.Lock(); TlsNative.Feed(e.Value.Handle, data, count); }
+    private int Step() { var e = Engine.Lock(); return TlsNative.Handshake(e.Value.Handle); }
+
+    internal bool Handshake(TimeSpan? timeout, string operation, string target) fails IoError
+    {
+        var start = Task.Elapsed;
+        var from = _in.Lock();
+        var buffer = new byte[8192];
+        while (true)
+        {
+            int r = Step();
+            var sent = Flush(Left(timeout, start));
+            if (r == Done) { _ = (move sent)?; _open.Store(true); return true; }
+            // The reason of the refusal matters more than whether it could be sent.
+            if (r != WantInput) fail Failure(operation, target);
+            _ = (move sent)?;
+            from.Value.ReadTimeout = Left(timeout, start);
+            int n = from.Value.Read(mut buffer, 0, buffer.Length)?;
+            Feed(buffer, n);
+        }
+    }
+
+    private int Decrypt(mut byte[] buffer, int offset, int count, mut bool output)
+    {
+        var e = Engine.Lock();
+        int n = TlsNative.Read(e.Value.Handle, mut buffer, offset, count);
+        output = TlsNative.HasOutput(e.Value.Handle);
+        return n;
+    }
+    internal int Read(mut byte[] buffer, int offset, int count, TimeSpan? timeout, TimeSpan? writeTimeout) fails IoError
+    {
+        if (count == 0) return 0;
+        var start = Task.Elapsed;
+        var from = _in.Lock();
+        byte[] raw = new byte[0];
+        while (true)
+        {
+            bool output = false;
+            int n = Decrypt(mut buffer, offset, count, mut output);
+            if (output)
+            {
+                var sent = Flush(writeTimeout);
+                if (n > 0 || n == WantInput) _ = (move sent)?;
+            }
+            if (n > 0) return n;
+            if (n == Closed) return 0;
+            if (n != WantInput) fail Failure("read from", Remote.ToString());
+            if (raw.Length == 0) raw = new byte[16640];
+            from.Value.ReadTimeout = Left(timeout, start);
+            int got = from.Value.Read(mut raw, 0, raw.Length)?;
+            Feed(raw, got);
+        }
+    }
+
+    private int Encrypt(byte[] data, int offset, int count) { var e = Engine.Lock(); return TlsNative.Write(e.Value.Handle, data, offset, count); }
+    internal void Write(byte[] data, int offset, int count, TimeSpan? timeout) fails IoError
+    {
+        var start = Task.Elapsed;
+        var to = _out.Lock();
+        if (!_open.Load()) fail new IoError(IoErrorKind.BrokenPipe, "write to", Remote.ToString());
+        // In parts, so that a large write does not hold all its encrypted form at once.
+        while (count > 0)
+        {
+            int n = Math.Min(count, 65536);
+            if (Encrypt(data, offset, n) != Done) fail Failure("write to", Remote.ToString());
+            to.Value.WriteTimeout = Left(timeout, start);
+            to.Value.Write(Output())?;
+            offset += n;
+            count -= n;
+        }
+    }
+
+    private bool Goodbye(TimeSpan? timeout) fails IoError
+    {
+        var to = _out.Lock();
+        if (!_open.Exchange(false)) return false;
+        Say();
+        to.Value.WriteTimeout = timeout;
+        to.Value.Write(Output())?;
+        return true;
+    }
+    private void Say() { var e = Engine.Lock(); TlsNative.Close(e.Value.Handle); }
+    internal void CloseWrite(TimeSpan? timeout) fails IoError
+    {
+        if (!Goodbye(timeout)?) return;
+        var to = _out.Lock();
+        to.Value.CloseWrite()?;
+    }
+    internal void SetNoDelay(bool on) fails IoError { var to = _out.Lock(); to.Value.SetNoDelay(on)?; }
+    internal void SetKeepAlive(bool on) fails IoError { var to = _out.Lock(); to.Value.SetKeepAlive(on)?; }
+}
+
+internal static class TlsNative
+{
+    [Native("bstls_config_new")] internal static extern long NewConfig(bool server);
+    [Native("bstls_config_free")] internal static extern void FreeConfig(long config);
+    [Native("bstls_config_versions")] internal static extern void Versions(long config, int minimum, int maximum);
+    [Native("bstls_config_trust")] internal static extern void Trust(long config, long roots, int mode);
+    [Native("bstls_config_identity")] internal static extern int Identity(long config, long chain, int algorithm, byte[] secret, byte[] open);
+    [Native("bstls_config_protocols")] internal static extern int Protocols(long config, byte[] packed);
+    [Native("bstls_open")] internal static extern long Open(long config, string host, byte[] address, long now, byte[] seed);
+    [Native("bstls_free")] internal static extern void Free(long engine);
+    [Native("bstls_feed")] internal static extern void Feed(long engine, byte[] data, int count);
+    [Native("bstls_take")] internal static extern byte[] Take(long engine);
+    [Native("bstls_has_output")] internal static extern bool HasOutput(long engine);
+    [Native("bstls_handshake")] internal static extern int Handshake(long engine);
+    [Native("bstls_read")] internal static extern int Read(long engine, mut byte[] buffer, int offset, int count);
+    [Native("bstls_write")] internal static extern int Write(long engine, byte[] data, int offset, int count);
+    [Native("bstls_close")] internal static extern void Close(long engine);
+    [Native("bstls_cut")] internal static extern bool Cut(long engine);
+    [Native("bstls_error")] internal static extern string Error(long engine);
+    [Native("bstls_version")] internal static extern int Version(long engine);
+    [Native("bstls_text")] internal static extern string Text(long engine, bool protocol);
+    [Native("bstls_peer")] internal static extern byte[] Peer(long engine, int index);
+}

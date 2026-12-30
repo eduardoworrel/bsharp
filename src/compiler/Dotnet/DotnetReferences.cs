@@ -137,11 +137,13 @@ public sealed class DotnetReferences
         // One restore at a time per set of libraries; other compilations wait for its result.
         using var gate = Lock(Path.Combine(dir, "lock"));
         var done = Path.Combine(dir, "done");
-        var published = Path.Combine(dir, "out");
+        // Libraries on this disk are built again every time, so each compilation gets its own copy and removes it after use.
+        var published = Path.Combine(dir, local ? "out-" + Guid.NewGuid().ToString("N") : "out");
         if (local || !File.Exists(done))
         {
             File.Delete(done);
             if (Directory.Exists(published)) Directory.Delete(published, true);
+            foreach (var old in Directory.GetDirectories(dir, "out-*")) if (Directory.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddHours(-1)) Directory.Delete(old, true);
             File.WriteAllText(Path.Combine(dir, BridgeName + ".csproj"), project);
             var log = Run(dir, "publish", BridgeName + ".csproj", "-c", "Release", "-o", published, "-v", "q", "-nologo");
             if (log != null) { diags.Add(new Diag("BS7003", all[0].At, "the .NET libraries could not be restored:\n" + log)); return new(); }

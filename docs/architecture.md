@@ -7,7 +7,7 @@
   → IOperation tree → MIR (src/compiler/Lower*.cs)                   explicit places, moves, borrows, drops, services
   → checker (src/compiler/Checker.cs)                                ownership, loans, return and store summaries
   → monomorphisation and C (src/compiler/CGen.cs, CTypes.cs)
-  → clang: native, or wasm32-wasi; linked with runtime/bsrt.c
+  → clang: native, or wasm32-wasi; linked with runtime/bsrt.c; wasm-opt when tasks need fibers
 ```
 
 There is no IL and no garbage collector. `lib/` is the base library, written in B# and compiled with every program (only what is reachable is generated).
@@ -64,6 +64,12 @@ Each borrow is a loan on a place. Each local carries the loans its value may hol
 
 Library attributes the compiler knows: `[Task]` parameter (closure runs once on another task and may borrow), `[Concurrent]` parameter (called by several tasks, so no `mut` captures), `[Shareable]` type (safe to share), `[HoldsBorrows]` type (keeps borrows its fields do not show, used until freed), `[Owned]` type parameter (cannot hold borrows). `CGen.Shared` checks captures after monomorphisation.
 
+On WebAssembly tasks are fibers (`BS_FIBERS`, set only for programs that create tasks). Each has a 256 KB stack for what needs an address, and a record where the `--asyncify` pass of wasm-opt saves its frames. `bs_run_fibers` is the one function that calls fibers and that all of them return to; it must not be inlined, so in release builds clang gets no chance to run wasm-opt before that pass. The deterministic scheduler is the same as on native, and outside tests the next runnable task goes on.
+
+## Iterators
+
+An iterator is lowered as one MIR body with `TYield` ends: where to resume, where to go when abandoned, and whether it is the start. CGen turns it into a heap object that extends `Seq<T>`, with the variables as fields and `X_next(self, slot)` as the body; a null slot means abandon. The checker treats variables as in any body, and items as leaving it.
+
 ## Generated intrinsics
 
 The generator writes display, equality, hashing, cloning and comparison for any type on demand (`CTypes.cs`: `Show`, `Equal`, `Hash`, `Clone`, `Compare`). An `extern` method without `[Native]` in the library maps to one of them by name. `[Native("symbol")]` calls C directly.
@@ -78,6 +84,13 @@ its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `
 ## Adding to the library
 
 Write `.bs` files under `lib/`. Raw memory (`Raw`) and `unsafe` belong only there. C support goes in `runtime/`. `./bsharp corlib` binds and checks the whole library.
+
+## System services, cryptography and TLS
+
+- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio*.c`.
+- `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
+- The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
+- TLS runs over memory. `lib/System/Net/Security/Tls.bs` moves the bytes between the engine and any `Connection`, so waits, timeouts and cancellation are those of the connection.
 
 ## Commands
 

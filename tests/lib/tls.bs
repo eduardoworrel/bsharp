@@ -1,0 +1,362 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// An authority made for one test.
+sealed class TestAuthority
+{
+    private readonly PrivateKey _key;
+    private readonly Certificate _root;
+    private TestAuthority(move PrivateKey key, move Certificate root) { _key = move key; _root = move root; }
+
+    public static TestAuthority Make(string name) fails CryptoError needs Clock, Random
+    {
+        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var q = CertificateRequest.For($"CN={name}", TimeSpan.FromHours(10000.0));
+        q.IsAuthority = true;
+        var root = q.SignSelf(key)?;
+        return new TestAuthority(move key, move root);
+    }
+    public TrustStore Roots() { var s = new TrustStore(); s.Add(_root); return s; }
+    /// `names` are separated by commas; those that read as addresses become addresses.
+    public TlsIdentity Identity(string names, KeyAlgorithm algorithm = KeyAlgorithm.P256) fails CryptoError needs Clock, Random
+    {
+        var key = PrivateKey.Generate(algorithm, 2048);
+        var q = CertificateRequest.For("CN=test", TimeSpan.FromHours(1000.0));
+        foreach (var n in names.Split(",")) { if (IpAddress.Read(n) is IpAddress a) q.AddAddress(a); else q.AddDnsName(n); }
+        var chain = new List<Certificate>();
+        chain.Add(q.Sign(key.PublicKey, _root, _key)?);
+        return TlsIdentity.Create(chain, key)?;
+    }
+}
+
+static string TlsProblem<T>(Result<T, IoError> r) => r.IsOk ? "" : r.Error.Kind == IoErrorKind.Security ? r.Error.Detail.Clone() : $"{r.Error.Kind}";
+
+/// Accepts one connection and sends back what it says, after a line about it.
+static string ServeTls(TlsServer server, Listener listener) fails IoError needs Clock, Random
+{
+    var c = server.Accept(listener.Accept()?)?;
+    var peers = c.PeerCertificates();
+    c.Write($"{c.Version} {c.Protocol()} {(peers.Count > 0 ? peers[0].Names()[0].Value : "-")}\n")?;
+    var buffer = new byte[5000];
+    while (true)
+    {
+        int n = c.Read(mut buffer, 0, buffer.Length)?;
+        if (n == 0) break;
+        c.Write(buffer, 0, n)?;
+    }
+    c.Write("bye")?;
+    return "served";
+}
+static string ReadLineOf(mut TlsConnection c) fails IoError
+{
+    var line = new ByteBuffer();
+    var one = new byte[1];
+    while (true)
+    {
+        c.ReadExactly(mut one, 0, 1)?;
+        if (one[0] == '\n') return Utf8.GetString(line.ToArray());
+        line.Add(one[0]);
+    }
+}
+/// One conversation; gives the server's line, or what went wrong on each side.
+static string Converse(TlsServer server, TlsClient client, string host) fails IoError needs Clock, Random, Network
+{
+    var listener = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+    var serving = fork ServeTls(server, listener);
+    var made = client.Connect(Network.Connect(listener.Local, TimeSpan.FromSeconds(5.0))?, host);
+    if (!made.IsOk) { var why = TlsProblem(made); return $"client: {why}; server: {TlsProblem((move serving).Join())}"; }
+    var c = (move made)?;
+    var first = ReadLineOf(mut c);
+    if (!first.IsOk) { var why = TlsProblem(first); return $"client: {why}; server: {TlsProblem((move serving).Join())}"; }
+    var line = (move first)?;
+    c.Write("hello ")?;
+    c.Write("world")?;
+    c.CloseWrite()?;
+    Assert.Equal("hello worldbye", c.ReadTextToEnd()?);
+    Assert.Equal("served", (move serving).Join()?);
+    Assert.Equal("BrokenPipe", TlsProblem(c.Write("x")));
+    Assert.True(c.CipherSuite().StartsWith("TLS"));
+    return line;
+}
+
+test "TLS over each version and kind of key"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        foreach (var algorithm in new KeyAlgorithm[] { KeyAlgorithm.P256, KeyAlgorithm.P384, KeyAlgorithm.P521, KeyAlgorithm.Rsa })
+            foreach (var version in new TlsVersion[] { TlsVersion.Tls12, TlsVersion.Tls13 })
+            {
+                var server = new TlsServer(new TlsServerOptions(authority.Identity("example.com", algorithm)?));
+                var options = new TlsClientOptions(authority.Roots());
+                options.MinimumVersion = version;
+                options.MaximumVersion = version;
+                var client = new TlsClient(move options);
+                Assert.Equal($"{version}  -", Converse(server, client, "example.com")?);
+            }
+    }
+}
+test "TLS over the real network"
+{
+    provide (new HostClock(), new HostRandom(), new HostNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        var server = new TlsServer(new TlsServerOptions(authority.Identity("example.com,127.0.0.1")?));
+        var client = new TlsClient(new TlsClientOptions(authority.Roots()));
+        Assert.Equal("Tls13  -", Converse(server, client, "example.com")?);
+        Assert.Equal("Tls13  -", Converse(server, client, "127.0.0.1")?);
+    }
+}
+test "a client refuses servers it cannot trust"
+{
+    var clock = new ManualClock(new DateTime(2027, 1, 1));
+    provide (clock, new SeededRandom(1), new MemoryNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        var other = TestAuthority.Make("Other")?;
+        var server = new TlsServer(new TlsServerOptions(authority.Identity("example.com,*.example.org,10.0.0.1")?));
+        foreach (var version in new TlsVersion[] { TlsVersion.Tls12, TlsVersion.Tls13 })
+        {
+            var options = new TlsClientOptions(authority.Roots());
+            options.MaximumVersion = version;
+            var client = new TlsClient(move options);
+            Assert.True(Converse(server, client, "a.example.org")?.StartsWith("Tls"));
+            Assert.True(Converse(server, client, "10.0.0.1")?.StartsWith("Tls"));
+            foreach (var host in new string[] { "example.org", "a.b.example.org", "example.com.evil.test", "10.0.0.2", "::1" })
+            {
+                // Mbed TLS sends this alert of TLS 1.3 in the clear, so its own server sees only that something is wrong.
+                var why = version == TlsVersion.Tls12 ? "refused by the other side: it does not accept the certificate" : "Verification of the message MAC failed";
+                Assert.Equal($"client: the certificate belongs to another host; server: {why}", Converse(server, client, host)?);
+            }
+        }
+        var stranger = new TlsClient(new TlsClientOptions(other.Roots()));
+        Assert.True(Converse(server, stranger, "example.com")?.StartsWith("client: no trusted authority signed the certificate; server: "));
+        var nobody = new TlsClient(new TlsClientOptions(new TrustStore()));
+        Assert.True(Converse(server, nobody, "example.com")?.StartsWith("client: no trusted authority"));
+        var anyone = new TlsClient(TlsClientOptions.DangerouslyTrustAnyServer());
+        Assert.Equal("Tls13  -", Converse(server, anyone, "whatever")?);
+        Assert.Equal("Tls13  -", Converse(server, anyone, "1.1.1.1")?);
+        Assert.Equal("InvalidInput", TlsProblem(anyone.Connect(Network.Connect(Network.Listen(new EndPoint(IpAddress.Loopback, 0))?.Local, null)?, "")));
+
+        clock.Advance(TimeSpan.FromHours(2000.0));
+        var late = new TlsClient(new TlsClientOptions(authority.Roots()));
+        Assert.True(Converse(server, late, "example.com")?.StartsWith("client: the certificate has expired"));
+    }
+}
+test "choosing the certificate and the protocol"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        var forServer = new TlsServerOptions(authority.Identity("one.test")?);
+        forServer.Identities.Add(authority.Identity("two.test,*.two.test", KeyAlgorithm.P384)?);
+        forServer.Protocols.Add("h2");
+        forServer.Protocols.Add("http/1.1");
+        var server = new TlsServer(move forServer);
+
+        var plain = new TlsClient(new TlsClientOptions(authority.Roots()));
+        Assert.Equal("Tls13  -", Converse(server, plain, "one.test")?);
+        Assert.Equal("Tls13  -", Converse(server, plain, "two.test")?);
+        Assert.Equal("Tls13  -", Converse(server, plain, "www.two.test")?);
+        Assert.True(Converse(server, plain, "three.test")?.StartsWith("client: the certificate belongs to another host"));
+
+        var both = new TlsClientOptions(authority.Roots());
+        both.Protocols.Add("http/1.1");
+        both.Protocols.Add("h2");
+        Assert.Equal("Tls13 h2 -", Converse(server, new TlsClient(move both), "one.test")?);
+        var old = new TlsClientOptions(authority.Roots());
+        old.Protocols.Add("http/1.1");
+        old.MaximumVersion = TlsVersion.Tls12;
+        Assert.Equal("Tls12 http/1.1 -", Converse(server, new TlsClient(move old), "one.test")?);
+        var none = new TlsClientOptions(authority.Roots());
+        none.Protocols.Add("spdy");
+        Assert.Equal("client: refused by the other side: no protocol in common; server: no protocol in common", Converse(server, new TlsClient(move none), "one.test")?);
+    }
+}
+test "clients with certificates"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        var people = TestAuthority.Make("People")?;
+        var forServer = new TlsServerOptions(authority.Identity("example.com")?);
+        forServer.ClientCertificates = ClientCertificates.Require;
+        forServer.ClientRoots = people.Roots();
+        var server = new TlsServer(move forServer);
+        foreach (var version in new TlsVersion[] { TlsVersion.Tls12, TlsVersion.Tls13 })
+        {
+            var known = new TlsClientOptions(authority.Roots());
+            known.MaximumVersion = version;
+            known.Identities.Add(people.Identity("ann.test")?);
+            Assert.Equal($"{version}  ann.test", Converse(server, new TlsClient(move known), "example.com")?);
+            var forged = new TlsClientOptions(authority.Roots());
+            forged.MaximumVersion = version;
+            forged.Identities.Add(authority.Identity("ann.test")?);
+            Assert.True(Converse(server, new TlsClient(move forged), "example.com")?.EndsWith("server: no trusted authority signed the certificate"));
+            var without = new TlsClientOptions(authority.Roots());
+            without.MaximumVersion = version;
+            Assert.True(Converse(server, new TlsClient(move without), "example.com")?.EndsWith("server: no certificate was sent"));
+        }
+    }
+}
+test "versions that do not meet, and peers that do not speak TLS"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        var forServer = new TlsServerOptions(authority.Identity("example.com")?);
+        forServer.MinimumVersion = TlsVersion.Tls13;
+        var server = new TlsServer(move forServer);
+        var old = new TlsClientOptions(authority.Roots());
+        old.MaximumVersion = TlsVersion.Tls12;
+        Assert.Equal("client: refused by the other side: no TLS version in common; server: no TLS version in common", Converse(server, new TlsClient(move old), "example.com")?);
+
+        var listener = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+        var raw = Network.Connect(listener.Local, null)?;
+        var accepted = listener.Accept()?;
+        raw.Write("GET / HTTP/1.1\r\n\r\n")?;
+        Assert.True(server.Accept(move accepted).Error.Kind == IoErrorKind.Security);
+
+        // One that says nothing uses up the time, and one that leaves is an unexpected end.
+        var client = new TlsClient(new TlsClientOptions(authority.Roots()));
+        var start = Task.Elapsed;
+        Assert.Equal("TimedOut", TlsProblem(client.Connect(Network.Connect(listener.Local, null)?, "example.com")));
+        Assert.Equal(30L, (Task.Elapsed - start).Nanoseconds / 1000000000);
+        var leaving = Network.Connect(listener.Local, null)?;
+        _ = listener.Accept()?;
+        _ = listener.Accept()?;
+        Assert.True(client.Connect(move leaving, "example.com").Error.Kind is IoErrorKind.UnexpectedEnd or IoErrorKind.ConnectionReset);
+    }
+}
+
+static long SendPattern(move Connection to, long total) fails IoError
+{
+    var block = new byte[70000];
+    for (long at = 0; at < total;)
+    {
+        int n = (int)Math.Min((long)block.Length, total - at);
+        for (int i = 0; i < n; i++) block[i] = (byte)((at + i) * 31 >> 3 & 255);
+        to.Write(block, 0, n)?;
+        at += n;
+    }
+    to.CloseWrite()?;
+    return total;
+}
+static long CheckPattern(move Connection from) fails IoError
+{
+    var block = new byte[30000];
+    long at = 0;
+    while (true)
+    {
+        int n = from.Read(mut block, 0, block.Length)?;
+        if (n == 0) return at;
+        for (int i = 0; i < n; i++) if (block[i] != (byte)((at + i) * 31 >> 3 & 255)) Assert.Fail($"byte {at + i} is wrong");
+        at += n;
+    }
+}
+test "both sides send and receive a lot at the same time"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        var server = new TlsServer(new TlsServerOptions(authority.Identity("example.com")?));
+        foreach (var version in new TlsVersion[] { TlsVersion.Tls12, TlsVersion.Tls13 })
+        {
+            var options = new TlsClientOptions(authority.Roots());
+            options.MaximumVersion = version;
+            var client = new TlsClient(move options);
+            var listener = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+            var raw = Network.Connect(listener.Local, null)?;
+            var accepting = fork server.Accept(listener.Accept()?);
+            var a = client.Connect(move raw, "example.com")?;
+            var b = (move accepting).Join()?;
+            var one = fork SendPattern(a.Share(), 1000000);
+            var two = fork SendPattern(b.Share(), 900000);
+            var three = fork CheckPattern(b.Share());
+            Assert.Equal(900000L, CheckPattern(a.Share())?);
+            Assert.Equal(1000000L, (move three).Join()?);
+            (move one).Join()?;
+            (move two).Join()?;
+        }
+    }
+}
+
+/// Copies what `from` says to `to`, changing or cutting at a given byte.
+static bool Tamper(move Connection from, move Connection to, int changeAt, int cutAt) fails IoError
+{
+    var one = new byte[1];
+    for (int at = 0; ; at++)
+    {
+        if (at == cutAt) { to.CloseWrite()?; return true; }
+        if (from.Read(mut one, 0, 1)? == 0) { to.CloseWrite()?; return false; }
+        if (at == changeAt) one[0] = (byte)(one[0] ^ 1);
+        to.Write(one)?;
+    }
+}
+/// What the client gets when someone in the middle acts on the server's bytes. -1 does nothing.
+static string InTheMiddle(TlsServer server, TlsClient client, int changeAt, int cutAt) fails IoError needs Clock, Random, Network
+{
+    var behind = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+    var middle = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+    var toServer = Network.Connect(behind.Local, null)?;
+    var toMiddle = Network.Connect(middle.Local, null)?;
+    var fromClient = middle.Accept()?;
+    var clientSide = fromClient.Share();
+    var serverSide = toServer.Share();
+    var up = fork Tamper(move clientSide, move serverSide, -1, -1);
+    var down = fork Tamper(move toServer, move fromClient, changeAt, cutAt);
+    var serving = fork SayAndLeave(server, behind.Accept()?);
+    var got = Listen(client, move toMiddle);
+    var text = got.IsOk ? got.Value.Clone() : $"{got.Error.Kind}";
+    _ = (move serving).Join();
+    _ = (move up).Join();
+    _ = (move down).Join();
+    return text;
+}
+static string Listen(TlsClient client, move Connection raw) fails IoError needs Clock, Random
+{
+    var c = client.Connect(move raw, "example.com")?;
+    return c.ReadTextToEnd()?;
+}
+static bool SayAndLeave(TlsServer server, move Connection raw) fails IoError needs Clock, Random
+{
+    var c = server.Accept(move raw)?;
+    c.Write("a message of some length")?;
+    return true; // and the goodbye goes out with the connection
+}
+test "bytes changed or cut on the way never pass for the real ones"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1), new MemoryNetwork())
+    {
+        var authority = TestAuthority.Make("Root")?;
+        var server = new TlsServer(new TlsServerOptions(authority.Identity("example.com")?));
+        var client = new TlsClient(new TlsClientOptions(authority.Roots()));
+        Assert.Equal("a message of some length", InTheMiddle(server, client, -1, -1)?);
+        for (int at = 0; at < 900; at += 60)
+        {
+            Assert.True(InTheMiddle(server, client, -1, at)? is "UnexpectedEnd" or "ConnectionReset");
+            var changed = InTheMiddle(server, client, at, -1)?;
+            if (changed != "Security" && changed != "UnexpectedEnd" && changed != "a message of some length") Assert.Fail($"byte {at}: {changed}");
+        }
+    }
+}
+test "identities that do not work"
+{
+    provide (new ManualClock(new DateTime(2027, 1, 1)), new SeededRandom(1))
+    {
+        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var q = CertificateRequest.For("CN=x", TimeSpan.FromHours(1.0));
+        var chain = new List<Certificate>();
+        Assert.True(TlsIdentity.Create(chain, key).Error.Kind == CryptoErrorKind.InvalidData);
+        chain.Add(q.SignSelf(key)?);
+        Assert.True(TlsIdentity.Create(chain, PrivateKey.Generate(KeyAlgorithm.P256)).Error.Kind == CryptoErrorKind.InvalidKey);
+        Assert.True(TlsIdentity.FromPem(chain[0].ToPem(), key.RevealPem()).IsOk);
+        Assert.True(TlsIdentity.FromPem("", key.RevealPem()).IsError);
+    }
+}
