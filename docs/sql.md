@@ -20,6 +20,7 @@ provide (Postgres.Open("postgres://me:secret@db.example.com/app?sslmode=verify-f
 ## Statements
 
 - Each `?` stands for the next value, which never becomes part of the statement's text. In PostgreSQL, `$1` works too, and `??` is the operator `?`.
+- Values can also be written in place: `` Sql.Query<User>($"select * from users where id = {id}") `` keeps `id` apart from the text, as a `?` does. `{Sql.Name(column)}` puts a name there and `{Sql.Raw(text)}` anything. When everything between braces is a constant `string`, C# makes it plain text before `Sql` sees it: use `?` for those.
 - `Query` gives every row, `First` the first one, and `Rows` one at a time for long results.
 - `Execute` says how many rows changed. `LastId` exists only in SQLite; in PostgreSQL ask with `returning id`.
 - `Script` runs several statements separated by `;`, without values.

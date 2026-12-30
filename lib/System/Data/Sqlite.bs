@@ -64,7 +64,7 @@ internal sealed class SqliteDriver : SqlDriver
     public override SqlSession Connect() fails SqlError
     {
         long db = 0;
-        int rc = SqliteNative.Open(_path, _flags, _busy.Milliseconds, mut db);
+        int rc = SqliteNative.Open(_path, _flags, (long)_busy.TotalMilliseconds, mut db);
         var handle = new SqliteHandle(db);
         if (rc != 0) fail new SqlError(SqlErrorKind.Connection, rc.ToString(), $"cannot open \"{_path}\": {(db == 0 ? "out of memory" : SqliteNative.Message(db))}");
         var session = new SqliteSession(new Shared<Mutex<SqliteHandle>>(new Mutex<SqliteHandle>(move handle)));

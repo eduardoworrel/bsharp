@@ -1,0 +1,433 @@
+namespace System.Net.Http;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// Path of a method of an API, with `{name}` for the parameters in it. `Status` is the one of a good answer.
+public sealed class GetAttribute : Attribute { public GetAttribute(string path) { } public int Status { get; set; } }
+public sealed class PostAttribute : Attribute { public PostAttribute(string path) { } public int Status { get; set; } }
+public sealed class PutAttribute : Attribute { public PutAttribute(string path) { } public int Status { get; set; } }
+public sealed class PatchAttribute : Attribute { public PatchAttribute(string path) { } public int Status { get; set; } }
+public sealed class DeleteAttribute : Attribute { public DeleteAttribute(string path) { } public int Status { get; set; } }
+/// Start of every path of an API.
+public sealed class PathPrefixAttribute : Attribute { public PathPrefixAttribute(string path) { } }
+/// A parameter that travels in a header.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class HeaderAttribute : Attribute { public HeaderAttribute(string name) { } }
+/// The parameter that is the body, where its type does not say it already.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class BodyAttribute : Attribute { }
+
+/// Failure of a method of an API: the status and a message for whoever called it. In a client, `Status` 0 means that
+/// there was no answer, or that it could not be understood.
+public sealed class ApiError
+{
+    public readonly int Status;
+    public readonly string Message;
+    public ApiError(int status, string message) { Status = status; Message = message.Clone(); }
+    public static ApiError BadRequest(string message) => new ApiError(400, message);
+    public static ApiError Unauthorized(string message) => new ApiError(401, message);
+    public static ApiError Forbidden(string message) => new ApiError(403, message);
+    public static ApiError NotFound(string message) => new ApiError(404, message);
+    public static ApiError Conflict(string message) => new ApiError(409, message);
+    public override string ToString() => Status == 0 ? Message.Clone() : $"{Message} ({Status})";
+}
+
+/// An HTTP API written as a service with `@derive(HttpApi)`. `HttpApiServer` answers requests with an implementation of
+/// it, and `HttpApi.Connect` gives a client with the same methods. Its methods fail with `ApiError` or do not fail.
+[ShapeTrait]
+public static class HttpApi
+{
+    /// The API at an address, with the options and the network of this client.
+    public static S Connect<[Derives(typeof(HttpApi))] S>(string address, move HttpClient http)
+        => Shape.Proxy<S, ApiProxy, ApiError>(new ApiProxy(address.Clone(), move http, ApiMethod.All(Shape.Of<S>())));
+    /// The same, over the network.
+    public static S Connect<[Derives(typeof(HttpApi))] S>(string address) => Connect<S>(address, new HttpClient());
+}
+
+/// Answers the requests of the API `S`.
+[Shareable]
+public sealed class HttpApiServer<[Derives(typeof(HttpApi))] S>
+{
+    private readonly List<ApiMethod> _methods;
+    private readonly RouteTable _table = new();
+    private readonly int _maxBody;
+
+    /// `maxBody` is the largest body in bytes. A mistake in the declaration, such as two methods with the same path, ends the program.
+    public HttpApiServer(int maxBody = 16777216)
+    {
+        _maxBody = maxBody;
+        _methods = ApiMethod.All(Shape.Of<S>());
+        for (int i = 0; i < _methods.Count; i++) _table.Add(_methods[i].Verb, _methods[i].Path, i);
+    }
+
+    /// Whether the request is for this API.
+    public bool Takes(HttpRequest request)
+    {
+        var probe = new HttpRequest(request.Method, request.Url.Clone());
+        return _table.Find(mut probe) >= 0;
+    }
+
+    public HttpResponse Handle(S service, move HttpRequest request)
+    {
+        int found = _table.Find(mut request);
+        if (found < 0) return _table.Refuse(request);
+        string body = "";
+        if (_methods[found].Body >= 0)
+        {
+            try { body = request.Body.ReadTextToEnd(_maxBody)?; }
+            catch (IoError) { return Failure(ApiError.BadRequest("the body is not text, is too long or did not arrive")); }
+        }
+        try
+        {
+            var options = new JsonOptions();
+            var query = request.Url.QueryValues();
+            var reader = new ApiReader(request, query, _methods[found], body, options);
+            var writer = new JsonWriter(options);
+            Shape.Invoke<S, ApiReader, JsonWriter, ApiError>(service, found, mut reader, mut writer)?;
+            var text = writer.Finish();
+            int status = _methods[found].Status;
+            if (text.Length == 0) return new HttpResponse(status == 0 ? 204 : status);
+            return new HttpResponse(status == 0 ? 200 : status, "application/json", HttpBody.Of(move text));
+        }
+        catch (ApiError e) { return Failure(e); }
+    }
+    private static HttpResponse Failure(ApiError e)
+        => HttpResponse.Json(new ApiFailure(e.Message.Clone()), e.Status >= 400 && e.Status < 600 ? e.Status : 500);
+}
+
+/// What an error looks like on the way.
+@derive(Json)
+internal sealed record ApiFailure([JsonName("error")] string Error);
+
+internal enum ApiPlace { Path, Rest, Query, Header, Body }
+
+/// Where each parameter of a method travels.
+internal sealed class ApiMethod
+{
+    public readonly string Verb;
+    public readonly string Path;
+    public readonly int Status;
+    public readonly Route Route;
+    public readonly List<(ApiPlace Place, string Name)> Parameters = new();
+    /// The parameter that is the body, or -1.
+    public readonly int Body = -1;
+
+    public static List<ApiMethod> All(Shape service)
+    {
+        var all = new List<ApiMethod>();
+        for (int i = 0; i < service.Count; i++) all.Add(new ApiMethod(service, i));
+        return all;
+    }
+
+    private ApiMethod(Shape service, int index)
+    {
+        string where = $"{service.Name}.{service.MemberName(index)}";
+        string verb = "";
+        string path = "";
+        int status = 0;
+        foreach (var (attribute, name) in new[] { ("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE") })
+        {
+            if (service.Attribute(index, attribute) is not { } p) continue;
+            if (verb.Length > 0) Rt.Panic($"{where} has more than one path");
+            verb = name.Clone();
+            path = p.Clone();
+            if (service.Attribute(index, attribute, "Status") is { } s) status = int.Parse(s) ?? 0;
+        }
+        if (verb.Length == 0) Rt.Panic($"{where} needs a path, such as [Get(\"/...\")]");
+        if (service.Attribute("PathPrefix") is { } prefix) path = path == "/" ? prefix.Clone() : $"{prefix}{path}";
+        var route = new Route(verb.Clone(), path.Clone(), index);
+
+        var shape = service.MemberShape(index);
+        bool hasBody = verb == "POST" || verb == "PUT" || verb == "PATCH";
+        int named = 0;
+        for (int i = 0; i < shape.Count; i++)
+        {
+            string name = shape.MemberName(i).Clone();
+            if (shape.Attribute(i, "Header") is { } header) { Parameters.Add((ApiPlace.Header, header.Clone())); continue; }
+            if (route.Names(name, out bool rest)) { named++; Parameters.Add((rest ? ApiPlace.Rest : ApiPlace.Path, move name)); continue; }
+            if (shape.Attribute(i, "Body") != null || !Fits(shape.MemberShape(i), !hasBody))
+            {
+                if (!hasBody) Rt.Panic($"{where}: `{name}` does not fit in the address, and {verb} has no body");
+                if (Body >= 0) Rt.Panic($"{where}: `{name}` would be a second body");
+                Body = i;
+                Parameters.Add((ApiPlace.Body, move name));
+                continue;
+            }
+            Parameters.Add((ApiPlace.Query, move name));
+        }
+        if (named != route.Named) Rt.Panic($"{where}: a part of the path \"{path}\" has no parameter");
+        Verb = move verb; Path = move path; Status = status; Route = move route;
+    }
+
+    /// Whether a value can be a text in the address. Lists repeat the name.
+    private static bool Fits(Shape s, bool lists)
+    {
+        if (s.Kind == ShapeKind.Optional) s = s.Element;
+        if (s.Kind == ShapeKind.Sequence) return lists && s.Element.Kind != ShapeKind.Sequence && Fits(s.Element, false);
+        return s.Kind is ShapeKind.Bool or ShapeKind.Int or ShapeKind.UInt or ShapeKind.Float or ShapeKind.Char or ShapeKind.Text or ShapeKind.Choice;
+    }
+}
+
+/// The arguments of a method, from a request.
+internal struct ApiReader : IShapeReader<ApiError>
+{
+    private view HttpRequest _request;
+    private view List<(string Name, string Value)> _query;
+    private view ApiMethod _method;
+    private bool _hasBody;
+    private JsonReader _json;
+    // The argument being read, -1 before the first.
+    private int _at;
+    private int _depth;
+    private bool _inBody;
+    // Texts of the argument, and the next one.
+    private List<string> _texts;
+    private int _next;
+
+    public ApiReader(view HttpRequest request, view List<(string Name, string Value)> query, view ApiMethod method, view string body, view JsonOptions options)
+    {
+        _request = request; _query = query; _method = method; _at = -1; _texts = new();
+        _hasBody = body.Trim().Length > 0;
+        _json = new JsonReader(body, options);
+    }
+
+    private ApiError Bad(string what) => ApiError.BadRequest(_at < 0 ? what : $"`{_method.Parameters[_at].Name}`: {what}");
+    private ApiError Bad(JsonError e) => ApiError.BadRequest($"the body: {e}");
+    private mut string Take() fails ApiError
+    {
+        if (_next >= _texts.Count) fail Bad("a value is missing");
+        _next++;
+        return _texts[_next - 1].Clone();
+    }
+
+    public mut ShapeKind? Peek() => _inBody ? _json.Peek() : ShapeKind.Text;
+    public mut bool ReadNull() fails ApiError { if (!_inBody) return false; try { return _json.ReadNull()?; } catch (JsonError e) { fail Bad(e); } }
+    public mut bool ReadBool() fails ApiError
+    {
+        if (_inBody) try { return _json.ReadBool()?; } catch (JsonError e) { fail Bad(e); }
+        var text = Take()?;
+        if (text == "true") return true;
+        if (text == "false") return false;
+        fail Bad($"expected true or false, found \"{text}\"");
+    }
+    public mut long ReadInt(long min, long max) fails ApiError
+    {
+        if (_inBody) try { return _json.ReadInt(min, max)?; } catch (JsonError e) { fail Bad(e); }
+        var text = Take()?;
+        long n = 0;
+        if (!Rt.ParseInt(text, mut n) || n < min || n > max) fail Bad($"expected a whole number from {min} to {max}, found \"{text}\"");
+        return n;
+    }
+    public mut ulong ReadUInt(ulong max) fails ApiError
+    {
+        if (_inBody) try { return _json.ReadUInt(max)?; } catch (JsonError e) { fail Bad(e); }
+        var text = Take()?;
+        ulong n = 0;
+        if (!Rt.ParseUInt(text, mut n) || n > max) fail Bad($"expected a whole number from 0 to {max}, found \"{text}\"");
+        return n;
+    }
+    public mut double ReadFloat() fails ApiError
+    {
+        if (_inBody) try { return _json.ReadFloat()?; } catch (JsonError e) { fail Bad(e); }
+        var text = Take()?;
+        double d = 0.0;
+        if (!Rt.ParseDouble(text, mut d) || d - d != 0.0) fail Bad($"expected a number, found \"{text}\"");
+        return d;
+    }
+    public mut char ReadChar() fails ApiError
+    {
+        if (_inBody) try { return _json.ReadChar()?; } catch (JsonError e) { fail Bad(e); }
+        var text = Take()?;
+        char value = '\0';
+        int n = 0;
+        foreach (var c in text) { value = c; n++; }
+        if (n != 1) fail Bad($"expected a single character, found \"{text}\"");
+        return value;
+    }
+    public mut string ReadText() fails ApiError
+    {
+        if (_inBody) try { return _json.ReadText()?; } catch (JsonError e) { fail Bad(e); }
+        return Take()?;
+    }
+    public mut int ReadChoice(Shape shape) fails ApiError
+    {
+        if (_inBody) try { return _json.ReadChoice(shape)?; } catch (JsonError e) { fail Bad(e); }
+        var text = Take()?;
+        for (int i = 0; i < shape.Count; i++) if (Json.Key(shape, i, JsonNames.Declared) == text) return i;
+        fail Bad($"\"{text}\" is not a `{shape.Name}`");
+    }
+    public mut byte[]? ReadBytes() fails ApiError
+    {
+        if (_inBody) try { return _json.ReadBytes()?; } catch (JsonError e) { fail Bad(e); }
+        return null;
+    }
+
+    public mut void BeginSequence() fails ApiError { if (_inBody) try { _json.BeginSequence()?; } catch (JsonError e) { fail Bad(e); } }
+    public mut bool NextItem() fails ApiError
+    {
+        if (_inBody) try { return _json.NextItem()?; } catch (JsonError e) { fail Bad(e); }
+        return _next < _texts.Count;
+    }
+    // Only a body has maps, records and sums.
+    public mut void BeginMap() fails ApiError { try { _json.BeginMap()?; } catch (JsonError e) { fail Bad(e); } }
+    public mut bool NextEntry() fails ApiError { try { return _json.NextEntry()?; } catch (JsonError e) { fail Bad(e); } }
+    public mut int BeginCase(Shape sum) fails ApiError { try { return _json.BeginCase(sum)?; } catch (JsonError e) { fail Bad(e); } }
+    public mut void EndCase(Shape sum, int index) fails ApiError { try { _json.EndCase(sum, index)?; } catch (JsonError e) { fail Bad(e); } }
+
+    public mut void BeginRecord(Shape shape) fails ApiError
+    {
+        _depth++;
+        if (_depth > 1) try { _json.BeginRecord(shape)?; } catch (JsonError e) { fail Bad(e); }
+    }
+    public mut int NextMember(Shape shape) fails ApiError
+    {
+        if (_depth > 1)
+        {
+            int member = -1;
+            try { member = _json.NextMember(shape)?; } catch (JsonError e) { fail Bad(e); }
+            if (member < 0) _depth--;
+            return member;
+        }
+        if (_inBody) { _inBody = false; try { _json.End()?; } catch (JsonError e) { fail Bad(e); } }
+        while (++_at < _method.Parameters.Count)
+        {
+            _texts.Clear();
+            _next = 0;
+            view string name = _method.Parameters[_at].Name;
+            switch (_method.Parameters[_at].Place)
+            {
+                case ApiPlace.Body: if (_hasBody) { _inBody = true; return _at; } break;
+                case ApiPlace.Header: foreach (var h in _request.Headers.GetAll(name)) _texts.Add(h.Clone()); break;
+                case ApiPlace.Query: foreach (var q in _query) if (q.Name == name) _texts.Add(q.Value.Clone()); break;
+                default: _texts.Add(_request.Route(name).Clone()); break;
+            }
+            if (_texts.Count > 0) return _at;
+            // No value is an empty list.
+            var s = shape.MemberShape(_at);
+            if (s.Kind == ShapeKind.Sequence && shape.IsRequired(_at)) return _at;
+        }
+        _at = -1;
+        return -1;
+    }
+
+    public mut ApiError Missing(Shape shape, int member)
+    {
+        if (_inBody) return Bad(_json.Missing(shape, member));
+        return ApiError.BadRequest(_method.Parameters[member].Place == ApiPlace.Body ? "the body is missing" : $"`{_method.Parameters[member].Name}` is missing");
+    }
+    public mut ApiError Invalid(Shape shape, string message) => _inBody ? Bad(_json.Invalid(shape, message)) : Bad(message);
+}
+
+/// The arguments of a method, on their way into a request.
+internal struct ApiWriter : IShapeWriter
+{
+    private view ApiMethod _method;
+    private JsonWriter _json;
+    private int _at;
+    private int _depth;
+    private bool _inBody;
+    private bool _written;
+    public List<(string Name, string Value)> Path;
+    public StringBuilder Query;
+    public HttpHeaders Headers;
+    /// A path cannot have an empty part.
+    public string Empty;
+
+    public ApiWriter(view ApiMethod method, view JsonOptions options) { _method = method; _json = new JsonWriter(options); _at = -1; Path = new(); Query = new(); Headers = new(); Empty = ""; }
+    /// null when there is none.
+    public mut string? Body() => _written ? _json.Finish() : null;
+
+    private mut void Put(string text)
+    {
+        var name = _method.Parameters[_at].Name.Clone();
+        switch (_method.Parameters[_at].Place)
+        {
+            case ApiPlace.Path: if (text.Length == 0) Empty = move name; else Path.Add((move name, Url.Encode(text))); break;
+            case ApiPlace.Rest: Path.Add((move name, Url.Encode(text).Replace("%2F", "/"))); break;
+            case ApiPlace.Header: Headers.Add(name, text); break;
+            default: Query.Append(Query.Length == 0 ? "?" : "&"); Query.Append(Url.Encode(name)); Query.Append('='); Query.Append(Url.Encode(text)); break;
+        }
+    }
+    public mut void Null() { if (_inBody) { if (_depth > 1 || _written) _json.Null(); } }
+    public mut void Bool(bool value) { if (_inBody) { _written = true; _json.Bool(value); } else Put(value ? "true" : "false"); }
+    public mut void Int(long value) { if (_inBody) { _written = true; _json.Int(value); } else Put(value.ToString()); }
+    public mut void UInt(ulong value) { if (_inBody) { _written = true; _json.UInt(value); } else Put(value.ToString()); }
+    public mut void Float(double value) { if (_inBody) { _written = true; _json.Float(value); } else Put(value.ToString()); }
+    public mut void Char(char value) { if (_inBody) { _written = true; _json.Char(value); } else Put(value.ToString()); }
+    public mut void Text(string value) { if (_inBody) { _written = true; _json.Text(value); } else Put(value); }
+    public mut void Choice(Shape shape, int index, long value)
+    {
+        if (_inBody) { _written = true; _json.Choice(shape, index, value); }
+        else if (index < 0) Put(value.ToString());
+        else Put(Json.Key(shape, index, JsonNames.Declared));
+    }
+    public mut bool Bytes(byte[] value) { if (!_inBody) return false; _written = true; return _json.Bytes(value); }
+    public mut void BeginSequence(int count) { if (_inBody) { _written = true; _json.BeginSequence(count); } }
+    public mut void Item() { if (_inBody) _json.Item(); }
+    public mut void EndSequence() { if (_inBody) _json.EndSequence(); }
+    public mut void BeginMap(int count) { _written = true; _json.BeginMap(count); }
+    public mut void Entry() => _json.Entry();
+    public mut void EndMap() => _json.EndMap();
+    public mut void BeginRecord(Shape shape) { _depth++; if (_depth > 1) { _written = true; _json.BeginRecord(shape); } }
+    public mut void Member(Shape shape, int index)
+    {
+        if (_depth > 1) { _json.Member(shape, index); return; }
+        _at = index;
+        _inBody = _method.Parameters[index].Place == ApiPlace.Body;
+    }
+    public mut void EndRecord() { if (_depth > 1) _json.EndRecord(); _depth--; }
+    public mut void BeginCase(Shape sum, int index) { _written = true; _json.BeginCase(sum, index); }
+    public mut void EndCase(Shape sum, int index) => _json.EndCase(sum, index);
+}
+
+[Shareable]
+internal sealed class ApiProxy : IProxy<ApiError>
+{
+    private readonly string _address;
+    private readonly HttpClient _http;
+    private readonly List<ApiMethod> _methods;
+    public ApiProxy(move string address, move HttpClient http, move List<ApiMethod> methods)
+    {
+        while (address.EndsWith("/")) address = address.Slice(0, address.Length - 1).Clone();
+        _address = move address; _http = move http; _methods = move methods;
+    }
+
+    public T Call<T, A>(int method, A arguments) fails ApiError
+    {
+        var options = new JsonOptions();
+        var writer = new ApiWriter(_methods[method], options);
+        Shape.Write(arguments, mut writer);
+        if (writer.Empty.Length > 0) fail ApiError.BadRequest($"`{writer.Empty}` is empty");
+        string answer = "";
+        try
+        {
+            var request = HttpRequest.Create(_methods[method].Verb, $"{_address}{_methods[method].Route.Fill(writer.Path)}{writer.Query}")?;
+            request.Headers = writer.Headers.Clone();
+            request.Headers.Set("Accept", "application/json");
+            if (writer.Body() is string body) request.SetContent("application/json", HttpBody.Of(move body));
+            var response = _http.Send(move request)?;
+            int status = response.Status;
+            answer = response.ReadText(int.MaxValue)?;
+            if (status < 200 || status > 299)
+            {
+                try { fail new ApiError(status, Json.Parse<ApiFailure>(answer)?.Error); }
+                catch (JsonError) { fail new ApiError(status, HttpStatus.Describe(status)); }
+            }
+        }
+        catch (IoError e) { fail new ApiError(0, e.ToString()); }
+        catch (ApiError e) { fail move e; }
+        try
+        {
+            var reader = new JsonReader(answer, options);
+            T value = Shape.Read<T, JsonReader, JsonError>(mut reader)?;
+            reader.End()?;
+            return value;
+        }
+        catch (JsonError e) { fail new ApiError(0, $"the answer is not what was expected: {e}"); }
+    }
+}
