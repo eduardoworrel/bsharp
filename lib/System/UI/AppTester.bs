@@ -8,23 +8,30 @@ using System.Tty;
 /// Uses an app the way a person would, without a screen. Time is virtual inside `test` blocks.
 public sealed class AppTester<[Owned] M>
 {
-    private TerminalSession<M> _session;
+    private AppSession<M> _session;
     private int _width;
     private int _height;
+    /// Pixels in 1/96 inch when the app is in a window; 0 in a terminal.
+    private double _scale;
     public string Title { get; private set; }
     /// Last text the app copied.
     public string Clipboard { get; private set; }
     /// Last address the app opened.
     public string Opened { get; private set; }
 
-    public AppTester(move App<M> app, int width = 60, int height = 20)
+    /// The app in a terminal, with sizes in cells.
+    public AppTester(move App<M> app, int width = 60, int height = 20) : this(move app, new TerminalMetrics(), 1, width, height) { _scale = 0.0; }
+    /// The app in a window, with sizes in pixels. `scale` 2 is a screen with twice the usual density.
+    public AppTester(move App<M> app, int width, int height, double scale) : this(move app, new WindowMetrics(scale), 4, width, height) { _scale = scale; }
+
+    private AppTester(move App<M> app, move TextMetrics metrics, int lineUnits, int width, int height)
     {
         _width = width;
         _height = height;
         Title = "";
         Clipboard = "";
         Opened = "";
-        _session = new TerminalSession<M>(move app, width, height, Now);
+        _session = new AppSession<M>(move app, move metrics, lineUnits, width, height, Now);
         Settle();
     }
 
@@ -103,11 +110,51 @@ public sealed class AppTester<[Owned] M>
         Settle();
     }
 
-    /// What the app shows, as text.
+    /// What the app shows, as text. In a window: the texts in sight, one per line.
     public string Screen()
     {
+        if (_scale > 0.0) return Texts();
         var grid = new TerminalPainter(true, true).Paint(_session.Scene, _width, _height);
         return grid.ToString();
     }
     public bool Shows(string text) => Screen().Contains(text);
+
+    private string Texts()
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < _session.Scene.Tree.Nodes.Count; i++)
+        {
+            var n = _session.Scene.Tree.Nodes[i];
+            if (!InSight(i)) continue;
+            if (n.IsContainer || n.IsEditor && n.Text.Length == 0) { if (n.Extra.Length > 0) sb.Append($"{n.Extra}\n"); }
+            else if (n.Text.Length > 0) sb.Append($"{Scene.Shown(n)}\n");
+        }
+        return sb.ToString();
+    }
+    private bool InSight(int node)
+    {
+        var area = new Clip(0, 0, _width, _height);
+        for (int p = node; p >= 0; p = _session.Scene.Tree.Nodes[p].Parent)
+        {
+            var n = _session.Scene.Tree.Nodes[p];
+            area = area.Within(n.X, n.Y, n.W, n.H);
+            if (n.Kind == NodeKind.Overlay) break;
+        }
+        return !area.IsEmpty;
+    }
+
+    /// The window as the person sees it. Only for apps tested in a window.
+    public Picture Draw(bool dark = false)
+    {
+        if (_scale <= 0.0) Rt.Panic("this app is being tested in a terminal: give the tester a scale");
+        return new WindowPainter(_scale, dark, true).Paint(_session.Scene, _width, _height);
+    }
+    /// Place and size of the control with this text or key, in cells or pixels.
+    public (int X, int Y, int Width, int Height) Bounds(string name)
+    {
+        int at = Find(name);
+        if (at < 0) Rt.Panic($"no control named \"{name}\" on screen:\n{Screen()}");
+        var n = _session.Scene.Tree.Nodes[at];
+        return (n.X, n.Y, n.W, n.H);
+    }
 }

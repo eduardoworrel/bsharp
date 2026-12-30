@@ -85,7 +85,7 @@ public static class Driver
         var cfile = target + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", target, "-fno-strict-aliasing"];
+        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c).SelectMany(f => OperatingSystem.IsMacOS() && !o.Wasm && Path.GetFileName(f) == "win.c" ? (string[])["-x", "objective-c", f, "-x", "none"] : [f]), "-o", target, "-fno-strict-aliasing"];
         List<string> platform = o.Wasm ? ["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi"] : [];
         if (UsesVendor(c)) args.AddRange([.. Vendor.Includes(rt), .. Vendor.Objects(rt, platform), .. o.Wasm ? Array.Empty<string>() : [OperatingSystem.IsMacOS() ? "-Wl,-dead_strip" : "-Wl,--gc-sections"]]);
         if (c.Contains("bsql_")) args.AddRange(["-I" + Path.Combine(rt, "vendor", "sqlite"), .. Vendor.Sqlite(rt, platform), .. o.Wasm ? Array.Empty<string>() : ["-ldl"]]);
@@ -94,6 +94,11 @@ public static class Driver
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         if (o.Wasm) args.AddRange([.. platform, "-L/usr/lib/wasm32-wasi", "-Wl,-z,stack-size=1048576"]);
         else args.AddRange(["-fuse-ld=lld", "-lm", "-pthread"]);
+        if (!o.Wasm && c.Contains("bs_win_"))
+        {
+            if (OperatingSystem.IsWindows()) args.AddRange(["-lgdi32", "-luser32", "-lshell32", "-ladvapi32"]);
+            if (OperatingSystem.IsMacOS()) args.AddRange(["-framework", "Cocoa"]);
+        }
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();
