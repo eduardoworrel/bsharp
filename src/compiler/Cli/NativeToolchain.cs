@@ -35,7 +35,6 @@ public static class NativeToolchain
         if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup", "-D_Exit=bs_perf_exit"]);
         if (o.Wasm) a.AddRange(Wasi());
         else if (OperatingSystem.IsWindows()) a.AddRange(["-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS"]);
-        
         return a;
     }
 
@@ -63,12 +62,16 @@ public static class NativeToolchain
         var flags = CompileFlags(o);
         // The runtime rarely changes, so its objects are kept between builds.
         var c = File.ReadAllText(cfile);
+        var vendor = c.Contains("bscrypto_") || c.Contains("bstls_");
+        if (vendor) flags.AddRange(Vendor.Includes(RuntimeDir));
         var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
         var (objects, error) = Runtime(flags, sources);
         if (error != null) return error;
+        if (vendor) objects.AddRange(Vendor.Objects(RuntimeDir, o.Wasm ? Wasi() : []));
 
         // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
-        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_");
+        // TLS builds on cryptography, and cryptography on bsio.
+        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio");
 
         var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. more != null && OperatingSystem.IsLinux() ? ["-ldl"] : Array.Empty<string>()]);
         return code == 0 ? null : err;

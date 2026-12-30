@@ -1,0 +1,113 @@
+namespace System.Security.Cryptography;
+
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Keys made from other secrets.
+public static class Kdf
+{
+    [Native("bscrypto_hkdf")] private static extern byte[] NativeHkdf(int algorithm, byte[] secret, byte[] salt, byte[] info, int size);
+    [Native("bscrypto_pbkdf2")] private static extern byte[] NativePbkdf2(int algorithm, byte[] password, byte[] salt, int iterations, int size);
+    [Native("bscrypto_scrypt")] private static extern byte[] NativeScrypt(byte[] password, byte[] salt, int cost, int blockSize, int parallelism, int size);
+    [Native("bscrypto_argon2")] private static extern byte[] NativeArgon2(int kind, byte[] password, byte[] salt, byte[] key, byte[] extra, int memoryKiB, int passes, int lanes, int size);
+
+    /// HKDF (RFC 5869): keys from a secret that is already strong, such as the result of a key agreement. `info` separates one use from another.
+    public static byte[] Hkdf(HashAlgorithm algorithm, byte[] secret, byte[] salt, byte[] info, int size)
+    {
+        if (size < 1 || size > 255 * Hash.Size(algorithm)) Rt.Panic($"HKDF cannot give {size} bytes");
+        return NativeHkdf((int)algorithm, secret, salt, info, size);
+    }
+    /// PBKDF2 (RFC 8018), for protocols that ask for it. For new passwords use `Password`.
+    public static byte[] Pbkdf2(HashAlgorithm algorithm, byte[] password, byte[] salt, int iterations, int size)
+    {
+        if (size < 1 || iterations < 1) Rt.Panic("PBKDF2 needs at least one iteration and one byte");
+        return NativePbkdf2((int)algorithm, password, salt, iterations, size);
+    }
+    /// scrypt (RFC 7914). `cost` is a power of two; the memory used is about 128 * cost * blockSize bytes.
+    public static byte[] Scrypt(byte[] password, byte[] salt, int cost, int blockSize, int parallelism, int size)
+    {
+        if (size < 1 || cost < 2 || (cost & (cost - 1)) != 0 || blockSize < 1 || parallelism < 1 || (long)blockSize * parallelism >= 1 << 30 || (long)cost * blockSize > 1 << 28)
+            Rt.Panic("scrypt parameters out of range");
+        return NativeScrypt(password, salt, cost, blockSize, parallelism, size);
+    }
+    /// Argon2id (RFC 9106), the best choice for passwords. Lanes are computed one after the other.
+    public static byte[] Argon2id(byte[] password, byte[] salt, int memoryKiB, int passes, int lanes, int size) => Argon2(2, password, salt, new byte[0], new byte[0], memoryKiB, passes, lanes, size);
+    /// Every variant of Argon2, with its optional key and extra data. `kind` is 0 for Argon2d, 1 for Argon2i and 2 for Argon2id.
+    public static byte[] Argon2(int kind, byte[] password, byte[] salt, byte[] key, byte[] extra, int memoryKiB, int passes, int lanes, int size)
+    {
+        if (kind < 0 || kind > 2 || size < 4 || salt.Length < 8 || passes < 1 || lanes < 1 || (long)memoryKiB < 8L * lanes) Rt.Panic("Argon2 parameters out of range");
+        return NativeArgon2(kind, password, salt, key, extra, memoryKiB, passes, lanes, size);
+    }
+}
+
+/// Stored passwords. The text says how it was made, so old ones still work after the settings change.
+public static class Password
+{
+    private const int Memory = 19456;
+    private const int Passes = 2;
+
+    /// Hash to store: Argon2id with a new salt, as in `$argon2id$v=19$m=19456,t=2,p=1$...$...`.
+    public static string Hash(string password) needs Random => Hash(password, Memory, Passes);
+    public static string Hash(string password, int memoryKiB, int passes) needs Random
+    {
+        var salt = Random.NextBytes(16);
+        var hash = Kdf.Argon2id(Utf8.View(password), salt, memoryKiB, passes, 1, 32);
+        return $"$argon2id$v=19$m={memoryKiB},t={passes},p=1${Unpadded(salt)}${Unpadded(hash)}";
+    }
+    /// False for a wrong password and for a text that is not a stored password.
+    public static bool Verify(string password, string stored)
+    {
+        var read = Stored.Read(stored);
+        if (!read.IsOk) return false;
+        return Matches(password, read.Value);
+    }
+    private static bool Matches(string password, Stored s)
+    {
+        var hash = Kdf.Argon2id(Utf8.View(password), s.Salt, s.Memory, s.Passes, s.Lanes, s.Hash.Length);
+        return FixedTime.Equal(hash, s.Hash);
+    }
+    /// True when the stored text was made with weaker settings than today's. Hash the password again after it was verified.
+    public static bool NeedsRehash(string stored) 
+    {
+        var read = Stored.Read(stored);
+        return !read.IsOk || read.Value.Memory < Memory || read.Value.Passes < Passes || read.Value.Hash.Length < 32;
+    }
+
+    private static string Unpadded(byte[] data)
+    {
+        var text = Base64.Encode(data);
+        int n = text.Length;
+        while (n > 0 && text[n - 1] == '=') n--;
+        return text.Substring(0, n).Clone();
+    }
+
+    private sealed class Stored
+    {
+        public int Memory;
+        public int Passes;
+        public int Lanes;
+        public byte[] Salt;
+        public byte[] Hash;
+        private Stored(move byte[] salt, move byte[] hash) { Salt = move salt; Hash = move hash; }
+
+        internal static Stored Read(string text) fails FormatError
+        {
+            var parts = text.Split("$");
+            if (parts.Count != 6 || parts[0].Length != 0 || parts[1] != "argon2id" || parts[2] != "v=19") fail Bad(text);
+            var s = new Stored(Base64.Decode(parts[4])?, Base64.Decode(parts[5])?);
+            foreach (var setting in parts[3].Split(","))
+            {
+                if (setting.Length < 3 || setting[1] != '=') fail Bad(text);
+                int value = int.Parse(setting.Substring(2))?;
+                if (setting[0] == 'm') s.Memory = value;
+                else if (setting[0] == 't') s.Passes = value;
+                else if (setting[0] == 'p') s.Lanes = value;
+            }
+            // Bounds keep a forged text from exhausting the machine.
+            if (s.Salt.Length < 8 || s.Hash.Length < 16 || s.Hash.Length > 128 || s.Passes < 1 || s.Passes > 1000 || s.Lanes < 1 || s.Lanes > 64
+                || s.Memory < 8 * s.Lanes || s.Memory > 4194304) fail Bad(text);
+            return s;
+        }
+        private static FormatError Bad(string text) => new FormatError(text.Clone(), "stored password");
+    }
+}

@@ -146,7 +146,9 @@ public static class Deriving
         var node = SymbolFacts.Syntax(s) is { } n ? n is VariableDeclaratorSyntax ? n.FirstAncestorOrSelf<FieldDeclarationSyntax>() : n : null;
         if (node is null) return "";
         var lines = new List<string>();
-        foreach (var x in node.GetFirstToken().LeadingTrivia)
+        var lists = node switch { MemberDeclarationSyntax m => m.AttributeLists, ParameterSyntax p => p.AttributeLists, _ => default };
+        // The text may come before or after the attributes.
+        foreach (var x in lists.Select(l => l.GetLastToken().GetNextToken()).Prepend(node.GetFirstToken()).Distinct().SelectMany(t => t.LeadingTrivia))
             if (x.ToString() is var text && text.StartsWith("///")) lines.Add(text[3..].Trim());
         return string.Join(" ", lines);
     }
