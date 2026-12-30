@@ -7,8 +7,9 @@ on:
   workflow_dispatch:
   workflow_call:
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
+  # A new push replaces the run of its pull request. On main a run that started ends, and of those that wait only the newest stays.
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
