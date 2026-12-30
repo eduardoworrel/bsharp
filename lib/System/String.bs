@@ -192,6 +192,7 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
     public string Remove(int index) => StringOps.Slice(this, 0, index).Clone();
     public string Remove(int index, int length) => StringOps.Slice(this, 0, index) + StringOps.Slice(this, index + length, Length - index - length);
     public static string Join<T>(string separator, IEnumerable<T> items) => items.Iter().Join(separator);
+    public static string Join<T>(string separator, move Seq<T> items) => items.Join(separator);
     public static string Join<T>(string separator, T[] items) => items.Iter().Join(separator);
 
     // ---- ignoring case ----

@@ -1,0 +1,47 @@
+@derive(Json)
+record TaggedOrder(Guid Id, int Count);
+
+test "identifiers: text"
+{
+    string text = "0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e";
+    var id = Guid.Parse(text)?;
+    Assert.Equal(text, $"{id}");
+    Assert.Equal("0189f7e27b1c7c3a9d2e5f6a7b8c9d0e {0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e}", $"{id:N} {id:B}");
+    foreach (var form in new List<string> { "N", "B", "P", "D" }) Assert.Equal(id, Guid.Parse(id.ToString(form).ToUpper())?);
+    foreach (var wrong in new List<string> { "", "0189f7e2", "0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0g", "0189f7e27-b1c-7c3a-9d2e-5f6a7b8c9d0e", "{0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e)" })
+    {
+        bool failed = false;
+        try { Guid.Parse(wrong)?; } catch (FormatError e) { failed = true; }
+        Assert.Equal($"{wrong}: true", $"{wrong}: {failed}");
+    }
+    Assert.Equal(id, Guid.FromBytes(id.ToBytes()) ?? Guid.Empty);
+    Assert.Equal(1, (int)id.ToBytes()[0]);
+}
+
+test "identifiers: new ones"
+{
+    provide (new SeededRandom(1UL))
+    {
+        var seen = new HashSet<Guid>();
+        for (int i = 0; i < 1000; i++)
+        {
+            var id = Guid.NewGuid();
+            Assert.Equal(4, id.Version);
+            Assert.True("89ab".Contains((char)$"{id}"[19]));
+            Assert.True(seen.Add(id));
+        }
+        var old = Guid.CreateVersion7(new DateTime(2026, 1, 1));
+        var recent = Guid.CreateVersion7(new DateTime(2026, 1, 2));
+        Assert.True(old < recent && old.Version == 7);
+        Assert.Equal("019b76da-a800", $"{old}"[..13].Clone());
+    }
+}
+
+test "identifiers in JSON"
+{
+    var order = Json.Parse<TaggedOrder>("{\"Id\":\"0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e\",\"Count\":2}")?;
+    Assert.Equal("{\"Id\":\"0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e\",\"Count\":2}", Json.Write(order));
+    bool failed = false;
+    try { Json.Parse<TaggedOrder>("{\"Id\":\"x\",\"Count\":2}")?; } catch (JsonError e) { failed = true; }
+    Assert.True(failed);
+}
