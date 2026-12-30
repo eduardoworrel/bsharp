@@ -50,7 +50,7 @@ public static partial class Cli
         var dir = Directory.CreateTempSubdirectory("bsharp").FullName;
         try
         {
-            var o = new BuildOptions(NativeToolchain.Executable(Path.Combine(dir, "program"), false), Release: true, Measure: a.Has("--alloc") ? Measure.Allocations : Measure.Profile);
+            var o = new BuildOptions(NativeToolchain.Executable(Path.Combine(dir, "program")), Release: true, Measure: a.Has("--alloc") ? Measure.Allocations : Measure.Profile);
             if (!Driver.Emit(program, o, Console.Error)) return 1;
             var names = File.ReadAllLines(o.Output + ".names").Select(l => l.Split('\t')).ToDictionary(p => p[0], p => p[1]);
             if (a.Get("--asm") is { } wanted) return Assembly(o.Output, names, wanted);

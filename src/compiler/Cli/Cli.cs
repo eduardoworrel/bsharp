@@ -55,6 +55,7 @@ public static partial class Cli
           --release            optimise; without it, builds check for memory leaks
           --wasm               build for WebAssembly (WASI)
           --web                build a web page that runs the program; `run` serves it
+          --windows            build for Windows from another system; `run` and `test` use Wine
           --sanitize           build with Clang's address and undefined behaviour checks
           --sanitize-threads   build with Clang's data race checks
           --keep-c             keep the generated C file
@@ -83,6 +84,8 @@ public static partial class Cli
         new("benchmark", "benchmark [FILES] [-k TEXT]", "time the `[Benchmark]` functions", Benchmark, BenchmarkHelp),
         new("profile", "profile [FILES] [-- ARGS]", "show where a program spends time or memory", Profile, ProfileHelp),
         new("pkg", "pkg COMMAND", "manage dependencies", Pkg, PkgHelp),
+        new("lsp", "lsp", "language server for editors, on standard input and output", BSharp.Tools.LanguageServer.Main),
+        new("dap", "dap", "debug adapter for editors, on standard input and output", BSharp.Tools.DebugAdapter.Main),
         new("corlib", "corlib", "check the base library", _ => CheckLibrary()),
     ];
 
@@ -141,7 +144,7 @@ public static partial class Cli
 
     // ---- what a command works on ----
 
-    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--web", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
+    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--web", "--windows", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
     private static readonly string[] s_targetValues = ["-p|--package"];
 
     /// <summary>Loose files compiled as one program, or packages of a project. Only names the files the user pointed at inside a package.</summary>
@@ -220,7 +223,9 @@ public static partial class Cli
     private static int Compile(string command, string[] args)
     {
         var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds", "--explore?"] : Array.Empty<string>()]);
-        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"));
+        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"), Windows: a.Has("--windows"));
+        if (o.Windows && o.Wasm) throw new CliError("--windows does not go with --wasm or --web");
+        o = o with { DebugMap = command == "build" && !o.Release && !o.Wasm };
         if (o.Web && command == "test") throw new CliError("`test` has no --web; use --wasm");
         var t = Select(a);
         var rest = a.Rest;
@@ -261,18 +266,35 @@ public static partial class Cli
         return launch != null ? Launch(launch, o, rest) : throw new CliError("there is no program to run: no file has top-level statements or a `Main`");
     }
 
+    /// <summary>
+    /// Builds what an editor asked to debug: a file, a folder or a package. Files of a package are built with the
+    /// whole package, as every command does. Null when there are errors, which are already printed.
+    /// </summary>
+    internal static bool BuildForDebugger(IReadOnlyList<string> paths, string output, bool tests)
+    {
+        var a = new Arguments(paths, s_targetFlags, s_targetValues);
+        var o = new BuildOptions(output, Tests: tests, DebugMap: true);
+        var t = Select(a);
+        if (t.Files is { } files) return Driver.Build(files, o, false, Console.Error);
+        var units = t.Units.Where(u => tests ? u.Sources.Count + u.Tests.Count > 0 : u.Sources.Count > 0 && Projects.IsProgram(Projects.Trees(u.Sources))).ToList();
+        if (units.Count != 1) throw new CliError(units.Count == 0 ? tests ? "there are no tests to debug" : "there is no program to debug: no file under src has top-level statements or a `Main`"
+            : $"the workspace has more than one package to debug ({string.Join(", ", units.Select(u => u.Name))}); name the folder of one");
+        var u = units[0];
+        return Check(t.Project!, u, tests ? [.. u.Sources, .. u.Tests] : u.Sources, tests) is { } program && Driver.Emit(program, o, Console.Error);
+    }
+
     private static string OutputPath(Project p, Unit u, BuildOptions o, string suffix)
     {
         var dir = Path.Combine(p.Root.Dir, ".bsharp", o.Release ? "release" : "debug");
         Directory.CreateDirectory(dir);
-        return o.Web ? Path.Combine(dir, u.Name + "-web") : NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o.Wasm);
+        return o.Web ? Path.Combine(dir, u.Name + "-web") : NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o);
     }
 
     private static int Loose(string command, List<string> files, string? output, BuildOptions o, IReadOnlyList<string> rest)
     {
         string? temp = null;
-        if (output is null) output = command == "build" ? o.Web ? Path.GetFileNameWithoutExtension(files[0]) + "-web" : NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o.Wasm)
-            : NativeToolchain.Executable(Path.Combine(temp = Directory.CreateTempSubdirectory("bsharp").FullName, "program"), o.Wasm && !o.Web);
+        if (output is null) output = command == "build" ? o.Web ? Path.GetFileNameWithoutExtension(files[0]) + "-web" : NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o)
+            : NativeToolchain.Executable(Path.Combine(temp = Directory.CreateTempSubdirectory("bsharp").FullName, "program"), o);
         o = o with { Output = Path.GetFullPath(output) };
         try
         {
@@ -284,5 +306,7 @@ public static partial class Cli
 
     internal static int Launch(string program, BuildOptions o, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null) => o.Web ? WebBundle.Serve(program) : o.Wasm
         ? Processes.Run("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), program, .. args], env)
+        // Some builds of Wine crash when TMPDIR is set; Windows programs read TEMP. Its own messages stay out unless asked for.
+        : o.Windows && !OperatingSystem.IsWindows() ? Processes.Run("env", ["-u", "TMPDIR", "WINEDEBUG=" + (Environment.GetEnvironmentVariable("WINEDEBUG") ?? "-all"), "wine", program, .. args], env)
         : Processes.Run(program, args, env);
 }

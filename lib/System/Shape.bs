@@ -126,6 +126,9 @@ public interface IShapeWriter
 /// Supplies the parts of a value. Every method may fail with the reader's own error.
 public interface IShapeReader<E>
 {
+    /// What comes next, without taking it, where the source says it: `Optional` for an absent value. null when only the
+    /// expected type can tell.
+    mut ShapeKind? Peek() => null;
     /// True when the next value is absent, which also takes it.
     mut bool ReadNull() fails E;
     mut bool ReadBool() fails E;

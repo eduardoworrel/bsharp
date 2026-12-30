@@ -7,14 +7,67 @@
 // tests. Fibers switch by unwinding the stack to `run_fibers` and rewinding another one: the Asyncify pass of wasm-opt.
 // Programs that never create a task are built without fibers (no BS_FIBERS) and pay nothing.
 #include "bsrt.h"
+#include "bswin.h"
 #include <errno.h>
-#include <poll.h>
 #include <stdio.h>
+#ifndef __wasm__
+#define THREADS 1
+#endif
+
+#ifdef _WIN32
+#include <process.h>
+typedef SRWLOCK mutex;
+typedef CONDITION_VARIABLE cond;
+#define MUTEX_INIT SRWLOCK_INIT
+#define COND_INIT CONDITION_VARIABLE_INIT
+#define mutex_new(m) InitializeSRWLock(m)
+#define mutex_free(m) ((void)0)
+#define cond_new(c) InitializeConditionVariable(c)
+#define LOCK(x) AcquireSRWLockExclusive(&(x))
+#define UNLOCK(x) ReleaseSRWLockExclusive(&(x))
+#define cond_signal(c) WakeConditionVariable(c)
+#define cond_wait(c, m) SleepConditionVariableSRW(c, m, INFINITE, 0)
+static void cond_wait_for(cond* c, mutex* m, int64_t ns) {
+    int64_t ms = (ns + 999999) / 1000000;
+    SleepConditionVariableSRW(c, m, ms > 3600000 ? 3600000 : (DWORD)ms, 0);
+}
+static int64_t real_now(void) {
+    static int64_t rate;
+    LARGE_INTEGER t;
+    if (!rate) { QueryPerformanceFrequency(&t); rate = t.QuadPart; }
+    QueryPerformanceCounter(&t);
+    return t.QuadPart / rate * 1000000000 + t.QuadPart % rate * 1000000000 / rate;
+}
+#else
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
-#ifndef __wasm__
+static int64_t real_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
+#ifdef THREADS
 #include <pthread.h>
-#define THREADS 1
+typedef pthread_mutex_t mutex;
+typedef pthread_cond_t cond;
+#define MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+#define COND_INIT PTHREAD_COND_INITIALIZER
+#define mutex_new(m) pthread_mutex_init(m, 0)
+#define mutex_free(m) pthread_mutex_destroy(m)
+#define cond_new(c) pthread_cond_init(c, 0)
+#define LOCK(x) pthread_mutex_lock(&(x))
+#define UNLOCK(x) pthread_mutex_unlock(&(x))
+#define cond_signal(c) pthread_cond_signal(c)
+#define cond_wait(c, m) pthread_cond_wait(c, m)
+static void cond_wait_for(cond* c, mutex* m, int64_t ns) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    int64_t n = t.tv_nsec + ns % 1000000000;
+    t.tv_sec += ns / 1000000000 + n / 1000000000; t.tv_nsec = n % 1000000000;
+    pthread_cond_timedwait(c, m, &t);
+}
+#else
+#define LOCK(x) ((void)0)
+#define UNLOCK(x) ((void)0)
+static void real_sleep(int64_t ns) { struct timespec t = { ns / 1000000000, ns % 1000000000 }; while (nanosleep(&t, &t) && errno == EINTR) { } }
+#endif
 #endif
 #if defined THREADS || defined BS_FIBERS
 #define SCHEDULER 1
@@ -40,8 +93,8 @@ struct bs_node {
 enum { RUNNABLE, BLOCKED, OUTSIDE };
 struct thr {
 #ifdef THREADS
-    pthread_mutex_t m;
-    pthread_cond_t c;
+    mutex m;
+    cond c;
 #endif
 #ifdef BS_FIBERS
     struct { char *at, *end; } saved;  // Asyncify's record of the suspended stack
@@ -49,8 +102,13 @@ struct thr {
     bool started;
 #endif
     bool token;
-    _Atomic int polling;      // inside `poll`: `unpark` writes to `pipe`
+    _Atomic int polling;      // waiting on the system: `unpark` must interrupt it
+#ifdef _WIN32
+    SOCKET wake_socket;       // sends to itself; interrupts `select`
+    HANDLE wake_event;        // interrupts waiting for a kernel object
+#else
     int pipe[2];
+#endif
     bs_node* node;            // innermost node of the running task
     int state;                // deterministic mode
     int64_t wake, out_real, out_clock;
@@ -69,18 +127,11 @@ typedef struct bs_task {
     thr* on;
 } bs_task;
 
-static int64_t real_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
-static void real_sleep(int64_t ns) { struct timespec t = { ns / 1000000000, ns % 1000000000 }; while (nanosleep(&t, &t) && errno == EINTR) { } }
-
 #ifdef THREADS
-static pthread_mutex_t tree = PTHREAD_MUTEX_INITIALIZER, sched = PTHREAD_MUTEX_INITIALIZER, pool = PTHREAD_MUTEX_INITIALIZER;
-#define LOCK(x) pthread_mutex_lock(&(x))
-#define UNLOCK(x) pthread_mutex_unlock(&(x))
-static thr s_main = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+static mutex tree = MUTEX_INIT, sched = MUTEX_INIT, pool = MUTEX_INIT;
+static thr s_main = { MUTEX_INIT, COND_INIT };
 static _Thread_local thr* t_me;
 #else
-#define LOCK(x) ((void)0)
-#define UNLOCK(x) ((void)0)
 static thr s_main;
 static thr* t_me;
 #endif
@@ -120,7 +171,7 @@ static int choose(int n) {
 
 #ifdef THREADS
 #define TURNS s_det           // tasks run one at a time
-static void hand_over(thr* me) { while (s_current != me) pthread_cond_wait(&me->c, &sched); }
+static void hand_over(thr* me) { while (s_current != me) cond_wait(&me->c, &sched); }
 #else
 #define TURNS true
 static void hand_over(thr* me);
@@ -165,7 +216,7 @@ static void pick_next(thr* me) {
             }
             s_current = to;
 #ifdef THREADS
-            if (to != me) pthread_cond_signal(&to->c);
+            if (to != me) cond_signal(&to->c);
 #endif
             return;
         }
@@ -245,6 +296,9 @@ void bs_block_exit(void) {
     if (!s_det) return;
     thr* me = self();
     int e = errno;
+#ifdef _WIN32
+    DWORD last = GetLastError();
+#endif
     LOCK(sched);
     me->state = RUNNABLE; s_outside--;
     // Real waiting moves the virtual clock too, or time limits on sockets and processes would never pass.
@@ -254,6 +308,9 @@ void bs_block_exit(void) {
     if (!s_current) pick_next(0);
     hand_over(me);
     UNLOCK(sched);
+#ifdef _WIN32
+    SetLastError(last);
+#endif
     errno = e;
 #endif
 }
@@ -278,14 +335,10 @@ static void park(thr* me, int64_t ns) {
 #endif
 #ifdef THREADS
     LOCK(me->m);
-    if (ns == FOREVER) while (!me->token) pthread_cond_wait(&me->c, &me->m);
+    if (ns == FOREVER) while (!me->token) cond_wait(&me->c, &me->m);
     else {
-        struct timespec t;
-        clock_gettime(CLOCK_REALTIME, &t);
         if (ns > 1000000000ll * 86400 * 365) ns = 1000000000ll * 86400 * 365;
-        int64_t n = t.tv_nsec + ns % 1000000000;
-        t.tv_sec += ns / 1000000000 + n / 1000000000; t.tv_nsec = n % 1000000000;
-        while (!me->token && pthread_cond_timedwait(&me->c, &me->m, &t) != ETIMEDOUT) { }
+        for (int64_t end = real_now() + ns, left = ns; !me->token && left > 0; left = end - real_now()) cond_wait_for(&me->c, &me->m, left);
     }
     me->token = false;
     UNLOCK(me->m);
@@ -295,7 +348,15 @@ static void park(thr* me, int64_t ns) {
 #endif
 }
 #ifdef THREADS
+#ifdef _WIN32
+static void wake_poll(thr* t) {
+    int p = t->polling;
+    if (p == 1) send(t->wake_socket, "", 1, 0);
+    else if (p == 2) SetEvent(t->wake_event);
+}
+#else
 static void wake_poll(thr* t) { if (t->polling && write(t->pipe[1], "", 1) < 0) { } }
+#endif
 #else
 static void wake_poll(thr* t) { (void)t; }
 #endif
@@ -314,48 +375,107 @@ static void unpark(thr* t) {
 #ifdef THREADS
     LOCK(t->m);
     t->token = true;
-    pthread_cond_signal(&t->c);
+    cond_signal(&t->c);
     UNLOCK(t->m);
     wake_poll(t);
 #endif
 }
 
+// What a thread waits on besides `fd`, so that `unpark` can interrupt it: a socket or an event on Windows, a pipe elsewhere.
+// `look` waits up to `ms` for `fd`, and for the interruption too when `ms` is not 0: 1 ready, 0 not ready, -1 error.
+#ifdef _WIN32
+static BOOL CALLBACK start_sockets(INIT_ONCE* o, void* p, void** c) { (void)o; (void)p; (void)c; WSADATA d; return WSAStartup(MAKEWORD(2, 2), &d) == 0; }
+void bs_net_start(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    if (!InitOnceExecuteOnce(&once, start_sockets, 0, 0)) bs_fail("cannot start Windows Sockets");
+}
+static bool can_wake(thr* me, int events) {
+    if (!events) return me->wake_event || (me->wake_event = CreateEventW(0, FALSE, FALSE, 0));
+    if (me->wake_socket) return true;
+    bs_net_start();
+    SOCKET s = WSASocketW(AF_INET, SOCK_DGRAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int n = sizeof a;
+    u_long on = 1;
+    if (s == INVALID_SOCKET) return false;
+    if (bind(s, (struct sockaddr*)&a, n) || getsockname(s, (struct sockaddr*)&a, &n) || connect(s, (struct sockaddr*)&a, n) || ioctlsocket(s, FIONBIO, &on)) { closesocket(s); return false; }
+    me->wake_socket = s;
+    return true;
+}
+static int look(thr* me, int fd, int events, int ms) {
+    if (!events) {
+        HANDLE h[2] = { (HANDLE)(intptr_t)fd, me->wake_event };
+        DWORD r = WaitForMultipleObjects(ms ? 2 : 1, h, FALSE, ms < 0 ? INFINITE : (DWORD)ms);
+        return r == WAIT_FAILED ? -1 : r == WAIT_OBJECT_0;
+    }
+    SOCKET s = (SOCKET)(uint32_t)fd;
+    fd_set r, w, x;
+    FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&x);
+    // A connection that fails is reported as an exception, never as writable.
+    if (events & POLLIN) FD_SET(s, &r); else { FD_SET(s, &w); FD_SET(s, &x); }
+    if (ms) FD_SET(me->wake_socket, &r);
+    struct timeval t = { ms / 1000, ms % 1000 * 1000 };
+    if (select(0, &r, &w, &x, ms < 0 ? 0 : &t) == SOCKET_ERROR) return -1;
+    return FD_ISSET(s, &r) || FD_ISSET(s, &w) || FD_ISSET(s, &x);
+}
+static void drain(thr* me, int events) {
+    char b[16];
+    if (!events) ResetEvent(me->wake_event);
+    else while (recv(me->wake_socket, b, sizeof b, 0) > 0) { }
+}
+#else
+static int look(thr* me, int fd, int events, int ms) {
+    struct pollfd p[2] = { { fd, (short)events, 0 }, { 0, 0, 0 } };
+    nfds_t n = 1;
+#ifdef THREADS
+    if (ms) p[n++] = (struct pollfd){ me->pipe[0], POLLIN, 0 };
+#endif
+    int got = poll(p, n, ms);
+    return got < 0 ? (errno == EINTR ? 0 : -1) : p[0].revents != 0;
+}
+#ifdef THREADS
+static bool can_wake(thr* me, int events) { (void)events; return me->pipe[1] || !pipe(me->pipe); }
+static void drain(thr* me, int events) {
+    (void)events;
+    struct pollfd q = { me->pipe[0], POLLIN, 0 };
+    char b[16];
+    if (poll(&q, 1, 0) > 0 && read(me->pipe[0], b, sizeof b) < 0) { }
+}
+#endif
+#endif
+
 /// Waits for a file descriptor (POLLIN, POLLOUT): 0 ready, 1 out of time, 2 cancelled, -1 error in errno.
+/// On Windows `fd` is a socket, or any kernel object when `events` is 0, and the error is in GetLastError.
 int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
     thr* me = self();
 #ifdef THREADS
-    if (!me->pipe[1] && pipe(me->pipe)) return -1;
+    if (!can_wake(me, events)) return -1;
 #endif
     for (;;) {
-        me->polling = 1;
+        me->polling = events ? 1 : 2;
         int r = me->node->cancelled ? 2 : 0;
         if (r == 0) {
             int64_t left = deadline == FOREVER ? -1 : deadline - bs_now();
             int ms = left < 0 ? (deadline == FOREVER ? -1 : 0) : left > 1000000000ll * 3600 ? 3600000 : (int)((left + 999999) / 1000000);
-            struct pollfd p[2] = { { fd, (short)events, 0 }, { 0, 0, 0 } };
-            int n = 1;
 #ifdef THREADS
-            p[1] = (struct pollfd){ me->pipe[0], POLLIN, 0 }; n = 2;
             // A look without waiting first: under the deterministic scheduler, leaving it costs the fixed order.
-            int got = poll(p, 1, 0);
+            int got = look(me, fd, events, 0);
             // In turns there, so that the sleep of another task can end meanwhile.
             if (s_det && (ms < 0 || ms > 5)) ms = 5;
-            if (got == 0 && ms != 0) { bs_block_enter(); got = poll(p, (nfds_t)n, ms); bs_block_exit(); }
+            if (got == 0 && ms != 0) { bs_block_enter(); got = look(me, fd, events, ms); bs_block_exit(); }
 #elif defined BS_FIBERS
-            int got = poll(p, 1, 0);
+            int got = look(me, fd, events, 0);
             if (got == 0 && ms != 0) park(me, 1000000); // let others run meanwhile
 #else
-            int got = poll(p, (nfds_t)n, ms);
+            int got = look(me, fd, events, ms);
 #endif
-            if (got < 0 && errno != EINTR) r = -1;
-            else if (got > 0 && p[0].revents) r = 3;
+            if (got < 0) r = -1;
+            else if (got > 0) r = 3;
             else if (deadline != FOREVER && bs_now() >= deadline) r = 1;
         }
         me->polling = 0;
 #ifdef THREADS
-        struct pollfd q = { me->pipe[0], POLLIN, 0 };
-        char b[16];
-        if (poll(&q, 1, 0) > 0 && read(me->pipe[0], b, sizeof b) < 0) { }
+        if (r != -1) drain(me, events);
 #endif
         if (r) return r == 3 ? 0 : r;
     }
@@ -474,7 +594,11 @@ static void run_task(bs_task* t, thr* me) {
 
 #ifdef THREADS
 static thr* s_idle;
+#ifdef _WIN32
+static unsigned __stdcall worker(void* p) {
+#else
 static void* worker(void* p) {
+#endif
     thr* me = p;
     t_me = me;
     for (;;) {
@@ -490,7 +614,7 @@ static void* worker(void* p) {
         LOCK(pool);
         me->job = 0;
         me->idle = s_idle; s_idle = me;
-        while (!me->job) pthread_cond_wait(&me->c, &pool);
+        while (!me->job) cond_wait(&me->c, &pool);
         UNLOCK(pool);
     }
     return 0;
@@ -504,8 +628,8 @@ static void launch(bs_task* t) {
     if (fresh) {
         w = calloc(1, sizeof *w);
         if (!w) bs_fail("out of memory");
-        pthread_mutex_init(&w->m, 0);
-        pthread_cond_init(&w->c, 0);
+        mutex_new(&w->m);
+        cond_new(&w->c);
     }
     w->token = false;
     LOCK(tree);
@@ -514,6 +638,11 @@ static void launch(bs_task* t) {
     if (s_det) { LOCK(sched); det_add(w); UNLOCK(sched); }
     if (fresh) {
         w->job = t;
+#ifdef _WIN32
+        uintptr_t id = _beginthreadex(0, 8 << 20, worker, w, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
+        if (!id) bs_fail("cannot create a thread");
+        CloseHandle((HANDLE)id);
+#else
         pthread_attr_t a;
         pthread_attr_init(&a);
         pthread_attr_setstacksize(&a, 8 << 20);
@@ -521,10 +650,11 @@ static void launch(bs_task* t) {
         pthread_t id;
         if (pthread_create(&id, &a, worker, w)) bs_fail("cannot create a thread");
         pthread_attr_destroy(&a);
+#endif
     } else {
         LOCK(pool);
         w->job = t;
-        pthread_cond_signal(&w->c);
+        cond_signal(&w->c);
         UNLOCK(pool);
     }
     bs_yield();
@@ -714,7 +844,11 @@ int32_t bs_width(void) {
     if (s_det) return 3;
 #endif
 #ifdef THREADS
+#ifdef _WIN32
+    long n = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     return n < 1 ? 1 : n > 256 ? 256 : (int32_t)n;
 #else
     return 1;
@@ -726,7 +860,7 @@ int32_t bs_width(void) {
 typedef struct waiter { thr* who; struct waiter* next; bool in; } waiter;
 typedef struct {
 #ifdef THREADS
-    pthread_mutex_t m;
+    mutex m;
 #endif
     waiter *first, *last;
 } monitor;
@@ -734,14 +868,14 @@ typedef struct {
 int64_t bs_mon_new(void) {
     monitor* m = bs_alloc(sizeof *m);
 #ifdef THREADS
-    pthread_mutex_init(&m->m, 0);
+    mutex_new(&m->m);
 #endif
     return (int64_t)(intptr_t)m;
 }
 void bs_mon_free(int64_t h) {
     monitor* m = (monitor*)(intptr_t)h;
 #ifdef THREADS
-    pthread_mutex_destroy(&m->m);
+    mutex_free(&m->m);
 #endif
     bs_free(m);
 }

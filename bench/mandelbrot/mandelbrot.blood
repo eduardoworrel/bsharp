@@ -1,0 +1,36 @@
+/// Points of the Mandelbrot set, one task per group of rows: independent work on every processor.
+namespace bench.mandelbrot
+
+struct Line { y: u64, size: u64 }
+
+fn row(l: Line) -> u64 {
+    let inside: u64 = 0
+    let size = l.size.to_f64()
+    let ci = 2.0 * l.y.to_f64() / size - 1.0
+    for x in 0..l.size {
+        let cr = 2.0 * x.to_f64() / size - 1.5
+        let zr: f64 = 0.0
+        let zi: f64 = 0.0
+        let i: u64 = 0
+        while i < 200 && zr * zr + zi * zi <= 4.0 {
+            let t = zr * zr - zi * zi + cr
+            zi = 2.0 * zr * zi + ci
+            zr = t
+            i += 1
+        }
+        if i == 200 { inside += 1 }
+    }
+    inside
+}
+
+fn run(size: u64) -> str needs { std.tasks.Tasks } {
+    let rows = Vec.with_capacity<Line>(size)
+    for y in 0..size { rows.push(Line { y, size }) }
+    let total: u64 = 0
+    for n in std.tasks.par_map_dynamic(rows, 8, row) { total += n }
+    "$total\n"
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { std.sys.Stdio.write_out(run(std.num.parse_u64(std.os.args()[0])?))? }
+}

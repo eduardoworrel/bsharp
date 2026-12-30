@@ -22,12 +22,12 @@ static void Show<T>(T v) { Console.WriteLine(Json.Write(v)); } //! BS7002
 static void Good<[Derives(typeof(Json))] T>(T v) { Console.WriteLine(Json.Write(v)); }
 static void Uses()
 {
-Console.WriteLine(Json.Write(new Plain())); //! BS7002
-Console.WriteLine(Json.Write(new List<Plain>())); //! BS7002
-Console.WriteLine(Json.Write(new Box<Plain> { Value = new Plain() })); //! BS7002
-Console.WriteLine(Json.Write(new Box<int> { Value = 1 }));
-Good(new Plain()); //! BS7002
-Good(new Box<int> { Value = 1 });
+    Console.WriteLine(Json.Write(new Plain())); //! BS7002
+    Console.WriteLine(Json.Write(new List<Plain>())); //! BS7002
+    Console.WriteLine(Json.Write(new Box<Plain> { Value = new Plain() })); //! BS7002
+    Console.WriteLine(Json.Write(new Box<int> { Value = 1 }));
+    Good(new Plain()); //! BS7002
+    Good(new Box<int> { Value = 1 });
 }
 static bool Less() => new Plain() < new Plain(); //! CS0019
 
