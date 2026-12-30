@@ -99,7 +99,7 @@ To share something that changes, use a type made for it:
 | `Shared<T>` | One value with several owners. |
 | `Semaphore`, `Latch`, `CancelSource` | Permits, waiting for a count, stopping work from outside. |
 
-The value inside a `Mutex<T>` is only reachable while it is locked, so it is not possible to forget the lock.
+The value inside a `Mutex<T>` is only reachable while it is locked, so it is not possible to forget the lock. `IntoInner` ends the mutex and gives the value back.
 
 ```csharp
 using System.Threading;
@@ -116,7 +116,7 @@ scope
         sums.With((mut s) => s.Add(sum));
     };
 }
-Console.WriteLine(sums.Lock().Value.Sum());
+Console.WriteLine((move sums).IntoInner().Sum());
 ```
 
 ```output

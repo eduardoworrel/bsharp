@@ -1,0 +1,6 @@
+  items = [0]
+  size = 2
+panic: expected [0], got []
+  replay: bsharp test examples/failing/pages.bs -k "the pages together are the whole list" --replay bs1_BAEAAAE
+FAIL the pages together are the whole list (case 1)
+0 passed, 1 failed

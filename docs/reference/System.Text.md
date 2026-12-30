@@ -113,8 +113,11 @@ struct JsonReader : IShapeReader<JsonError>
     mut long ReadInt(long min, long max) fails JsonError;
     mut ulong ReadUInt(ulong max) fails JsonError;
     mut double ReadFloat() fails JsonError;
+    mut string ReadNumber() fails JsonError;
     mut char ReadChar() fails JsonError;
     mut string ReadText() fails JsonError;
+    /// Base64; a list of numbers is accepted too.
+    mut byte[]? ReadBytes() fails JsonError;
     mut int ReadChoice(Shape shape) fails JsonError;
     mut void BeginSequence() fails JsonError;
     mut bool NextItem() fails JsonError;
@@ -209,8 +212,11 @@ struct JsonWriter : IShapeWriter
     mut void UInt(ulong value);
     /// JSON has no infinities and no NaN: they become `null`.
     mut void Float(double value);
+    mut void Number(string digits);
     mut void Char(char value);
     mut void Text(string value);
+    /// Base64, as most programs expect.
+    mut bool Bytes(byte[] value);
     mut void Choice(Shape shape, int index, long value);
     mut void BeginSequence(int count);
     mut void Item();
@@ -224,6 +230,14 @@ struct JsonWriter : IShapeWriter
     mut void BeginCase(Shape sum, int index);
     mut void EndCase(Shape sum, int index);
 }
+```
+
+## NormalizationForm
+
+The normal forms of Unicode: C joins letters and marks and D separates them; the K forms also replace variants.
+
+```csharp
+enum NormalizationForm { FormC = 1, FormD = 2, FormKC = 5, FormKD = 6 }
 ```
 
 ## StringBuilder

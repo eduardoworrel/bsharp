@@ -3,14 +3,15 @@
 
 A ```csharp block must compile on its own, and its tests must pass. With an ```output block right after it, it runs and must print that.
 Lines that end in `//! CODE` must give exactly that error, as in tests/errors. `<!-- part -->` before a block says that it is not a whole program.
-Programs in examples/ (except rejected/, see run-errors.py) must pass its tests, and print examples/expected/NAME.out where that file exists.
+Programs in examples/ (except rejected/, see run-errors.py) must pass their tests, and print examples/expected/NAME.out where that file exists.
+The tests of examples/failing/ must fail, with the report in examples/expected/NAME.out.
 Every diagnostic of the compiler must be explained in docs/guide/diagnostics.md. Arguments choose files: eng/run-guide.py ownership.md services.bs
 """
 import glob, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOL = [ROOT + "/bsharp"]
+TOOL = [os.environ.get("BSHARP") or ROOT + "/bsharp"]
 BLOCK = re.compile(r"(<!-- part -->\n)?^```csharp\n(.*?)^```\n(?:\n```output\n(.*?)^```$)?", re.S | re.M)
 
 
@@ -48,6 +49,13 @@ def example(file):
     return None if (status, out) == (0, open(want).read()) else f"exit {status}, printed\n{out}{err}"
 
 
+def failing(file):
+    name = os.path.relpath(file, ROOT).replace(os.sep, "/")
+    r = subprocess.run([*TOOL, "test", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120, cwd=ROOT)
+    want = open(f"{ROOT}/examples/expected/{os.path.basename(file)[:-3]}.out").read()
+    return None if r.returncode and r.stdout == want else f"exit {r.returncode}, printed\n{r.stdout}instead of\n{want}"
+
+
 def main():
     chosen = lambda f: not sys.argv[1:] or os.path.basename(f) in sys.argv[1:]
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(os.cpu_count()) as pool:
@@ -57,7 +65,8 @@ def main():
             for m in BLOCK.finditer(text):
                 name = f"{os.path.basename(f)}:{text.count(chr(10), 0, m.start()) + 1}"
                 if not m[1]: jobs.append((name, pool.submit(check, name, m[2], m[3], folder)))
-        for f in filter(chosen, sorted(set(glob.glob(ROOT + "/examples/**/*.bs", recursive=True)) - set(glob.glob(ROOT + "/examples/rejected/*.bs")))): jobs.append((os.path.basename(f), pool.submit(example, f)))
+        for f in filter(chosen, sorted(set(glob.glob(ROOT + "/examples/**/*.bs", recursive=True)) - set(glob.glob(ROOT + "/examples/rejected/*.bs")))):
+            jobs.append((os.path.basename(f), pool.submit(failing if os.path.basename(os.path.dirname(f)) == "failing" else example, f)))
         bad = 0
         for name, job in jobs:
             if problem := job.result(): bad += 1; print(f"FAIL {name}\n" + "\n".join("     " + l for l in problem.strip().split("\n")[:25]))

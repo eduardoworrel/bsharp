@@ -438,6 +438,15 @@ class Picture
     /// `y` is the line the letters stand on.
     mut void Text(double x, double y, string text, double size, Color color, TextLook look = TextLook.None, double opacity = 1.0);
     static double TextWidth(string text, double size, TextLook look = TextLook.None);
+    /// Whether the text goes from right to left: its first letter decides.
+    static bool FromRight(string text);
+    /// How far from the left of a line of text the caret stands before the character at `at`.
+    static double CaretX(string text, int at, double size, TextLook look = TextLook.None);
+    /// The place in a line of text nearest to `x`.
+    static int OffsetAt(string text, double x, double size, TextLook look = TextLook.None);
+    /// The `index`th stretch that a part of a line covers, from the left; false when there are no more.
+    /// A part has several when the line mixes directions.
+    static bool TextSpan(string text, int from, int to, int index, double size, TextLook look, mut double left, mut double right);
     Color At(int x, int y);
     /// Writes a PNG file. False when it could not.
     bool Save(string path);
@@ -608,15 +617,18 @@ static class TerminalApp
 ## TextLine
 
 Bytes [Start, Start + Length) of a text, shown on one line `Width` wide.
+`Right`: the line belongs to a text that goes from right to left.
 
 ```csharp
-record struct TextLine(int Start, int Length, int Width);
+record struct TextLine(int Start, int Length, int Width, bool Right = false);
 ```
 
 ## TextLook
 
+`FromRight` and `FromLeft` give the direction of a line; without them its first letter decides.
+
 ```csharp
-enum TextLook { None = 0, Bold = 1, Italic = 2, Mono = 4 }
+enum TextLook { None = 0, Bold = 1, Italic = 2, Mono = 4, FromRight = 8, FromLeft = 16 }
 ```
 
 ## TextMessage<M>
@@ -637,6 +649,12 @@ interface TextMetrics
     int BorderSize { get; }
     int TextWidth(string text, Style style);
     int LineHeight(Style style);
+    /// Whether the text goes from right to left.
+    bool FromRight(string text);
+    /// How far from the left the caret stands before the character at `at` of a line. `right`: the direction of the line.
+    int CaretX(string line, int at, Style style, bool right);
+    /// The place in a line nearest to `x`.
+    int OffsetAt(string line, int x, Style style, bool right);
     /// Room a control needs around its text.
     int ControlWidth(NodeKind kind);
     int ControlHeight(NodeKind kind);
