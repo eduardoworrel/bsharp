@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Microsoft.CodeAnalysis.CSharp</RootNamespace>
+    <AssemblyName>Microsoft.CodeAnalysis.CSharp</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\Portable\Microsoft.CodeAnalysis.csproj" />
+    <InternalsVisibleTo Include="BSharp.Compiler" />
+    <InternalsVisibleTo Include="BSharp.Tests" />
+    <EmbeddedResource Update="CSharpResources.resx" LogicalName="Microsoft.CodeAnalysis.CSharp.CSharpResources.resources" />
+  </ItemGroup>
+  <Import Project="..\CSharpAnalyzerDriver\CSharpAnalyzerDriver.projitems" Label="Shared" />
+</Project>
