@@ -1,5 +1,6 @@
 // Property tests: a test with parameters runs with many values, and a failure is cut down to the simplest one.
 //   bsharp test examples/properties.bs
+// failing/pages.bs has the same program with a mistake in it.
 using System.Collections.Generic;
 using System.Testing;
 
