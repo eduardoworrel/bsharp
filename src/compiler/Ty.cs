@@ -261,15 +261,33 @@ public sealed class Ty
             case TyKind.Param: return !Param!.HasUnmanagedTypeConstraint && !Param.HasAttribute("OwnedAttribute");
             case TyKind.View or TyKind.Ref or TyKind.Pointer or TyKind.Delegate: return true;
             case TyKind.Array: return Elem!.HoldsViews;
-            case TyKind.Interface: return Args.Any(a => a.HoldsViews);
+            case TyKind.Interface: _holds = false; return Args.Any(a => a.HoldsViews) || ShowsBorrow;
             case TyKind.Struct or TyKind.Class or TyKind.Case:
                 _holds = false;
                 if (Def!.HasAttribute("HoldsBorrowsAttribute")) return true;
                 // A raw pointer inside a type is an implementation detail: type arguments and safe fields are what count.
-                return Args.Any(a => a.HoldsViews) || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.HoldsViews) || (BaseClass?.HoldsViews ?? false);
+                return Args.Any(a => a.HoldsViews) || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.HoldsViews) || (BaseClass is { Def.SpecialType: not SpecialType.System_Object } b && b.HoldsViews) || ShowsBorrow;
             case TyKind.Sum: _holds = false; return Cases.Any(c => c.HoldsViews);
             default: return false;
         }
+    }
+
+    private bool? _shows;
+    /// <summary>Some borrow is written in the type or in the classes it may stand for, whatever its type parameters are.</summary>
+    public bool ShowsBorrow => _shows ??= Shows([]);
+    private bool Shows(HashSet<Ty> seen, bool asBase = false)
+    {
+        if (!seen.Add(this)) return false;
+        return Kind switch
+        {
+            TyKind.View or TyKind.Ref or TyKind.Delegate => true,
+            TyKind.Array => Elem!.Shows(seen),
+            TyKind.Sum => Cases.Any(c => c.Shows(seen)),
+            TyKind.Struct or TyKind.Class or TyKind.Case or TyKind.Interface => Def!.HasAttribute("HoldsBorrowsAttribute") || Args.Any(a => a.Shows(seen))
+                || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.Shows(seen)) || BaseClass?.Shows(seen, true) == true
+                || !asBase && (Kind == TyKind.Interface || Kind == TyKind.Class && !Def.IsSealed) && Models.Derived(Def).Any(d => Of(d).Shows(seen)),
+            _ => false,
+        };
     }
 
     private string? _notShareable;

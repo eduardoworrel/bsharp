@@ -82,13 +82,13 @@ public sealed record RTag(Place Place, int Case) : Rvalue(Ty.Bool);
 public sealed record RArray(Operand Length, Ty Ty) : Rvalue(Ty);
 public sealed record RArrayLength(Place Array) : Rvalue(Ty.I32);
 /// <summary>
-/// Borrowed: lives in the creator's frame. Owned: on the heap, owns its captures. Task: on the heap, runs once on another
+/// Borrowed: lives in the creator's frame. Stored: on the heap, borrows. Owned: on the heap, owns its captures. Task: on the heap, runs once on another
 /// task and may borrow, because the task ends before the borrows do. Concurrent: borrowed, but called by several tasks at once.
 /// </summary>
-public enum ClosureMode { Borrowed, Owned, Task, Concurrent }
-public sealed record RClosure(MirBody Body, ImmutableArray<Operand> Captures, ClosureMode Mode, Ty Ty) : Rvalue(Ty)
+public enum ClosureMode { Borrowed, Stored, Owned, Task, Concurrent }
+public sealed record RClosure(MirBody Body, ImmutableArray<Operand> Captures, ClosureMode Mode, Place? Frame, Ty Ty) : Rvalue(Ty)
 {
-    public bool OnHeap => Mode is ClosureMode.Owned or ClosureMode.Task;
+    public bool OnHeap => Mode is ClosureMode.Owned or ClosureMode.Stored or ClosureMode.Task;
 }
 public sealed record RMethodGroup(MethodRef Method, ImmutableArray<Operand> Receiver, Ty Ty) : Rvalue(Ty);
 public sealed record RBox(Operand A, Ty Ty) : Rvalue(Ty);
