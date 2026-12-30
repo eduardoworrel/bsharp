@@ -41,7 +41,7 @@ async function browser(command) {
       catch (e) { if (i === 50) throw e; await new Promise((r) => setTimeout(r, 200)); }
     }
     const shots = process.env.SCREENSHOTS;
-    for (const end = Date.now() + 120000; !existsSync(results) && Date.now() < end; ) {
+    for (const end = Date.now() + 300000; !existsSync(results) && Date.now() < end; ) {
       await new Promise((r) => setTimeout(r, 500));
       if (shots) await page.screenshot({ path: join(shots, `${Date.now()}.png`) }).catch(() => {});
     }

@@ -31,7 +31,9 @@ internal sealed class Evaluator(Inspector inspector, Func<string, Value?> lookup
             case ThisExpressionSyntax: return lookup("this") ?? throw new DebugError("there is no `this` here");
             case IdentifierNameSyntax n: return Name(n.Identifier.ValueText);
             case MemberAccessExpressionSyntax m: return Member(m);
-            case ElementAccessExpressionSyntax { ArgumentList.Arguments: [var a] } x: return Index(Eval(x.Expression), Number(Eval(a.Expression)));
+            case ElementAccessExpressionSyntax { ArgumentList.Arguments: [var a] } x: 
+                var indexed = Eval(x.Expression);
+                return !indexed.IsConstant && inspector.Entries(indexed) is { } d ? Entry(d.Keys, d.Values, Eval(a.Expression)) : Index(indexed, Number(Eval(a.Expression)));
             case PrefixUnaryExpressionSyntax u: return Unary(u.OperatorToken.Text, Eval(u.Operand));
             case BinaryExpressionSyntax b: return Binary(b);
             case ConditionalExpressionSyntax c: return Eval(Truth(Eval(c.Condition)) ? c.WhenTrue : c.WhenFalse);
@@ -73,7 +75,7 @@ internal sealed class Evaluator(Inspector inspector, Func<string, Value?> lookup
         if (target.IsConstant) return target.Constant is string s && name == "Length" ? Value.Of((long)Encoding.UTF8.GetByteCount(s)) : null;
         var v = inspector.Bare(target);
         if (v.Type!.Kind == "string") return name == "Length" ? Value.Of(LengthOf(v)) : null;
-        if (v.Type.Kind == "array") return name == "Length" ? Value.Of(inspector.Sequence(v)!.Value.Count) : null;
+        if (v.Type.Kind == "array") return name == "Length" ? Value.Of(inspector.Sequence(v)!.Count) : null;
         if (v.Type.IsObject) v = inspector.Object(v) ?? throw new DebugError($"cannot read `{name}`: the value is null");
         if (v.Type!.Def == "System.Nullable") return name switch { "HasValue" => Value.Of(!inspector.IsNull(v)), "Value" => Field(v, "value"), _ => null };
         if (v.Type.Kind == "sum" && inspector.Case(v) is { } c && Field(c, name) is { } payload) return payload;
@@ -89,6 +91,16 @@ internal sealed class Evaluator(Inspector inspector, Func<string, Value?> lookup
     private long LengthOf(Value text) => Encoding.UTF8.GetByteCount(inspector.Text(text) ?? throw new DebugError("the string is null"));
 
     private static Value? Field(Value v, string name) => v.Type!.Fields.FirstOrDefault(f => f.Name == name) is { } f ? new Value(f.Type, v.Address + (ulong)f.Offset, f.Nullable) : null;
+
+    private Value Entry(Inspector.Items keys, Inspector.Items values, Value key)
+    {
+        for (long i = 0; i < keys.Count; i++)
+        {
+            var k = inspector.Element(keys, i);
+            if (IsText(k) ? IsText(key) && inspector.Text(k) == inspector.Text(key) : inspector.Scalar(k) is { } x ? x.Equals(inspector.Scalar(key)) : inspector.Show(k, 9) == inspector.Show(key, 9)) return inspector.Element(values, i);
+        }
+        throw new DebugError($"there is no key {inspector.Show(key)}");
+    }
 
     private Value Index(Value target, long i)
     {

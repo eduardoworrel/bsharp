@@ -467,10 +467,14 @@ public sealed class DebugAdapter
         foreach (var (i, f) in Lldb.Stack(thread).Index())
         {
             var c = (f.Str("name") ?? "").Split('(')[0].Split('`')[^1];
-            if (!_info!.Functions.TryGetValue(c, out var function) || f.At("source").Str("path") is not { } path || path.EndsWith("<generated>")) continue;
+            if (!_info!.Functions.TryGetValue(c, out var function)) continue;
+            // An instruction the C compiler made up has no line: the function is still known.
+            var path = f.At("source").Str("path") ?? function.File;
+            if (path is null || path.EndsWith("<generated>")) continue;
+            bool placed = f.At("source").Str("path") != null && f.Int("line") > 0;
             int id = f.Int("id")!.Value;
-            _frames[id] = new FrameView(this, id, function, f.Int("line") ?? 0);
-            var o = new JsonObject { ["id"] = id, ["index"] = i, ["name"] = function.Name, ["line"] = f.Int("line"), ["column"] = 0, ["source"] = new JsonObject { ["name"] = Path.GetFileName(path), ["path"] = path } };
+            _frames[id] = new FrameView(this, id, function, placed ? f.Int("line")!.Value : 0);
+            var o = new JsonObject { ["id"] = id, ["index"] = i, ["name"] = function.Name, ["line"] = placed ? f.Int("line") : function.Line, ["column"] = 0, ["source"] = new JsonObject { ["name"] = Path.GetFileName(path), ["path"] = path } };
             if (function.Library) { o["presentationHint"] = "subtle"; o["source"]!["presentationHint"] = "deemphasize"; }
             r.Add(o);
         }
@@ -510,7 +514,7 @@ public sealed class DebugAdapter
 
         private List<(string, string, Value)> Load()
         {
-            var visible = function.Locals.Where(v => line >= v.From && line <= v.To).ToList();
+            var visible = function.Locals.Where(v => line == 0 || line >= v.From && line <= v.To).ToList();
             var at = owner.Lldb.Locals(id, [.. visible.Select(v => v.C!), .. function.Captures.Count > 0 ? ["l1"] : Array.Empty<string>()]);
             var r = new List<(string Name, string Kind, Value Value)>();
             if (function.Captures.Count > 0 && at.TryGetValue("l1", out ulong self))
@@ -568,7 +572,7 @@ public sealed class DebugAdapter
         if (Values.HasChildren(v))
         {
             reference = Reference((start, count) => Values.Children(v, start, count).Select(c => (c.Name, c.Value, path is null ? null : c.Name[0] == '[' ? path + c.Name : path + "." + c.Name)));
-            if (Values.Sequence(v) is { Count: var n }) o["indexedVariables"] = n;
+            if ((Values.Sequence(v)?.Count ?? Values.Entries(v)?.Keys.Count) is { } n) o["indexedVariables"] = n;
         }
         o["variablesReference"] = reference;
         return o;

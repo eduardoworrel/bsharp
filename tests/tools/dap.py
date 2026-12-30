@@ -186,6 +186,27 @@ Console.WriteLine(box.Name); //@ a
 
 
 @test
+def shows_collections(_):
+    s = Session('''var ages = new Dictionary<string, int>(); ages["ana"] = 30; ages["rui"] = 41; ages["eva"] = 7; ages.Remove("rui");
+var seen = new HashSet<int>(); seen.Add(5); seen.Add(6);
+var line = new Queue<string>(); for (int i = 0; i < 4; i++) line.Enqueue($"q{i}"); line.Dequeue(); line.Dequeue(); for (int i = 4; i < 6; i++) line.Enqueue($"q{i}");
+var pile = new Stack<int>(); pile.Push(1); pile.Push(2);
+var empty = new Dictionary<int, int>();
+Console.WriteLine($"{ages.Count}{seen.Count}{line.Count}{pile.Count}{empty.Count}"); //@ a
+''', ["a"])
+    s.stop()
+    got = s.values()
+    want = {"ages": '(2) { "ana": 30, "eva": 7 }', "seen": "(2) [5, 6]", "line": '(4) ["q2", "q3", "q4", "q5"]', "pile": "(2) [2, 1]", "empty": "(0) {}"}
+    equal(want, {k: got[k] for k in want})
+    ages = next(v for v in s.scope() if v["name"] == "ages")
+    equal([('["ana"]', "30"), ('["eva"]', "7")], [(v["name"], v["value"]) for v in s.variables(ages["variablesReference"])])
+    equal("7", s.eval('ages["eva"]'))
+    assert "no key" in s.eval('ages["rui"]')
+    equal("6", s.eval("seen.Count + line.Count"))
+    s.close()
+
+
+@test
 def says_when_a_value_was_moved(_):
     s = Session('static void Take(move string s) { }\nstatic void F()\n{\n    string s = "a" + 1; //@ a\n    Take(move s); //@ b\n    Console.WriteLine("x"); //@ c\n}\nF();\n', ["a", "b", "c"])
     s.stop()

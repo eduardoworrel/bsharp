@@ -59,19 +59,60 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
         return new Value(t.Cases[tag], t.Boxed ? backend.Pointer(at) : at);
     }
 
-    /// <summary>Elements of an array or list: first address, count and type.</summary>
-    public (ulong First, long Count, TypeInfo Elem)? Sequence(Value v)
+    /// <summary>Elements in order: how many, of what type and where each one is.</summary>
+    public sealed record Items(long Count, TypeInfo Elem, Func<long, ulong> At);
+
+    /// <summary>Elements of an array or a collection that has only elements.</summary>
+    public Items? Sequence(Value v)
     {
         v = Bare(v);
         if (v.Type is not { } t) return null;
-        if (t.Kind == "array") return (backend.Pointer(v.Address), BitConverter.ToInt64(backend.Read(v.Address + 8, 8)), t.Elem!);
-        if (t.Def != "System.Collections.Generic.List" || Object(v) is not { } o) return null;
-        var items = t.Fields.First(f => f.Name == "_items");
-        var count = t.Fields.First(f => f.Name == "_count");
-        return (backend.Pointer(o.Address + (ulong)items.Offset), BitConverter.ToInt32(backend.Read(o.Address + (ulong)count.Offset, 4)), items.Type.Elem!);
+        if (t.Kind == "array") return Dense(backend.Pointer(v.Address), BitConverter.ToInt64(backend.Read(v.Address + 8, 8)), t.Elem!);
+        if (!t.IsObject || !t.Def.StartsWith("System.Collections.Generic.") || Object(v) is not { } o) return null;
+        switch (t.Def["System.Collections.Generic.".Length..])
+        {
+            case "List": return Dense(backend.Pointer(Member(o, "_items").Address), Number(o, "_count"), Member(o, "_items").Type!.Elem!);
+            case "Queue":
+                var (first, elem) = (backend.Pointer(Member(o, "_items").Address), Member(o, "_items").Type!.Elem!);
+                long head = Number(o, "_head"), capacity = Number(o, "_capacity");
+                return new(Number(o, "_count"), elem, i => first + (ulong)((head + i) % capacity * elem.Size));
+            case "Stack": return Sequence(Member(o, "_items")) is { } s ? s with { At = i => s.At(s.Count - 1 - i) } : null; // the top first
+            case "HashSet": return Entries(Member(o, "_map"))?.Keys;
+        }
+        return null;
     }
 
-    public Value Element((ulong First, long Count, TypeInfo Elem) s, long i) => new(s.Elem, s.First + (ulong)(i * s.Elem.Size));
+    private static Items Dense(ulong first, long count, TypeInfo elem) => new(count, elem, i => first + (ulong)(i * elem.Size));
+    private long Number(Value o, string field) => (long)Scalar(Member(o, field))!;
+
+    /// <summary>Keys and values of a dictionary, in the order they were added.</summary>
+    public (Items Keys, Items Values)? Entries(Value v)
+    {
+        v = Bare(v);
+        if (v.Type is not { IsObject: true, Def: "System.Collections.Generic.Dictionary" } || Object(v) is not { } o) return null;
+        long count = Number(o, "_count"), used = Number(o, "_used");
+        Value keys = Member(o, "_keys"), values = Member(o, "_values");
+        ulong k = backend.Pointer(keys.Address), x = backend.Pointer(values.Address), hashes = backend.Pointer(Member(o, "_hashes").Address);
+        // Removed entries stay in place with a zero hash, so positions are looked up only as far as needed.
+        var live = new List<long>();
+        long next = 0;
+        long Entry(long i)
+        {
+            if (count == used) return i;
+            while (live.Count <= i)
+            {
+                if (next >= used) throw new DebugError("the dictionary is being changed");
+                int n = (int)Math.Min(64, used - next);
+                var block = backend.Read(hashes + (ulong)(next * 8), n * 8);
+                for (int j = 0; j < n; j++) if (BitConverter.ToUInt64(block, j * 8) != 0) live.Add(next + j);
+                next += n;
+            }
+            return live[(int)i];
+        }
+        return (new(count, keys.Type!.Elem!, i => k + (ulong)(Entry(i) * keys.Type.Elem!.Size)), new(count, values.Type!.Elem!, i => x + (ulong)(Entry(i) * values.Type.Elem!.Size)));
+    }
+
+    public Value Element(Items s, long i) => new(s.Elem, s.At(i));
 
     /// <summary>Text, null for a null string.</summary>
     public string? Text(Value v)
@@ -164,6 +205,12 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
             var items = Enumerable.Range(0, (int)Math.Min(q.Count, Preview)).Select(i => Show(Element(q, i), depth - 1));
             return $"({q.Count}) [{string.Join(", ", items)}{(q.Count > Preview ? ", …" : "")}]";
         }
+        if (Entries(v) is { } d)
+        {
+            if (depth == 0) return $"({d.Keys.Count}) {{{(d.Keys.Count > 0 ? "…" : "")}}}";
+            var entries = Enumerable.Range(0, (int)Math.Min(d.Keys.Count, Preview)).Select(i => $"{Show(Element(d.Keys, i), depth - 1)}: {Show(Element(d.Values, i), depth - 1)}");
+            return $"({d.Keys.Count}) {{ {string.Join(", ", entries)}{(d.Keys.Count > Preview ? ", …" : "")} }}".Replace("{  }", "{}");
+        }
         if (t.IsObject)
         {
             if (Object(v) is not { } o) return "null";
@@ -246,6 +293,12 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
         {
             long end = count > 0 ? Math.Min(q.Count, start + count) : Math.Min(q.Count, start + MaxItems);
             for (long i = start; i < end; i++) yield return ($"[{i}]", Element(q, i));
+            yield break;
+        }
+        if (Entries(v) is { } d)
+        {
+            long end = Math.Min(d.Keys.Count, start + (count > 0 ? count : MaxItems));
+            for (long i = start; i < end; i++) yield return ($"[{Show(Element(d.Keys, i), 1)}]", Element(d.Values, i));
             yield break;
         }
         var t = v.Type!;

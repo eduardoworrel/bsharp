@@ -31,7 +31,7 @@ public static class Formatter
 
     private sealed class Pass(SyntaxNode root, SourceText text)
     {
-        private sealed record Open(SyntaxToken Token, int Line);
+        private sealed record Open(SyntaxToken Token, int Line, int Item);
 
         private readonly List<TextChange> _changes = [];
         private readonly Dictionary<int, int> _indent = []; // new indentation of each line that starts with code
@@ -84,8 +84,8 @@ public static class Formatter
                 else if (Gap(previous, t) is { } gap && OnlySpaces(end, t.SpanStart)) Replace(end, t.SpanStart, gap);
                 else if (!OnlySpaces(end, t.SpanStart)) Between(end, t.SpanStart, 0, false);
                 if (starts) item = line;
-                if (closes) _open.Pop();
-                if (!text && t.Text is "{" or "(" or "[") _open.Push(new(t, line));
+                if (closes) item = _open.Pop().Item; // back in the item that the bracket is part of
+                if (!text && t.Text is "{" or "(" or "[") _open.Push(new(t, line, item));
                 fresh = Ends(t);
                 previous = t;
                 end = t.Span.End;
