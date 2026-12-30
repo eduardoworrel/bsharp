@@ -16,8 +16,12 @@ public sealed class Affected
     private readonly List<string> _initializers;
     private readonly string _base;
 
-    /// <summary>Runtime functions whose result does not depend only on the program.</summary>
-    private static readonly HashSet<string> s_outside = ["bs_read_line", "bs_args", "bs_arg_count", "bs_wait_fd", "bs_block_enter"];
+    /// <summary>Whether a C function gives results that do not depend only on the program. When in doubt it does, and the test always runs.</summary>
+    private bool IsOutside(string f) => _foreign.Contains(f) ? !s_pure.Contains(f) && !s_purePrefixes.Any(p => f.StartsWith(p, StringComparison.Ordinal))
+        : f.StartsWith("bs_tty_", StringComparison.Ordinal) || f is "bs_read_line" or "bs_args" or "bs_arg_count" or "bs_wait_fd" or "bs_block_enter";
+    private static readonly string[] s_purePrefixes = ["bsio_utf", "bsbytes_"];
+    private static readonly HashSet<string> s_pure = ["sqrt", "cbrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "exp", "exp2", "log", "log2", "log10", "pow", "hypot",
+        "floor", "ceil", "trunc", "round", "rint", "nearbyint", "fabs", "fmod", "fma", "ldexp", "copysign", "remainder", "memcpy", "memmove", "memcmp", "memset", "memchr", "strlen"];
 
     public Affected(string c, string setup)
     {
@@ -100,7 +104,7 @@ public sealed class Affected
                 return true;
             }
             text.Append(s);
-            return !_foreign.Contains(s) && !s_outside.Contains(s);
+            return !IsOutside(s);
         }
         var entry = new Chunk();
         entry.Text.Append(row);

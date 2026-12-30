@@ -1,0 +1,4 @@
+namespace System.Runtime.CompilerServices;
+
+/// A layer that reaches the real operating system. Packages need a grant to construct it.
+public sealed class HostAttribute : System.Attribute { }

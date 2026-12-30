@@ -55,9 +55,12 @@ public static class Driver
         finally { if (temp) Directory.Delete(Path.GetDirectoryName(output)!, true); }
     }
 
+    // Node 22 sometimes crashes when an instance ends inside another one while its garbage collector works on other threads.
+    private static readonly string[] s_nodeForTests = ["--single-threaded-gc"];
+
     private static int Run(BuildOptions o, IEnumerable<string> args)
     {
-        var info = o.Wasm ? new ProcessStartInfo("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. args]) : new ProcessStartInfo(o.Output, args);
+        var info = o.Wasm ? new ProcessStartInfo("node", ["--no-warnings", .. o.Tests ? s_nodeForTests : [], Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. args]) : new ProcessStartInfo(o.Output, args);
         using var p = Process.Start(info)!;
         p.WaitForExit();
         return p.ExitCode;
@@ -103,7 +106,7 @@ public static class Driver
         var cfile = o.Output + ".c";
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, Path.Combine(rt, "bsrt.c"), Path.Combine(rt, "bstask.c"), Path.Combine(rt, "bstest.c"), "-o", o.Output, "-fno-strict-aliasing"];
+        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", o.Output, "-fno-strict-aliasing"];
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"]);
@@ -115,6 +118,10 @@ public static class Driver
         if (!o.KeepC) File.Delete(cfile);
         return true;
     }
+
+    /// <summary>runtime/bsrt.c and bstask.c, plus runtime/NAME.c for every NAME whose functions (`bs_NAME_...`) the program calls.</summary>
+    private static IEnumerable<string> RuntimeFiles(string dir, string c)
+        => Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n && (n is "bsrt" or "bstask" || c.Contains(n.StartsWith("bs") ? n.Split('_')[0] + "_" : $"bs_{n}_")));
 
     public static string Render(Diag d)
     {

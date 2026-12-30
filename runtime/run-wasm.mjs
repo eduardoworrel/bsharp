@@ -1,5 +1,5 @@
 // Runs a WASI program: node run-wasm.mjs program.wasm [args...]
-// Tests run in instances of their own (bstest.c), because a panic ends the instance.
+// Tests run in instances of their own (test.c), because a panic ends the instance.
 import { openSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { WASI } from 'node:wasi';
@@ -12,7 +12,7 @@ let nothing;
 function run(args, shared, quiet) {
   if (quiet) nothing ??= openSync('/dev/null', 'w');
   const wasi = new WASI({
-    version: 'preview1', args: [file, ...args], env: process.env, preopens: { '/': '/', '.': '.' }, returnOnExit: true,
+    version: 'preview1', args: [file, ...args], env: { ...process.env, PWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true,
     ...(quiet ? { stdout: nothing, stderr: nothing } : {}),
   });
   let instance, at = -1;

@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace BSharp;
 
-/// <summary>Test programs, and the functions that draw a value of any type for property tests (runtime/bstest.c).</summary>
+/// <summary>Test programs, and the functions that draw a value of any type for property tests (runtime/test.c).</summary>
 public sealed partial class CGen
 {
     /// <summary>Table row and C function of each test, for <see cref="Affected"/>.</summary>
@@ -31,7 +31,7 @@ public sealed partial class CGen
             TestEntries.Add((row, f));
         }
         Drain();
-        return Finish($"static const bs_test tests[] = {{\n{entries}  {{0}}\n}};\nint main(int argc, char** argv) {{ bs_start(1, argv); bs_statics_init(); int r = bs_run_tests(tests, {tests.Count}, argc, argv); bs_statics_drop(); return bs_finish(r); }}\n");
+        return Finish($"static const bs_test tests[] = {{\n{entries}  {{0}}\n}};\nint main(int argc, char** argv) {{ bs_start(1, argv); bs_statics_init(); int r = bs_test_main(tests, {tests.Count}, argc, argv); bs_statics_drop(); return bs_finish(r); }}\n");
     }
 
     /// <summary>Draws the arguments, shows them when replaying, and calls the test.</summary>
@@ -49,7 +49,7 @@ public sealed partial class CGen
             var a = "a" + args.Count;
             if (IsTape(t)) { args.Add(declared.Kind == TyKind.Ref ? $"&{a}" : a); sb.Append($"  bs_obj* {a} = {TapeObject()};\n"); continue; }
             args.Add(declared.Kind == TyKind.Ref ? "&" + a : a);
-            sb.Append($"  bs_span_begin(3); {C(t)} {a} = {Arbitrary(t)}; bs_span_end(3);\n  if (bs_test_showing()) {{ bs_str s = {Show(t, a)}; bs_test_show({StrLit(p.Name)}, s); bs_str_drop(&s); }}\n");
+            sb.Append($"  bs_test_span_begin(3); {C(t)} {a} = {Arbitrary(t)}; bs_test_span_end(3);\n  if (bs_test_showing()) {{ bs_str s = {Show(t, a)}; bs_test_show({StrLit(p.Name)}, s); bs_str_drop(&s); }}\n");
             if (p.RefKind != RefKind.None || !p.IsMoveParam()) drops.Insert(0, t.NeedsDrop ? $"  {Drop(t, "&" + a)};\n" : "");
         }
         _code.Append(sb).Append($"  {target}({string.Join(", ", args)});\n{drops}}}\n");
@@ -77,17 +77,17 @@ public sealed partial class CGen
         t = t.Bare;
         switch (t.Kind)
         {
-            case TyKind.Bool: return "bs_draw_bool()";
-            case TyKind.Char: return "bs_draw_char()";
-            case TyKind.String: return "bs_draw_string()";
-            case TyKind.Float: return $"(({C(t)})bs_draw_double())";
+            case TyKind.Bool: return "bs_test_draw_bool()";
+            case TyKind.Char: return "bs_test_draw_char()";
+            case TyKind.String: return "bs_test_draw_string()";
+            case TyKind.Float: return $"(({C(t)})bs_test_draw_double())";
             case TyKind.Int: return Number(t, null, null);
         }
         if (Cannot(t) is { } why) { Errors.Add($"`{t}` cannot be drawn by a property test: {why}"); return C(t).EndsWith('*') ? "0" : $"({C(t)}){{0}}"; }
         return Fn("arb", t, $"{C(t)} $(void)", () =>
         {
             int kind = SpanKind(t) * (t.Kind == TyKind.Sum ? -1 : 1);
-            return $"  bs_span_begin({kind});\n  {C(t)} r;\n{Draw(t)}  bs_span_end({kind});\n  return r;\n";
+            return $"  bs_test_span_begin({kind});\n  {C(t)} r;\n{Draw(t)}  bs_test_span_end({kind});\n  return r;\n";
         }) + "()";
     }
 
@@ -99,7 +99,7 @@ public sealed partial class CGen
         if (hi < max) max = hi.Value;
         string L(decimal d) => d == long.MinValue ? "INT64_MIN" : d + "ll";
         var type = (t.Signed ? "int" : "uint") + t.Bits + "_t";
-        return t.Signed ? $"(({type})bs_draw_int({L(min)}, {L(max)}))" : $"(({type})bs_draw_uint({min}ull, {max}ull))";
+        return t.Signed ? $"(({type})bs_test_draw_int({L(min)}, {L(max)}))" : $"(({type})bs_test_draw_uint({min}ull, {max}ull))";
     }
 
     private MethodRef? OwnGenerator(Ty t)
@@ -144,14 +144,14 @@ public sealed partial class CGen
                       int64_t cap = 4;
                       r.p = bs_alloc_raw(cap * (int64_t)sizeof({{e}})); r.len = 0;
                       for (;;) {
-                        bs_span_begin(2);
-                        bool more = bs_draw_more(6);
+                        bs_test_span_begin(2);
+                        bool more = bs_test_draw_more(6);
                         if (more) {
                           if (r.len == cap) r.p = bs_realloc(r.p, (cap *= 2) * (int64_t)sizeof({{e}}));
                           r.p[r.len] = {{Arbitrary(t.Elem!)}};
                           r.len++;
                         }
-                        bs_span_end(2);
+                        bs_test_span_end(2);
                         if (!more) break;
                       }
 
@@ -159,12 +159,12 @@ public sealed partial class CGen
             case TyKind.Enum:
                 var values = t.Def!.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).Select(f => System.Convert.ToDecimal(f.ConstantValue)).Distinct().OrderBy(v => v != 0).ToList();
                 if (values.Count == 0) return "  r = 0;\n";
-                return $"  static const {C(t)} v[] = {{ {string.Join(", ", values.Select(v => v == long.MinValue ? "INT64_MIN" : v > long.MaxValue ? v + "ull" : v + "ll"))} }};\n  r = v[bs_tape_next({values.Count - 1})];\n";
+                return $"  static const {C(t)} v[] = {{ {string.Join(", ", values.Select(v => v == long.MinValue ? "INT64_MIN" : v > long.MaxValue ? v + "ull" : v + "ll"))} }};\n  r = v[bs_test_next({values.Count - 1})];\n";
             case TyKind.Sum:
                 // The smallest cases first, so that shrinking and deep nesting end in them.
                 var order = Enumerable.Range(0, t.Cases.Length).OrderBy(i => Reaches(t.Cases[i], t, [])).ThenBy(i => t.Cases[i].OwnFields.Length).ToList();
                 int flat = order.Count(i => !Reaches(t.Cases[i], t, []));
-                var sb = new StringBuilder($"  memset(&r, 0, sizeof r);\n  switch (bs_draw_case({flat}, {order.Count})) {{\n");
+                var sb = new StringBuilder($"  memset(&r, 0, sizeof r);\n  switch (bs_test_draw_case({flat}, {order.Count})) {{\n");
                 for (int k = 0; k < order.Count; k++)
                 {
                     int i = order[k];
@@ -175,7 +175,7 @@ public sealed partial class CGen
                 }
                 return sb.Append("  }\n").ToString();
         }
-        if (t.Def!.IsSystem("Nullable", 1)) return $"  memset(&r, 0, sizeof r);\n  if (bs_draw_bool()) {{ r.f_value = {Arbitrary(t.Args[0])}; r.f_hasValue = true; }}\n";
+        if (t.Def!.IsSystem("Nullable", 1)) return $"  memset(&r, 0, sizeof r);\n  if (bs_test_draw_bool()) {{ r.f_value = {Arbitrary(t.Args[0])}; r.f_hasValue = true; }}\n";
         if (t.Def.IsRefinement())
         {
             var f = t.OwnFields[0];

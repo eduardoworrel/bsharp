@@ -87,12 +87,12 @@ internal static class Draws
     internal static extern T Arbitrary<T>();
     internal static extern bool Same<T>(T a, T b);
     internal static bool Equal<T>(T a, T b) => Same(a, b);
-    [Native("bs_draw_int")] internal static extern long Int(long min, long max);
-    [Native("bs_draw_uint")] internal static extern ulong UInt(ulong min, ulong max);
-    [Native("bs_draw_bool")] internal static extern bool Bool();
-    [Native("bs_draw_more")] internal static extern bool More(int mean);
-    [Native("bs_span_begin")] internal static extern void SpanBegin(int kind);
-    [Native("bs_span_end")] internal static extern void SpanEnd(int kind);
+    [Native("bs_test_draw_int")] internal static extern long Int(long min, long max);
+    [Native("bs_test_draw_uint")] internal static extern ulong UInt(ulong min, ulong max);
+    [Native("bs_test_draw_bool")] internal static extern bool Bool();
+    [Native("bs_test_draw_more")] internal static extern bool More(int mean);
+    [Native("bs_test_span_begin")] internal static extern void SpanBegin(int kind);
+    [Native("bs_test_span_end")] internal static extern void SpanEnd(int kind);
     [Native("bs_test_reject")] internal static extern void Reject();
     [Native("bs_test_showing")] internal static extern bool Showing();
     [Native("bs_test_outermost")] internal static extern bool Outermost();

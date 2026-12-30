@@ -84,11 +84,11 @@ static thr* self(void) {
 // ---- deterministic scheduler ----
 
 static bool s_det;
+static int64_t s_clock;       // virtual time
 #ifdef THREADS
 static thr* s_all;            // tasks known to the scheduler, in creation order
 static thr* s_current;
 static int s_ids, s_outside, s_preemptions, s_bound = -1;
-static int64_t s_clock;
 static uint64_t s_seed;
 static bs_trace* s_trace;
 
@@ -162,7 +162,7 @@ void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) {
     s_current = me;
 }
 #else
-void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) { (void)seed; (void)bound; (void)trace; }
+void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) { (void)seed; (void)bound; (void)trace; s_det = true; s_clock = 0; }
 #endif
 
 /// Scheduling point.
@@ -231,7 +231,7 @@ static void park(thr* me, int64_t ns) {
     UNLOCK(me->m);
 #else
     if (ns == FOREVER) bs_fail("deadlock: waiting for a task that cannot run (tasks run in turn on WebAssembly)");
-    real_sleep(ns);
+    if (s_det) s_clock += ns; else real_sleep(ns);
 #endif
 }
 #ifdef THREADS
@@ -293,9 +293,7 @@ int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
 }
 
 int64_t bs_now(void) {
-#ifdef THREADS
     if (s_det) return s_clock;
-#endif
     return real_now();
 }
 

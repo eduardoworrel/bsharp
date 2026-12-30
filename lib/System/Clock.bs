@@ -1,0 +1,61 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+using System.Threading;
+
+/// Time as a service: a test provides a `ManualClock` and decides what time it is.
+public shareable service Clock
+{
+    DateTime Now();
+    /// Time since an arbitrary start; never goes back. Use it to measure.
+    TimeSpan Monotonic();
+    void Sleep(TimeSpan time);
+    /// How far local time is from UTC at a given moment.
+    TimeSpan UtcOffset(DateTime at);
+}
+
+[Host]
+public layer HostClock : Clock
+{
+    public DateTime Now()
+    {
+        int nanos = 0;
+        long seconds = Native.Wall(mut nanos);
+        return DateTime.FromUnixTime(seconds, nanos);
+    }
+    public TimeSpan Monotonic() => new TimeSpan(Native.Now());
+    public void Sleep(TimeSpan time) { if (time.Nanoseconds > 0) Native.Sleep(time.Nanoseconds); }
+    public TimeSpan UtcOffset(DateTime at) => TimeSpan.FromSeconds(Native.UtcOffset(at.ToUnixTimeSeconds()));
+
+    private static class Native
+    {
+        [Native("bsio_wall")] internal static extern long Wall(mut int nanos);
+        [Native("bsio_utc_offset")] internal static extern int UtcOffset(long at);
+        [Native("bs_now")] internal static extern long Now();
+        [Native("bs_sleep")] internal static extern bool Sleep(long ns);
+    }
+}
+
+/// Measures elapsed time.
+public readonly struct Stopwatch
+{
+    private readonly TimeSpan _start;
+    private Stopwatch(TimeSpan start) { _start = start; }
+    public static Stopwatch StartNew() needs Clock => new Stopwatch(Clock.Monotonic());
+    public TimeSpan Elapsed() needs Clock => Clock.Monotonic() - _start;
+}
+
+/// A clock that only moves when told to. `Sleep` moves it by the time asked and returns at once.
+public layer ManualClock(DateTime start) : Clock
+{
+    private readonly DateTime _start = start;
+    private readonly Atomic<long> _passed = new(0L);
+    private readonly Atomic<long> _offset = new(0L);
+
+    public DateTime Now() => _start + new TimeSpan(_passed.Load());
+    public TimeSpan Monotonic() => new TimeSpan(_passed.Load());
+    public void Sleep(TimeSpan time) { if (time > TimeSpan.Zero) Advance(time); }
+    public TimeSpan UtcOffset(DateTime at) => new TimeSpan(_offset.Load());
+    public void Advance(TimeSpan time) { _passed.Add(time.Nanoseconds); }
+    public void SetUtcOffset(TimeSpan offset) => _offset.Store(offset.Nanoseconds);
+}

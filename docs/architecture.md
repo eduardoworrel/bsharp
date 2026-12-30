@@ -64,6 +64,10 @@ Each borrow is a loan on a place. Each local carries the loans its value may hol
 
 Library attributes the compiler knows: `[Task]` parameter (closure runs once on another task and may borrow), `[Concurrent]` parameter (called by several tasks, so no `mut` captures), `[Shareable]` type (safe to share), `[HoldsBorrows]` type (keeps borrows its fields do not show, used until freed), `[Owned]` type parameter (cannot hold borrows). `CGen.Shared` checks captures after monomorphisation.
 
+## Tests
+
+`runtime/test.c` runs each test in a child process that shares one block of state with the runner. Everything a run decides comes from two tapes: the values a property draws and the task that runs next. Replay imposes the tapes; shrinking edits them (removes spans, lowers numbers) and keeps any edit that fails in the same way, so it knows nothing about types. `CGen.Arbitrary.cs` generates the drawing of each type from those numbers. `Affected.cs` hashes the C that each test reaches to decide what has to run.
+
 ## Generated intrinsics
 
 The generator writes display, equality, hashing, cloning and comparison for any type on demand (`CTypes.cs`: `Show`, `Equal`, `Hash`, `Clone`, `Compare`). An `extern` method without `[Native]` in the library maps to one of them by name. `[Native("symbol")]` calls C directly.
@@ -80,6 +84,7 @@ eng/b.sh                 build the compiler, print only errors
 ./bsharp test dir        run `test` blocks, one process per test
 ./bsharp corlib          check the base library
 eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them on WebAssembly
+eng/run-testing.py [-w]  tests/testing: what `bsharp test` prints, and which tests run after a change
 eng/run-errors.py        tests/errors: programs that must not compile
 eng/regen.sh             regenerate Roslyn's derived sources
 ```

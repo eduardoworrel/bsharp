@@ -82,4 +82,4 @@ var r = Task.WithTimeout(TimeSpan.FromSeconds(2.0), () => Fetch(u))?;
 - Cancelling is cooperative: waits (`Sleep`, `Receive`, `Send`, sockets) end early, and `Task.IsCancelled` tells the rest.
 - On WebAssembly a task runs to its end when it is created.
 
-`test` blocks run under a deterministic scheduler with virtual time. `bsharp test x.bs -- --seeds 100` tries other orders, `--seed N` repeats one, `--explore 2` visits every order with up to two preemptions, and `--threads` uses real threads.
+`test` blocks run under a deterministic scheduler with virtual time. A `test` with parameters is a property test. See [testing.md](testing.md).

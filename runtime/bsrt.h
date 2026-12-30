@@ -29,7 +29,7 @@ struct bs_type {
 // Closure header; the captures follow. drop == 0 means static or on the stack.
 typedef struct bs_fn { void* code; void (*drop)(struct bs_fn*); } bs_fn;
 
-// A test with parameters is a property: `run` draws them (bstest.c).
+// A test with parameters is a property: `run` draws them (test.c).
 typedef struct { const char* name; void (*run)(void); bool property; int32_t trials, timeout_ms; const char* skip; const char* const* replays; } bs_test;
 
 // ---- failure ----
@@ -142,6 +142,7 @@ bs_str bs_buf_done(bs_sbuf* b);
 
 void bs_sb_append(bs_obj* sb, bs_str s);
 void bs_sb_append_char(bs_obj* sb, uint32_t c);
+void bs_sb_append_byte(bs_obj* sb, uint8_t b);
 bs_str bs_sb_to_string(uint8_t* data, int32_t len);
 
 // ---- process ----
@@ -153,28 +154,44 @@ bs_str* bs_args(void);
 int64_t bs_arg_count(void);
 int bs_finish(int code);
 void bs_flush(void);
+void bs_at_exit(void (*f)(void)); // also runs on failure; at most 8, each once
 int64_t bs_live(void);
 extern void (*bs_failure_hook)(const char* message, int len, bool runtime);
 
-// ---- tests (bstest.c) ----
+// ---- tests (test.c) ----
 
-int bs_run_tests(const bs_test* tests, int count, int argc, char** argv);
-uint64_t bs_tape_next(uint64_t max);
-void bs_span_begin(int32_t kind); // negative: a sum type, whose nesting is limited
-void bs_span_end(int32_t kind);
-bool bs_draw_more(int32_t mean);
-bool bs_draw_bool(void);
-int32_t bs_draw_case(int32_t flat, int32_t all);
-int64_t bs_draw_int(int64_t lo, int64_t hi);
-uint64_t bs_draw_uint(uint64_t lo, uint64_t hi);
-double bs_draw_double(void);
-uint32_t bs_draw_char(void);
-bs_str bs_draw_string(void);
+int bs_test_main(const bs_test* tests, int count, int argc, char** argv);
+uint64_t bs_test_next(uint64_t max);
+void bs_test_span_begin(int32_t kind); // negative: a sum type, whose nesting is limited
+void bs_test_span_end(int32_t kind);
+bool bs_test_draw_more(int32_t mean);
+bool bs_test_draw_bool(void);
+int32_t bs_test_draw_case(int32_t flat, int32_t all);
+int64_t bs_test_draw_int(int64_t lo, int64_t hi);
+uint64_t bs_test_draw_uint(uint64_t lo, uint64_t hi);
+double bs_test_draw_double(void);
+uint32_t bs_test_draw_char(void);
+bs_str bs_test_draw_string(void);
 void bs_test_reject(void);
 bool bs_test_showing(void);
 bool bs_test_outermost(void);
 void bs_test_show(bs_str name, bs_str value);
 void bs_test_reach(bs_str name, bool hit);
+
+// ---- modules: runtime/NAME.c is linked when the program uses bs_NAME_... ----
+
+int32_t bs_text_char_width(uint32_t c);
+int32_t bs_text_cluster(bs_str s, int32_t at, int32_t* width);
+int32_t bs_text_width(bs_str s);
+
+int64_t bs_tty_now(void);
+void bs_tty_write(bs_str s);
+bool bs_tty_is_terminal(void);
+void bs_tty_size(int32_t* w, int32_t* h);
+bool bs_tty_enter(bs_str on, bs_str off);
+void bs_tty_leave(void);
+int32_t bs_tty_read(bs_str* into, int32_t timeout);
+int32_t bs_tty_colors(void);
 
 // ---- tasks (bstask.c) ----
 

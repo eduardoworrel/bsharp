@@ -89,10 +89,10 @@ static uint64_t next(uint64_t max, int weight) {
     st->max[i] = max;
     return v;
 }
-uint64_t bs_tape_next(uint64_t max) { return next(max, 0); }
+uint64_t bs_test_next(uint64_t max) { return next(max, 0); }
 
 /// A span groups the draws of one value, so shrinking can remove or replace it as a whole.
-void bs_span_begin(int32_t kind) {
+void bs_test_span_begin(int32_t kind) {
     if (!s_drawing) bs_fail("a Tape can only be used inside a property test");
     s_depth++;
     if (kind < 0) s_sums++;
@@ -100,7 +100,7 @@ void bs_span_begin(int32_t kind) {
     st->span[st->spans] = (span){ st->len, -1, kind, s_span };
     s_span = st->spans++;
 }
-void bs_span_end(int32_t kind) {
+void bs_test_span_end(int32_t kind) {
     s_depth--;
     if (kind < 0) s_sums--;
     if (s_span < 0 || st->span[s_span].kind != kind) return; // the list of spans was full
@@ -109,17 +109,17 @@ void bs_span_end(int32_t kind) {
 }
 
 /// Whether a list or text goes on. Values nested deeper are shorter.
-bool bs_draw_more(int32_t mean) {
+bool bs_test_draw_more(int32_t mean) {
     int deep = s_depth > 1 ? s_depth - 1 : 0;
     int m = deep > 7 ? 0 : (mean * (1 + (int)(s_drawn % 4))) / 2 >> deep / 2;
     return next(1, m == 0 ? 1 : 1024 * m / (m + 1));
 }
-bool bs_draw_bool(void) { return next(1, 512); }
+bool bs_test_draw_bool(void) { return next(1, 512); }
 /// Case of a sum type: the first `flat` options do not contain the type itself.
-int32_t bs_draw_case(int32_t flat, int32_t all) { return (int32_t)next((uint64_t)((flat > 0 && s_sums > 5 ? flat : all) - 1), 0); }
+int32_t bs_test_draw_case(int32_t flat, int32_t all) { return (int32_t)next((uint64_t)((flat > 0 && s_sums > 5 ? flat : all) - 1), 0); }
 
 /// The number closest to zero is the simplest; then come 1, -1, 2, -2...
-int64_t bs_draw_int(int64_t lo, int64_t hi) {
+int64_t bs_test_draw_int(int64_t lo, int64_t hi) {
     if (lo > hi) bs_fail("empty range: the first limit is above the second");
     uint64_t n = (uint64_t)hi - (uint64_t)lo;
     uint64_t c = next(n, 0);
@@ -130,15 +130,15 @@ int64_t bs_draw_int(int64_t lo, int64_t hi) {
     c -= both;
     return (int64_t)(below > above ? 0 - c : c);
 }
-uint64_t bs_draw_uint(uint64_t lo, uint64_t hi) {
+uint64_t bs_test_draw_uint(uint64_t lo, uint64_t hi) {
     if (lo > hi) bs_fail("empty range: the first limit is above the second");
     return lo + next(hi - lo, 0);
 }
-double bs_draw_double(void) {
+double bs_test_draw_double(void) {
     static const double special[] = { 0.5, 0.1, -0.0, DBL_EPSILON, DBL_MIN, 4.9406564584124654e-324, DBL_MAX, -DBL_MAX, 9007199254740993.0, INFINITY, -INFINITY, NAN };
     switch (next(3, 0)) {
-        case 0: return (double)bs_draw_int(-1000, 1000);
-        case 1: return (double)bs_draw_int(-1000000, 1000000) / 100.0;
+        case 0: return (double)bs_test_draw_int(-1000, 1000);
+        case 1: return (double)bs_test_draw_int(-1000000, 1000000) / 100.0;
         case 2: return special[next(sizeof special / sizeof *special - 1, 0)];
         default: {
             uint64_t b = next(UINT64_MAX, 0);
@@ -149,7 +149,7 @@ double bs_draw_double(void) {
     }
 }
 /// 'a' is the simplest; then letters, digits, the rest of ASCII and all of Unicode.
-uint32_t bs_draw_char(void) {
+uint32_t bs_test_draw_char(void) {
     uint32_t c = next(15, 0) < 13 ? (uint32_t)next(94, 0) : 95 + (uint32_t)next(0x10ffff - 0x800 - 95, 0);
     if (c < 26) return 'a' + c;
     if (c < 36) return '0' + c - 26;
@@ -158,17 +158,17 @@ uint32_t bs_draw_char(void) {
     c = c < 95 + 32 ? c - 95 : c;                 // controls
     return c < 0xd800 ? c : c + 0x800;
 }
-bs_str bs_draw_string(void) {
+bs_str bs_test_draw_string(void) {
     bs_sbuf b = { 0 };
-    bs_span_begin(1);
+    bs_test_span_begin(1);
     for (;;) {
-        bs_span_begin(2);
-        bool more = bs_draw_more(6);
-        if (more) bs_buf_take(&b, bs_char_to_string(bs_draw_char()));
-        bs_span_end(2);
+        bs_test_span_begin(2);
+        bool more = bs_test_draw_more(6);
+        if (more) bs_buf_take(&b, bs_char_to_string(bs_test_draw_char()));
+        bs_test_span_end(2);
         if (!more) break;
     }
-    bs_span_end(1);
+    bs_test_span_end(1);
     return bs_buf_done(&b);
 }
 
@@ -685,7 +685,7 @@ static const char* usage =
     "options after --: [name] [--list] [--trials N] [--for SECONDS] [--seed N] [--seeds N] [--explore [N]] [--threads]\n"
     "                  [--replay TOKEN] [--shrink N] [--timeout SECONDS]\n";
 
-int bs_run_tests(const bs_test* tests, int count, int argc, char** argv) {
+int bs_test_main(const bs_test* tests, int count, int argc, char** argv) {
     s_tests = tests;
     bs_failure_hook = on_failure;
 #ifdef __wasm__
