@@ -1,0 +1,102 @@
+namespace System.UI;
+
+public enum KeyCode
+{
+    Char, Enter, Tab, Backspace, Delete, Insert, Escape, Up, Down, Left, Right, Home, End, PageUp, PageDown,
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+}
+
+[Flags] public enum KeyMods { None = 0, Shift = 1, Alt = 2, Ctrl = 4, Super = 8 }
+
+/// A key press. `Char` holds the character when `Code` is `KeyCode.Char`.
+public record struct Key(KeyCode Code, char Char, KeyMods Mods)
+{
+    public static Key Of(char c) => new Key(KeyCode.Char, c, KeyMods.None);
+    public static Key Of(KeyCode code, KeyMods mods = KeyMods.None) => new Key(code, '\0', mods);
+    public static Key Ctrl(char c) => new Key(KeyCode.Char, c, KeyMods.Ctrl);
+    public static Key Alt(char c) => new Key(KeyCode.Char, c, KeyMods.Alt);
+    public static Key Enter => Of(KeyCode.Enter);
+    public static Key Tab => Of(KeyCode.Tab);
+    public static Key Escape => Of(KeyCode.Escape);
+    public static Key Backspace => Of(KeyCode.Backspace);
+    public static Key Up => Of(KeyCode.Up);
+    public static Key Down => Of(KeyCode.Down);
+    public static Key Left => Of(KeyCode.Left);
+    public static Key Right => Of(KeyCode.Right);
+
+    public bool Has(KeyMods mod) => (Mods & mod) != KeyMods.None;
+    /// The key types its character: no Ctrl, Alt or Super held.
+    public bool IsText => Code == KeyCode.Char && (Mods & (KeyMods.Ctrl | KeyMods.Alt | KeyMods.Super)) == KeyMods.None;
+
+    public override string ToString()
+    {
+        var sb = new System.Text.StringBuilder();
+        if (Has(KeyMods.Ctrl)) sb.Append("Ctrl+");
+        if (Has(KeyMods.Alt)) sb.Append("Alt+");
+        if (Has(KeyMods.Super)) sb.Append("Super+");
+        if (Has(KeyMods.Shift)) sb.Append("Shift+");
+        if (Code != KeyCode.Char) sb.Append($"{Code}");
+        else if (Char == ' ') sb.Append("Space");
+        else sb.Append(Char);
+        return sb.ToString();
+    }
+}
+
+public enum PointerKind { Down, Up, Move, Wheel }
+public enum PointerButton { None, Left, Middle, Right }
+
+/// Mouse or touch. Coordinates are the backend's own: cells in a terminal, pixels in a window.
+public record struct Pointer(PointerKind Kind, PointerButton Button, int X, int Y, int WheelX, int WheelY, KeyMods Mods);
+
+/// Text as people see it: whole characters (grapheme clusters) and the columns they take.
+public static class TextUnits
+{
+    /// Columns the text takes in a terminal.
+    [System.Runtime.CompilerServices.Native("bs_text_width")] public static extern int Width(string text);
+    /// Columns of a single character: 0, 1 or 2.
+    [System.Runtime.CompilerServices.Native("bs_text_char_width")] public static extern int Width(char c);
+    /// End of the visible character that starts at `at`.
+    [System.Runtime.CompilerServices.Native("bs_text_cluster")] public static extern int Next(string text, int at, mut int width);
+
+    public static int Next(string text, int at) { int w = 0; return Next(text, at, mut w); }
+
+    /// Start of the visible character that ends at `at`.
+    public static int Previous(string text, int at)
+    {
+        // A line break always separates characters, so it is a safe place to start from.
+        int i = LineStart(text, Math.Max(0, at - 1));
+        while (true)
+        {
+            int n = Next(text, i);
+            if (n >= at || n >= text.Length) return Math.Min(i, at);
+            i = n;
+        }
+    }
+
+    public static int LineStart(string text, int at) { int i = at; while (i > 0 && text[i - 1] != 10) i--; return i; }
+    public static int LineEnd(string text, int at) { int i = at; while (i < text.Length && text[i] != 10) i++; return i; }
+
+    // Bytes above 127 belong to letters often enough to count as part of a word.
+    private static bool IsWord(byte b) => b >= 128 || b == 95 || char.IsLetterOrDigit((char)b);
+    public static int WordLeft(string text, int at)
+    {
+        int i = at;
+        while (i > 0 && !IsWord(text[i - 1])) i--;
+        while (i > 0 && IsWord(text[i - 1])) i--;
+        return i;
+    }
+    public static int WordRight(string text, int at)
+    {
+        int i = at;
+        while (i < text.Length && !IsWord(text[i])) i++;
+        while (i < text.Length && IsWord(text[i])) i++;
+        return i;
+    }
+    /// Moves an offset back to the start of the character it falls in.
+    public static int Align(string text, int at)
+    {
+        int i = Math.Min(Math.Max(at, 0), text.Length);
+        while (i > 0 && i < text.Length && (text[i] & 0xc0) == 0x80) i--;
+        return i;
+    }
+}

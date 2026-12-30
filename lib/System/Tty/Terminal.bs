@@ -1,0 +1,121 @@
+namespace System.Tty;
+
+using System.Collections.Generic;
+using System.UI;
+using System.Runtime.CompilerServices;
+
+public record struct Size(int Width, int Height);
+
+/// Modes to turn on while a program owns the terminal.
+public struct TerminalModes
+{
+    /// Draws on a separate screen; what was there comes back at the end.
+    public bool FullScreen;
+    public bool Mouse;
+    /// Pasted text arrives whole, as `TerminalEvent.Paste`.
+    public bool Paste;
+    /// Reports when the terminal window gains or loses focus.
+    public bool Focus;
+    /// Tells Ctrl+Enter from Enter and similar pairs, where the terminal can.
+    public bool KeyDetails;
+
+    public static TerminalModes App => new TerminalModes { FullScreen = true, Mouse = true, Paste = true, Focus = true, KeyDetails = true, AskBackground = true };
+
+    /// Asks for the background colour; terminals that know it answer with `TerminalEvent.Background`.
+    public bool AskBackground;
+
+    public string On()
+    {
+        var sb = new System.Text.StringBuilder();
+        if (FullScreen) sb.Append("\e[?1049h");
+        if (Mouse) sb.Append("\e[?1000h\e[?1002h\e[?1003h\e[?1006h");
+        if (Paste) sb.Append("\e[?2004h");
+        if (Focus) sb.Append("\e[?1004h");
+        if (KeyDetails) sb.Append("\e[>1u");
+        if (AskBackground) sb.Append("\e]11;?\e\\");
+        return sb.ToString();
+    }
+    public string Off()
+    {
+        var sb = new System.Text.StringBuilder();
+        if (KeyDetails) sb.Append("\e[<u");
+        if (Focus) sb.Append("\e[?1004l");
+        if (Paste) sb.Append("\e[?2004l");
+        if (Mouse) sb.Append("\e[?1006l\e[?1003l\e[?1002l\e[?1000l");
+        sb.Append("\e[0m\e[?25h");
+        if (FullScreen) sb.Append("\e[?1049l");
+        return sb.ToString();
+    }
+}
+
+/// Control of a terminal: size, modes, output and input events.
+public service Terminal
+{
+    Size Size();
+    /// Colours it can show: 0 none, 1 basic, 2 palette of 256, 3 RGB.
+    int Colors();
+    /// Takes the terminal over. False when input or output is not a terminal.
+    mut bool Enter(TerminalModes modes);
+    /// Gives the terminal back as it was. Also happens by itself if the program fails.
+    mut void Leave();
+    mut void Write(string text);
+    /// Next event, or none after `timeout` milliseconds (-1 waits forever).
+    mut Option<TerminalEvent> Read(int timeout);
+    /// Milliseconds of a clock that only moves forward.
+    long Now();
+}
+
+/// The terminal the program runs in.
+public sealed layer SystemTerminal : Terminal
+{
+    private InputDecoder _input = new();
+
+    public Size Size()
+    {
+        int w = 0;
+        int h = 0;
+        Native.Size(mut w, mut h);
+        return new Size(w, h);
+    }
+    public int Colors() => Native.Colors();
+    public mut bool Enter(TerminalModes modes) => Native.Enter(modes.On(), modes.Off());
+    public mut void Leave() => Native.Leave();
+    public mut void Write(string text) => Native.Write(text);
+    public long Now() => Native.Now();
+
+    public mut Option<TerminalEvent> Read(int timeout)
+    {
+        // A terminal sends the whole sequence of a key at once; a pause means the Escape key itself.
+        const int EscapePause = 30;
+        long end = timeout < 0 ? long.MaxValue : Native.Now() + timeout;
+        while (_input.IsEmpty)
+        {
+            int wait = timeout < 0 ? -1 : (int)Math.Max(0L, end - Native.Now());
+            bool escape = _input.IsWaiting && (wait < 0 || wait > EscapePause);
+            if (escape) wait = EscapePause;
+            string bytes = "";
+            switch (Native.Read(mut bytes, wait))
+            {
+                case 0:
+                    if (_input.IsWaiting) { _input.Flush(); break; }
+                    return Option<TerminalEvent>.None;
+                case 1: _input.Feed(bytes); break;
+                case 2: return Option<TerminalEvent>.Some(TerminalEvent.Resized);
+                default: return Option<TerminalEvent>.Some(TerminalEvent.Closed);
+            }
+        }
+        return Option<TerminalEvent>.Some(_input.Take());
+    }
+
+    internal static class Native
+    {
+        [Native("bs_tty_now")] internal static extern long Now();
+        [Native("bs_tty_write")] internal static extern void Write(string text);
+        [Native("bs_tty_is_terminal")] internal static extern bool IsTerminal();
+        [Native("bs_tty_size")] internal static extern void Size(mut int width, mut int height);
+        [Native("bs_tty_enter")] internal static extern bool Enter(string on, string off);
+        [Native("bs_tty_leave")] internal static extern void Leave();
+        [Native("bs_tty_read")] internal static extern int Read(mut string bytes, int timeout);
+        [Native("bs_tty_colors")] internal static extern int Colors();
+    }
+}
