@@ -82,13 +82,13 @@ test "lengths of time"
 }
 
 @derive(Json)
-class Picture { public byte[] Data { get; set; } = []; public byte[]? Small { get; set; } }
+class Photo { public byte[] Data { get; set; } = []; public byte[]? Small { get; set; } }
 test "bytes are base64"
 {
-    var p = new Picture { Data = new byte[] { 0, 255, 7 } };
+    var p = new Photo { Data = new byte[] { 0, 255, 7 } };
     Assert.Equal("{\"Data\":\"AP8H\",\"Small\":null}", Json.Write(p));
-    Assert.True(Bytes.Equal(p.Data, Json.Parse<Picture>("{\"Data\":\"AP8H\"}")?.Data));
-    Assert.True(Bytes.Equal(p.Data, Json.Parse<Picture>("{\"Data\":[0,255,7]}")?.Data));
-    Assert.Equal(0, Json.Parse<Picture>("{\"Data\":\"\"}")?.Data.Length);
-    Assert.Equal("this is not base64 at line 1, column 9", Json.Parse<Picture>("{\"Data\":\"A\"}").Error.ToString());
+    Assert.True(Bytes.Equal(p.Data, Json.Parse<Photo>("{\"Data\":\"AP8H\"}")?.Data));
+    Assert.True(Bytes.Equal(p.Data, Json.Parse<Photo>("{\"Data\":[0,255,7]}")?.Data));
+    Assert.Equal(0, Json.Parse<Photo>("{\"Data\":\"\"}")?.Data.Length);
+    Assert.Equal("this is not base64 at line 1, column 9", Json.Parse<Photo>("{\"Data\":\"A\"}").Error.ToString());
 }
