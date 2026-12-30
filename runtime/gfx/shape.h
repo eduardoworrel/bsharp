@@ -9,8 +9,9 @@ typedef struct {
     uint16_t g, lig;           // lig: marks and ligatures of the same letters share a number
     uint8_t cls;               // 1 base, 2 ligature, 3 mark, 4 part
     uint8_t comps, comp;       // parts of a ligature; for a mark, the part it belongs to
+    uint8_t piece;             // which of the glyphs that took the place of one
     uint8_t cat, pos, syl;     // Indic: kind of character, place in the syllable, number of the syllable
-    bool hidden, ligated, cursive;
+    bool hidden, ligated, cursive, changed;
 } letter;
 typedef struct { const font* f; letter* v; int n, cap; uint16_t ligs; bool rtl; } letters;
 typedef struct { span t; uint32_t at, mask, filter; int type, flag; bool pos, syllable, joiners; } lookup;
@@ -39,7 +40,7 @@ static void classify(const letters* b, letter* e) {
     uint32_t def = u16(b->f->gdef, 4);
     if (def) e->cls = (uint8_t)class_of(b->f->gdef, def, e->g);
 }
-static void put_glyph(letters* b, int i, uint32_t g) { b->v[i].g = (uint16_t)g; b->v[i].hidden = false; classify(b, &b->v[i]); }
+static void put_glyph(letters* b, int i, uint32_t g) { b->v[i].g = (uint16_t)g; b->v[i].hidden = false; b->v[i].changed = true; classify(b, &b->v[i]); }
 static void open_gap(letters* b, int at, int more) {
     if (b->n + more > b->cap) { b->cap = (b->n + more) * 2; b->v = realloc(b->v, (size_t)b->cap * sizeof *b->v); }
     memmove(b->v + at + more, b->v + at, (size_t)(b->n - at) * sizeof *b->v); b->n += more;
@@ -91,7 +92,7 @@ static bool match_around(const letters* b, const lookup* l, int i, int step, int
         const letter* e = &b->v[j];
         int s = visible(b, l, e, true);
         if (s == SKIPPED) continue;
-        if (l->syllable && e->syl != syl) return false;
+        if (l->syllable && syl >= 0 && e->syl != syl) return false;
         if (wanted(l->t, how, base, u16(l->t, o + 2 * (uint32_t)k), e->g)) break;
         if (s == SEEN) return false;
     }
@@ -142,8 +143,8 @@ static int context_rules(letters* b, const lookup* l, int i, uint32_t set, int h
         p = input + 2 * (inputs - 1);
         if (chained) { aheads = u16(t, p); after = p + 2; p = after + 2 * aheads; uses = u16(t, p); p += 2; }
         if (!match_input(b, l, i, (int)inputs, how, in, input, at)) continue;
-        int syl = b->v[i].syl;
-        if (chained && !(match_around(b, l, i, -1, (int)backs, how, back, before, syl) && match_around(b, l, at[inputs - 1], 1, (int)aheads, how, ahead, after, syl))) continue;
+        int syl = b->v[i].syl, next = at[inputs - 1] == i ? syl : -1; // as in HarfBuzz, what follows several glyphs may be of another syllable
+        if (chained && !(match_around(b, l, i, -1, (int)backs, how, back, before, syl) && match_around(b, l, at[inputs - 1], 1, (int)aheads, how, ahead, after, next))) continue;
         return apply_nested(b, l, at, (int)inputs, p, (int)uses, depth);
     }
     return 0;
@@ -168,8 +169,8 @@ static int apply_context(letters* b, const lookup* l, uint32_t o, int i, bool ch
     uint32_t input = p; p += 2 * inputs;
     if (chained) { aheads = u16(t, p); after = p + 2; p = after + 2 * aheads; uses = u16(t, p); p += 2; }
     if (!inputs || coverage(t, o + u16(t, input), g) < 0 || !match_input(b, l, i, (int)inputs, BY_COVERAGE, o, input + 2, at)) return 0;
-    int syl = b->v[i].syl;
-    if (!match_around(b, l, i, -1, (int)backs, BY_COVERAGE, o, before, syl) || !match_around(b, l, at[inputs - 1], 1, (int)aheads, BY_COVERAGE, o, after, syl)) return 0;
+    int syl = b->v[i].syl, next = at[inputs - 1] == i ? syl : -1; // as in HarfBuzz, what follows several glyphs may be of another syllable
+    if (!match_around(b, l, i, -1, (int)backs, BY_COVERAGE, o, before, syl) || !match_around(b, l, at[inputs - 1], 1, (int)aheads, BY_COVERAGE, o, after, next)) return 0;
     return apply_nested(b, l, at, (int)inputs, p, (int)uses, depth);
 }
 
@@ -223,7 +224,7 @@ static int substitute(letters* b, const lookup* l, int type, uint32_t o, int i, 
             if (n == 0) { close_gap(b, i, 1); return i ? i : -1; }
             if (n > 1) open_gap(b, i, n - 1);
             letter e = b->v[i + n - 1];
-            for (int j = 0; j < n; j++) { b->v[i + j] = e; put_glyph(b, i + j, u16(t, s + 2 + 2 * (uint32_t)j)); if (n > 1) { b->v[i + j].ligated = false; if (e.cls == 2) b->v[i + j].cls = 1; } }
+            for (int j = 0; j < n; j++) { b->v[i + j] = e; put_glyph(b, i + j, u16(t, s + 2 + 2 * (uint32_t)j)); if (n > 1) { b->v[i + j].piece = (uint8_t)j; b->v[i + j].ligated = false; if (e.cls == 2) b->v[i + j].cls = 1; } }
             return i + n;
         }
         case 3: { uint32_t s = o + u16(t, o + 6 + 2 * k); if (k >= u16(t, o + 4) || !u16(t, s)) return 0; put_glyph(b, i, u16(t, s + 2)); return i + 1; }
@@ -379,6 +380,7 @@ static uint32_t language(span t, uint32_t script) { // the default language of t
     }
     return found;
 }
+static bool knows_script(span t, uint32_t script) { uint32_t list = u16(t, 4), n = u16(t, list); for (uint32_t i = 0; i < n; i++) if (u32(t, list + 2 + 6 * i) == script) return true; return false; }
 typedef struct { uint16_t index; uint32_t mask; } use;
 static int collect(span t, uint32_t lang, const feature* want, int n, use* out, int most) {
     int count = 0; uint32_t list = u16(t, 6);
@@ -688,6 +690,20 @@ static const feature s_first[] = { { T4("ccmp"), 1 }, { T4("locl"), 1 } }, s_mar
 #define RUN(list, syllable, joiners) run_features(b, f->gsub, tag, false, list, (int)(sizeof(list) / sizeof *(list)), syllable, joiners)
 
 #include "southeast.h"
+#include "universal.h"
+
+// A vowel letter with a sign that would make it look like another letter: the sign gets a circle of its own.
+static const uint32_t s_mistakes[][2] = {
+    {0x905,0x93a}, {0x905,0x93b}, {0x905,0x93e}, {0x905,0x945}, {0x905,0x946}, {0x905,0x949}, {0x905,0x94a}, {0x905,0x94b}, {0x905,0x94c}, {0x905,0x94f}, {0x905,0x956}, {0x905,0x957},
+    {0x906,0x93a}, {0x906,0x945}, {0x906,0x946}, {0x906,0x947}, {0x906,0x948}, {0x909,0x941}, {0x90f,0x945}, {0x90f,0x946}, {0x90f,0x947}, {0x985,0x9be}, {0x98b,0x9c3}, {0x98c,0x9e2},
+    {0xa05,0xa3e}, {0xa05,0xa48}, {0xa05,0xa4c}, {0xa72,0xa3f}, {0xa72,0xa40}, {0xa72,0xa47}, {0xa73,0xa41}, {0xa73,0xa42}, {0xa73,0xa4b}, {0xa85,0xabe}, {0xa85,0xac5}, {0xa85,0xac7},
+    {0xa85,0xac8}, {0xa85,0xac9}, {0xa85,0xacb}, {0xa85,0xacc}, {0xb05,0xb3e}, {0xb0f,0xb57}, {0xb13,0xb57}, {0xb85,0xbc2}, {0xc12,0xc4c}, {0xc12,0xc55}, {0xc89,0xcbe}, {0xc8b,0xcbe},
+    {0xc92,0xccc}, {0xd07,0xd57}, {0xd09,0xd57}, {0xd0e,0xd46}, {0xd12,0xd3e}, {0xd12,0xd57}, {0xd85,0xdcf}, {0xd85,0xdd0}, {0xd85,0xdd1}, {0xd8b,0xddf}, {0xd8d,0xdd8}, {0xd8f,0xddf},
+    {0xd91,0xdca}, {0xd91,0xdd9}, {0xd91,0xdda}, {0xd91,0xddc}, {0xd91,0xddd}, {0xd91,0xdde}, {0xd94,0xddf}, {0x11005,0x11038}, {0x1100b,0x1103e}, {0x1100f,0x11042}, {0x11200,0x1122c}, {0x11200,0x11231},
+    {0x11200,0x11233}, {0x11206,0x1122c}, {0x112b0,0x112e0}, {0x112b0,0x112e5}, {0x112b0,0x112e6}, {0x112b0,0x112e7}, {0x112b0,0x112e8}, {0x11481,0x114b0}, {0x1148b,0x114ba}, {0x1148d,0x114ba}, {0x114aa,0x114b5}, {0x114aa,0x114b6},
+    {0x11600,0x11639}, {0x11600,0x1163a}, {0x11601,0x11639}, {0x11601,0x1163a}, {0x11680,0x116ad}, {0x11680,0x116b4}, {0x11680,0x116b5}, {0x11686,0x116b2},
+};
+static bool mistake(uint32_t a, uint32_t b) { for (size_t i = 0; i < sizeof s_mistakes / sizeof *s_mistakes; i++) if (s_mistakes[i][0] == a && s_mistakes[i][1] == b) return true; return false; }
 
 static bool own_mark(uint32_t c) { return c == 0x654 || c == 0x655 || c == 0x658 || c == 0x6dc || c == 0x6e3 || c == 0x6e7 || c == 0x6e8 || (c >= 0x8ca && c <= 0x8cf) || c == 0x8d3 || c == 0x8f3; }
 
@@ -695,11 +711,12 @@ static bool own_mark(uint32_t c) { return c == 0x654 || c == 0x655 || c == 0x658
 static void shape(letters* b, int script) {
     const font* f = b->f; uint32_t tag = s_script_tags[script];
     bool is_indic = script >= SC_DEVA && script <= SC_SINH;
-    bool is_southeast = script >= SC_TIBT && script <= SC_KHMR;
+    bool is_southeast = script >= SC_TIBT && script <= SC_KHMR, is_universal = script >= SC_JOINED && script < SC_REST;
+    if ((is_indic || is_universal) && glyph_of(f, 0x25cc)) for (int i = 0; i + 1 < b->n; i++) if (mistake(b->v[i].c, b->v[i + 1].c)) { open_gap(b, i + 1, 1); b->v[i + 1] = b->v[i]; b->v[i + 1].c = 0x25cc; i++; }
     for (int i = 0; i < b->n; i++) {
         uint32_t c = b->v[i].c, x, y;
         if (script == SC_KHMR && (c == 0x17be || c == 0x17bf || c == 0x17c0 || c == 0x17c4 || c == 0x17c5)) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = 0x17c1; i++; continue; } // the half on the left
-        if (((is_indic && char_of(c)->syllabic == SY_M) || (script == SC_TIBT && c >= 0xf43)) && decompose(c, &x, &y)) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = x; b->v[i + 1].c = y; i--; continue; }
+        if (((is_indic && char_of(c)->syllabic == SY_M) || (script == SC_TIBT && c >= 0xf43) || is_universal) && decompose(c, &x, &y)) { open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = x; b->v[i + 1].c = y; i--; continue; }
         if ((c == 0xe33 || c == 0xeb3)) { // the vowel "am" is a ring over the letter, under any tone, and a sign after it
             open_gap(b, i, 1); b->v[i] = b->v[i + 1]; b->v[i].c = c == 0xe33 ? 0xe4d : 0xecd; b->v[i + 1].c = c - 1;
             for (int j = i; j > 0; j--) { uint32_t t = b->v[j - 1].c & ~0x80u; if (!((t >= 0xe34 && t <= 0xe37) || (t >= 0xe47 && t <= 0xe4e) || t == 0xe31)) break; uint32_t o = b->v[j].c; b->v[j].c = b->v[j - 1].c; b->v[j - 1].c = o; }
@@ -727,7 +744,7 @@ static void shape(letters* b, int script) {
         if (end > i) i = end - 1;
     }
     for (int i = 0; i + 1 < b->n; i++) { // letters with a mark that the font has as one
-        if (is_indic && char_of(b->v[i].c)->syllabic == SY_M) continue;
+        if ((is_indic && char_of(b->v[i].c)->syllabic == SY_M) || (is_universal && char_of(b->v[i].c)->flags & CH_MARK)) continue;
         for (int j = i + 1, before = -1; j < b->n;) {
             const char_info* k = char_of(b->v[j].c);
             uint32_t whole = k->order == 0 && j > i + 1 ? 0 : before >= k->order ? 0 : compose(b->v[i].c, b->v[j].c);
@@ -741,7 +758,9 @@ static void shape(letters* b, int script) {
         if (m && glyph_of(f, m)) e->c = m;
         set_char(b, e, e->c); e->mask |= M_ALL;
     }
-    if (f->gsub.n) {
+    // Without the script, a font shapes by its rules for any, unless it has none.
+    bool as_universal = is_universal && (knows_script(f->gsub, tag) || !(knows_script(f->gsub, T4("DFLT")) || knows_script(f->gsub, T4("latn"))));
+    if (f->gsub.n || as_universal) {
         if (is_indic) {
             const indic* k = &s_indic[script - SC_DEVA];
             RUN(s_first, true, false);
@@ -761,17 +780,18 @@ static void shape(letters* b, int script) {
             static const feature calt[] = { { T4("calt"), 1 }, { T4("rclt"), 1 } }, liga[] = { { T4("liga"), 1 }, { T4("clig"), 1 }, { T4("mset"), 1 } };
             (void)rest; RUN(calt, false, false); RUN(liga, false, false);
         } else if (is_southeast) southeast(b, script);
+        else if (as_universal) universal(b, script);
         else {
             static const feature all[] = { COMMON }, left[] = { COMMON, { T4("rtla"), 1 }, { T4("rtlm"), 1 } };
             if (b->rtl) RUN(left, false, false); else RUN(all, false, false);
         }
     }
     letter* v = b->v;
-    for (int i = 0; i < b->n; i++) { v[i].adv = v[i].hidden || (v[i].cls == 3 && (script == SC_MYMR || script == SC_TIBT)) ? 0 : advance_units(f, v[i].g); v[i].dx = v[i].dy = v[i].chain = 0; }
+    for (int i = 0; i < b->n; i++) { v[i].adv = v[i].hidden || (v[i].cls == 3 && (script == SC_MYMR || script == SC_TIBT || is_universal)) ? 0 : advance_units(f, v[i].g); v[i].dx = v[i].dy = v[i].chain = 0; }
     if (f->gpos.n) run_features(b, f->gpos, tag, true, s_marks, sizeof s_marks / sizeof *s_marks, false, false);
     v = b->v;
     bool placed = f->gpos.n && language(f->gpos, tag);
-    if (!is_indic && !is_southeast) for (int i = 0, base = -1; i < b->n; i++) {
+    if (!is_indic && !is_southeast && !is_universal) for (int i = 0, base = -1; i < b->n; i++) {
         if (v[i].cls != 3) { base = i; continue; }
         float m[4], under[4];
         if (!placed && base >= 0 && bounds(f, v[i].g, m)) { // the font does not say where: centred on the letter, clear of the marks before

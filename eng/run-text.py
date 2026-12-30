@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compares how windows shape and order text with HarfBuzz (hb-shape) and ICU. Needs those, clang and the Noto fonts."""
-import glob, os, random, re, shutil, subprocess, sys, tempfile, unicodedata
+import concurrent.futures, glob, os, random, re, shutil, subprocess, sys, tempfile, unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONTS = "/usr/share/fonts/truetype/noto/"
@@ -31,10 +31,17 @@ WORDS = {
 }
 RANDOM = {"arab": (0x600, 0x6FF), "nastaliq": (0x600, 0x6FF), "hebr": (0x591, 0x5F4), "latn": (0x41, 0x17F), "khmr": (0x1780, 0x17DD), "mymr": (0x1000, 0x109F), "tibt": (0xF40, 0xFBC)}  # any letters with any marks
 
+# Scripts shaped by the universal rules, with the characters that fonts tend to have. Text is made up of any letters and marks.
+REGIONAL = """Adlam:1E900-1E94B SerifAhom:11700-1173F Balinese:1B00-1B73 Batak:1BC0-1BFF Bhaiksuki:11C00-11C6C Brahmi:11000-11075 Buginese:1A00-1A1F Buhid:1740-1753 Chakma:11100-11146 Cham:AA00-AA5F SerifDogra:11800-1183B Grantha:11300-11374
+    GunjalaGondi:11D60-11DA9 HanifiRohingya:10D00-10D39 Hanunoo:1720-1734 Javanese:A980-A9DF Kaithi:11080-110C2 KayahLi:A900-A92D Kharoshthi:10A00-10A58 Khojki:11200-1123E Khudawadi:112B0-112F9 Lepcha:1C00-1C4F Limbu:1900-194F
+    Mandaic:840-85B Manichaean:10AC0-10AF6 Marchen:11C70-11CB6 MasaramGondi:11D00-11D59 MeeteiMayek:ABC0-ABF9 Miao:16F00-16F9F Modi:11600-11659 Newa:11400-11461 PhagsPa:A840-A877 Rejang:A930-A95F Saurashtra:A880-A8D9
+    Sharada:11180-111DF Siddham:11580-115DD Sogdian:10F30-10F59 Soyombo:11A50-11AA2 Sundanese:1B80-1BBF SylotiNagri:A800-A82C Tagalog:1700-1715 Tagbanwa:1760-1773 TaiTham:1A20-1AAD TaiViet:AA80-AADF Takri:11680-116C9 Tifinagh:2D30-2D7F
+    Tirhuta:11480-114D9 ZanabazarSquare:11A00-11A47""".split()
+
 def made_up(first, last, count):
     rng = random.Random(5)
-    # HarfBuzz takes U+1026 apart only when no mark follows it, for the same picture.
-    chars = [chr(c) for c in range(first, last + 1) if c != 0x1026]
+    # HarfBuzz takes these letters apart when no mark follows them, for the same picture.
+    chars = [chr(c) for c in range(first, last + 1) if c not in (0x1026, 0x1109a, 0x1109c, 0x110ab)]
     letters = [c for c in chars if unicodedata.category(c) in ("Lo", "Ll", "Lu")]
     marks = [c for c in chars if unicodedata.category(c)[0] == "M"] or ["\u0301", "\u0323", "\u0308"]
     return ["".join(rng.choice(letters) + "".join(rng.choice(marks) for _ in range(rng.choice((0, 0, 1, 1, 2)))) for _ in range(rng.randint(1, 4))) for _ in range(count)]
@@ -81,16 +88,21 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         ours = os.path.join(work, "glyphs")
         subprocess.run(["clang", "-std=gnu17", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-I" + os.path.join(ROOT, "runtime"), os.path.join(ROOT, "tests/window/glyphs.c"), "-lm", "-lpthread", "-ldl", "-o", ours], check=True)
-        for name, (font, right, words) in WORDS.items():
-            words = words.split("|") + (made_up(*RANDOM[name], 1500) if name in RANDOM else [])
+        def compare(name, font, right, words):
             text = "\n".join(words) + "\n"
             a = subprocess.run([ours, FONTS + font, str(right)], input=text, capture_output=True, text=True)
             b = subprocess.run(["hb-shape", "--no-glyph-names", "--no-clusters", FONTS + font, "--text-file=/dev/stdin", "--direction=" + ("rtl" if right else "ltr")], input=text, capture_output=True, text=True, check=True)
             x, y = ([glyphs(l) for l in r.stdout.splitlines()] for r in (a, b))
             wrong = [(w, p, q) for w, p, q in zip(words, x, y) if p != q]
             ok = a.returncode == 0 and len(x) == len(y) == len(words) and all(y) and not wrong
-            print("ok  " if ok else "FAIL", name, len(words))
-            if not ok: failed += 1; print(a.stderr[:2000]); print(*(f"  {w}\n    ours     {p}\n    HarfBuzz {q}" for w, p, q in wrong[:5]), sep="\n")
+            return ok, f"{'ok  ' if ok else 'FAIL'} {name} {len(words)}" + ("" if ok else "\n" + a.stderr[:2000] + "\n".join(f"  {w}\n    ours     {p}\n    HarfBuzz {q}" for w, p, q in wrong[:5]))
+        jobs = [(name, font, right, words.split("|") + (made_up(*RANDOM[name], 1500) if name in RANDOM else [])) for name, (font, right, words) in WORDS.items()]
+        for r in REGIONAL:
+            name, _, span = r.partition(":"); first, last = (int(x, 16) for x in span.split("-")); font = f"Noto{'Serif' if name.startswith('Serif') else 'Sans'}{name.removeprefix('Serif')}-Regular.ttf"
+            if not os.path.exists(FONTS + font): print("missing", font); failed += 1; continue
+            jobs.append((name, font, int(unicodedata.bidirectional(chr(first)) in ("R", "AL")), made_up(first, last, 600)))
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            for ok, said in pool.map(lambda j: compare(*j), jobs): print(said, flush=True); failed += not ok
         icu = [l for l in glob.glob("/usr/lib/*/libicuuc.so.*") if re.search(r"so\.\d+$", l)]
         if icu:
             r = subprocess.run([ours, "--order", icu[0], icu[0].rsplit(".", 1)[1]], capture_output=True, text=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
