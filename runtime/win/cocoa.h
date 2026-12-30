@@ -30,6 +30,8 @@ static void compose(NSString* s, NSRange part) {
     // Without a part chosen, the range is only where the cursor stands.
     e->code = bytes_of(s, end); e->x = part.length ? bytes_of(s, part.location) : 0; e->y = part.length ? e->code : 0;
 }
+#include "voiceover.h"
+
 @interface BSharpView : NSView <NSTextInputClient, NSWindowDelegate>
 @end
 @implementation BSharpView
@@ -130,6 +132,12 @@ static void compose(NSString* s, NSRange part) {
 - (NSUInteger)characterIndexForPoint:(NSPoint)p { (void)p; return 0; }
 - (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a { (void)r; (void)a; return [[self window] convertRectToScreen:[self convertRect:NSMakeRect(s_caret.x / s_scale, s_caret.y / s_scale, s_caret.w / s_scale, s_caret.h / s_scale) toView:nil]]; }
 
+// The view itself is nothing to a reader: its parts stand in the window.
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSArray*)accessibilityChildren { voice_forget(); return voice_window(); }
+- (id)accessibilityHitTest:(NSPoint)at { voice_window(); NSPoint o = window_point(at); id e = voice_of(part_at((int32_t)o.x, (int32_t)o.y)); return e ? e : self; }
+- (id)accessibilityFocusedUIElement { voice_window(); id e = voice_of(focused_part()); return e ? e : self; }
+
 - (void)pointer:(NSEvent*)e kind:(int32_t)kind button:(int32_t)button {
     if (kind == EV_DOWN) [self finish];
     NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
@@ -176,7 +184,7 @@ static void sys_wait(int32_t ms) {
         for (NSEvent* e; (e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES]); until = [NSDate distantPast]) [NSApp sendEvent:e];
     }
 }
-static void sys_show(int32_t x, int32_t y, int32_t w, int32_t h) { [s_view setNeedsDisplayInRect:NSMakeRect(x / s_scale, y / s_scale, w / s_scale, h / s_scale)]; }
+static void sys_show(int32_t x, int32_t y, int32_t w, int32_t h) { @autoreleasepool { [s_view setNeedsDisplayInRect:NSMakeRect(x / s_scale, y / s_scale, w / s_scale, h / s_scale)]; } }
 static void sys_title(const char* t) { @autoreleasepool { [s_window setTitle:string_of(t)]; } }
 static void sys_copy(const char* t, int32_t n) {
     @autoreleasepool {
@@ -186,11 +194,9 @@ static void sys_copy(const char* t, int32_t n) {
     }
 }
 static void sys_browse(const char* t) { @autoreleasepool { NSURL* u = [NSURL URLWithString:string_of(t)]; if (u) [[NSWorkspace sharedWorkspace] openURL:u]; } }
-static void sys_cursor(int32_t kind) { s_cursor = kind == CURSOR_TEXT ? [NSCursor IBeamCursor] : kind == CURSOR_HAND ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor]; [s_cursor set]; }
+static void sys_cursor(int32_t kind) { @autoreleasepool { s_cursor = kind == CURSOR_TEXT ? [NSCursor IBeamCursor] : kind == CURSOR_HAND ? [NSCursor pointingHandCursor] : [NSCursor arrowCursor]; [s_cursor set]; } }
 static bool sys_dark(void) { @autoreleasepool { return [[[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"]; } }
 
-static bool sys_is_read(void) { return false; }
-static void sys_news(int what, const part* now, const part* was, int32_t from, int32_t gone, int32_t come) { (void)what; (void)now; (void)was; (void)from; (void)gone; (void)come; }
 static bool sys_open(const char* title, int32_t w, int32_t h) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -213,4 +219,4 @@ static bool sys_open(const char* title, int32_t w, int32_t h) {
     }
     return true;
 }
-static void sys_close(void) { if (s_window) { [s_window setDelegate:nil]; [s_window close]; [s_view release]; [s_window release]; s_window = nil; s_view = nil; } }
+static void sys_close(void) { @autoreleasepool { if (s_window) { [s_window setDelegate:nil]; [s_window close]; [s_view release]; [s_window release]; [s_voices release]; s_window = nil; s_view = nil; s_voices = nil; s_voice_asked = false; } } }

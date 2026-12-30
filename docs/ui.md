@@ -104,7 +104,7 @@ Chinese, Japanese, Korean and other languages are written through the input meth
 
 ## Screen readers
 
-Pages are plain HTML, which browsers already explain to screen readers. Terminals show their text. A window on Linux tells what it holds through AT-SPI, which Orca and other assistive programs use: the kind, name, state and place of each control, the text of labels and fields letter by letter, and what changes. They can also press controls, move the focus and write in fields.
+Pages are plain HTML, which browsers already explain to screen readers. Terminals show their text. A window tells what it holds through the system: UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux. Narrator, VoiceOver, Orca and other assistive programs learn the kind, name, state and place of each control, the text of labels and fields letter by letter, and what changes. They can also press controls, move the focus, select text and write in fields.
 
 Names come from what is written on a control. A field takes its placeholder, or its key when it has none; so do `Slider` and its key. While a dialog is open, only the dialog can be reached. A password shows only how long it is.
 
@@ -160,10 +160,9 @@ test "counts"
 
 In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning) and `runtime/gfx/color.h` (emoji: PNG pictures and COLR outlines), `runtime/win.c` with one file for each system in `runtime/win/` (Linux: the X11 protocol in `x11.h`, input methods in `ibus.h` and screen readers in `atspi.h`, both over D-Bus in `dbus.h`), and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
 
-Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen), `eng/run-text.py` (compares shaping with HarfBuzz and order with ICU) and `eng/run-web.mjs` (Chromium).
+Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen), `eng/run-uia.py` (UI Automation, in Wine), `eng/run-cocoa.py` (the window of macOS, on a Mac or with GNUstep), `eng/run-text.py` (compares shaping with HarfBuzz and order with ICU) and `eng/run-web.mjs` (Chromium).
 
 ## Not there yet
 
-- Screen readers for windows on Windows and macOS.
 - Windows: the letter rules of Khmer, Burmese and Tibetan.
-- The macOS window has not been tried on a Mac.
+- The macOS window has not been tried on a Mac. Its tests on Linux use GNUstep in the place of Cocoa, which checks how it opens and what it tells screen readers, not what it draws.
