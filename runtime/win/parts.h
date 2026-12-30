@@ -5,7 +5,7 @@
 enum { R_WINDOW, R_DIALOG, R_GROUP, R_LIST, R_SCROLL, R_TEXT, R_HEADING, R_BUTTON, R_FIELD, R_AREA, R_PASSWORD, R_CHECKBOX, R_SWITCH, R_RADIO, R_SLIDER, R_PROGRESS, R_ITEM, R_LINK, R_IMAGE };
 enum { P_VISIBLE = 1, P_FOCUSABLE = 2, P_FOCUSED = 4, P_DISABLED = 8, P_CHECKED = 16, P_PRESSABLE = 32 };
 enum { ASK_PRESS, ASK_FOCUS, ASK_WRITE, ASK_SET, ASK_SELECT };
-enum { U_CHAR, U_WORD, U_LINE, U_SENTENCE, U_ALL };
+enum { U_CHAR, U_WORD, U_LINE, U_SENTENCE, U_PARAGRAPH, U_ALL };
 
 typedef struct { int32_t start, len, x, y, h, look; double size; } part_line;
 typedef struct {
@@ -61,6 +61,7 @@ static void unit_at(const part* p, int32_t at, int unit, int32_t* from, int32_t*
         while (*to < p->len && in_word(p, *to)) ++*to;
         while (*to < p->len && !in_word(p, *to)) ++*to;
     }
+    else if (unit == U_PARAGRAPH) { while (*from > 0 && p->text[*from - 1] != '\n') --*from; while (*to < p->len && p->text[(*to)++] != '\n') { } }
     else if (unit == U_SENTENCE) {
 #define ENDS(k) (p->text[(k) - 1] == '\n' || ((k) > 1 && p->text[(k) - 1] == ' ' && strchr(".!?", p->text[(k) - 2])))
         while (*from > 0 && !ENDS(*from)) --*from;
@@ -107,7 +108,7 @@ static void parts_compare(void) {
     for (int32_t i = 0; i < s_parts.n; i++) {
         const part *p = s_parts.p + i, *o = find_part(&s_was, p->id, i); int32_t differ = o ? p->state ^ o->state : 0;
         if (p->state & P_FOCUSED) focus = p;
-        if (!o) { if (p->parent >= 0 && find_part(&s_was, s_parts.p[p->parent].id, p->parent)) sys_news(N_ADDED, p, 0, 0, 0, 0); continue; }
+        if (!o) { if (p->parent >= 0 && find_part(&s_was, s_parts.p[p->parent].id, p->parent)) sys_news(N_ADDED, p, 0, 0, 0, 0); else if (p->parent < 0) sys_news(N_ADDED, p, 0, 0, 0, 0); continue; }
         if (strcmp(p->name, o->name)) sys_news(N_NAME, p, o, 0, 0, 0);
         if (p->len != o->len || memcmp(p->text, o->text, (size_t)p->len)) {
             int32_t a = 0, b = 0, least = p->len < o->len ? p->len : o->len;
