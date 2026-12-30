@@ -45,6 +45,6 @@ Formats do not depend on the machine: the point, the comma and the names of mont
 
 `DateTime.ToString(format)` takes the standard letters (`d`, `D`, `s`, `u`, `r`…) and patterns such as `yyyy-MM-dd HH:mm:ss.fff`. `f` goes up to nine digits, because a `DateTime` has nanoseconds. Dates are in UTC, so `K` writes `Z` and `zzz` writes `+00:00`.
 
-`DateTime.Parse(text, format)` reads the same formats and fails with a `FormatError`. An offset in the text is applied. What the format leaves out is that of 0001-01-01 00:00 and not of today, as in .NET: reading a text never depends on the clock.
+`DateTime.Parse(text, format)` reads the same formats and fails with a `FormatError`. An offset in the text is applied, and the point before `F` may be missing along with the digits. What the format leaves out is that of 0001-01-01 00:00 and not of today, as in .NET: reading a text never depends on the clock.
 
 `TimeSpan` has parts (`Hours`, `Minutes`…), totals (`TotalHours`…) and formats: `c` is `1.02:03:04.5`, and patterns such as `hh:mm:ss.fff` leave out the sign.

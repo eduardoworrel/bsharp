@@ -288,7 +288,8 @@ internal static class DateFormat
             at = next;
         }
         if (i != s.Length) return null;
-        if (half >= 0 && twelve) hour = hour % 12 + half * 12;
+        // Without a marker it is before noon.
+        if (twelve) hour = hour % 12 + Math.Max(half, 0) * 12;
         else if (half >= 0 && hour / 12 != half) return null;
         if (DateTime.Create((int)year, (int)month, (int)day, (int)hour, (int)minute, (int)second) is DateTime d)
         {
