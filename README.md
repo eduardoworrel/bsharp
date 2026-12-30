@@ -9,3 +9,7 @@ The compiler is derived from [Roslyn](https://github.com/dotnet/roslyn) (`src/ro
 ## Using it with .NET
 
 A B# program can call .NET, NuGet packages and C# projects without writing bindings. See [docs/dotnet.md](docs/dotnet.md).
+
+## Editors and debugging
+
+A language server, a debugger and a VS Code extension are included. See [docs/editors.md](docs/editors.md).
