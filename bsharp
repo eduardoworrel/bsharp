@@ -1,2 +1,5 @@
 #!/usr/bin/env bash
-exec dotnet "$(dirname "$(readlink -f "$0")")/src/compiler/bin/Release/net10.0/BSharp.Compiler.dll" "$@"
+# Runs the compiler built by eng/b.sh, or the one that BSHARP names.
+home="$(dirname "$(readlink -f "$0")")"
+[ -n "$BSHARP" ] && { export BSHARP_HOME="${BSHARP_HOME:-$home}"; exec "$BSHARP" "$@"; }
+exec dotnet "$home/src/compiler/bin/Release/net10.0/BSharp.Compiler.dll" "$@"

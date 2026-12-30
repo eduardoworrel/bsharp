@@ -1,4 +1,4 @@
-// A program that runs itself as its own child, so that the same checks work on every system with processes.
+// Not for WebAssembly, which has no processes. The program runs itself as its own child, so that the same checks work on every other system.
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;

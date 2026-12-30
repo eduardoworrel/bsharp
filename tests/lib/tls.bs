@@ -104,8 +104,9 @@ test "TLS over each version and kind of key"
 }
 test "TLS over the real network"
 {
-    provide (new HostClock(), new HostRandom(), new HostNetwork())
+    provide (new HostClock(), new HostRandom(), new HostNetwork(), new HostEnvironment())
     {
+        if (Environment.Platform() == Platform.WebAssembly) return; // no sockets
         var authority = TestAuthority.Make("Root")?;
         var server = new TlsServer(new TlsServerOptions(authority.Identity("example.com,127.0.0.1")?));
         var client = new TlsClient(new TlsClientOptions(authority.Roots()));

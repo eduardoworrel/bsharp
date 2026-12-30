@@ -33,10 +33,13 @@ void bs_at_exit(void (*f)(void)) {
 }
 static void run_at_exit(void) { while (s_at_exit_count > 0) s_at_exit[--s_at_exit_count](); }
 
+static const char* s_test;    // WebAssembly: the running test
+static int64_t s_test_seed;
 _Noreturn static void die(const char* kind, const char* p, int len) {
     flush_out();
     run_at_exit();
     fprintf(stderr, "%s: %.*s\n", kind, len, p);
+    if (s_test) { printf("FAIL %s", s_test); if (s_test_seed) printf(" (--seed %" PRId64 ")", s_test_seed); printf("\n"); fflush(stdout); }
     fflush(stderr);
     if (getenv("BSHARP_ABORT")) abort();
     _Exit(101);
@@ -583,7 +586,20 @@ static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_
     if (WIFSIGNALED(status) && !quiet) printf("  killed by signal %d\n", WTERMSIG(status));
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
 }
+#endif
 
+#else
+static bs_trace* new_trace(void) { static bs_trace s_visit; return &s_visit; }
+static void free_trace(bs_trace* t) { (void)t; }
+static void run_requested(const bs_test* tests) { (void)tests; }
+static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_trace* trace, bool quiet) {
+    (void)threads; (void)quiet;
+    flush_out();
+    bs_deterministic(seed, bound, trace);
+    t->run();
+    flush_out();
+    return 0;
+}
 #endif
 
 // Visits every schedule with at most `bound` preemptions, depth first.
@@ -609,12 +625,9 @@ static bool explore(const bs_test* t, int bound, int64_t* schedules) {
     free_trace(trace);
     return ok;
 }
-#endif
 
 int bs_run_tests(const bs_test* tests, int count) {
-#ifndef __wasm__
     run_requested(tests);
-#endif
     int failed = 0, ran = 0;
     const char* only = s_argc > 1 && s_argv[1][0] != '-' ? s_argv[1] : 0;
     int64_t seed = option("--seed", 0, 0), seeds = option("--seeds", 1, 100), bound = option("--explore", -1, 2);
@@ -635,10 +648,18 @@ int bs_run_tests(const bs_test* tests, int count) {
                 if (!ok && !threads && s != 0) snprintf(note, sizeof note, " (--seed %" PRId64 ")", s);
             }
 #else
-        (void)seed; (void)seeds; (void)bound; (void)threads;
-        flush_out();
-        tests[i].run();
-        flush_out();
+        // One process for all: a panic ends the run, and says in which test.
+        s_test = tests[i].name;
+        if (bound >= 0) {
+            int64_t n;
+            explore(&tests[i], (int)bound, &n);
+            snprintf(note, sizeof note, " (%" PRId64 " schedule%s)", n, n == 1 ? "" : "s");
+        } else
+            for (int64_t s = seed; s < seed + seeds; s++) {
+                s_test_seed = s;
+                run_one(&tests[i], threads, (uint64_t)s, -1, 0, false);
+            }
+        s_test = 0;
 #endif
         printf("%s %s%s\n", ok ? "ok  " : "FAIL", tests[i].name, note);
         failed += !ok;

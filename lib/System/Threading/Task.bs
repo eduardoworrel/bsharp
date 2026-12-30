@@ -74,7 +74,7 @@ public static unsafe class Task
     public static bool Sleep(TimeSpan time) => Sched.Sleep(time.Nanoseconds);
     public static bool Sleep(int milliseconds) => Sched.Sleep((long)milliseconds * 1000000);
     /// Lets another task run (only matters to the deterministic scheduler).
-    public static void Yield() => Sched.Yield();
+    public static void Yield() => Sched.GiveTurn();
     /// Monotonic clock, for measuring. Virtual in tests.
     public static TimeSpan Elapsed => new TimeSpan(Sched.Now());
 

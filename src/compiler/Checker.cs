@@ -20,24 +20,29 @@ public sealed class Checker
     public sealed class Summaries(Func<IMethodSymbol, MirBody?> bodies)
     {
         private readonly ConcurrentDictionary<IMethodSymbol, Summary> _done = new(SymbolEqualityComparer.Default);
-        [ThreadStatic] private static HashSet<IMethodSymbol>? s_active;
+        /// <summary>Methods being summarised, with their depth, and the shallowest of them that the current one asked about.</summary>
+        [ThreadStatic] private static Dictionary<IMethodSymbol, int>? s_active;
+        [ThreadStatic] private static int s_reached;
 
         public Summary Of(IMethodSymbol m, ImmutableArray<Ty> args, Ty ret)
         {
             if (_done.TryGetValue(m, out var s)) return s;
             var active = s_active ??= new(SymbolEqualityComparer.Default);
-            if (!active.Add(m)) return ByTypes(args, ret); // recursion
+            if (active.TryGetValue(m, out int at)) { s_reached = Math.Min(s_reached, at); return ByTypes(args, ret); } // recursion
+            int depth = active.Count, outside = depth == 0 ? int.MaxValue : s_reached;
+            active.Add(m, depth);
+            s_reached = int.MaxValue;
             try
             {
                 // Hides its borrows from the types on purpose (tasks, guards).
                 if (m.IsIterator() || m.ContainingType.HasAttribute("HoldsBorrowsAttribute") || m.ReturnType.HasAttribute("HoldsBorrowsAttribute")) return ByTypes(args, ret);
                 var body = bodies(m);
                 s = body is null ? ByTypes(args, ret) : new Checker(body, this, null).Run();
-                // A result that depended on an unfinished caller is right but coarse: keep it only at the root.
-                if (active.Count == 1) _done[m] = s;
+                // A result that depended on an unfinished caller is right but coarse: do not keep it.
+                if (s_reached >= depth) _done[m] = s;
                 return s;
             }
-            finally { active.Remove(m); }
+            finally { active.Remove(m); s_reached = Math.Min(outside, s_reached >= depth ? int.MaxValue : s_reached); }
         }
     }
 
