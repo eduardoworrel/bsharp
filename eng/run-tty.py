@@ -2,6 +2,7 @@
 """Runs programs on a real pseudo-terminal: keys must reach them and the terminal must come back as it was."""
 import fcntl, os, pty, select, signal, struct, subprocess, sys, tempfile, termios, time
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+bsharp = os.environ.get("BSHARP") or root + "/bsharp"
 
 def play(cmd, steps):
     """steps: bytes to type, or a signal to send. Returns output, wait status and whether the modes were restored."""
@@ -36,7 +37,7 @@ OFF = b"\x1b[?25h\x1b[?1049l"
 with tempfile.TemporaryDirectory() as tmp:
     crash = tmp + "/crash.bs"
     open(crash, "w").write('using System.UI;\nclass A : App<int> { public void View(mut Ui<int> ui) => ui.Button("x", 1); public mut void On(move int m, mut Commands<int> c) { var xs = new int[0]; xs[m] = 1; } }\nTerminalApp.Run(new A());\n')
-    jobs = [subprocess.Popen([root + "/bsharp", "build", f, "-o", o]) for f, o in [(root + "/examples/ui/tasks.bs", tmp + "/tasks"), (crash, tmp + "/crash")]]
+    jobs = [subprocess.Popen([bsharp, "build", f, "-o", o]) for f, o in [(root + "/examples/ui/tasks.bs", tmp + "/tasks"), (crash, tmp + "/crash")]]
     if any(j.wait() for j in jobs): sys.exit(1)
     out, code, same = play([tmp + "/tasks"], [b"caf\xc3\xa9", b"\r", b"\x1b"])
     check("keys, drawing and leaving", code == 0 and same and "[ ] café".encode() in out and OFF in out, out)

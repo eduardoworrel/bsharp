@@ -1,0 +1,91 @@
+# Builds the package people install, on each platform, and runs the tests with that package.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Linux still supported, so that the compiler starts on distributions with an older C library.
+          - { name: linux-x64, os: ubuntu-22.04 }
+          - { name: linux-arm64, os: ubuntu-22.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+          - { name: windows-x64, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      - run: python eng/package.py
+        if: runner.os == 'Windows'
+      - run: python3 eng/package.py
+        if: runner.os != 'Windows'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.name }}
+          path: |
+            out/*.tar.gz
+            out/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  test:
+    name: test ${{ matrix.name }}
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04, suites: "" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, suites: "" }
+          # Apple's Clang cannot build WebAssembly, and the window test drives an X server.
+          - { name: macos-arm64, os: macos-15, suites: "--except wasm --except web --except window" }
+          # The runtime does not run on Windows yet; the compiler does.
+          - { name: windows-x64, os: windows-2025, suites: "corlib errors" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/download-artifact@v8
+        with: { name: "package-${{ matrix.name }}", path: out }
+      - name: Install the tools of the tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang-18 lld-18 llvm-18 libclang-rt-18-dev libclang-rt-18-dev-wasm32 wasi-libc binaryen xvfb xdotool xclip x11-xkb-utils x11-xserver-utils imagemagick
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          npm install -g playwright
+          npx --yes playwright install --with-deps --only-shell chromium
+      - name: Unpack
+        shell: bash
+        run: |
+          cd out
+          case "$RUNNER_OS" in Windows) unzip -q ./*.zip ;; *) tar xzf ./*.tar.gz ;; esac
+          rm -f ./*.zip ./*.tar.gz
+          cd bsharp-*/bin && ./bsharp --version
+          echo "BSHARP=$(pwd -W 2>/dev/null || pwd)/bsharp$([ "$RUNNER_OS" = Windows ] && echo .exe)" >> "$GITHUB_ENV"
+      - run: python3 eng/test.py --require ${{ matrix.suites }}
+        if: runner.os != 'Windows'
+      - run: python eng/test.py --require ${{ matrix.suites }}
+        if: runner.os == 'Windows'

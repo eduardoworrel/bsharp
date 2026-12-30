@@ -1,0 +1,16 @@
+// What a function returns or stores is found through calls in both directions, whichever function is asked for first.
+static view string Even(string a, string b, int n) => n == 0 ? a : Odd(a, b, n - 1);
+static view string Odd(string a, string b, int n) => n == 0 ? b : Even(b, a, n - 1);
+static void FromEven() { string a = "a" + 1; view string r = ""; { string b = "b" + 2; r = Even(a, b, 3); } Console.WriteLine(r); } //! BS1006
+static void FromOdd() { string a = "a" + 1; view string r = ""; { string b = "b" + 2; r = Odd(b, a, 3); } Console.WriteLine(r); } //! BS1006
+
+// Only the first argument comes back, however deep the calls go.
+static view string First(string a, string b, int n) => n == 0 ? a : Second(a, b, n - 1);
+static view string Second(string a, string b, int n) => n == 0 ? a : Third(a, b, n - 1);
+static view string Third(string a, string b, int n) => n > 5 ? Second(a, b, n - 1) : First(a, b, n - 1);
+static void Kept() { string a = "a" + 1; view string r = ""; { string b = "b" + 2; r = First(a, b, 3); } Console.WriteLine(r); }
+static void Lost() { string b = "b" + 1; view string r = ""; { string a = "a" + 2; r = Third(a, b, 3); } Console.WriteLine(r); } //! BS1006
+
+static void Fill(mut List<view string> to, string x, int n) { if (n == 0) to.Add(x); else Pass(mut to, x, n - 1); }
+static void Pass(mut List<view string> to, string x, int n) { if (n > 0) Fill(mut to, x, n - 1); }
+static void Stores() { var xs = new List<view string>(); { string s = "a" + 1; Pass(mut xs, s, 3); } Console.WriteLine(xs.Count); } //! BS1006

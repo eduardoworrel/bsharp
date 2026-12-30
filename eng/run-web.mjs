@@ -18,7 +18,7 @@ let failed = 0;
 
 /** `bsharp run --web`, resolved to its address. */
 function serve(file, ...flags) {
-  const child = spawn(join(root, 'bsharp'), ['run', join(root, file), '--web', '-o', join(dir, file.replaceAll('/', '_')), ...flags], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(process.env.BSHARP || join(root, 'bsharp'), ['run', join(root, file), '--web', '-o', join(dir, file.replaceAll('/', '_')), ...flags], { stdio: ['ignore', 'pipe', 'inherit'] });
   servers.push(child);
   return new Promise((done, fail) => {
     let out = '';

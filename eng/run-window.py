@@ -4,11 +4,12 @@ Needs Xvfb, xdotool, xclip, setxkbmap, xrdb and ImageMagick (apt: xvfb xdotool x
 import ctypes, os, shutil, subprocess, sys, tempfile, time
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+bsharp = os.environ.get("BSHARP") or root + "/bsharp"
 missing = [t for t in ("Xvfb", "xdotool", "xclip", "setxkbmap", "xrdb", "import") if not shutil.which(t)]
 if missing: sys.exit("missing programs: " + ", ".join(missing))
 work = tempfile.mkdtemp(prefix="bsharp-window-")
 exe = os.path.join(work, "probe")
-built = subprocess.run([os.path.join(root, "bsharp"), "build", os.path.join(root, "tests/window/probe.bs"), "-o", exe, *sys.argv[1:]], capture_output=True, text=True)
+built = subprocess.run([bsharp, "build", os.path.join(root, "tests/window/probe.bs"), "-o", exe, *sys.argv[1:]], capture_output=True, text=True)
 if built.returncode: sys.exit(built.stdout + built.stderr)
 
 read, write = os.pipe()
