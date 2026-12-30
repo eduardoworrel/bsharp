@@ -66,15 +66,28 @@ test "decimal: arithmetic keeps decimal digits"
     Assert.Equal("0.0000000000000000000000000001", Num.Op("0.0000000000000000000000000001", '+', "0"));
 }
 
+test "decimal: operators and literals"
+{
+    decimal total = 0m;
+    foreach (var x in new List<decimal> { 0.1m, 0.2m, 0.30m }) total += x;
+    Assert.Equal("0.60 1.20 -0.60 0.10", $"{total} {total * 2} {-total} {total % 0.25m}");
+    Assert.True(0.1m + 0.2m == 0.3m && total > 0.5m && total <= 0.6m);
+    Assert.Equal("3 0.1 1.5", $"{(int)3.99m} {(decimal)0.1} {(double)1.50m}");
+    decimal? none = null;
+    Assert.True(!(none + 1m).HasValue);
+    Assert.Equal("[] [    1.50] [1,234.5]", $"[{none:F2}] [{1.5m,8:F2}] [{1234.5m:#,##0.0}]");
+    Assert.Equal(4.0m, new List<decimal> { 1.5m, 2.5m }.Sum());
+}
+
 test "decimal: comparison and hash go by value"
 {
-    var a = Num.D("1.0");
-    var b = Num.D("1.00");
+    var a = 1.0m;
+    var b = 1.00m;
     Assert.True(a.Equals(b));
     Assert.Equal(a.Hash(), b.Hash());
     Assert.Equal("1.0 1.00", $"{a.ToString()} {b.ToString()}");
-    Assert.Equal(-1, decimal.Compare(Num.D("-2"), a));
-    Assert.Equal(0, decimal.Compare(Num.D("-0.0"), Num.D("0")));
+    Assert.Equal(-1, decimal.Compare(-2m, a));
+    Assert.Equal(0, decimal.Compare(-0.0m, 0m));
     var seen = new HashSet<decimal>();
     seen.Add(a);
     Assert.False(seen.Add(b));
@@ -82,10 +95,10 @@ test "decimal: comparison and hash go by value"
 
 test "decimal: rounding"
 {
-    Assert.Equal("2 3 2 -3 -2", $"{decimal.Round(Num.D("2.5")).ToString()} {decimal.Round(Num.D("2.5"), 0, MidpointRounding.AwayFromZero).ToString()} {decimal.Truncate(Num.D("2.9")).ToString()} {decimal.Floor(Num.D("-2.1")).ToString()} {decimal.Ceiling(Num.D("-2.1")).ToString()}");
-    Assert.Equal("2.68 1.5", $"{decimal.Round(Num.D("2.675"), 2).ToString()} {decimal.Normalize(Num.D("1.500")).ToString()}");
+    Assert.Equal("2 3 2 -3 -2", $"{decimal.Round(2.5m)} {decimal.Round(2.5m, 0, MidpointRounding.AwayFromZero)} {decimal.Truncate(2.9m)} {decimal.Floor(-2.1m)} {decimal.Ceiling(-2.1m)}");
+    Assert.Equal("2.68 1.5", $"{decimal.Round(2.675m, 2)} {decimal.Normalize(1.500m)}");
     // Formats of decimal round halves away from zero.
-    Assert.Equal("0.13 1,234.50 3", $"{Num.D("0.125").ToString("F2")} {Num.D("1234.5").ToString("N2")} {Num.D("2.5").ToString("0")}");
+    Assert.Equal("0.13 1,234.50 3", $"{0.125m.ToString("F2")} {1234.5m.ToString("N2")} {2.5m.ToString("0")}");
 }
 
 test "decimal: text and errors"
@@ -161,5 +174,5 @@ test "other bases"
 test "string.Format takes formats"
 {
     Assert.Equal("00FF|    2.35|1,000", string.Format("{0:X4}|{1,8:F2}|{2:N0}", 255, 2.346, 1000));
-    Assert.Equal("2026-12-30 1.5", string.Format("{0:yyyy-MM-dd} {1:0.0}", new DateTime(2026, 12, 30), Num.D("1.50")));
+    Assert.Equal("2026-12-30 1.5", string.Format("{0:yyyy-MM-dd} {1:0.0}", new DateTime(2026, 12, 30), 1.50m));
 }
