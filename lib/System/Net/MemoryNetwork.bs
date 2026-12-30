@@ -10,7 +10,12 @@ using System.Threading.Tasks;
 /// Waits use the scheduler's clock, which is virtual in tests: a slow network costs no real time.
 public layer MemoryNetwork : Network
 {
-    private readonly Shared<Mutex<NetState>> _state = new(new Mutex<NetState>(new NetState()));
+    private readonly Shared<Mutex<NetState>> _state;
+
+    public MemoryNetwork() { _state = new(new Mutex<NetState>(new NetState())); }
+    private MemoryNetwork(move Shared<Mutex<NetState>> state) { _state = move state; }
+    /// Another handle to the same network, for a layer that keeps its own, such as `HttpClient`.
+    public MemoryNetwork Share() => new MemoryNetwork(_state.Share());
 
     /// Gives a name to an address. A name can have several, tried in the order they were added.
     public void AddHost(string name, IpAddress address) { var s = _state.Value.Lock(); s.Value.Hosts.Add((name.Clone(), address)); }
