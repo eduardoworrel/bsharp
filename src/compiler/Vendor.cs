@@ -29,7 +29,23 @@ internal static class Vendor
         // Each function in its own section, so that the linker keeps only what the program reaches.
         string[] flags = ["-std=gnu17", "-w", "-O2", "-ffunction-sections", "-fdata-sections", .. Includes(runtime), .. inner.Select(d => "-I" + d), .. target];
 
-        var files = Directory.EnumerateFiles(vendor, "*", SearchOption.AllDirectories).Where(f => f.EndsWith(".c") || f.EndsWith(".h")).Order(StringComparer.Ordinal).ToList();
+        return Objects(vendor, flags, f => !f.StartsWith(Path.Combine(vendor, "sqlite") + Path.DirectorySeparatorChar));
+    }
+
+    /// <summary>SQLite for one task at a time per connection; the library locks. What a B# program cannot reach is left out.</summary>
+    public static IReadOnlyList<string> Sqlite(string runtime, IReadOnlyList<string> target)
+    {
+        bool wasm = target.Any(t => t.Contains("wasm"));
+        string[] options = [wasm ? "THREADSAFE=0" : "THREADSAFE=2", "DQS=0", "DEFAULT_MEMSTATUS=0", "DEFAULT_WAL_SYNCHRONOUS=1", "LIKE_DOESNT_MATCH_BLOBS", "MAX_EXPR_DEPTH=0", "OMIT_DEPRECATED", "OMIT_SHARED_CACHE",
+            "OMIT_LOAD_EXTENSION", "OMIT_PROGRESS_CALLBACK", "USE_ALLOCA", "ENABLE_FTS5", "ENABLE_RTREE", "ENABLE_MATH_FUNCTIONS", "ENABLE_STAT4", "ENABLE_COLUMN_METADATA", "DEFAULT_FOREIGN_KEYS=1"];
+        string[] flags = ["-std=gnu17", "-w", "-O2", .. options.Select(o => "-DSQLITE_" + o), .. target];
+        var sqlite = Path.Combine(runtime, "vendor", "sqlite");
+        return Objects(sqlite, flags, _ => true);
+    }
+
+    private static IReadOnlyList<string> Objects(string vendor, string[] flags, Func<string, bool> wanted)
+    {
+        var files = Directory.EnumerateFiles(vendor, "*", SearchOption.AllDirectories).Where(f => (f.EndsWith(".c") || f.EndsWith(".h")) && wanted(f)).Order(StringComparer.Ordinal).ToList();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes(Run(["--version"]).Output + string.Join('\n', flags)));
         foreach (var f in files) { hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(vendor, f) + "\n")); hash.AppendData(File.ReadAllBytes(f)); }

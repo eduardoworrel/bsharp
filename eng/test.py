@@ -4,7 +4,7 @@
 BSHARP names the compiler to test. Without it, one is built ahead of time, because the suites start it hundreds of times.
 A suite that this machine cannot run is reported as skipped; --require makes that a failure, which is how CI
 notices a missing tool. --except NAME leaves a suite out."""
-import argparse, concurrent.futures as futures, os, pathlib, platform, shutil, subprocess, sys, time
+import argparse, concurrent.futures as futures, glob, os, pathlib, platform, shutil, subprocess, sys, time
 root = pathlib.Path(__file__).resolve().parent.parent
 os.chdir(root)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -29,6 +29,9 @@ def missing(*tools):
 
 def wasi(): return missing("wasm-opt") if os.path.isdir("/usr/include/wasm32-wasi") or os.environ.get("WASI_SDK_PATH") else "needs the WASI libraries"
 def dotnet(): return None if "Microsoft.AspNetCore.App 10" in output("dotnet", "--list-runtimes") else "needs ASP.NET Core 10"
+def postgres():
+    if windows: return "needs a Unix system"
+    return missing("openssl") or (None if shutil.which("initdb") or glob.glob("/usr/lib/postgresql/*/bin/initdb") or os.environ.get("PG_BIN") else "needs PostgreSQL")
 def window():
     if sys.platform != "linux": return "drives an X server, so it needs Linux"
     return missing("Xvfb", "xdotool", "xclip", "setxkbmap", "xrdb", "import")
@@ -40,7 +43,9 @@ suites = {
     "corlib": (["BSHARP", "corlib"], None),
     "programs": ([python, "eng/run-tests.py"], None),
     "errors": ([python, "eng/run-errors.py"], None),
+    "examples": ([python, "eng/run-examples.py"], None),
     "library": (["BSHARP", "test", "tests/lib"], None),
+    "postgres": (["bash", "eng/postgres-tests.sh"], postgres),
     "cli": ([python, "tests/cli/run.py"], None),
     "tty": ([python, "eng/run-tty.py"], lambda: "Windows has no pseudo-terminal devices" if windows else None),
     "window": ([python, "eng/run-window.py"], window),
