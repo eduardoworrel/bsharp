@@ -33,10 +33,18 @@ def postgres():
     if windows: return "needs a Unix system"
     return missing("openssl") or (None if shutil.which("initdb") or glob.glob("/usr/lib/postgresql/*/bin/initdb") or os.environ.get("PG_BIN") else "needs PostgreSQL")
 @functools.cache
+def keep_wine():
+    """Sets Wine up and keeps it running until the suites are done. The first program would start its services otherwise, and since they
+    inherit its output, whoever reads that output would wait until no Windows program runs any more."""
+    os.environ["WINEDEBUG"] = "-all"
+    os.environ.pop("TMPDIR", None) # Wine does not start with one of Linux
+    output("wineboot", "-i")
+    kept = subprocess.Popen(["wine", "cmd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    kept.stdout.readline() # it is up; it ends when its input closes, so with this script at the latest
+    return kept
 def wine():
     if windows: return "the other suites already run on Windows"
-    # The first start of Wine prints what it sets up, and takes long enough to spoil the time limit of a test.
-    if shutil.which("wine"): os.environ["WINEDEBUG"] = "-all"; output("wineboot", "-i"); output("wineserver", "-w")
+    if shutil.which("wine"): keep_wine()
     return missing("wine") or (None if os.path.isdir("/usr/x86_64-w64-mingw32") else "needs MinGW-w64")
 def window():
     if sys.platform != "linux": return "drives an X server, so it needs Linux"
@@ -83,6 +91,7 @@ if a.system:
     r = subprocess.run([python, "eng/foreign.py", a.system], stdout=subprocess.PIPE, text=True)
     if r.returncode: sys.exit(r.returncode)
     os.environ["BSHARP"], os.environ["BSHARP_EMULATED"] = r.stdout.strip(), a.system
+    if a.system == "windows-x64": keep_wine()
     a.suites = a.suites or ["corlib", "programs", "errors", "library", "guide", "testing"]
 for name in a.suites + a.without:
     if name not in suites: sys.exit(f"there is no suite `{name}`; there are {', '.join(suites)}")
