@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -50,7 +49,7 @@ internal static class Vendor
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes(Run(["--version"]).Output + string.Join('\n', flags)));
         foreach (var f in files) { hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(vendor, f) + "\n")); hash.AppendData(File.ReadAllBytes(f)); }
-        var cache = Path.Combine(CacheRoot(), "vendor", Convert.ToHexStringLower(hash.GetHashAndReset())[..32]);
+        var cache = Path.Combine(PackageCache.Root, "vendor", Convert.ToHexStringLower(hash.GetHashAndReset())[..32]);
 
         if (!Directory.Exists(cache))
         {
@@ -71,22 +70,9 @@ internal static class Vendor
         return Directory.GetFiles(cache, "*.o").Order(StringComparer.Ordinal).ToList();
     }
 
-    private static string CacheRoot()
-    {
-        if (Environment.GetEnvironmentVariable("BSHARP_CACHE") is { Length: > 0 } set) return set;
-        var local = Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } xdg ? xdg
-            : OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
-            : OperatingSystem.IsMacOS() ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Caches")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
-        return Path.Combine(local, "bsharp");
-    }
-
     private static (int Code, string Output) Run(IEnumerable<string> args)
     {
-        using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true, RedirectStandardOutput = true })!;
-        var err = p.StandardError.ReadToEndAsync();
-        var output = p.StandardOutput.ReadToEnd();
-        p.WaitForExit();
-        return (p.ExitCode, output + err.Result);
+        var (code, output, error) = Processes.Capture(NativeToolchain.Compiler, args);
+        return (code, output + error);
     }
 }

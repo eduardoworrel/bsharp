@@ -3,6 +3,7 @@ namespace System.Net.Security;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Threading.Tasks;
 
 /// The `TlsClient` of something that opens many connections. Without options it trusts the operating system's
 /// authorities, which are read only when the first connection needs them.

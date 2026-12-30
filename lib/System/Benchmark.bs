@@ -1,0 +1,93 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+/// A function that `bsharp benchmark` measures: `[Benchmark] static void Name(mut Bencher b)`.
+public sealed class BenchmarkAttribute : Attribute { }
+
+/// Counts and times the iterations of a benchmark. What comes before the first `Step` is not measured.
+///
+///     [Benchmark] static void Sum(mut Bencher b) { var xs = Make(); while (b.Step()) Bencher.Keep(Sum(xs)); }
+public sealed class Bencher
+{
+    private long _left, _size = 1, _start, _time;
+    private bool _running, _stepped;
+    private int _samples, _taken = -1;
+    private readonly int _index;
+
+    /// Used by the program that `bsharp benchmark` writes.
+    public Bencher(int index) { _index = index; _samples = Perf.Samples(); }
+
+    /// True when `bsharp benchmark` asked for this benchmark.
+    public static bool Chosen(int index) => Perf.Chosen(index);
+
+    /// True while there are iterations to run.
+    public mut bool Step()
+    {
+        if (_left > 0) { _left -= 1; return true; }
+        return Edge();
+    }
+
+    private mut bool Edge()
+    {
+        if (_running)
+        {
+            _time = Perf.Now() - _start;
+            Perf.Count(false);
+            _running = false;
+            return false;
+        }
+        if (_stepped) return false;
+        _stepped = true;
+        _running = true;
+        _left = _size - 1;
+        Perf.Count(_taken == _samples);
+        _start = Perf.Now();
+        return true;
+    }
+
+    /// Prepares the next round, or returns false at the end. The first rounds find how many iterations fill a sample.
+    public mut bool Round()
+    {
+        if (_stepped)
+        {
+            if (_running) Rt.Panic("the benchmark left its loop before `Step` returned false");
+            if (_taken < 0)
+            {
+                long wanted = Perf.SampleTime();
+                if (_time >= wanted || _size >= 1000000000000) _taken = 0;
+                else
+                {
+                    long guess = _time > 0 ? (long)((double)_size * (double)wanted / (double)_time * 1.1) + 1 : _size * 100;
+                    _size = Math.Min(Math.Max(guess, _size + 1), _size * 100);
+                }
+            }
+            else
+            {
+                // The last round counts allocations and is not timed.
+                if (_taken < _samples) Perf.Sample(_index, _size, _time); else { Perf.Allocations(_index, _size); return false; }
+                _taken += 1;
+            }
+        }
+        else if (_time != 0 || _taken >= 0) Rt.Panic("a benchmark must loop with `while (b.Step())`");
+        _stepped = false;
+        _time = 1;
+        return true;
+    }
+
+    /// Makes the compiler believe the value is used, so that the work to compute it is not removed.
+    public static unsafe void Keep<T>(T value) => Perf.Keep(&value);
+}
+
+/// Measurement support (runtime/perf.c), linked only by `bsharp benchmark` and `bsharp profile`.
+internal static unsafe class Perf
+{
+    [Native("bs_perf_now")] public static extern long Now();
+    [Native("bs_perf_samples")] public static extern int Samples();
+    [Native("bs_perf_sample_time")] public static extern long SampleTime();
+    [Native("bs_perf_count")] public static extern void Count(bool on);
+    [Native("bs_perf_sample")] public static extern void Sample(int index, long iterations, long time);
+    [Native("bs_perf_allocations")] public static extern void Allocations(int index, long iterations);
+    [Native("bs_perf_chosen")] public static extern bool Chosen(int index);
+    [Native("bs_perf_keep")] public static extern void Keep(void* value);
+}

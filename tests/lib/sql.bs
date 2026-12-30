@@ -6,16 +6,16 @@ using System.Threading.Tasks;
 
 static string SqlKind<T>(Result<T, SqlError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
 
-enum Level { Low, High }
+enum Rank { Low, High }
 
 @derive(SqlRow, Show, Eq)
-record Person(long Id, string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin = false, Level Level = Level.Low);
+record Member(long Id, string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin = false, Rank Rank = Rank.Low);
 @derive(SqlRow)
-record NewPerson(string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin, Level Level);
+record NewMember(string Name, int? Age, [Column("e_mail")] string Email, bool IsAdmin, Rank Rank);
 
-static class Tables { public const string People = "create table people (id integer primary key, name text not null, age integer check (age >= 0), e_mail text not null unique, is_admin integer not null default 0, level text not null default 'Low'); create table notes (person bigint references people (id), text text)"; }
+static class Tables { public const string People = "create table people (id integer primary key, name text not null, age integer check (age >= 0), e_mail text not null unique, is_admin integer not null default 0, rank text not null default 'Low'); create table notes (person bigint references people (id), text text)"; }
 
-static void AddPerson(string name, int? age) needs Database fails SqlError { Sql.Insert("people", new NewPerson(name.Clone(), age, $"{name}@x", age > 40, age > 40 ? Level.High : Level.Low))?; }
+static void AddMember(string name, int? age) needs Database fails SqlError { Sql.Insert("people", new NewMember(name.Clone(), age, $"{name}@x", age > 40, age > 40 ? Rank.High : Rank.Low))?; }
 static long HowMany() needs Database fails SqlError => Sql.First<long>("select count(*) from people")? is Some(var n) ? n : -1L;
 
 test "rows go to records, tuples and simple values"
@@ -23,14 +23,14 @@ test "rows go to records, tuples and simple values"
     provide (Sqlite.Memory()?)
     {
         Sql.Script(Tables.People)?;
-        AddPerson("ann", 30)?;
-        AddPerson("bob", null)?;
-        AddPerson("eve", 50)?;
-        var all = Sql.Query<Person>("select * from people order by id")?;
+        AddMember("ann", 30)?;
+        AddMember("bob", null)?;
+        AddMember("eve", 50)?;
+        var all = Sql.Query<Member>("select * from people order by id")?;
         Assert.Equal(3, all.Count);
-        Assert.Equal(new Person(1L, "ann", 30, "ann@x"), all[0]);
+        Assert.Equal(new Member(1L, "ann", 30, "ann@x"), all[0]);
         Assert.True(all[1].Age == null);
-        Assert.Equal(new Person(3L, "eve", 50, "eve@x", true, Level.High), all[2]);
+        Assert.Equal(new Member(3L, "eve", 50, "eve@x", true, Rank.High), all[2]);
 
         Assert.Equal("eve", Sql.First<string>("select name from people where age > ? and name <> ?", 20, "ann")? is Some(var s) ? s : "none");
         Assert.True(Sql.First<string>("select name from people where age > ?", 99)?.IsNone);
@@ -39,7 +39,7 @@ test "rows go to records, tuples and simple values"
 
         // Text from outside stays a value
         var evil = "x'); drop table people; --";
-        AddPerson(evil, 1)?;
+        AddMember(evil, 1)?;
         Assert.Equal(4L, HowMany()?);
         Assert.Equal(evil, Sql.First<string>("select name from people where id = 4")? is Some(var e) ? e : "");
 
@@ -79,9 +79,9 @@ test "errors say what happened"
     provide (Sqlite.Memory()?)
     {
         Sql.Script(Tables.People)?;
-        AddPerson("ann", 30)?;
-        Assert.Equal("Unique", SqlKind(AddPerson("ann", 1)));
-        Assert.Equal("Check", SqlKind(AddPerson("bob", -1)));
+        AddMember("ann", 30)?;
+        Assert.Equal("Unique", SqlKind(AddMember("ann", 1)));
+        Assert.Equal("Check", SqlKind(AddMember("bob", -1)));
         Assert.Equal("NotNull", SqlKind(Sql.Execute("insert into people (e_mail) values ('q')")));
         Assert.Equal("ForeignKey", SqlKind(Sql.Execute("insert into notes values (77, 'x')")));
         Assert.Equal("Syntax", SqlKind(Sql.Execute("selec 1")));
@@ -91,7 +91,7 @@ test "errors say what happened"
         Assert.Equal("Syntax", SqlKind(Sql.Execute("select \"text\"")));
         Assert.Equal("ok", SqlKind(Sql.Execute("select 1; ")));
         try { Sql.Query<int>("select name from people")?; Assert.Fail("expected an error"); } catch (SqlError e) { Assert.Equal("column name: expected a whole number from -2147483648 to 2147483647, found ann", e.ToString()); }
-        try { Sql.Query<Person>("select id, name from people")?; Assert.Fail("expected an error"); } catch (SqlError e) { Assert.Equal("no column for `Email` of `Person`", e.ToString()); }
+        try { Sql.Query<Member>("select id, name from people")?; Assert.Fail("expected an error"); } catch (SqlError e) { Assert.Equal("no column for `Email` of `Member`", e.ToString()); }
         try { Sql.Query<string>("select null as x")?; Assert.Fail("expected an error"); } catch (SqlError e) { Assert.Equal("column x: expected text, found null", e.ToString()); }
         Assert.Equal(1L, HowMany()?);
     }
@@ -99,7 +99,7 @@ test "errors say what happened"
 static void AddTwo(bool wrong) needs Database fails SqlError
 {
     var t = Sql.Begin()?;
-    provide (t) { AddPerson("one", 1)?; AddPerson(wrong ? "one" : "two", 2)?; }
+    provide (t) { AddMember("one", 1)?; AddMember(wrong ? "one" : "two", 2)?; }
     (move t).Commit()?;
 }
 test "a transaction is all or nothing"
@@ -116,10 +116,10 @@ test "a transaction is all or nothing"
         var outer = Sql.Begin()?;
         provide (outer)
         {
-            AddPerson("three", 3)?;
+            AddMember("three", 3)?;
             Assert.Equal("Unique", SqlKind(AddTwo(true)));
             Assert.Equal(3L, HowMany()?);
-            { var lost = Sql.Begin()?; provide (lost) { AddPerson("four", 4)?; Assert.Equal(4L, HowMany()?); } }
+            { var lost = Sql.Begin()?; provide (lost) { AddMember("four", 4)?; Assert.Equal(4L, HowMany()?); } }
             Assert.Equal(3L, HowMany()?);
         }
         (move outer).Commit()?;
@@ -172,13 +172,13 @@ test "a file keeps its data"
     {
         var dir = Directory.CreateTemp("bsharp-sql")?;
         var path = Path.Join(dir, "a.db");
-        provide (Sqlite.Open(path)?) { Sql.Script(Tables.People)?; AddPerson("ann", 30)?; }
+        provide (Sqlite.Open(path)?) { Sql.Script(Tables.People)?; AddMember("ann", 30)?; }
         var options = new SqliteOptions();
         options.ReadOnly = true;
         provide (Sqlite.Open(path, options)?)
         {
             Assert.Equal(1L, HowMany()?);
-            Assert.Equal("ReadOnly", SqlKind(AddPerson("bob", 1)));
+            Assert.Equal("ReadOnly", SqlKind(AddMember("bob", 1)));
         }
         File.WriteAllText(Path.Join(dir, "b.db"), "this is certainly not a database, only some text")?;
         Assert.Equal("Connection", SqlKind(Sqlite.Open(Path.Join(dir, "b.db"))));

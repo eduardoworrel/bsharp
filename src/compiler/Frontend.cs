@@ -45,6 +45,6 @@ public static class Frontend
     /// <summary>Namespaces every program sees without asking.</summary>
     private static readonly SyntaxTree s_usings = Parse("global using System; global using System.Collections.Generic; global using System.Text; global using Dotnet; global using static Globals; internal static partial class Globals { }", "<usings>");
 
-    public static CSharpCompilation Create(string name, IEnumerable<SyntaxTree> trees, OutputKind kind = OutputKind.ConsoleApplication)
-        => CSharpCompilation.Create(name, [.. trees, s_usings], [Core.ToMetadataReference()], Options.WithOutputKind(kind));
+    public static CSharpCompilation Create(string name, IEnumerable<SyntaxTree> trees, OutputKind kind = OutputKind.ConsoleApplication, IReadOnlyList<CSharpCompilation>? references = null)
+        => CSharpCompilation.Create(name, [.. trees, s_usings], [Core.ToMetadataReference(), .. (references ?? []).Select(r => r.ToMetadataReference())], Options.WithOutputKind(kind));
 }

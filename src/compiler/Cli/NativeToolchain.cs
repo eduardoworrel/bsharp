@@ -1,0 +1,116 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace BSharp;
+
+/// <summary>The C compiler: which one, with which flags, and the compiled runtime it links.</summary>
+public static class NativeToolchain
+{
+    public static string RuntimeDir => Path.Combine(Frontend.Root, "runtime");
+
+    private static readonly Lazy<string> s_cc = new(() =>
+    {
+        if (Environment.GetEnvironmentVariable("BSHARP_CC") is { Length: > 0 } cc) return Processes.Which(cc) ?? (File.Exists(cc) ? cc : throw new CliError($"BSHARP_CC is `{cc}`, which does not exist"));
+        if (Processes.Which("clang") is { } found) return found;
+        if (OperatingSystem.IsWindows())
+        {
+            var llvm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LLVM", "bin", "clang.exe");
+            if (File.Exists(llvm)) return llvm;
+        }
+        throw new CliError("B# needs Clang 16 or newer to build programs. " + (OperatingSystem.IsMacOS() ? "Install it with: xcode-select --install"
+            : OperatingSystem.IsWindows() ? "Install it with: winget install LLVM.LLVM" : "Install it with your package manager, for example: sudo apt install clang lld"), 1);
+    });
+    public static string Compiler => s_cc.Value;
+
+    /// <summary>Name of the finished program for the target.</summary>
+    public static string Executable(string path, bool wasm) => wasm ? path + ".wasm" : OperatingSystem.IsWindows() ? path + ".exe" : path;
+
+    private static List<string> CompileFlags(BuildOptions o)
+    {
+        List<string> a = ["-std=gnu17", "-w", "-I" + RuntimeDir, "-fno-strict-aliasing"];
+        a.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
+        if (o.Sanitize != null) a.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
+        // The sampler walks frame pointers and reads line tables.
+        if (o.Measure >= Measure.Profile) a.AddRange(["-g", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls"]);
+        if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup", "-D_Exit=bs_perf_exit"]);
+        if (o.Wasm) a.AddRange(Wasi());
+        else if (OperatingSystem.IsWindows()) a.AddRange(["-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS"]);
+        return a;
+    }
+
+    private static List<string> LinkFlags(BuildOptions o)
+    {
+        if (o.Wasm) return ["-Wl,--gc-sections", "-Wl,-z,stack-size=1048576"];
+        if (OperatingSystem.IsMacOS()) return ["-Wl,-dead_strip"];
+        if (OperatingSystem.IsWindows()) return ["-fuse-ld=lld", "-Wl,/OPT:REF"];
+        List<string> a = ["-lm", "-pthread", "-Wl,--gc-sections"];
+        // Link-time optimisation needs a linker that reads LLVM's format; without lld, GNU ld uses its plugin.
+        if (Processes.Which("ld.lld") != null) a.Add("-fuse-ld=lld");
+        return a;
+    }
+
+    private static List<string> Wasi()
+    {
+        if (Environment.GetEnvironmentVariable("WASI_SDK_PATH") is { Length: > 0 } sdk) return ["--target=wasm32-wasi", "--sysroot=" + Path.Combine(sdk, "share", "wasi-sysroot")];
+        if (Directory.Exists("/usr/include/wasm32-wasi")) return ["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"];
+        throw new CliError("WebAssembly builds need the WASI SDK: set WASI_SDK_PATH, or on Debian and Ubuntu install wasi-libc and libclang-rt-18-dev-wasm32", 1);
+    }
+
+    /// <summary>Compiles and links; `more` are C files of this program alone. Returns what the compiler printed when it fails.</summary>
+    public static string? Compile(string cfile, string output, BuildOptions o, List<string>? more = null)
+    {
+        var flags = CompileFlags(o);
+        // The runtime rarely changes, so its objects are kept between builds.
+        var c = File.ReadAllText(cfile);
+        var vendor = c.Contains("bscrypto_") || c.Contains("bstls_");
+        if (vendor) flags.AddRange(Vendor.Includes(RuntimeDir));
+        var sqlite = c.Contains("bsql_");
+        if (sqlite) flags.Add("-I" + Path.Combine(RuntimeDir, "vendor", "sqlite"));
+        var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
+        var (objects, error) = Runtime(flags, sources);
+        if (error != null) return error;
+        if (vendor) objects.AddRange(Vendor.Objects(RuntimeDir, o.Wasm ? Wasi() : []));
+
+        if (sqlite) objects.AddRange(Vendor.Sqlite(RuntimeDir, o.Wasm ? Wasi() : []));
+
+        // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
+        // TLS builds on cryptography; that and SQLite build on bsio.
+        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio") || sqlite && name == "bsio";
+
+        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. Libraries()]);
+        return code == 0 ? null : err;
+
+        IEnumerable<string> Libraries()
+        {
+            if (more != null && OperatingSystem.IsLinux()) yield return "-ldl";
+            if (o.Wasm || !c.Contains("bs_win_")) yield break;
+            if (OperatingSystem.IsWindows()) foreach (var l in new[] { "-lgdi32", "-luser32", "-lshell32", "-ladvapi32" }) yield return l;
+            if (OperatingSystem.IsMacOS()) { yield return "-framework"; yield return "Cocoa"; }
+        }
+    }
+
+    private static (List<string> Objects, string? Error) Runtime(List<string> flags, List<string> sources)
+    {
+        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var cc = new FileInfo(Compiler);
+        h.AppendData(Encoding.UTF8.GetBytes(string.Join('\0', flags) + $"\0{cc.FullName}\0{(cc.ResolveLinkTarget(true) ?? cc).LastWriteTimeUtc.Ticks}"));
+        foreach (var f in Directory.EnumerateFiles(RuntimeDir, "*", SearchOption.AllDirectories).Where(f => Path.GetRelativePath(RuntimeDir, f).Replace('\\', '/') is var r && !r.StartsWith("vendor/") && !r.StartsWith("dotnet/") && (r.Contains('/') || !r.EndsWith(".c"))).Order(StringComparer.Ordinal)) h.AppendData(File.ReadAllBytes(f));
+        var common = h.GetHashAndReset();
+        var dir = Path.Combine(PackageCache.Root, "runtime");
+        Directory.CreateDirectory(dir);
+        var errors = new string?[sources.Count];
+        var objects = new string[sources.Count];
+        Parallel.For(0, sources.Count, i =>
+        {
+            var key = Convert.ToHexStringLower(SHA256.HashData([.. common, .. File.ReadAllBytes(sources[i])]))[..24];
+            objects[i] = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(sources[i])}-{key}.o");
+            if (File.Exists(objects[i])) return;
+            var temp = objects[i] + "." + Guid.NewGuid().ToString("N")[..8];
+            var cocoa = OperatingSystem.IsMacOS() && Path.GetFileName(sources[i]) == "win.c";
+            var (code, _, err) = Processes.Capture(Compiler, [.. flags, "-ffunction-sections", .. cocoa ? ["-x", "objective-c"] : Array.Empty<string>(), "-c", sources[i], "-o", temp]);
+            if (code != 0) { errors[i] = err; return; }
+            File.Move(temp, objects[i], true);
+        });
+        return ([.. objects], errors.FirstOrDefault(e => e != null));
+    }
+}

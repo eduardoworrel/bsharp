@@ -12,6 +12,8 @@ public sealed class Analysis
     /// <summary>Problems found while lowering library or generic code on demand.</summary>
     public readonly List<Diag> Late = [];
     public bool HasErrors => Diagnostics.Count > 0;
+    /// <summary>What was checked, with the declarations of the .NET members it uses.</summary>
+    public CSharpCompilation Compilation { get; private set; } = null!;
     public IMethodSymbol? Main { get; private set; }
     /// <summary>The .NET libraries in use, if any.</summary>
     public Dotnet.DotnetBindings? Dotnet { get; private set; }
@@ -21,13 +23,18 @@ public sealed class Analysis
     public MirBody? Body(IMethodSymbol m) => _bodies.GetOrAdd(m, x => Lowering.Lower(x, Late));
 
     public static Analysis Run(IReadOnlyList<SyntaxTree> trees, bool tests)
+        => Run(Frontend.Create("program", trees, trees.Any(t => t.GetCompilationUnitRoot().Members.Any(m => m is GlobalStatementSyntax)) || !tests ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
+
+    /// <summary>Checks one compilation. The packages it references are only read; each is checked by its own call.</summary>
+    public static Analysis Run(CSharpCompilation compilation)
     {
         var a = new Analysis();
         Models.Register(Frontend.Core);
-        a.Dotnet = BSharp.Dotnet.DotnetBinder.Bind(trees, a.Diagnostics);
+        a.Dotnet = BSharp.Dotnet.DotnetBinder.Bind([.. compilation.SyntaxTrees.Where(t => t.FilePath != "<usings>")], a.Diagnostics);
         if (a.HasErrors) return a;
-        var compilation = Frontend.Create("program", a.Dotnet is { } net ? [.. trees, net.Tree] : trees, trees.Any(t => t.GetCompilationUnitRoot().Members.Any(m => m is GlobalStatementSyntax)) || !tests ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary);
-        Models.Register(compilation);
+        if (a.Dotnet is { } net) compilation = compilation.AddSyntaxTrees(net.Tree);
+        a.Compilation = compilation;
+        Register(compilation);
         foreach (var d in compilation.GetDiagnostics())
         {
             if (d.Severity != DiagnosticSeverity.Error || d.Id == "CS5001") continue;
@@ -58,6 +65,16 @@ public sealed class Analysis
         foreach (var m in methods)
             if (m.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Name == "testAttribute") is { } t) a.Tests.Add(((string)t.ConstructorArguments[0].Value!, m));
         return a;
+    }
+
+    /// <summary>Makes another function the entry point: a class without namespace and one of its methods.</summary>
+    public void StartAt(string type, string method) => Main = _bodies.Keys.First(m => m.Name == method && m.ContainingType.Name == type);
+
+    private static void Register(CSharpCompilation c)
+    {
+        Models.Register(c);
+        foreach (var r in c.References.OfType<CompilationReference>())
+            if (r.Compilation is CSharpCompilation x && x != Frontend.Core) Register(x);
     }
 
     private static string MissingPattern(Diagnostic d)
