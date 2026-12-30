@@ -1,0 +1,5 @@
+1: 1 1
+4: 22 22
+9: 333 333
+a# b# çé#
+System.Text.RegularExpressions.RegexParseException: Invalid pattern '(' at offset 1. Not enough )'s.

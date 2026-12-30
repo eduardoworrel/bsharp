@@ -1,0 +1,173 @@
+// Query methods on collections and arrays. Each starts a walk and hands over to Seq<T>, where they are described.
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+/// One step of `Enumerable.Unfold`: the next item and the state after it, or None to stop.
+public delegate Option<(T, S)> Step<S, T>(move S state);
+
+public static unsafe class Enumerable
+{
+    // ---- making sequences ----
+
+    /// `count` consecutive integers.
+    public static Seq<int> Range(int start, int count) => new RangeSeq(start, count);
+    public static Seq<T> Repeat<T>(move T item, int count) => new RepeatSeq<T>(move item, count);
+    public static Seq<T> Empty<T>() => new OwnedSeq<T>(new List<T>());
+    public static Seq<T> One<T>(move T item) => new OwnedSeq<T>(List<T>.Of(move item));
+    /// Items computed from a state: `Unfold(1, n => n > 100 ? None : Some((n, n * 2)))`.
+    public static Seq<T> Unfold<S, T>(move S state, move Step<S, T> step) => new UnfoldSeq<S, T>(move state, move step);
+    public static Seq<view T> Iter<T>(this T[] array) => new ArraySeq<T>(array);
+
+    // ---- numbers ----
+    // `Seq<T>` itself cannot say that T is a number, so these are extensions.
+
+    public static T Sum<T>(this Seq<T> xs) where T : struct, INumber<T> => Numbers.Sum<T>(new SeqEnumerator<T>(xs));
+    public static double? Average<T>(this Seq<T> xs) where T : struct, INumber<T> => Numbers.Average<T>(new SeqEnumerator<T>(xs));
+    public static T Sum<T>(this Seq<view T> xs) where T : struct, INumber<T> => Numbers.Sum<T>(new SeqEnumerator<view T>(xs));
+    public static double? Average<T>(this Seq<view T> xs) where T : struct, INumber<T> => Numbers.Average<T>(new SeqEnumerator<view T>(xs));
+    public static T Sum<T>(this IEnumerable<T> xs) where T : struct, INumber<T> => xs.Iter().Sum();
+    public static double? Average<T>(this IEnumerable<T> xs) where T : struct, INumber<T> => xs.Iter().Average();
+    public static T Sum<T>(this IEnumerable<view T> xs) where T : struct, INumber<T> => xs.Iter().Sum();
+    public static double? Average<T>(this IEnumerable<view T> xs) where T : struct, INumber<T> => xs.Iter().Average();
+    public static T Sum<T>(this T[] xs) where T : struct, INumber<T> => xs.Iter().Sum();
+    public static double? Average<T>(this T[] xs) where T : struct, INumber<T> => xs.Iter().Average();
+
+    private static class Numbers
+    {
+        internal static T Sum<T>(move SeqEnumerator<T> xs) where T : struct, INumber<T>
+        {
+            T total = default;
+            T* sum = Raw.AddressOf(mut total);
+            while (xs.MoveNext()) *sum = (*sum).Plus(xs.Current);
+            return total;
+        }
+        internal static double? Average<T>(move SeqEnumerator<T> xs) where T : struct, INumber<T>
+        {
+            double total = 0;
+            long n = 0;
+            while (xs.MoveNext()) { T x = xs.Current; total += x.ToDouble(); n++; }
+            if (n == 0) return null;
+            return total / (double)n;
+        }
+        internal static T Sum<T>(move SeqEnumerator<view T> xs) where T : struct, INumber<T>
+        {
+            T total = default;
+            T* sum = Raw.AddressOf(mut total);
+            while (xs.MoveNext()) *sum = (*sum).Plus(xs.Current);
+            return total;
+        }
+        internal static double? Average<T>(move SeqEnumerator<view T> xs) where T : struct, INumber<T>
+        {
+            double total = 0;
+            long n = 0;
+            while (xs.MoveNext()) { T x = xs.Current; total += x.ToDouble(); n++; }
+            if (n == 0) return null;
+            return total / (double)n;
+        }
+    }
+
+    // ---- collections ----
+
+    public static Seq<T> Where<T>(this IEnumerable<T> xs, move Func<T, bool> test) => xs.Iter().Where(move test);
+    public static Seq<R> Select<T, R>(this IEnumerable<T> xs, move Mapper<T, R> map) => xs.Iter().Select(move map);
+    public static Seq<R> SelectMany<T, R>(this IEnumerable<T> xs, move Mapper<T, Seq<R>> map) => xs.Iter().SelectMany(move map);
+    public static Seq<T> Take<T>(this IEnumerable<T> xs, int count) => xs.Iter().Take(count);
+    public static Seq<T> Skip<T>(this IEnumerable<T> xs, int count) => xs.Iter().Skip(count);
+    public static Seq<T> TakeWhile<T>(this IEnumerable<T> xs, move Func<T, bool> test) => xs.Iter().TakeWhile(move test);
+    public static Seq<T> SkipWhile<T>(this IEnumerable<T> xs, move Func<T, bool> test) => xs.Iter().SkipWhile(move test);
+    public static Seq<T> Concat<T>(this IEnumerable<T> xs, IEnumerable<T> then) => xs.Iter().Concat(then.Iter());
+    public static Seq<T> Append<T>(this IEnumerable<T> xs, move T item) => xs.Iter().Append(move item);
+    public static Seq<T> Prepend<T>(this IEnumerable<T> xs, move T item) => xs.Iter().Prepend(move item);
+    public static Seq<(T First, U Second)> Zip<T, U>(this IEnumerable<T> xs, IEnumerable<U> other) => xs.Iter().Zip(other.Iter());
+    public static Seq<(int Index, T Item)> Index<T>(this IEnumerable<T> xs) => xs.Iter().Index();
+    public static Seq<List<T>> Chunk<T>(this IEnumerable<T> xs, int size) => xs.Iter().Chunk(size);
+    public static Seq<T> Distinct<T>(this IEnumerable<T> xs) => xs.Iter().Distinct();
+    public static Seq<T> DistinctBy<T, K>(this IEnumerable<T> xs, move Mapper<T, K> key) => xs.Iter().DistinctBy(move key);
+    public static Seq<T> Union<T>(this IEnumerable<T> xs, IEnumerable<T> other) => xs.Iter().Union(other.Iter());
+    public static Seq<T> Intersect<T>(this IEnumerable<T> xs, IEnumerable<T> other) => xs.Iter().Intersect(other.Iter());
+    public static Seq<T> Except<T>(this IEnumerable<T> xs, IEnumerable<T> other) => xs.Iter().Except(other.Iter());
+    public static OrderedSeq<T> Order<T>(this IEnumerable<T> xs) => xs.Iter().Order();
+    public static OrderedSeq<T> OrderDescending<T>(this IEnumerable<T> xs) => xs.Iter().OrderDescending();
+    public static OrderedSeq<T> OrderBy<T, K>(this IEnumerable<T> xs, move Func<T, K> key) => xs.Iter().OrderBy(move key);
+    public static OrderedSeq<T> OrderByDescending<T, K>(this IEnumerable<T> xs, move Func<T, K> key) => xs.Iter().OrderByDescending(move key);
+    public static Seq<Grouping<K, T>> GroupBy<T, K>(this IEnumerable<T> xs, move Mapper<T, K> key) => xs.Iter().GroupBy(move key);
+    public static Seq<(T Left, U Right)> Join<T, U, K>(this IEnumerable<T> xs, IEnumerable<U> right, move Mapper<T, K> leftKey, move Mapper<U, K> rightKey) => xs.Iter().Join(right.Iter(), move leftKey, move rightKey);
+    public static List<T> ToList<T>(this IEnumerable<T> xs) => xs.Iter().ToList();
+    public static T[] ToArray<T>(this IEnumerable<T> xs) => xs.Iter().ToArray();
+    public static HashSet<T> ToHashSet<T>(this IEnumerable<T> xs) => xs.Iter().ToHashSet();
+    public static Dictionary<K, V> ToDictionary<T, K, V>(this IEnumerable<T> xs, Mapper<T, K> key, Mapper<T, V> value) => xs.Iter().ToDictionary(key, value);
+    public static int Count<T>(this IEnumerable<T> xs) => xs.Iter().Count();
+    public static int Count<T>(this IEnumerable<T> xs, Func<T, bool> test) => xs.Iter().Count(test);
+    public static bool Any<T>(this IEnumerable<T> xs) => xs.Iter().Any();
+    public static bool Any<T>(this IEnumerable<T> xs, Func<T, bool> test) => xs.Iter().Any(test);
+    public static bool All<T>(this IEnumerable<T> xs, Func<T, bool> test) => xs.Iter().All(test);
+    public static bool Contains<T>(this IEnumerable<T> xs, T item) => xs.Iter().Contains(item);
+    public static void ForEach<T>(this IEnumerable<T> xs, Action<T> action) => xs.Iter().ForEach(action);
+    public static Option<T> First<T>(this IEnumerable<T> xs) => xs.Iter().First();
+    public static Option<T> First<T>(this IEnumerable<T> xs, Func<T, bool> test) => xs.Iter().First(test);
+    public static Option<T> Last<T>(this IEnumerable<T> xs) => xs.Iter().Last();
+    public static Option<T> ElementAt<T>(this IEnumerable<T> xs, int index) => xs.Iter().ElementAt(index);
+    public static Option<T> Single<T>(this IEnumerable<T> xs) => xs.Iter().Single();
+    public static Option<T> Min<T>(this IEnumerable<T> xs) => xs.Iter().Min();
+    public static Option<T> Max<T>(this IEnumerable<T> xs) => xs.Iter().Max();
+    public static Option<T> MinBy<T, K>(this IEnumerable<T> xs, Func<T, K> key) => xs.Iter().MinBy(key);
+    public static Option<T> MaxBy<T, K>(this IEnumerable<T> xs, Func<T, K> key) => xs.Iter().MaxBy(key);
+    public static A Aggregate<T, A>(this IEnumerable<T> xs, move A seed, Folder<A, T> step) => xs.Iter().Aggregate(move seed, step);
+    public static N Sum<T, N>(this IEnumerable<T> xs, Func<T, N> value) where N : struct, INumber<N> => xs.Iter().Sum(value);
+    public static double? Average<T, N>(this IEnumerable<T> xs, Func<T, N> value) where N : struct, INumber<N> => xs.Iter().Average(value);
+    public static string Join<T>(this IEnumerable<T> xs, string separator) => xs.Iter().Join(separator);
+    public static bool SequenceEqual<T>(this IEnumerable<T> xs, IEnumerable<T> other) => xs.Iter().SequenceEqual(other.Iter());
+
+    // ---- arrays ----
+
+    public static Seq<view T> Where<T>(this T[] xs, move Func<view T, bool> test) => xs.Iter().Where(move test);
+    public static Seq<R> Select<T, R>(this T[] xs, move Mapper<view T, R> map) => xs.Iter().Select(move map);
+    public static Seq<R> SelectMany<T, R>(this T[] xs, move Mapper<view T, Seq<R>> map) => xs.Iter().SelectMany(move map);
+    public static Seq<view T> Take<T>(this T[] xs, int count) => xs.Iter().Take(count);
+    public static Seq<view T> Skip<T>(this T[] xs, int count) => xs.Iter().Skip(count);
+    public static Seq<view T> TakeWhile<T>(this T[] xs, move Func<view T, bool> test) => xs.Iter().TakeWhile(move test);
+    public static Seq<view T> SkipWhile<T>(this T[] xs, move Func<view T, bool> test) => xs.Iter().SkipWhile(move test);
+    public static Seq<view T> Concat<T>(this T[] xs, IEnumerable<view T> then) => xs.Iter().Concat(then.Iter());
+    public static Seq<view T> Append<T>(this T[] xs, move view T item) => xs.Iter().Append(move item);
+    public static Seq<view T> Prepend<T>(this T[] xs, move view T item) => xs.Iter().Prepend(move item);
+    public static Seq<(view T First, U Second)> Zip<T, U>(this T[] xs, IEnumerable<U> other) => xs.Iter().Zip(other.Iter());
+    public static Seq<(int Index, view T Item)> Index<T>(this T[] xs) => xs.Iter().Index();
+    public static Seq<List<view T>> Chunk<T>(this T[] xs, int size) => xs.Iter().Chunk(size);
+    public static Seq<view T> Distinct<T>(this T[] xs) => xs.Iter().Distinct();
+    public static Seq<view T> DistinctBy<T, K>(this T[] xs, move Mapper<view T, K> key) => xs.Iter().DistinctBy(move key);
+    public static Seq<view T> Union<T>(this T[] xs, IEnumerable<view T> other) => xs.Iter().Union(other.Iter());
+    public static Seq<view T> Intersect<T>(this T[] xs, IEnumerable<view T> other) => xs.Iter().Intersect(other.Iter());
+    public static Seq<view T> Except<T>(this T[] xs, IEnumerable<view T> other) => xs.Iter().Except(other.Iter());
+    public static OrderedSeq<view T> Order<T>(this T[] xs) => xs.Iter().Order();
+    public static OrderedSeq<view T> OrderDescending<T>(this T[] xs) => xs.Iter().OrderDescending();
+    public static OrderedSeq<view T> OrderBy<T, K>(this T[] xs, move Func<view T, K> key) => xs.Iter().OrderBy(move key);
+    public static OrderedSeq<view T> OrderByDescending<T, K>(this T[] xs, move Func<view T, K> key) => xs.Iter().OrderByDescending(move key);
+    public static Seq<Grouping<K, view T>> GroupBy<T, K>(this T[] xs, move Mapper<view T, K> key) => xs.Iter().GroupBy(move key);
+    public static Seq<(view T Left, U Right)> Join<T, U, K>(this T[] xs, IEnumerable<U> right, move Mapper<view T, K> leftKey, move Mapper<U, K> rightKey) => xs.Iter().Join(right.Iter(), move leftKey, move rightKey);
+    public static List<view T> ToList<T>(this T[] xs) => xs.Iter().ToList();
+    public static View<T>[] ToArray<T>(this T[] xs) => xs.Iter().ToArray();
+    public static HashSet<view T> ToHashSet<T>(this T[] xs) => xs.Iter().ToHashSet();
+    public static Dictionary<K, V> ToDictionary<T, K, V>(this T[] xs, Mapper<view T, K> key, Mapper<view T, V> value) => xs.Iter().ToDictionary(key, value);
+    public static int Count<T>(this T[] xs) => xs.Iter().Count();
+    public static int Count<T>(this T[] xs, Func<view T, bool> test) => xs.Iter().Count(test);
+    public static bool Any<T>(this T[] xs) => xs.Iter().Any();
+    public static bool Any<T>(this T[] xs, Func<view T, bool> test) => xs.Iter().Any(test);
+    public static bool All<T>(this T[] xs, Func<view T, bool> test) => xs.Iter().All(test);
+    public static bool Contains<T>(this T[] xs, view T item) => xs.Iter().Contains(item);
+    public static void ForEach<T>(this T[] xs, Action<view T> action) => xs.Iter().ForEach(action);
+    public static Option<view T> First<T>(this T[] xs) => xs.Iter().First();
+    public static Option<view T> First<T>(this T[] xs, Func<view T, bool> test) => xs.Iter().First(test);
+    public static Option<view T> Last<T>(this T[] xs) => xs.Iter().Last();
+    public static Option<view T> ElementAt<T>(this T[] xs, int index) => xs.Iter().ElementAt(index);
+    public static Option<view T> Single<T>(this T[] xs) => xs.Iter().Single();
+    public static Option<view T> Min<T>(this T[] xs) => xs.Iter().Min();
+    public static Option<view T> Max<T>(this T[] xs) => xs.Iter().Max();
+    public static Option<view T> MinBy<T, K>(this T[] xs, Func<view T, K> key) => xs.Iter().MinBy(key);
+    public static Option<view T> MaxBy<T, K>(this T[] xs, Func<view T, K> key) => xs.Iter().MaxBy(key);
+    public static A Aggregate<T, A>(this T[] xs, move A seed, Folder<A, view T> step) => xs.Iter().Aggregate(move seed, step);
+    public static N Sum<T, N>(this T[] xs, Func<view T, N> value) where N : struct, INumber<N> => xs.Iter().Sum(value);
+    public static double? Average<T, N>(this T[] xs, Func<view T, N> value) where N : struct, INumber<N> => xs.Iter().Average(value);
+    public static string Join<T>(this T[] xs, string separator) => xs.Iter().Join(separator);
+    public static bool SequenceEqual<T>(this T[] xs, IEnumerable<view T> other) => xs.Iter().SequenceEqual(other.Iter());
+}

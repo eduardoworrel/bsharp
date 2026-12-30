@@ -9,7 +9,9 @@ public static class Rt
     [Native("bs_same_object")] public static extern bool SameObject(object a, object? b);
     [Native("bs_object_hash")] public static extern int ObjectHash(object value);
     [Native("bs_char_to_string")] public static extern string CharToString(char value);
-    [Native("bs_is_unicode_letter")] public static extern bool IsUnicodeLetter(char value);
+    [Native("bs_char_category")] public static extern int CharCategory(char value);
+    [Native("bs_char_upper")] public static extern char CharUpper(char value);
+    [Native("bs_char_lower")] public static extern char CharLower(char value);
     [Native("bs_int_to_string")] public static extern string IntToString(long value);
     [Native("bs_uint_to_string")] public static extern string UIntToString(ulong value);
     [Native("bs_float_to_string")] public static extern string SingleToString(float value);
@@ -42,6 +44,10 @@ public static unsafe class Raw
     public static extern long SizeOf<T>();
     /// Type descriptor, for C code that creates a `T`.
     public static extern void* TypeOf<T>();
+    /// Shapes: see System.Shape, which wraps these.
+    public static extern void* ShapeOf<T>();
+    public static extern void WriteShape<T, W>(T value, mut W writer);
+    public static extern Result<T, E> ReadShape<T, R, E>(mut R reader);
     // Sequentially consistent, for types of up to 8 bytes.
     public static extern T AtomicLoad<T>(T* p);
     public static extern void AtomicStore<T>(T* p, T value);

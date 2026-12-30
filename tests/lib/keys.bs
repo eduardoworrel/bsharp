@@ -1,0 +1,207 @@
+using System.Security.Cryptography;
+using System.Text;
+
+// Expected values come from the RFCs and from OpenSSL through Python's `cryptography`. Keys here were made for these tests.
+
+static byte[] Numbers(int count, int from = 0) { var b = new byte[count]; for (int i = 0; i < count; i++) b[i] = (byte)((i * 7 + from) & 255); return b; }
+static byte[] Unhex(string text) => Bytes.Clone(Hex.Decode(text).Value);
+static void IsHex(string expected, byte[] actual) => Assert.Equal(expected, Hex.Encode(actual));
+
+static void AeadCase(AeadAlgorithm algorithm, int keySize, string expected)
+{
+    var key = Numbers(keySize);
+    var nonce = Numbers(Aead.NonceSize(algorithm), 100);
+    var text = Numbers(77);
+    var extra = Numbers(13, 50);
+    var made = Aead.Encrypt(algorithm, key, nonce, text, extra);
+    IsHex(expected, made.Value);
+    IsHex(Hex.Encode(text), Aead.Decrypt(algorithm, key, nonce, made.Value, extra).Value);
+    for (int i = 0; i < made.Value.Length; i += 5)
+    {
+        var changed = Bytes.Clone(made.Value);
+        changed[i] = (byte)(changed[i] ^ 1);
+        Assert.True(Aead.Decrypt(algorithm, key, nonce, changed, extra).Error.Kind == CryptoErrorKind.NotAuthentic);
+    }
+    Assert.True(Aead.Decrypt(algorithm, key, nonce, made.Value).IsError);
+    Assert.True(Aead.Decrypt(algorithm, key, nonce, Bytes.Slice(made.Value, 0, 15), extra).IsError);
+    Assert.True(Aead.Decrypt(algorithm, key, nonce, Aead.Encrypt(algorithm, key, nonce, new byte[0]).Value).Value.Length == 0);
+    Assert.True(Aead.Encrypt(algorithm, Numbers(5), nonce, text).Error.Kind == CryptoErrorKind.InvalidKey);
+    Assert.True(Aead.Encrypt(algorithm, key, Numbers(5), text).Error.Kind == CryptoErrorKind.InvalidData);
+}
+test "authenticated encryption"
+{
+    AeadCase(AeadAlgorithm.AesGcm, 16, "3dc0e81f14686bc29bd2eea5efd85a59a9ddf1cfc48f128b13b7e612aa3f34ef3a5dd3cd7493a86d881f904a0dd3eca479795dffad1f0ba26046c75ff9ff7eeb57059c471adaba91340556646afdb2f8bdc1c00f920422e4abd59904bf");
+    AeadCase(AeadAlgorithm.AesGcm, 24, "d0ac0b158a09eda654cd479d5727fe393a2313f9587c2cc0e85d928f790eadf91d8d29e3cbdcadf73318f009e4ce9e624a505bcfc79b3d2c2453fba20043529c122d03d4606a8316010969d6c1ef25c28bd41c7a666a37d4105765cd5b");
+    AeadCase(AeadAlgorithm.AesGcm, 32, "eb83c400dd1b9a6abffd3887273165752c6b696b91953c0117f7f435793aaf2130538e21744395afed2c9698f84d30bcf59df9aac01df448bab93492177c1e9521ac8e9bd3b307ba51e1e2a7f5a1a2892a06c0dab5a5830c4459f46635");
+    AeadCase(AeadAlgorithm.AesCcm, 16, "aa630c5bce1ed9c79ec88d182db6fd930c68a2d5a9c3fc01274dfec3a08eddccf8556e7cce59b4462a4e78034b8738f7217c96ac4f87cfe9d0164881233bbc1c20e7bcbc7705c95c81a987623763ffad9b832d08de21c0eb72f2e155f1");
+    AeadCase(AeadAlgorithm.ChaCha20Poly1305, 32, "60e21b380639d5c1dd247de1409517fb67b58d7e1cc794648f78dffd26b8b07bc47b0eda5ff73b4049ffe5e85857bafc4faae40d2ba2ac3d5198e334119a4b0ffd9620e57db5ebbe9d12fb35e9c7440b45986c14201713cb3b46fddbdb");
+    // draft-irtf-cfrg-xchacha, A.3.1.
+    var made = Aead.Encrypt(AeadAlgorithm.XChaCha20Poly1305, Unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"), Unhex("404142434445464748494a4b4c4d4e4f5051525354555657"),
+        Utf8.View("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."), Unhex("50515253c0c1c2c3c4c5c6c7"));
+    IsHex("bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49", made.Value);
+}
+test "sealed boxes"
+{
+    provide (new SeededRandom(7))
+    {
+        var key = SealedBox.NewKey();
+        var a = SealedBox.Seal(key, "attack at dawn")?;
+        var b = SealedBox.Seal(key, "attack at dawn")?;
+        Assert.False(Bytes.Equal(a, b));
+        Assert.Equal("attack at dawn", Utf8.GetString(SealedBox.Open(key, b)?));
+        a[30] = (byte)(a[30] ^ 128);
+        Assert.Equal("cannot decrypt: wrong key or changed data", $"{SealedBox.Open(key, a).Error}");
+        Assert.True(SealedBox.Open(SealedBox.NewKey(), b).IsError);
+        Assert.True(SealedBox.Open(key, Numbers(10)).IsError);
+    }
+}
+test "older modes of AES"
+{
+    var cbc = LegacyAes.EncryptCbc(Numbers(32), Numbers(16, 9), Numbers(50))?;
+    IsHex("2bc36d64eea46f4fdd0e3b083d3b7fdf78c022d7030970844bfe547849bb533394a5fa7f0126b2641470ab75606891fe02fdc641d36be76e8a91f3c33d59721a", cbc);
+    IsHex(Hex.Encode(Numbers(50)), LegacyAes.DecryptCbc(Numbers(32), Numbers(16, 9), cbc)?);
+    IsHex("f279a759fa5009f6d556f0dc89d41079a8de2879bf873466bf02dcf70af683a93fcd0074c131f43692df892d010b66cbf2ed", LegacyAes.Ctr(Numbers(16), Numbers(16, 9), Numbers(50))?);
+    Assert.True(LegacyAes.DecryptCbc(Numbers(32), Numbers(16, 9), Numbers(50)).IsError);
+    Assert.True(LegacyAes.EncryptCbc(Numbers(7), Numbers(16), Numbers(5)).IsError);
+}
+
+static void KeyCase(KeyAlgorithm algorithm, string secretPem, string publicPem, SignatureScheme scheme, string signature)
+{
+    var data = Numbers(300);
+    var key = PrivateKey.FromPem(secretPem);
+    Assert.True(key.Value.Algorithm == algorithm);
+    Assert.Equal(publicPem, key.Value.PublicKey.ToPem());
+    var open = PublicKey.FromPem(publicPem);
+    Assert.True(open.Value.Equals(key.Value.PublicKey));
+    Assert.True(PublicKey.FromRaw(algorithm, open.Value.Raw).Value.Equals(open.Value));
+    // Its own file reads back as the same key.
+    Assert.True(Bytes.Equal(PrivateKey.FromPem(key.Value.RevealPem()).Value.RevealRaw(), key.Value.RevealRaw()));
+    Assert.True(PrivateKey.FromRaw(algorithm, key.Value.RevealRaw()).Value.PublicKey.Equals(open.Value));
+
+    Assert.True(open.Value.Verify(scheme, data, Unhex(signature)));
+    var own = key.Value.Sign(scheme, data);
+    Assert.True(open.Value.Verify(scheme, data, own.Value));
+    Assert.True(Bytes.Equal(own.Value, key.Value.Sign(scheme, data).Value));
+    Assert.False(open.Value.Verify(scheme, Numbers(299), own.Value));
+    var changed = Bytes.Clone(own.Value);
+    changed[10] = (byte)(changed[10] ^ 4);
+    Assert.False(open.Value.Verify(scheme, data, changed));
+    Assert.False(open.Value.Verify(scheme, data, new byte[0]));
+}
+test "keys and signatures made by OpenSSL"
+{
+    KeyCase(KeyAlgorithm.P256, "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgib2Dwl0Mh/um+43D\nEoSZKln5joOGQ3vVV160viNUQvChRANCAATZciNxGxPkqr/f9RU2EnEYrBZSNeSl\nsyxJnjosKdvhN9D+4r0xKPiOSfhlGy/sP7dGKnPapnslmgN6s99GDBEF\n-----END PRIVATE KEY-----\n", "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2XIjcRsT5Kq/3/UVNhJxGKwWUjXk\npbMsSZ46LCnb4TfQ/uK9MSj4jkn4ZRsv7D+3Ripz2qZ7JZoDerPfRgwRBQ==\n-----END PUBLIC KEY-----\n", SignatureScheme.EcdsaSha256, "2b86626439971f7066d45f581ab996543b3f6d227c507b207ba29c3fdd8e18b87356e11db145ec910adebbcbab2f372bd6296a5f1748c4fb32d451a7cfc90d76");
+    KeyCase(KeyAlgorithm.P384, "-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDAOb6GsgaOMZdZNr00L\n854DI5Vi5khBLNYaHO5nT9UfYv6O8BL8bN8QrclNgDH5geahZANiAASOCnWeuJyk\nutFNNkNG0hG+wodBkdBU8m6rqOd8SQd6o9sf8KoPcy1FeJaCp0BLeP6CpzPUQtdJ\nkwkDabrGz1BWOKoDfNJpMjzFV6HGZYLCVi5ktMbl9GQzcKqf9B+MJos=\n-----END PRIVATE KEY-----\n", "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEjgp1nricpLrRTTZDRtIRvsKHQZHQVPJu\nq6jnfEkHeqPbH/CqD3MtRXiWgqdAS3j+gqcz1ELXSZMJA2m6xs9QVjiqA3zSaTI8\nxVehxmWCwlYuZLTG5fRkM3Cqn/QfjCaL\n-----END PUBLIC KEY-----\n", SignatureScheme.EcdsaSha384, "3caf93e5bf2b80934cc90f120a0975f488b7b32963ec776cabc617bb4de3bd06530cbdfdb0606c57c150d55bc5c5ed02540149c96c5eb4b8d03d872401ab2c1ab24b7d40ae216228a6d2e3ebc59a5e12dfe38c45e779fab87fff205a6a8ec1a3");
+    KeyCase(KeyAlgorithm.P521, "-----BEGIN PRIVATE KEY-----\nMIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIASICX41fyt523e52B\n6Cu7jSL4bVJov1fuLLonDKgQra4bkHSg6o3XVRdY7n6JXDPh2epzFoQD2SLvrstx\nmnWUJ5mhgYkDgYYABAFljFpy8DtBOO49vv3CkJELefXX+Q5vgDjN7oyfekfT6Nuq\nKFZxpn2wVUpz75JGT6gAqpASXSI/NZTCPzp4eTtRyAEpJikse51XObBqQTg4oI3P\nSJE8wJQVh8nEpMszr1PDr2UD2FOIofR1AIiCiVah5M4+PuR/6cgOa7BFThrJzo6Y\nnA==\n-----END PRIVATE KEY-----\n", "-----BEGIN PUBLIC KEY-----\nMIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQBZYxacvA7QTjuPb79wpCRC3n11/kO\nb4A4ze6Mn3pH0+jbqihWcaZ9sFVKc++SRk+oAKqQEl0iPzWUwj86eHk7UcgBKSYp\nLHudVzmwakE4OKCNz0iRPMCUFYfJxKTLM69Tw69lA9hTiKH0dQCIgolWoeTOPj7k\nf+nIDmuwRU4ayc6OmJw=\n-----END PUBLIC KEY-----\n", SignatureScheme.EcdsaSha512, "00c6e46ad455bafc197e38e9bdfe3f97ca66c5d5ee707a9a60d509ff71f1cc274f176dba12b98e04c09c366852e34c9e8e8e76cb369a88affa2ac868d8502c8d9504003a822ef5eb3ac59293fbb1cf239fd3949fd769ca1edbc6cf40c9cc0ea87953ec91d88f3fda77428f9c7351fad9abf8b4a5de44a912d94d0647f2b055bd98af6a0c");
+    KeyCase(KeyAlgorithm.Secp256k1, "-----BEGIN PRIVATE KEY-----\nMIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgNaod5top0eocV6cW4kNX\nM2+izJ3cFmpmmGvOEi/nLymhRANCAAQ0vDGzu1GXq1c2xaEQpmT1oSzrfWArovXW\nefz7FvRWfZN4Bv91ZIbYQZBaHuypkBhHRY5S5dKoruxDESMHD4x9\n-----END PRIVATE KEY-----\n", "-----BEGIN PUBLIC KEY-----\nMFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAENLwxs7tRl6tXNsWhEKZk9aEs631gK6L1\n1nn8+xb0Vn2TeAb/dWSG2EGQWh7sqZAYR0WOUuXSqK7sQxEjBw+MfQ==\n-----END PUBLIC KEY-----\n", SignatureScheme.EcdsaSha256, "855caeb9879903ff9bba06fcbb471fe4fc68945223768db69cedefb582e99835d677188630896d6d6d994e533b31fc49d804d68e655865282493b7a4af87cf7d");
+    KeyCase(KeyAlgorithm.Ed25519, "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAxP8B8pbt9DeLf1ivMZM7Rirm4SL+E/M390RZ97kSm/\n-----END PRIVATE KEY-----\n", "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA8NvrZWr6xRPyiPOK20KgLddP/vyOosXCWoivCVICZ6o=\n-----END PUBLIC KEY-----\n", SignatureScheme.Ed25519, "9b69bcb8e99dc04fa2282f1a4c9ec128384d527942e845f3086d557f089b337691e31ea70b8a9fac585bac782a9ba63d398554054e0c03b35e8052c292a1bd07");
+    KeyCase(KeyAlgorithm.Rsa, "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC28H+LCtlGhsqz\nsu3F4aPSAecuolZ+eVG0gRLk699/PGMuA6gZ3JHWNo/5LXOMRlvVPrX1QCYuSsB4\nviZKg2CbBYA7I8S3VkrDHIM0tJ7Avwm9a+zeCVhO8qHYsB9EgVFltGIjaEdCvqT1\ny6b91rI5VtlWD+EOaQoqF26O4isfFcGKvMqItTMNs7OzzDpK6DXZJFHvJPH9ge/o\nrlcwJOFc1ucTeQeA3Rmoy/sfV4Xpy8RgrBhjdHWRz7raizrt5mjnvnvBIgZ/KCkP\nG8QyM0QWtrL5xR7rJdMFZkw91CBpyRaE9XNa67JE4om20gDyV/XyQTAZOoyOjoKd\nz5lI5t/3AgMBAAECggEAGH0nRbClF0jR9647ICMtb95rWRXIKFQLOPOSWOyuVXT6\n/dzlctjQ+PEC4uNPtXZxsqEbcIIu2kGNdFxX+d+OXhIlcUU/fx9hEK9PbQ3Etp6c\nKiw5YBu2I5NdUQl6lgwNnmTAQmciKvAkWvbxGsfTwdM7csbbZLdw8eODHENwbE+d\noQ/+l94Je52j1fRR+NBsQceDp/2KaW1Fp0VdStB/DWXgSphruuS4Yowu/0VvleQo\nS5UEDsEk6XzztpbHwfcBlgLj863Ya4e6wEubtmxfaq2ugxV1WhTSzoQM8x8nLKkf\nWnn+HzTwl3OYWq6xmW+RUtkK+a4x/5BFj9ONCnzqQQKBgQD8d8JFncnlCgu34sCG\n88yWwuDGUDWm2aZMlwE4TMiqpiZ7EXNcjbJPxYYFuCdVrBQeu15NXr6GYi1JnYwF\n91lv3eueEiJEgmOzel2wDZbkIHm0wdKQpwMlR+i2ZU5bKyQ6WK6fhyZ+PzKlWYLg\nMkGKGmjKIBiYdoVnfnGd9G/K1wKBgQC5f7dEsg6pRYrCx9lsv7VQD3izDt17UWN/\n778FYRNiG6fSnyrOEu5264PGrAMjVXLVidYEkaV1BK9VjzaF29QKUAwPiU3IisFM\nstEplvdsKGWE5KNgYPXrTQ//y4FMF8vQxm1FEhkS3J/vnrrxAeJ1OiS9UXxsF0Td\nI/H1qvUP4QKBgDiFVyjeumRca2MvkIql6heWaVv8eQZxk5lx9QP1rLcHm3XR4lHG\nJzVUszx0jdnQPHDk4afQnjbXo+vnKYHsbkltFWK+DI3p4wg7TN4tLKrF2nltKwbX\nXQzrnF25MGGYtvOZBv8P8r4wx9XcxEANAD86ylr19IutfRA+bpE+OAjhAoGANasG\nygA+D6lIETyi4jzA523ifOOzHqeYgv5JJPRGGF9p+Z0FVGPTzGItWQCRU9q4A6IC\nYoYE+csmMznhC29jdKxeIOyXrYq/jEI8E61S3l79qCpCPnMvEynTlC07tlk4JaoT\nGSW4TWW5fClPasUh0MrGsGNv/RHqYZSxv2L7zeECgYBpiNNs1WhWkB5K+uj+8cho\nb94A7l8IT1i1BIyspRFwFIxPvQ8me/I5NtbFxmQfGxDWTDQbqOwU9vujPRM69ZHd\nyTszzUWeamqZZAFrjEsI/5HGd3FqDq9AcDPJvPtaN1kgkzuQ6uOJ3kMOtI9MJ6FX\nwAmdMnT/QMSsWNOrIGP2Lw==\n-----END PRIVATE KEY-----\n", "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtvB/iwrZRobKs7LtxeGj\n0gHnLqJWfnlRtIES5OvffzxjLgOoGdyR1jaP+S1zjEZb1T619UAmLkrAeL4mSoNg\nmwWAOyPEt1ZKwxyDNLSewL8JvWvs3glYTvKh2LAfRIFRZbRiI2hHQr6k9cum/day\nOVbZVg/hDmkKKhdujuIrHxXBirzKiLUzDbOzs8w6Sug12SRR7yTx/YHv6K5XMCTh\nXNbnE3kHgN0ZqMv7H1eF6cvEYKwYY3R1kc+62os67eZo5757wSIGfygpDxvEMjNE\nFray+cUe6yXTBWZMPdQgackWhPVzWuuyROKJttIA8lf18kEwGTqMjo6Cnc+ZSObf\n9wIDAQAB\n-----END PUBLIC KEY-----\n", SignatureScheme.RsaPssSha256, "99667eb51598acc8f571ebf395e58900a4bc14f5340c32c342f2df647ea696468838ffd0da24dc90732ac621fc37ccac1e9a65e3b7edea58eaac27d3727cc8e1832c3a79797ef7d378e034e907a34cb1dac86031ed5bfe63519c4a56d776adaf00d56f2944582624fcec22e65d887cb7f0a4a9876876d1afb610a2cf0b527a2cb089486f4a5877b5901754b0cd439b6bad3ecd02582521a3a42361d6d5d40f84938ebdbd7562e3d291a7d130c737f7d3dfa44b4489a0171569697a98a91873bfc84ed6e7f4cf36b0c97e5b1857c529ed24afa1eff99ddf2f5f0deec88d9837dfdf0288590690f8df7e4d20869f508f2d4a5af3b4433da1b3f8657a0d030de658");
+    Assert.True(PublicKey.FromPem("-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtvB/iwrZRobKs7LtxeGj\n0gHnLqJWfnlRtIES5OvffzxjLgOoGdyR1jaP+S1zjEZb1T619UAmLkrAeL4mSoNg\nmwWAOyPEt1ZKwxyDNLSewL8JvWvs3glYTvKh2LAfRIFRZbRiI2hHQr6k9cum/day\nOVbZVg/hDmkKKhdujuIrHxXBirzKiLUzDbOzs8w6Sug12SRR7yTx/YHv6K5XMCTh\nXNbnE3kHgN0ZqMv7H1eF6cvEYKwYY3R1kc+62os67eZo5757wSIGfygpDxvEMjNE\nFray+cUe6yXTBWZMPdQgackWhPVzWuuyROKJttIA8lf18kEwGTqMjo6Cnc+ZSObf\n9wIDAQAB\n-----END PUBLIC KEY-----\n")?.Verify(SignatureScheme.RsaPssSha384, Numbers(300), Unhex("7cbb74a399c44bd155bbf184fd73abffdab54734dbd4e5fa3e242e63225bc541421608f520c3d40fdc5cb9d4eb5cbc5abce4749395ed281ad3587c6f23893ed4d4c68394507ccbbd6cf9a49dadf583028b00771e7f1d3016cd16d357c623227654fb6e082b64a5b948fefe27e62d521bfd4c693caeefe13f7508e8d70926c609d89cc67226564f01036a48b13db385852d6a3d8e5cec4b2a2d90af3296e0e432e2915455b349ce1481007bf0dc82c1399f9c71665862e006fdcc0356300e8de7d95ec7b6ec8db523c5d75e597322805ef8f53f684dd45b59ee0f82d7634ac5c7b21e27ab5f6d808c0e30cff1b1b52691aac772abf3a5505e715ab2d579756aab")));
+    Assert.True(PublicKey.FromPem("-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtvB/iwrZRobKs7LtxeGj\n0gHnLqJWfnlRtIES5OvffzxjLgOoGdyR1jaP+S1zjEZb1T619UAmLkrAeL4mSoNg\nmwWAOyPEt1ZKwxyDNLSewL8JvWvs3glYTvKh2LAfRIFRZbRiI2hHQr6k9cum/day\nOVbZVg/hDmkKKhdujuIrHxXBirzKiLUzDbOzs8w6Sug12SRR7yTx/YHv6K5XMCTh\nXNbnE3kHgN0ZqMv7H1eF6cvEYKwYY3R1kc+62os67eZo5757wSIGfygpDxvEMjNE\nFray+cUe6yXTBWZMPdQgackWhPVzWuuyROKJttIA8lf18kEwGTqMjo6Cnc+ZSObf\n9wIDAQAB\n-----END PUBLIC KEY-----\n")?.Verify(SignatureScheme.RsaPssSha512, Numbers(300), Unhex("975500a094b519ff7a172c7a3f6f924d8c6d19ccd2555f738acb6eb8dc25db4af85366b21a10dd13b8a6b3dd2164b20ad3f3b9dd5ff9c48cf9c7fd90f533e774267d4da7893d3eb89cb3915771b6a205b5cad38e488446faaed22038312506039e52e674dc9bac2a6ce9ad27104cb83cbe71535e33c6c6beb6cd503b4cf489e3b7ec67d9f0a3385c28eaa04be5c05108571072610eaae3052e398c30801527865e9b696b430feb3fb51538eb5d4da5f8d3053972a94685e6f7dc5001d81d6e2a97958f25f08a2d4f82d19fc3afdfbdf92322d1a41752b9c03180d460e72e5be224f38c6d047e48766a0ddfbcf48385345e47907ed47a28909a02a7cdb81101f1")));
+    KeyCase(KeyAlgorithm.Rsa, "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC28H+LCtlGhsqz\nsu3F4aPSAecuolZ+eVG0gRLk699/PGMuA6gZ3JHWNo/5LXOMRlvVPrX1QCYuSsB4\nviZKg2CbBYA7I8S3VkrDHIM0tJ7Avwm9a+zeCVhO8qHYsB9EgVFltGIjaEdCvqT1\ny6b91rI5VtlWD+EOaQoqF26O4isfFcGKvMqItTMNs7OzzDpK6DXZJFHvJPH9ge/o\nrlcwJOFc1ucTeQeA3Rmoy/sfV4Xpy8RgrBhjdHWRz7raizrt5mjnvnvBIgZ/KCkP\nG8QyM0QWtrL5xR7rJdMFZkw91CBpyRaE9XNa67JE4om20gDyV/XyQTAZOoyOjoKd\nz5lI5t/3AgMBAAECggEAGH0nRbClF0jR9647ICMtb95rWRXIKFQLOPOSWOyuVXT6\n/dzlctjQ+PEC4uNPtXZxsqEbcIIu2kGNdFxX+d+OXhIlcUU/fx9hEK9PbQ3Etp6c\nKiw5YBu2I5NdUQl6lgwNnmTAQmciKvAkWvbxGsfTwdM7csbbZLdw8eODHENwbE+d\noQ/+l94Je52j1fRR+NBsQceDp/2KaW1Fp0VdStB/DWXgSphruuS4Yowu/0VvleQo\nS5UEDsEk6XzztpbHwfcBlgLj863Ya4e6wEubtmxfaq2ugxV1WhTSzoQM8x8nLKkf\nWnn+HzTwl3OYWq6xmW+RUtkK+a4x/5BFj9ONCnzqQQKBgQD8d8JFncnlCgu34sCG\n88yWwuDGUDWm2aZMlwE4TMiqpiZ7EXNcjbJPxYYFuCdVrBQeu15NXr6GYi1JnYwF\n91lv3eueEiJEgmOzel2wDZbkIHm0wdKQpwMlR+i2ZU5bKyQ6WK6fhyZ+PzKlWYLg\nMkGKGmjKIBiYdoVnfnGd9G/K1wKBgQC5f7dEsg6pRYrCx9lsv7VQD3izDt17UWN/\n778FYRNiG6fSnyrOEu5264PGrAMjVXLVidYEkaV1BK9VjzaF29QKUAwPiU3IisFM\nstEplvdsKGWE5KNgYPXrTQ//y4FMF8vQxm1FEhkS3J/vnrrxAeJ1OiS9UXxsF0Td\nI/H1qvUP4QKBgDiFVyjeumRca2MvkIql6heWaVv8eQZxk5lx9QP1rLcHm3XR4lHG\nJzVUszx0jdnQPHDk4afQnjbXo+vnKYHsbkltFWK+DI3p4wg7TN4tLKrF2nltKwbX\nXQzrnF25MGGYtvOZBv8P8r4wx9XcxEANAD86ylr19IutfRA+bpE+OAjhAoGANasG\nygA+D6lIETyi4jzA523ifOOzHqeYgv5JJPRGGF9p+Z0FVGPTzGItWQCRU9q4A6IC\nYoYE+csmMznhC29jdKxeIOyXrYq/jEI8E61S3l79qCpCPnMvEynTlC07tlk4JaoT\nGSW4TWW5fClPasUh0MrGsGNv/RHqYZSxv2L7zeECgYBpiNNs1WhWkB5K+uj+8cho\nb94A7l8IT1i1BIyspRFwFIxPvQ8me/I5NtbFxmQfGxDWTDQbqOwU9vujPRM69ZHd\nyTszzUWeamqZZAFrjEsI/5HGd3FqDq9AcDPJvPtaN1kgkzuQ6uOJ3kMOtI9MJ6FX\nwAmdMnT/QMSsWNOrIGP2Lw==\n-----END PRIVATE KEY-----\n", "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtvB/iwrZRobKs7LtxeGj\n0gHnLqJWfnlRtIES5OvffzxjLgOoGdyR1jaP+S1zjEZb1T619UAmLkrAeL4mSoNg\nmwWAOyPEt1ZKwxyDNLSewL8JvWvs3glYTvKh2LAfRIFRZbRiI2hHQr6k9cum/day\nOVbZVg/hDmkKKhdujuIrHxXBirzKiLUzDbOzs8w6Sug12SRR7yTx/YHv6K5XMCTh\nXNbnE3kHgN0ZqMv7H1eF6cvEYKwYY3R1kc+62os67eZo5757wSIGfygpDxvEMjNE\nFray+cUe6yXTBWZMPdQgackWhPVzWuuyROKJttIA8lf18kEwGTqMjo6Cnc+ZSObf\n9wIDAQAB\n-----END PUBLIC KEY-----\n", SignatureScheme.RsaPkcs1Sha256, "876b0c544e79b8c645fbfcebe226e9ad30ce18d0c0c6c449462a2692a852a79377480308cc78024d4c803ca12d56b32f2403eeba1b1ab36b865cdd4f51495c9606614883f0b409c8e9e72ee8d9d2ac1fbbdcfc4bc36ab656846c2de9c48afe395912cb7756f2ad3ec93fdbf1769d93d6050057d0c113237024fd5c410d5cd85102b81d5eca8906774bc8e33c328935572d4576f2461161e65e481f42160114cd126c99ee68494f19ef6b499af3e27fab310bc4933dbfd4b150b1fe92aa2c58dbc6ecb2752ce2603d7c0a2bd6dde7a8ef19a57d497e000a2a0b6bb45dfdae0fef4ff84992eeec114ea125319ad355281d673c98a2ce4f0b62a92e9964617a7b18");
+}
+test "Ed25519, RFC 8032"
+{
+    var key = PrivateKey.FromRaw(KeyAlgorithm.Ed25519, Unhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"))?;
+    IsHex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", key.PublicKey.Raw);
+    IsHex("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00", key.Sign(Unhex("72"))?);
+}
+test "other forms of key files"
+{
+    Assert.True(PrivateKey.FromPem("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIIm9g8JdDIf7pvuNwxKEmSpZ+Y6DhkN71VdetL4jVELwoAoGCCqGSM49\nAwEHoUQDQgAE2XIjcRsT5Kq/3/UVNhJxGKwWUjXkpbMsSZ46LCnb4TfQ/uK9MSj4\njkn4ZRsv7D+3Ripz2qZ7JZoDerPfRgwRBQ==\n-----END EC PRIVATE KEY-----\n")?.PublicKey.Equals(PublicKey.FromPem("-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2XIjcRsT5Kq/3/UVNhJxGKwWUjXk\npbMsSZ46LCnb4TfQ/uK9MSj4jkn4ZRsv7D+3Ripz2qZ7JZoDerPfRgwRBQ==\n-----END PUBLIC KEY-----\n")?)); // SEC 1
+    Assert.True(PrivateKey.FromPem("-----BEGIN RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEAtvB/iwrZRobKs7LtxeGj0gHnLqJWfnlRtIES5OvffzxjLgOo\nGdyR1jaP+S1zjEZb1T619UAmLkrAeL4mSoNgmwWAOyPEt1ZKwxyDNLSewL8JvWvs\n3glYTvKh2LAfRIFRZbRiI2hHQr6k9cum/dayOVbZVg/hDmkKKhdujuIrHxXBirzK\niLUzDbOzs8w6Sug12SRR7yTx/YHv6K5XMCThXNbnE3kHgN0ZqMv7H1eF6cvEYKwY\nY3R1kc+62os67eZo5757wSIGfygpDxvEMjNEFray+cUe6yXTBWZMPdQgackWhPVz\nWuuyROKJttIA8lf18kEwGTqMjo6Cnc+ZSObf9wIDAQABAoIBABh9J0WwpRdI0feu\nOyAjLW/ea1kVyChUCzjzkljsrlV0+v3c5XLY0PjxAuLjT7V2cbKhG3CCLtpBjXRc\nV/nfjl4SJXFFP38fYRCvT20NxLaenCosOWAbtiOTXVEJepYMDZ5kwEJnIirwJFr2\n8RrH08HTO3LG22S3cPHjgxxDcGxPnaEP/pfeCXudo9X0UfjQbEHHg6f9imltRadF\nXUrQfw1l4EqYa7rkuGKMLv9Fb5XkKEuVBA7BJOl887aWx8H3AZYC4/Ot2GuHusBL\nm7ZsX2qtroMVdVoU0s6EDPMfJyypH1p5/h808JdzmFqusZlvkVLZCvmuMf+QRY/T\njQp86kECgYEA/HfCRZ3J5QoLt+LAhvPMlsLgxlA1ptmmTJcBOEzIqqYmexFzXI2y\nT8WGBbgnVawUHrteTV6+hmItSZ2MBfdZb93rnhIiRIJjs3pdsA2W5CB5tMHSkKcD\nJUfotmVOWyskOliun4cmfj8ypVmC4DJBihpoyiAYmHaFZ35xnfRvytcCgYEAuX+3\nRLIOqUWKwsfZbL+1UA94sw7de1Fjf++/BWETYhun0p8qzhLuduuDxqwDI1Vy1YnW\nBJGldQSvVY82hdvUClAMD4lNyIrBTLLRKZb3bChlhOSjYGD1600P/8uBTBfL0MZt\nRRIZEtyf75668QHidTokvVF8bBdE3SPx9ar1D+ECgYA4hVco3rpkXGtjL5CKpeoX\nlmlb/HkGcZOZcfUD9ay3B5t10eJRxic1VLM8dI3Z0Dxw5OGn0J4216Pr5ymB7G5J\nbRVivgyN6eMIO0zeLSyqxdp5bSsG110M65xduTBhmLbzmQb/D/K+MMfV3MRADQA/\nOspa9fSLrX0QPm6RPjgI4QKBgDWrBsoAPg+pSBE8ouI8wOdt4nzjsx6nmIL+SST0\nRhhfafmdBVRj08xiLVkAkVPauAOiAmKGBPnLJjM54QtvY3SsXiDsl62Kv4xCPBOt\nUt5e/agqQj5zLxMp05QtO7ZZOCWqExkluE1luXwpT2rFIdDKxrBjb/0R6mGUsb9i\n+83hAoGAaYjTbNVoVpAeSvro/vHIaG/eAO5fCE9YtQSMrKURcBSMT70PJnvyOTbW\nxcZkHxsQ1kw0G6jsFPb7oz0TOvWR3ck7M81FnmpqmWQBa4xLCP+Rxndxag6vQHAz\nybz7WjdZIJM7kOrjid5DDrSPTCehV8AJnTJ0/0DErFjTqyBj9i8=\n-----END RSA PRIVATE KEY-----\n")?.PublicKey.Bits == 2048); // PKCS #1
+    var locked = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBA2bR/q3PzSw5G1oLV7\n3+MZAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQKfETy2/T3EqKQ/rL\nwTCtxASBkOWOtLuEtaCe7GFTDKFt3UTTCD3DSK1hSc7JBK5x7NmCcZVbUgf+pIWb\nu/x2tNmLExyvuiSS5llT4LW/gx5u9MfHLpv74tDtlN6vhRRJgisC9bq9SxEAoEWm\nuTvWfhfSdkg5/zJnfUCkjFmfmyKEE7EirJTXM8t9SOkutX5xXndiRkkwC4Kub3IO\nS79y/pJIYQ==\n-----END ENCRYPTED PRIVATE KEY-----\n";
+    Assert.True(PrivateKey.FromPem(locked, "open sesame")?.PublicKey.Equals(PublicKey.FromPem("-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2XIjcRsT5Kq/3/UVNhJxGKwWUjXk\npbMsSZ46LCnb4TfQ/uK9MSj4jkn4ZRsv7D+3Ripz2qZ7JZoDerPfRgwRBQ==\n-----END PUBLIC KEY-----\n")?));
+    Assert.True(PrivateKey.FromPem(locked, "open samesen").Error.Kind == CryptoErrorKind.NotAuthentic);
+    Assert.True(PrivateKey.FromPem(locked).Error.Kind == CryptoErrorKind.NotAuthentic);
+    Assert.True(PrivateKey.FromPem("nothing here").IsError);
+    Assert.True(PrivateKey.FromDer(Numbers(40)).IsError);
+    Assert.True(PublicKey.FromDer(Numbers(40)).IsError);
+    Assert.True(PublicKey.FromRaw(KeyAlgorithm.P256, Numbers(65)).IsError);
+    Assert.True(PrivateKey.FromRaw(KeyAlgorithm.P256, Numbers(31)).IsError);
+    var key = PrivateKey.FromPem(locked, "open sesame")?;
+    Assert.Equal("[P256 private key]", key.ToString());
+}
+test "PEM blocks"
+{
+    var text = "a comment\n" + Pem.Write("FIRST", Numbers(100)) + "\r\nbetween\n" + Pem.Write("SECOND", new byte[0]);
+    var blocks = Pem.Read(text)?;
+    Assert.Equal(2, blocks.Count);
+    Assert.Equal("FIRST", blocks[0].Label);
+    IsHex(Hex.Encode(Numbers(100)), blocks[0].Data);
+    Assert.Equal(0, blocks[1].Data.Length);
+    Assert.True(Pem.Read("-----BEGIN X-----\nAAAA").IsError);
+    Assert.True(Pem.Read("-----BEGIN X").IsError);
+    Assert.True(Pem.Read("-----BEGIN X-----\nA?AA\n-----END X-----").IsError);
+}
+test "agreement on keys"
+{
+    // RFC 7748.
+    // RFC 7748, 6.1.
+    var alice = PrivateKey.FromRaw(KeyAlgorithm.X25519, Unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))?;
+    var bob = PublicKey.FromRaw(KeyAlgorithm.X25519, Unhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"))?;
+    IsHex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", alice.Agree(bob)?.Reveal());
+    provide (new SeededRandom(3))
+    {
+        foreach (var algorithm in new KeyAlgorithm[] { KeyAlgorithm.X25519, KeyAlgorithm.P256, KeyAlgorithm.P384, KeyAlgorithm.P521, KeyAlgorithm.Secp256k1 })
+        {
+            var a = PrivateKey.Generate(algorithm);
+            var b = PrivateKey.Generate(algorithm);
+            Assert.False(a.PublicKey.Equals(b.PublicKey));
+            Assert.True(a.Agree(b.PublicKey)?.Equals(b.Agree(a.PublicKey)?));
+            Assert.True(PrivateKey.FromPem(a.RevealPem())?.PublicKey.Equals(a.PublicKey));
+        }
+        Assert.True(PrivateKey.Generate(KeyAlgorithm.X25519).Agree(PrivateKey.Generate(KeyAlgorithm.P256).PublicKey).IsError);
+        Assert.True(PrivateKey.Generate(KeyAlgorithm.Ed25519).Agree(PrivateKey.Generate(KeyAlgorithm.Ed25519).PublicKey).Error.Kind == CryptoErrorKind.Unsupported);
+        Assert.True(PrivateKey.Generate(KeyAlgorithm.X25519).Agree(PublicKey.FromRaw(KeyAlgorithm.X25519, new byte[32])?).IsError);
+    }
+    var c = PrivateKey.FromPem("-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDdlc5LptH+Uct8QCze\ndlayB0axMRg8Lh4n0E3Blrj1PO9RXLfe9jSHjNM0ALH/bDehZANiAARXjFd/SeIU\ncUzNU1YCn8/LH5G4u+mknrB483u30/9XIVrkSCywZYeW0+qFip6GTG2YE4qMmsYw\n7NuevoSgsgC6JxIip1cG29iX0GAj/IGEEo8taCID17OzgVa3wyqDX+Q=\n-----END PRIVATE KEY-----\n")?;
+    IsHex("88a80536c07f265ddbe952a2942c3bd89b961bba4f0ba1e8f24db1768e6ada114d52ee9c6b1b1fe4918d2ff7e8a67355", c.Agree(PublicKey.FromPem("-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEuYgAznCqTtx1op6J0BveCu/Ol1VucWOq\ncGwvriEP4nkkKTgXaRi2QhkAogdN3PLbpgk80j+DErEeJyL8K1thOs0jg32WpdUE\ncOqq0MK8lJkl3hyWlTmnH++agrT7fgX8\n-----END PUBLIC KEY-----\n")?)?.Reveal());
+}
+test "the same seed gives the same keys"
+{
+    byte[] first = new byte[0];
+    for (int i = 0; i < 2; i++)
+        provide (new SeededRandom(11))
+        {
+            var k = Bytes.Clone(PrivateKey.Generate(KeyAlgorithm.P256).RevealRaw());
+            if (i == 0) first = move k; else Assert.True(Bytes.Equal(first, k));
+        }
+}
+test "RSA encryption"
+{
+    var key = PrivateKey.FromPem("-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC28H+LCtlGhsqz\nsu3F4aPSAecuolZ+eVG0gRLk699/PGMuA6gZ3JHWNo/5LXOMRlvVPrX1QCYuSsB4\nviZKg2CbBYA7I8S3VkrDHIM0tJ7Avwm9a+zeCVhO8qHYsB9EgVFltGIjaEdCvqT1\ny6b91rI5VtlWD+EOaQoqF26O4isfFcGKvMqItTMNs7OzzDpK6DXZJFHvJPH9ge/o\nrlcwJOFc1ucTeQeA3Rmoy/sfV4Xpy8RgrBhjdHWRz7raizrt5mjnvnvBIgZ/KCkP\nG8QyM0QWtrL5xR7rJdMFZkw91CBpyRaE9XNa67JE4om20gDyV/XyQTAZOoyOjoKd\nz5lI5t/3AgMBAAECggEAGH0nRbClF0jR9647ICMtb95rWRXIKFQLOPOSWOyuVXT6\n/dzlctjQ+PEC4uNPtXZxsqEbcIIu2kGNdFxX+d+OXhIlcUU/fx9hEK9PbQ3Etp6c\nKiw5YBu2I5NdUQl6lgwNnmTAQmciKvAkWvbxGsfTwdM7csbbZLdw8eODHENwbE+d\noQ/+l94Je52j1fRR+NBsQceDp/2KaW1Fp0VdStB/DWXgSphruuS4Yowu/0VvleQo\nS5UEDsEk6XzztpbHwfcBlgLj863Ya4e6wEubtmxfaq2ugxV1WhTSzoQM8x8nLKkf\nWnn+HzTwl3OYWq6xmW+RUtkK+a4x/5BFj9ONCnzqQQKBgQD8d8JFncnlCgu34sCG\n88yWwuDGUDWm2aZMlwE4TMiqpiZ7EXNcjbJPxYYFuCdVrBQeu15NXr6GYi1JnYwF\n91lv3eueEiJEgmOzel2wDZbkIHm0wdKQpwMlR+i2ZU5bKyQ6WK6fhyZ+PzKlWYLg\nMkGKGmjKIBiYdoVnfnGd9G/K1wKBgQC5f7dEsg6pRYrCx9lsv7VQD3izDt17UWN/\n778FYRNiG6fSnyrOEu5264PGrAMjVXLVidYEkaV1BK9VjzaF29QKUAwPiU3IisFM\nstEplvdsKGWE5KNgYPXrTQ//y4FMF8vQxm1FEhkS3J/vnrrxAeJ1OiS9UXxsF0Td\nI/H1qvUP4QKBgDiFVyjeumRca2MvkIql6heWaVv8eQZxk5lx9QP1rLcHm3XR4lHG\nJzVUszx0jdnQPHDk4afQnjbXo+vnKYHsbkltFWK+DI3p4wg7TN4tLKrF2nltKwbX\nXQzrnF25MGGYtvOZBv8P8r4wx9XcxEANAD86ylr19IutfRA+bpE+OAjhAoGANasG\nygA+D6lIETyi4jzA523ifOOzHqeYgv5JJPRGGF9p+Z0FVGPTzGItWQCRU9q4A6IC\nYoYE+csmMznhC29jdKxeIOyXrYq/jEI8E61S3l79qCpCPnMvEynTlC07tlk4JaoT\nGSW4TWW5fClPasUh0MrGsGNv/RHqYZSxv2L7zeECgYBpiNNs1WhWkB5K+uj+8cho\nb94A7l8IT1i1BIyspRFwFIxPvQ8me/I5NtbFxmQfGxDWTDQbqOwU9vujPRM69ZHd\nyTszzUWeamqZZAFrjEsI/5HGd3FqDq9AcDPJvPtaN1kgkzuQ6uOJ3kMOtI9MJ6FX\nwAmdMnT/QMSsWNOrIGP2Lw==\n-----END PRIVATE KEY-----\n")?;
+    var theirs = Unhex("3db63fbc274a9d6fd4b6ad19c5b8fca765303880ed51c09d24eff13939892e76d504b37b267850bdfc499588337c40ba7679f07d5133946908179d68680ab1b576bf037f12f4d34b9aa4975ef1acc684f8cfd537e2c3b6fb3806e4ebbede6e29caf51b75d058a9f698a10f991884f7a703a69a69b01b9a226fb4afbe20c1fbae4babdd89f0459faa03743eab3ebc53e49b682715d0d52f7e0b1b432e329f9bec4efbf67fcbdad15af0f7cd5687b6ca49a9f0bf51bcaf544cf14215913c5e7122c5aebde206823ffe66f50d11105f6677786acf1cf2b1f6493e6c7c8171ac2989e807d2b90e90982a1a9b7b69eff8794e41b28ff0861a1c7090b867cdc2ea3973");
+    Assert.Equal("hello", Utf8.GetString(key.Decrypt(theirs)?));
+    provide (new SeededRandom(5))
+    {
+        var ours = key.PublicKey.Encrypt(Numbers(190))?;
+        IsHex(Hex.Encode(Numbers(190)), key.Decrypt(ours)?);
+        Assert.True(key.Decrypt(ours, HashAlgorithm.SHA1).Error.Kind == CryptoErrorKind.NotAuthentic);
+        Assert.True(key.PublicKey.Encrypt(Numbers(191)).IsError);
+        IsHex(Hex.Encode(Numbers(20)), key.Decrypt(key.PublicKey.Encrypt(Numbers(20), HashAlgorithm.SHA512)?, HashAlgorithm.SHA512)?);
+        ours[3] = (byte)(ours[3] ^ 1);
+        Assert.True(key.Decrypt(ours).Error.Kind == CryptoErrorKind.NotAuthentic);
+        Assert.True(PrivateKey.Generate(KeyAlgorithm.Ed25519).PublicKey.Encrypt(Numbers(3)).IsError);
+    }
+}
+test "a new RSA key"
+{
+    provide (new SeededRandom(2))
+    {
+        var key = PrivateKey.Generate(KeyAlgorithm.Rsa, 2048);
+        Assert.Equal(2048, key.PublicKey.Bits);
+        Assert.True(key.PublicKey.Verify(SignatureScheme.RsaPssSha512, Numbers(3), key.Sign(SignatureScheme.RsaPssSha512, Numbers(3))?));
+        Assert.True(key.Sign(SignatureScheme.EcdsaSha256, Numbers(3)).Error.Kind == CryptoErrorKind.Unsupported);
+        Assert.False(key.PublicKey.Verify(SignatureScheme.Ed25519, Numbers(3), Numbers(64)));
+    }
+}
+test "the two forms of an ECDSA signature"
+{
+    var open = PublicKey.FromPem("-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2XIjcRsT5Kq/3/UVNhJxGKwWUjXk\npbMsSZ46LCnb4TfQ/uK9MSj4jkn4ZRsv7D+3Ripz2qZ7JZoDerPfRgwRBQ==\n-----END PUBLIC KEY-----\n")?;
+    var raw = EcdsaSignature.FromDer(KeyAlgorithm.P256, Unhex("304402201608b336ed7bdddbaa47982526d64003ac2ced8fca5211e376d2555426ec15ba02204b5027f9401ace7c6748fb02e9b21bac20822f1f96d6aa5ceba15ae2485fd78c"))?;
+    Assert.Equal(64, raw.Length);
+    Assert.True(open.Verify(SignatureScheme.EcdsaSha256, Numbers(300), raw));
+    IsHex(Hex.Encode(raw), EcdsaSignature.FromDer(KeyAlgorithm.P256, EcdsaSignature.ToDer(KeyAlgorithm.P256, raw)?)?);
+    Assert.True(EcdsaSignature.FromDer(KeyAlgorithm.P256, Numbers(20)).IsError);
+}

@@ -1,0 +1,293 @@
+// Dictionary, HashSet, Queue, Stack, PriorityQueue and the methods of List that have no query equivalent.
+using System.Threading;
+
+/// Counts live instances, to see exactly when a collection frees what it holds.
+class Tracked(int id) : IEquatable<Tracked>, IHashable, ICloneable<Tracked>
+{
+    static readonly Atomic<int> s_live = new(0);
+    public static int Live => s_live.Load();
+    public int Id = Born(id);
+    static int Born(int id) { s_live.Add(1); return id; }
+    ~Tracked() { s_live.Add(-1); }
+    public bool Equals(Tracked other) => Id == other.Id;
+    public ulong Hash() => (ulong)(Id % 4); // collides on purpose
+    public Tracked Clone() => new Tracked(Id);
+    public override string ToString() => $"#{Id}";
+}
+
+static class Sample
+{
+    public static List<int> Numbers(int n) { var l = new List<int>(); for (int i = 0; i < n; i++) l.Add(i); return l; }
+    /// Repeatable pseudo-random numbers.
+    public static int Next(mut uint seed) { seed = unchecked(seed * 1664525u + 1013904223u); return (int)(seed >> 8); }
+}
+
+test "dictionary: add, read, replace, remove"
+{
+    var d = new Dictionary<string, int> { { "one", 1 }, { "two", 2 } };
+    Assert.Equal(1, d["one"]);
+    d["two"] = 22;
+    d["three"] = 3;
+    d["three"] += 30;
+    Assert.Equal(3, d.Count);
+    Assert.Equal("{one: 1, two: 22, three: 33}", $"{d}");
+    Assert.False(d.TryAdd("one", 9));
+    Assert.True(d.Get("nine").IsNone);
+    Assert.True(d.Get("one") is Some(var v1) && v1 == 1);
+    Assert.True(d.Remove("one"));
+    Assert.False(d.Remove("one"));
+    Assert.False(d.ContainsKey("one"));
+    Assert.True(d.ContainsValue(33));
+    Assert.True(d.Take("two") is Some(var v2) && v2 == 22);
+    Assert.Equal("{three: 33}", $"{d}");
+    d.Clear();
+    Assert.True(d.IsEmpty);
+    d["again"] = 1;
+    Assert.Equal(1, d.Count);
+}
+
+test "dictionary: counting words with GetOrAdd"
+{
+    var counts = new Dictionary<string, int>();
+    foreach (var word in "to be or not to be".Split(" ")) counts.GetOrAdd(word.Clone(), 0)++;
+    Assert.Equal("{to: 2, be: 2, or: 1, not: 1}", $"{counts}");
+}
+
+test "dictionary: agrees with a plain list under random changes"
+{
+    var map = new Dictionary<int, int>();
+    var keys = new List<int>();
+    var values = new List<int>();
+    uint seed = 7;
+    for (int step = 0; step < 20000; step++)
+    {
+        int key = Sample.Next(mut seed) % 97;
+        int at = keys.IndexOf(key);
+        switch (Sample.Next(mut seed) % 4)
+        {
+            case 0:
+                Assert.Equal(at >= 0, map.Remove(key));
+                if (at >= 0) { keys.RemoveAt(at); values.RemoveAt(at); }
+                break;
+            case 1:
+                Assert.Equal(at < 0, map.TryAdd(key, step));
+                if (at < 0) { keys.Add(key); values.Add(step); }
+                break;
+            default:
+                map[key] = step;
+                if (at < 0) { keys.Add(key); values.Add(step); } else values[at] = step;
+                break;
+        }
+        Assert.Equal(keys.Count, map.Count);
+    }
+    Assert.True(map.Keys().SequenceEqual(keys.Iter()));
+    Assert.True(map.Values().SequenceEqual(values.Iter()));
+    foreach (var (k, v) in map) Assert.True(values[keys.IndexOf(k)] == v);
+}
+
+test "dictionary: grows to many entries"
+{
+    var d = new Dictionary<int, int>();
+    for (int i = 0; i < 100000; i++) d.Add(i * 64, i);
+    long total = 0;
+    for (int i = 0; i < 100000; i++) total += (long)d[i * 64];
+    Assert.Equal(4999950000, total);
+    Assert.False(d.ContainsKey(1));
+}
+
+test "dictionary: frees each key and value once, also with colliding hashes"
+{
+    {
+        var d = new Dictionary<Tracked, Tracked>();
+        for (int i = 0; i < 40; i++) d.Add(new Tracked(i), new Tracked(100 + i));
+        Assert.Equal(80, Tracked.Live);
+        for (int i = 0; i < 40; i += 2) Assert.True(d.Remove(new Tracked(i)));
+        Assert.Equal(40, Tracked.Live);
+        for (int i = 0; i < 40; i++) Assert.Equal(i % 2 == 1, d.ContainsKey(new Tracked(i)));
+        d.Set(new Tracked(1), new Tracked(500));
+        Assert.Equal(500, d[new Tracked(1)].Id);
+        Assert.Equal(40, Tracked.Live);
+        d.RemoveAll((k, v) => k.Id > 9);
+        Assert.Equal("{#1: #500, #3: #103, #5: #105, #7: #107, #9: #109}", $"{d}");
+        Assert.Equal(10, Tracked.Live);
+        var copy = d.Clone();
+        Assert.Equal(20, Tracked.Live);
+        Assert.Equal(d, copy);
+        var pairs = (move copy).Drain();
+        Assert.True(pairs.Any());
+        Assert.Equal(20, Tracked.Live);
+    }
+    Assert.Equal(0, Tracked.Live);
+}
+
+test "dictionary: equality and hash ignore order"
+{
+    var a = new Dictionary<string, int> { { "x", 1 }, { "y", 2 } };
+    var b = new Dictionary<string, int> { { "y", 2 }, { "x", 1 } };
+    Assert.Equal(a, b);
+    Assert.Equal(a.Hash(), b.Hash());
+    b["x"] = 3;
+    Assert.NotEqual(a, b);
+}
+
+test "dictionary: records, tuples and lists as keys"
+{
+    var grid = new Dictionary<(int, int), string>();
+    grid[(1, 2)] = "a";
+    grid[(2, 1)] = "b";
+    Assert.Equal("a", grid[(1, 2)]);
+    var paths = new Dictionary<List<string>, int>();
+    paths.Add(new List<string> { "usr", "bin" }, 1);
+    Assert.True(paths.ContainsKey(new List<string> { "usr", "bin" }));
+    Assert.False(paths.ContainsKey(new List<string> { "bin", "usr" }));
+}
+
+test "set: unique items in insertion order"
+{
+    var s = new HashSet<string> { "b", "a", "b" };
+    Assert.Equal("{b, a}", $"{s}");
+    Assert.False(s.Add("a"));
+    Assert.True(s.Add("c"));
+    Assert.True(s.Remove("b"));
+    Assert.False(s.Contains("b"));
+    Assert.Equal(new HashSet<string> { "c", "a" }, s);
+    Assert.Equal(new HashSet<string> { "c", "a" }.Hash(), s.Hash());
+}
+
+test "set: subset, overlap and drain"
+{
+    var small = new HashSet<int> { 1, 2 };
+    var big = new HashSet<int> { 3, 2, 1 };
+    Assert.True(small.IsSubsetOf(big));
+    Assert.False(big.IsSubsetOf(small));
+    Assert.True(big.IsSupersetOf(small));
+    Assert.True(big.Overlaps(small));
+    Assert.False(big.Overlaps(new HashSet<int> { 9 }));
+    int total = 0;
+    foreach (var x in big) total += x;
+    Assert.Equal(6, total);
+    big.RemoveAll(x => x > 1);
+    Assert.Equal("[1]", $"{(move big).Drain().ToList()}");
+}
+
+test "queue: wraps around and grows in the middle"
+{
+    var q = new Queue<int>();
+    int next = 0;
+    int expected = 0;
+    for (int round = 0; round < 50; round++)
+    {
+        for (int i = 0; i < 7; i++) q.Enqueue(next++);
+        for (int i = 0; i < 5; i++) Assert.True(q.Dequeue() == Option.Some(expected++));
+    }
+    Assert.Equal(100, q.Count);
+    Assert.Equal(expected, q[0]);
+    int at = expected;
+    foreach (var x in q) Assert.Equal(at++, x);
+    Assert.Equal(next, at);
+}
+
+test "queue: both ends, peek and value operations"
+{
+    var q = new Queue<string> { };
+    Assert.True(q.Peek().IsNone);
+    q.Enqueue("b"); q.Enqueue("c"); q.EnqueueFirst("a");
+    Assert.Equal("[a, b, c]", $"{q}");
+    Assert.True(q.Peek() is Some(var v3) && v3 == "a");
+    var copy = q.Clone();
+    Assert.Equal(q, copy);
+    Assert.Equal(q.Hash(), copy.Hash());
+    Assert.True(q.DequeueLast() is Some(var v4) && v4 == "c");
+    Assert.True(q.Dequeue() is Some(var v5) && v5 == "a");
+    Assert.NotEqual(q, copy);
+    q.Clear();
+    Assert.True(q.Dequeue().IsNone);
+}
+
+test "queue: frees what is left"
+{
+    { var q = new Queue<Tracked>(); for (int i = 0; i < 9; i++) q.Enqueue(new Tracked(i)); q.Dequeue(); Assert.Equal(8, Tracked.Live); }
+    Assert.Equal(0, Tracked.Live);
+}
+
+test "stack: newest first"
+{
+    var s = new Stack<string>();
+    s.Push("a"); s.Push("b"); s.Push("c");
+    Assert.Equal("[c, b, a]", $"{s}");
+    Assert.True(s.Peek() is Some(var v6) && v6 == "c");
+    Assert.True(s.Pop() is Some(var v7) && v7 == "c");
+    Assert.Equal(2, s.Count);
+    var seen = "";
+    foreach (var x in s) seen = seen + x;
+    Assert.Equal("ba", seen);
+    Assert.Equal(s, s.Clone());
+}
+
+test "priority queue: lowest first, ties in arrival order"
+{
+    var q = new PriorityQueue<string, int>();
+    q.Enqueue("late", 5); q.Enqueue("first", 1); q.Enqueue("second", 1); q.Enqueue("middle", 3);
+    Assert.True(q.Peek() is Some(var top) && top.Item == "first" && top.Priority == 1);
+    var order = new List<string>();
+    while (q.Dequeue() is Some(var item)) order.Add(move item);
+    Assert.Equal("[first, second, middle, late]", $"{order}");
+}
+
+test "priority queue: sorts random numbers"
+{
+    var q = new PriorityQueue<int, int>();
+    uint seed = 3;
+    for (int i = 0; i < 2000; i++) { int n = Sample.Next(mut seed) % 1000; q.Enqueue(n, n); }
+    int last = -1;
+    while (q.Dequeue() is Some(var n)) { Assert.True(n >= last); last = n; }
+    Assert.True(q.IsEmpty);
+}
+
+test "list: search and removal"
+{
+    var l = new List<string> { "a", "b", "c", "b", "d" };
+    Assert.Equal(1, l.IndexOf("b"));
+    Assert.Equal(-1, l.IndexOf("z"));
+    Assert.True(l.Contains("d"));
+    Assert.Equal(2, l.FindIndex(x => x == "c"));
+    Assert.True(l.Remove("b"));
+    Assert.False(l.Remove("z"));
+    Assert.Equal("[a, c, b, d]", $"{l}");
+    Assert.Equal(2, l.RemoveAll(x => x == "c" || x == "a"));
+    Assert.Equal("[b, d]", $"{l}");
+    l.AddRange(new List<string> { "e", "f" }.Drain());
+    l.RemoveRange(1, 2);
+    Assert.Equal("[b, f]", $"{l}");
+}
+
+test "list: sort is stable and binary search finds the place"
+{
+    var l = new List<(int, string)> { (2, "a"), (1, "b"), (2, "c"), (1, "d") };
+    l.Sort((x, y) => x.Item1.CompareTo(y.Item1));
+    Assert.Equal("[(1, b), (1, d), (2, a), (2, c)]", $"{l}");
+    var n = new List<int> { 30, 10, 20 };
+    n.Sort();
+    Assert.Equal(1, n.BinarySearch(20));
+    Assert.Equal(~2, n.BinarySearch(25));
+    Assert.Equal(~0, n.BinarySearch(5));
+}
+
+test "list: clone is deep, comparison goes item by item"
+{
+    var a = new List<List<string>> { new() { "x" }, new() { "y", "z" } };
+    var b = a.Clone();
+    Assert.Equal(a, b);
+    Assert.Equal(a.Hash(), b.Hash());
+    b[0].Add("more");
+    Assert.Equal("[[x], [y, z]]", $"{a}");
+    Assert.Equal("[[x, more], [y, z]]", $"{b}");
+    Assert.True(a.CompareTo(b) < 0);
+    Assert.True(new List<int> { 2 }.CompareTo(new List<int> { 1, 5 }) > 0);
+}
+
+test "list: moves to an array and back"
+{
+    { var l = new List<Tracked> { new(1), new(2) }; var a = (move l).ToArray(); Assert.Equal(2, a.Length); Assert.Equal(2, Tracked.Live); Assert.Equal(2, a[1].Id); }
+    Assert.Equal(0, Tracked.Live);
+}

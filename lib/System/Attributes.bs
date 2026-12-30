@@ -18,9 +18,20 @@ namespace System
 public sealed class moveAttribute : global::System.Attribute { }
 /// `test "name" { }` block.
 public sealed class testAttribute : global::System.Attribute { public testAttribute(string name) { } }
-/// Type parameter: the type cannot hold borrows.
+/// Type parameter: the type cannot hold borrows. Parameter: the argument cannot hold borrows, so native code may keep it.
 [global::System.AttributeUsage(global::System.AttributeTargets.All)]
 public sealed class OwnedAttribute : global::System.Attribute { }
+/// Method or property: the view it returns lives as long as the program, whatever the arguments are.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class StaticAttribute : global::System.Attribute { }
+/// Type parameter: the type must derive this trait.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class DerivesAttribute : global::System.Attribute { public DerivesAttribute(global::System.Type trait) { } }
+/// Class whose name can be written in `@derive(...)` to give a type a Shape.
+public sealed class ShapeTraitAttribute : global::System.Attribute { }
+/// Member that a Shape leaves out. It needs a default value.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class SkipAttribute : global::System.Attribute { }
 /// `@derive(Eq, Json)`.
 [global::System.AttributeUsage(global::System.AttributeTargets.All, AllowMultiple = true)]
 public sealed class deriveAttribute : global::System.Attribute { public deriveAttribute(params global::System.Type[] traits) { } }
@@ -29,12 +40,12 @@ namespace System.Runtime.CompilerServices
 {
     public sealed class IsReadOnlyAttribute : Attribute { }
     public sealed class IsExternalInit { }
+    public sealed class TupleElementNamesAttribute : Attribute { public TupleElementNamesAttribute(string?[] names) { } }
     public sealed class ExtensionAttribute : Attribute { }
     public sealed class CompilerGeneratedAttribute : Attribute { }
     public sealed class RequiredMemberAttribute : Attribute { }
     public sealed class CompilerFeatureRequiredAttribute : Attribute { public CompilerFeatureRequiredAttribute(string name) { } }
     public sealed class UnionAttribute : Attribute { }
-    public sealed class TupleElementNamesAttribute : Attribute { public TupleElementNamesAttribute(string?[] names) { } }
     public interface IUnion { object? Value { get; } }
     /// Method implemented in C by the runtime or by a native library.
     public sealed class NativeAttribute : Attribute { public NativeAttribute(string symbol) { } }

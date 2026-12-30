@@ -1,0 +1,568 @@
+namespace System.Text;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+public enum JsonNames { Declared, Camel, Snake }
+
+public sealed class JsonOptions
+{
+    /// Two spaces per level and one item per line.
+    public bool Indented { get; init; }
+    /// How member names become keys. `[JsonName("...")]` wins over it.
+    public JsonNames Names { get; init; }
+    /// Leaves out members whose value is absent instead of writing `null`.
+    public bool OmitNull { get; init; }
+    /// Makes a key that matches no member an error.
+    public bool RejectUnknown { get; init; }
+}
+
+/// Key of a member or case in JSON.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class JsonNameAttribute : Attribute { public JsonNameAttribute(string name) { } }
+/// Writes the case of an enum as a member of its own record: `[JsonTag("type")]` gives `{"type": "Circle", "Radius": 2}`.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class JsonTagAttribute : Attribute { public JsonTagAttribute(string key) { } }
+
+/// Where and why a text is not the JSON that was expected.
+public sealed class JsonError
+{
+    public readonly string Message;
+    public readonly int Line;
+    public readonly int Column;
+    public JsonError(move string message, int line, int column) { Message = move message; Line = line; Column = column; }
+    public override string ToString() => $"{Message} at line {Line}, column {Column}";
+}
+
+/// JSON to and from any type with `@derive(Json)`.
+[ShapeTrait]
+public static class Json
+{
+    public static string Write<[Derives(typeof(Json))] T>(T value) => Write(value, new JsonOptions());
+
+    public static string Write<[Derives(typeof(Json))] T>(T value, JsonOptions options)
+    {
+        var writer = new JsonWriter(options);
+        Shape.Write(value, mut writer);
+        return writer.Finish();
+    }
+
+    public static T Parse<[Derives(typeof(Json))] T>(string text) fails JsonError => Parse<T>(text, new JsonOptions())?;
+
+    public static T Parse<[Derives(typeof(Json))] T>(string text, JsonOptions options) fails JsonError
+    {
+        var reader = new JsonReader(text, options);
+        T value = Shape.Read<T, JsonReader, JsonError>(mut reader)?;
+        reader.End()?;
+        return value;
+    }
+
+    internal static string Key(Shape shape, int member, JsonNames names)
+    {
+        if (shape.Attribute(member, "JsonName") is { } name) return name.Clone();
+        view string declared = shape.MemberName(member);
+        if (names == JsonNames.Declared) return declared.Clone();
+        var sb = new StringBuilder();
+        bool lower = false;
+        bool first = true;
+        foreach (var c in declared)
+        {
+            bool upper = c >= 'A' && c <= 'Z';
+            if (names == JsonNames.Snake && upper && lower) sb.Append('_');
+            sb.Append(upper && (first || names == JsonNames.Snake) ? char.ToLower(c) : c);
+            lower = !upper;
+            first = false;
+        }
+        return sb.ToString();
+    }
+}
+
+/// Writes JSON text part by part. Commas, keys and indentation are its own business.
+public struct JsonWriter : IShapeWriter
+{
+    private StringBuilder _out;
+    private view JsonOptions _options;
+    private int _depth;
+    private bool _first;
+    private bool _key;
+    // Member whose key waits for a value that is not null.
+    private Shape _owner;
+    private int _pending;
+    // Key that names the case, written inside the record that follows.
+    private view string? _tag;
+    private string _case;
+    // The case has no members, so its name was the whole value.
+    private bool _bare;
+
+    public JsonWriter(view JsonOptions options) { _out = new StringBuilder(); _options = options; _first = true; _pending = -1; _case = ""; _owner = Shape.Of<int>(); }
+
+    public mut string Finish() => _out.ToString();
+
+    private mut void Separate()
+    {
+        if (!_first) _out.Append(',');
+        _first = false;
+        Line();
+    }
+
+    private mut void Line()
+    {
+        if (!_options.Indented) return;
+        _out.Append('\n');
+        for (int i = 0; i < _depth; i++) _out.Append("  ");
+    }
+
+    private mut void Name(string name)
+    {
+        Separate();
+        Quote(mut _out, name);
+        _out.Append(_options.Indented ? ": " : ":");
+    }
+
+    private mut void Start()
+    {
+        if (_pending < 0) return;
+        int i = _pending;
+        _pending = -1;
+        Name(Json.Key(_owner, i, _options.Names));
+    }
+
+    private mut void Open(char c) { Start(); _out.Append(c); _depth++; _first = true; }
+    private mut void Close(char c)
+    {
+        _depth--;
+        if (!_first) Line();
+        _out.Append(c);
+        _first = false;
+    }
+
+    private mut void Plain(string text)
+    {
+        Start();
+        if (_key) { _key = false; _out.Append('"'); _out.Append(text); _out.Append(_options.Indented ? "\": " : "\":"); }
+        else _out.Append(text);
+    }
+
+    private static void Quote(mut StringBuilder to, string s)
+    {
+        to.Append('"');
+        int start = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            byte c = s[i];
+            if (c >= 32 && c != 34 && c != 92) continue;
+            to.Append(s.Slice(start, i - start));
+            start = i + 1;
+            if (c == 34) to.Append("\\\"");
+            else if (c == 92) to.Append("\\\\");
+            else if (c == 10) to.Append("\\n");
+            else if (c == 13) to.Append("\\r");
+            else if (c == 9) to.Append("\\t");
+            else { to.Append("\\u00"); to.Append(Hex(c >> 4)); to.Append(Hex(c & 15)); }
+        }
+        to.Append(s.Slice(start, s.Length - start));
+        to.Append('"');
+    }
+    private static char Hex(int v) => (char)(v < 10 ? 48 + v : 87 + v);
+
+    public mut void Null()
+    {
+        if (_pending >= 0 && _options.OmitNull) { _pending = -1; return; }
+        Plain("null");
+    }
+    public mut void Bool(bool value) => Plain(value ? "true" : "false");
+    public mut void Int(long value) => Plain(value.ToString());
+    public mut void UInt(ulong value) => Plain(value.ToString());
+    /// JSON has no infinities and no NaN: they become `null`.
+    public mut void Float(double value) => Plain(value - value == 0.0 ? value.ToString() : "null");
+    public mut void Char(char value) => Text(value.ToString());
+    public mut void Text(string value)
+    {
+        Start();
+        Quote(mut _out, value);
+        if (_key) { _key = false; _out.Append(_options.Indented ? ": " : ":"); }
+    }
+    public mut void Choice(Shape shape, int index, long value)
+    {
+        if (index < 0) Int(value); else Text(Json.Key(shape, index, JsonNames.Declared));
+    }
+
+    public mut void BeginSequence(int count) => Open('[');
+    public mut void Item() => Separate();
+    public mut void EndSequence() => Close(']');
+
+    public mut void BeginMap(int count) => Open('{');
+    public mut void Entry() { Separate(); _key = true; }
+    public mut void EndMap() => Close('}');
+
+    public mut void BeginRecord(Shape shape)
+    {
+        if (_bare) return;
+        Open('{');
+        if (_tag is { } tag)
+        {
+            Name(tag);
+            Quote(mut _out, _case);
+            _tag = null;
+        }
+    }
+    public mut void Member(Shape shape, int index) { _owner = shape; _pending = index; }
+    public mut void EndRecord() { if (_bare) _bare = false; else Close('}'); }
+
+    public mut void BeginCase(Shape sum, int index)
+    {
+        string name = Json.Key(sum, index, JsonNames.Declared);
+        if (sum.Attribute("JsonTag") is { } tag) { _tag = tag; _case = move name; return; }
+        if (sum.MemberShape(index).Count == 0) { Text(name); _bare = true; return; }
+        Open('{');
+        Name(name);
+    }
+    public mut void EndCase(Shape sum, int index)
+    {
+        if (sum.Attribute("JsonTag") == null && sum.MemberShape(index).Count > 0) Close('}');
+    }
+}
+
+/// Reads JSON text straight into values, without a tree in between.
+public struct JsonReader : IShapeReader<JsonError>
+{
+    private view string _text;
+    private view JsonOptions _options;
+    private int _at;
+    private int _depth;
+    private bool _first;
+    private bool _key;
+    private bool _bare;
+    // The record that opens next belongs to a tagged case.
+    private view string? _tag;
+    // Where the last key started, for errors about it.
+    private int _keyAt;
+
+    public JsonReader(view string text, view JsonOptions options) { _text = text; _options = options; _first = true; }
+
+    // ---- errors ----
+
+    private JsonError Error(move string message, int at)
+    {
+        int line = 1;
+        int start = 0;
+        for (int i = 0; i < at && i < _text.Length; i++)
+            if (_text[i] == 10) { line++; start = i + 1; }
+        return new JsonError(move message, line, at - start + 1);
+    }
+
+    private JsonError Unexpected(string expected)
+    {
+        if (_at >= _text.Length) return Error($"expected {expected}, but the text ends", _at);
+        char c = '\0';
+        foreach (var x in _text.Substring(_at)) { c = x; break; }
+        return Error($"expected {expected}, found `{c}`", _at);
+    }
+
+    public JsonError Missing(Shape shape, int member) => Error($"`{Json.Key(shape, member, _options.Names)}` is missing in `{shape.Name}`", _at);
+    public JsonError Invalid(Shape shape, string message) => Error($"{message}", _at);
+
+    // ---- tokens ----
+
+    private mut void Space()
+    {
+        while (_at < _text.Length && (_text[_at] == 32 || _text[_at] == 10 || _text[_at] == 13 || _text[_at] == 9)) _at++;
+    }
+    private mut byte Peek() { Space(); return _at < _text.Length ? _text[_at] : (byte)0; }
+    private mut bool Try(byte c) { if (Peek() != c) return false; _at++; return true; }
+    private mut bool Word(string w)
+    {
+        Space();
+        if (_text.Length - _at < w.Length || _text.Slice(_at, w.Length) != w) return false;
+        _at += w.Length;
+        return true;
+    }
+    private mut void Colon() fails JsonError { if (!Try(58)) fail Unexpected("`:`"); }
+    private mut void Enter() fails JsonError { if (++_depth > 512) fail Error("more than 512 levels deep", _at); _first = true; }
+    private mut void Leave() { _depth--; _first = false; }
+
+    /// Steps to the next element of an array or object.
+    private mut bool Next(byte close) fails JsonError
+    {
+        if (Try(close)) { Leave(); return false; }
+        if (!_first && !Try(44)) fail Unexpected(close == 93 ? "`,` or `]`" : "`,` or `}`");
+        _first = false;
+        return true;
+    }
+
+    public mut void End() fails JsonError { if (Peek() != 0 || _at < _text.Length) fail Unexpected("the end"); }
+
+    /// A number as it is written.
+    private mut view string Number() fails JsonError
+    {
+        bool quoted = _key;
+        if (quoted && !Try(34)) fail Unexpected("a key");
+        Space();
+        int start = _at;
+        if (At(45)) _at++;
+        int digits = Digits();
+        if (digits == 0) { _at = start; fail Unexpected("a number"); }
+        if (digits > 1 && _text[_at - digits] == 48) fail Error("a number cannot start with 0", start);
+        if (At(46)) { _at++; if (Digits() == 0) fail Unexpected("a digit"); }
+        if (At(101) || At(69)) { _at++; if (At(43) || At(45)) _at++; if (Digits() == 0) fail Unexpected("a digit"); }
+        view string number = _text.Slice(start, _at - start);
+        if (quoted) { _key = false; if (!Try(34)) fail Unexpected("the end of the key"); Colon()?; }
+        return number;
+    }
+    private bool At(byte c) => _at < _text.Length && _text[_at] == c;
+    private mut int Digits()
+    {
+        int start = _at;
+        while (_at < _text.Length && _text[_at] >= 48 && _text[_at] <= 57) _at++;
+        return _at - start;
+    }
+
+    /// Text without its quotes; escapes are decoded.
+    private mut string Quoted() fails JsonError
+    {
+        if (!Try(34)) fail Unexpected("text");
+        int start = _at;
+        while (_at < _text.Length && _text[_at] != 34 && _text[_at] != 92 && _text[_at] >= 32) _at++;
+        if (At(34)) { _at++; return _text.Slice(start, _at - 1 - start).Clone(); }
+        var sb = new StringBuilder();
+        sb.Append(_text.Slice(start, _at - start));
+        while (true)
+        {
+            if (_at >= _text.Length) fail Unexpected("the end of the text");
+            byte c = _text[_at];
+            if (c == 34) { _at++; return sb.ToString(); }
+            if (c < 32) fail Error("a control character has to be escaped", _at);
+            if (c == 92) { _at++; sb.Append(Escape()?); continue; }
+            start = _at;
+            while (_at < _text.Length && _text[_at] != 34 && _text[_at] != 92 && _text[_at] >= 32) _at++;
+            sb.Append(_text.Slice(start, _at - start));
+        }
+    }
+
+    private mut char Escape() fails JsonError
+    {
+        if (_at >= _text.Length) fail Unexpected("an escape");
+        byte c = _text[_at++];
+        switch (c)
+        {
+            case 34: return '"';
+            case 92: return '\\';
+            case 47: return '/';
+            case 98: return '\b';
+            case 102: return '\f';
+            case 110: return '\n';
+            case 114: return '\r';
+            case 116: return '\t';
+            case 117: break;
+            default: fail Error("unknown escape", _at - 2);
+        }
+        int at = _at - 2;
+        int high = Hex4()?;
+        if (high < 0xD800 || high > 0xDFFF) return (char)high;
+        if (high > 0xDBFF || !At(92)) fail Error("half of a surrogate pair", at);
+        _at++;
+        if (!At(117)) fail Error("half of a surrogate pair", at);
+        _at++;
+        int low = Hex4()?;
+        if (low < 0xDC00 || low > 0xDFFF) fail Error("half of a surrogate pair", at);
+        return (char)(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00));
+    }
+
+    private mut int Hex4() fails JsonError
+    {
+        int v = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            int c = _at < _text.Length ? _text[_at] : 0;
+            int d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1;
+            if (d < 0) fail Unexpected("four hexadecimal digits");
+            v = v * 16 + d;
+            _at++;
+        }
+        return v;
+    }
+
+    /// Passes over any value.
+    private mut void SkipValue() fails JsonError
+    {
+        byte c = Peek();
+        if (c == 34) { Quoted()?; return; }
+        if (c == 123)
+        {
+            _at++;
+            Enter()?;
+            while (Next(125)?) { Quoted()?; Colon()?; SkipValue()?; }
+            return;
+        }
+        if (c == 91)
+        {
+            _at++;
+            Enter()?;
+            while (Next(93)?) SkipValue()?;
+            return;
+        }
+        if (Word("true") || Word("false") || Word("null")) return;
+        Number()?;
+    }
+
+    // ---- values ----
+
+    public mut bool ReadNull() fails JsonError => !_key && Word("null");
+
+    public mut bool ReadBool() fails JsonError
+    {
+        bool quoted = _key;
+        if (quoted && !Try(34)) fail Unexpected("a key");
+        bool value = Word("true");
+        if (!value && !Word("false")) fail Unexpected("`true` or `false`");
+        if (quoted) { _key = false; if (!Try(34)) fail Unexpected("the end of the key"); Colon()?; }
+        return value;
+    }
+
+    public mut long ReadInt(long min, long max) fails JsonError
+    {
+        Space();
+        int at = _at;
+        view string text = Number()?;
+        long value = 0;
+        if (!Rt.ParseInt(text, mut value) || value < min || value > max) fail Error($"{text} is not a whole number from {min} to {max}", at);
+        return value;
+    }
+
+    public mut ulong ReadUInt(ulong max) fails JsonError
+    {
+        Space();
+        int at = _at;
+        view string text = Number()?;
+        ulong value = 0;
+        if (!Rt.ParseUInt(text, mut value) || value > max) fail Error($"{text} is not a whole number from 0 to {max}", at);
+        return value;
+    }
+
+    public mut double ReadFloat() fails JsonError
+    {
+        Space();
+        int at = _at;
+        view string text = Number()?;
+        double value = 0;
+        if (!Rt.ParseDouble(text, mut value) || value - value != 0.0) fail Error($"{text} is out of range", at);
+        return value;
+    }
+
+    public mut char ReadChar() fails JsonError
+    {
+        Space();
+        int at = _at;
+        string text = ReadText()?;
+        char value = '\0';
+        int n = 0;
+        foreach (var c in text) { value = c; n++; }
+        if (n != 1) fail Error("expected a single character", at);
+        return value;
+    }
+
+    public mut string ReadText() fails JsonError
+    {
+        string text = Quoted()?;
+        if (_key) { _key = false; Colon()?; }
+        return text;
+    }
+
+    public mut int ReadChoice(Shape shape) fails JsonError
+    {
+        Space();
+        int at = _at;
+        if (Peek() != 34)
+        {
+            long value = ReadInt(long.MinValue, long.MaxValue)?;
+            for (int i = 0; i < shape.Count; i++) if (shape.MemberValue(i) == value) return i;
+            fail Error($"{value} is not a `{shape.Name}`", at);
+        }
+        string name = ReadText()?;
+        return Named(shape, name, at)?;
+    }
+
+    private int Named(Shape shape, string name, int at) fails JsonError
+    {
+        for (int i = 0; i < shape.Count; i++) if (Json.Key(shape, i, JsonNames.Declared) == name) return i;
+        fail Error($"\"{name}\" is not a `{shape.Name}`", at);
+    }
+
+    // ---- containers ----
+
+    public mut void BeginSequence() fails JsonError { if (!Try(91)) fail Unexpected("`[`"); Enter()?; }
+    public mut bool NextItem() fails JsonError => Next(93)?;
+
+    public mut void BeginMap() fails JsonError { if (!Try(123)) fail Unexpected("`{`"); Enter()?; }
+    public mut bool NextEntry() fails JsonError { if (!Next(125)?) return false; _key = true; return true; }
+
+    public mut void BeginRecord(Shape shape) fails JsonError
+    {
+        if (_bare) return;
+        if (!Try(123)) fail Unexpected("`{`");
+        Enter()?;
+    }
+
+    public mut int NextMember(Shape shape) fails JsonError
+    {
+        if (_bare) { _bare = false; return -1; }
+        while (Next(125)?)
+        {
+            Space();
+            _keyAt = _at;
+            string key = Quoted()?;
+            Colon()?;
+            for (int i = 0; i < shape.Count; i++) if (Matches(shape, i, key)) return i;
+            if (_options.RejectUnknown && !(_tag is { } tag && tag == key)) fail Error($"`{shape.Name}` has no `{key}`", _keyAt);
+            SkipValue()?;
+        }
+        _tag = null;
+        return -1;
+    }
+
+    private bool Matches(Shape shape, int i, string key)
+        => _options.Names == JsonNames.Declared && shape.Attribute(i, "JsonName") == null ? shape.MemberName(i) == key : Json.Key(shape, i, _options.Names) == key;
+
+    public mut int BeginCase(Shape sum) fails JsonError
+    {
+        Space();
+        int at = _at;
+        if (sum.Attribute("JsonTag") is { } tag)
+        {
+            // The tag may come after other members: look for it, then read the record from the start.
+            BeginRecord(sum)?;
+            while (Next(125)?)
+            {
+                string key = Quoted()?;
+                Colon()?;
+                if (key != tag) { SkipValue()?; continue; }
+                string name = Quoted()?;
+                int found = Named(sum, name, at)?;
+                Leave();
+                _at = at;
+                _tag = tag;
+                return found;
+            }
+            fail Error($"`{tag}` is missing in `{sum.Name}`", at);
+        }
+        if (Peek() == 34)
+        {
+            string name = Quoted()?;
+            int found = Named(sum, name, at)?;
+            if (sum.MemberShape(found).Count > 0) fail Error($"`{name}` needs its members", at);
+            _bare = true;
+            return found;
+        }
+        if (!Try(123)) fail Unexpected("`{` or a name");
+        Enter()?;
+        if (!Next(125)?) fail Error($"expected a case of `{sum.Name}`", at);
+        string which = Quoted()?;
+        Colon()?;
+        return Named(sum, which, at)?;
+    }
+
+    public mut void EndCase(Shape sum, int index) fails JsonError
+    {
+        if (sum.Attribute("JsonTag") == null && sum.MemberShape(index).Count > 0 && Next(125)?) fail Error($"a `{sum.Name}` holds a single case", _at);
+    }
+}

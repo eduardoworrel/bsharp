@@ -8,7 +8,7 @@ namespace BSharp;
 public static class Frontend
 {
     public static readonly CSharpParseOptions ParseOptions = new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None)
-        .WithFeatures([new("bsharp", "true")]);
+        .WithFeatures([new("bsharp", "true"), new("FileBasedProgram", "true")]);
 
     private static readonly CSharpCompilationOptions Options = new(
         OutputKind.ConsoleApplication, allowUnsafe: true, checkOverflow: true, nullableContextOptions: NullableContextOptions.Enable,
@@ -43,7 +43,7 @@ public static class Frontend
     private static IEnumerable<string> LibraryFiles() => Directory.EnumerateFiles(Path.Combine(Root, "lib"), "*.bs", SearchOption.AllDirectories).Order(StringComparer.Ordinal);
 
     /// <summary>Namespaces every program sees without asking.</summary>
-    private static readonly SyntaxTree s_usings = Parse("global using System; global using System.Collections.Generic; global using System.Text; global using static Globals; internal static partial class Globals { }", "<usings>");
+    private static readonly SyntaxTree s_usings = Parse("global using System; global using System.Collections.Generic; global using System.Text; global using Dotnet; global using static Globals; internal static partial class Globals { }", "<usings>");
 
     public static CSharpCompilation Create(string name, IEnumerable<SyntaxTree> trees, OutputKind kind = OutputKind.ConsoleApplication)
         => CSharpCompilation.Create(name, [.. trees, s_usings], [Core.ToMetadataReference()], Options.WithOutputKind(kind));

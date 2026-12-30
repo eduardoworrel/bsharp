@@ -13,6 +13,8 @@ public sealed class Analysis
     public readonly List<Diag> Late = [];
     public bool HasErrors => Diagnostics.Count > 0;
     public IMethodSymbol? Main { get; private set; }
+    /// <summary>The .NET libraries in use, if any.</summary>
+    public Dotnet.DotnetBindings? Dotnet { get; private set; }
     public List<(string Name, IMethodSymbol Method)> Tests { get; } = [];
     private readonly ConcurrentDictionary<IMethodSymbol, MirBody?> _bodies = new(SymbolEqualityComparer.Default);
 
@@ -22,13 +24,16 @@ public sealed class Analysis
     {
         var a = new Analysis();
         Models.Register(Frontend.Core);
-        var compilation = Frontend.Create("program", trees, trees.Any(t => t.GetCompilationUnitRoot().Members.Any(m => m is GlobalStatementSyntax)) || !tests ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary);
+        a.Dotnet = BSharp.Dotnet.DotnetBinder.Bind(trees, a.Diagnostics);
+        if (a.HasErrors) return a;
+        var compilation = Frontend.Create("program", a.Dotnet is { } net ? [.. trees, net.Tree] : trees, trees.Any(t => t.GetCompilationUnitRoot().Members.Any(m => m is GlobalStatementSyntax)) || !tests ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary);
         Models.Register(compilation);
         foreach (var d in compilation.GetDiagnostics())
         {
             if (d.Severity != DiagnosticSeverity.Error || d.Id == "CS5001") continue;
             if (d.Id is "CS8509" or "CS8524" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
-            a.Diagnostics.Add(new Diag(d.Id, d.Location, d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)));
+            var diag = new Diag(d.Id, d.Location, d.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+            a.Diagnostics.Add(a.Dotnet?.Explain(diag) ?? diag);
         }
 
         var methods = Methods(compilation).ToList();
@@ -44,6 +49,7 @@ public sealed class Analysis
         }
         foreach (var r in results) a.Diagnostics.AddRange(r.Diags);
         a.SharedState(compilation, methods);
+        foreach (var t in Types(((Compilation)compilation).Assembly.GlobalNamespace)) Deriving.Check(t, a.Diagnostics);
         var summaries = new Checker.Summaries(a.Body);
         for (int i = 0; i < results.Length; i++)
             if (results[i].Body is { } b && results[i].Diags.Count == 0) Checker.Check(b, summaries, a.Diagnostics);

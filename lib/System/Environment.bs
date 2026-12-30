@@ -24,6 +24,9 @@ public shareable service Environment
     int ProcessorCount();
     long ProcessId();
 
+    /// Certificate authorities that the system keeps outside of files, in DER: the keychain of macOS and the store of Windows.
+    List<byte[]> SystemCertificates() => new List<byte[]>();
+
     string GetVariable(string name, string fallback) => GetVariable(name) ?? fallback.Clone();
 }
 
@@ -86,9 +89,23 @@ public layer HostEnvironment : Environment
     public Platform Platform() => (Platform)Native.Platform();
     public int ProcessorCount() => Native.ProcessorCount();
     public long ProcessId() => Native.ProcessId();
+    public List<byte[]> SystemCertificates()
+    {
+        // Each one comes after its length in four bytes.
+        var packed = Native.Certificates();
+        var all = new List<byte[]>();
+        for (int at = 0; at < packed.Length;)
+        {
+            int n = packed[at] << 24 | packed[at + 1] << 16 | packed[at + 2] << 8 | packed[at + 3];
+            all.Add(Bytes.Slice(packed, at + 4, n));
+            at += 4 + n;
+        }
+        return all;
+    }
 
     private static class Native
     {
+        [Native("bsio_system_certificates")] internal static extern byte[] Certificates();
         [Native("bsio_env_get")] internal static extern bool Get(string name, mut string value);
         [Native("bsio_env_at")] internal static extern bool At(int index, mut string name);
         [Native("bsio_argument_count")] internal static extern int ArgumentCount();

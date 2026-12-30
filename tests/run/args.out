@@ -1,0 +1,74 @@
+Copy { Files = [a.txt, b.txt], Target = out, Verbose = true, Jobs = 4, Format = Text, MaxRate = , Skip =  }
+Copy { Files = [--odd], Target = out, Verbose = true, Jobs = 8, Format = PrettyJson, MaxRate = 1.5, Skip = [1, 2] }
+Copy { Files = [a], Target = out, Verbose = false, Jobs = 4, Format = Text, MaxRate = , Skip =  }
+--target is missing
+Run `app --help` for the options.
+-t needs a value
+Run `app --help` for the options.
+--jobs is "many", but expects a whole number from -2147483648 to 2147483647
+Run `app --help` for the options.
+--target is given twice
+Run `app --help` for the options.
+unknown option --speed
+Run `app --help` for the options.
+--format is "xml", but expects text|json|pretty-json
+Run `app --help` for the options.
+Usage: app [files...] [options]
+
+Copies files somewhere else.
+
+Arguments:
+  files...  Files to copy.
+
+Options:
+  -t, --target <text>                   Where they go. (required)
+  -v, --verbose                         Say more
+  -j, --jobs <tasks>
+      --format <text|json|pretty-json>
+      --max-rate <number>
+      --skip <number>                   may repeat
+  -h, --help                            Show this help
+
+New(site, true)
+Add(json, Some(1.2))
+List
+unexpected argument "x"
+Run `app list --help` for the options.
+unknown command "drop"; expected new|add|list
+Run `app --help` for the options.
+Usage: app <command> [options]
+
+A tiny package tool.
+
+Commands:
+  new   Creates a project.
+  add   Adds a package.
+  list  Shows what is installed.
+
+Run `app <command> --help` for the options of a command.
+
+Usage: app add <package> [options]
+
+Adds a package.
+
+Arguments:
+  package
+
+Options:
+      --version <text>
+  -h, --help            Show this help
+
+App { Quiet = true, Command = Add(json, None) }
+a command is missing: new|add|list
+Run `app --help` for the options.
+Usage: app <command> [options]
+
+Commands:
+  new   Creates a project.
+  add   Adds a package.
+  list  Shows what is installed.
+
+Options:
+      --quiet
+  -h, --help   Show this help
+
