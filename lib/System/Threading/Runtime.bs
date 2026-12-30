@@ -1,0 +1,43 @@
+namespace System.Threading;
+
+using System.Runtime.CompilerServices;
+
+/// Task scheduler and waiting (runtime/bstask.c). Handles are pointers kept as numbers.
+internal static class Sched
+{
+    public const long Forever = long.MaxValue;
+    [Native("bs_now")] public static extern long Now();
+    [Native("bs_sleep")] public static extern bool Sleep(long ns);
+    [Native("bs_width")] public static extern int Width();
+    [Native("bs_yield")] public static extern void Yield();
+    [Native("bs_cancelled")] public static extern bool Cancelled();
+    [Native("bs_scope_enter")] public static extern long ScopeEnter();
+    [Native("bs_scope_limit")] public static extern void ScopeLimit(int n);
+    [Native("bs_scope_cancel")] public static extern void ScopeCancel(long scope);
+    [Native("bs_scope_exit")] public static extern void ScopeExit(long scope);
+    [Native("bs_scope_claim")] public static extern bool ScopeClaim(long scope, int index);
+    [Native("bs_scope_winner")] public static extern int ScopeWinner(long scope);
+    [Native("bs_scope_spawn")] public static extern void ScopeSpawn(long scope, move Action body);
+    [Native("bs_source_new")] public static extern long SourceNew();
+    [Native("bs_source_free")] public static extern void SourceFree(long source);
+    [Native("bs_source_cancelled")] public static extern bool SourceCancelled(long source);
+    [Native("bs_source_link")] public static extern void SourceLink(long source);
+    [Native("bs_source_cancel")] public static extern void SourceCancel(long source);
+    [Native("bs_task_start")] public static extern long TaskStart(move Action body);
+    [Native("bs_task_done")] public static extern bool TaskDone(long task);
+    [Native("bs_task_cancel")] public static extern void TaskCancel(long task);
+    [Native("bs_task_join")] public static extern bool TaskJoin(long task, long ns);
+    [Native("bs_task_free")] public static extern void TaskFree(long task);
+    [Native("bs_mon_new")] public static extern long MonNew();
+    [Native("bs_mon_free")] public static extern void MonFree(long mon);
+    [Native("bs_mon_enter")] public static extern void MonEnter(long mon);
+    [Native("bs_mon_exit")] public static extern void MonExit(long mon);
+    [Native("bs_mon_wait")] public static extern int MonWait(long mon, long deadline, bool cancellable);
+    [Native("bs_mon_notify")] public static extern void MonNotify(long mon, bool all);
+    [Native("bs_lock_new")] public static extern long LockNew();
+    [Native("bs_lock_free")] public static extern void LockFree(long l);
+    [Native("bs_lock_try")] public static extern bool LockTry(long l);
+    [Native("bs_lock_enter")] public static extern void LockEnter(long l);
+    [Native("bs_lock_exit")] public static extern void LockExit(long l);
+    public static long Deadline(TimeSpan limit) { long now = Now(); return limit.Nanoseconds > Forever - now ? Forever : now + limit.Nanoseconds; }
+}

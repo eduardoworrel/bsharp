@@ -1,0 +1,303 @@
+namespace System.Threading.Tasks;
+
+using System.Runtime.CompilerServices;
+
+/// A running task, made by `fork work()`. Its value is taken with `Join`. A task never outlives the variable that
+/// holds it: when that goes out of scope, it waits. So a task can borrow what its creator owns.
+[HoldsBorrows]
+public sealed unsafe class Task<T>
+{
+    private readonly long _handle;
+    private T* _value;
+    internal Task(long handle, T* value) { _handle = handle; _value = value; }
+
+    public bool IsFinished => Sched.TaskDone(_handle);
+    /// Asks the task to stop: its waits end early and `Task.IsCancelled` becomes true. It still has to be joined.
+    public void Cancel() => Sched.TaskCancel(_handle);
+
+    /// Waits for the task and takes its value.
+    public move T Join()
+    {
+        Sched.TaskJoin(_handle, Sched.Forever);
+        T* p = _value;
+        _value = null;
+        T r = Raw.Take(p);
+        Raw.Free(p);
+        return r;
+    }
+
+    internal bool JoinWithin(long ns) => Sched.TaskJoin(_handle, ns);
+
+    ~Task()
+    {
+        Sched.TaskJoin(_handle, Sched.Forever);
+        Sched.TaskFree(_handle);
+        if (_value != null) { Raw.Drop(_value); Raw.Free(_value); }
+    }
+}
+
+/// Error of `Task.WithTimeout`.
+public sealed class TimeoutError { public override string ToString() => "the time ran out"; }
+
+/// Node of the cancellation tree behind `scope { }`, `all`, `race` and `any`.
+[HoldsBorrows]
+public sealed class TaskScope
+{
+    private readonly long _handle;
+    public TaskScope() { _handle = Sched.ScopeEnter(); }
+    public mut void Cancel() => Sched.ScopeCancel(_handle);
+    public mut void Spawn([Task] move Action body) => Sched.ScopeSpawn(_handle, move body);
+    public mut void Spawn<T>([Task] move Func<T> body) => Sched.ScopeSpawn(_handle, move () => { body(); });
+    internal long Handle => _handle;
+    ~TaskScope() { Sched.ScopeExit(_handle); }
+}
+
+/// What `fork`, `all`, `race` and `any` become.
+public static unsafe class Task
+{
+    public static Task<T> Fork<T>([Task] move Func<T> body)
+    {
+        T* slot = Raw.Alloc<T>(1);
+        return new Task<T>(Sched.TaskStart(move () => { Raw.Put(slot, body()); }), slot);
+    }
+    public static Task<Unit> Fork([Task] move Action body)
+    {
+        Unit* slot = Raw.Alloc<Unit>(1);
+        return new Task<Unit>(Sched.TaskStart(move () => { body(); Raw.Put(slot, new Unit()); }), slot);
+    }
+
+    /// Maximum number of statement forks running at once in the current `scope`.
+    public static void Limit(int tasks) => Sched.ScopeLimit(tasks);
+    /// The current task was asked to stop.
+    public static bool IsCancelled => Sched.Cancelled();
+    /// Waits; returns false at once if the task is cancelled. Virtual time in tests.
+    public static bool Sleep(TimeSpan time) => Sched.Sleep(time.Nanoseconds);
+    public static bool Sleep(int milliseconds) => Sched.Sleep((long)milliseconds * 1000000);
+    /// Lets another task run (only matters to the deterministic scheduler).
+    public static void Yield() => Sched.Yield();
+    /// Monotonic clock, for measuring. Virtual in tests.
+    public static TimeSpan Elapsed => new TimeSpan(Sched.Now());
+
+    /// Runs `body` in its own task. If the time runs out, cancels it, waits for it to stop and fails.
+    public static T WithTimeout<T>(TimeSpan limit, [Task] move Func<T> body) fails TimeoutError
+    {
+        var task = Fork(move body);
+        if (task.JoinWithin(limit.Nanoseconds)) return (move task).Join();
+        task.Cancel();
+        _ = (move task).Join();
+        fail new TimeoutError();
+    }
+    public static T WithTimeout<T, E>(TimeSpan limit, [Task] move Func<Result<T, E>> body) fails E, TimeoutError
+    {
+        var task = Fork(move body);
+        if (task.JoinWithin(limit.Nanoseconds)) return (move task).Join()?;
+        task.Cancel();
+        _ = (move task).Join();
+        fail new TimeoutError();
+    }
+
+    /// `all { … }`: runs them together and waits for all.
+    public static (T1, T2) All<T1, T2>([Task] move Func<T1> f1, [Task] move Func<T2> f2)
+    {
+        var t1 = Fork(move f1);
+        var t2 = Fork(move f2);
+        return ((move t1).Join(), (move t2).Join());
+    }
+    /// The first error cancels the others.
+    public static (T1, T2) All<T1, T2, E>([Task] move Func<Result<T1, E>> f1, [Task] move Func<Result<T2, E>> f2) fails E
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0, false));
+        var t2 = Fork(() => First(move f2, h, 1, false));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) fail move r1.error;
+        if (won == 1) fail move r2.error;
+        return ((move r1)?, (move r2)?);
+    }
+    /// `race { … }`: the first to finish gives the value and cancels the others.
+    public static T Race<T>([Task] move Func<T> f1, [Task] move Func<T> f2)
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0));
+        var t2 = Fork(() => First(move f2, h, 1));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) return move r1;
+        return move r2;
+    }
+    /// `any { … }`: the first success cancels the others; if all fail, the first error in order.
+    public static T Any<T, E>([Task] move Func<Result<T, E>> f1, [Task] move Func<Result<T, E>> f2) fails E
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0, true));
+        var t2 = Fork(() => First(move f2, h, 1, true));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) return (move r1)?;
+        if (won == 1) return (move r2)?;
+        return (move r1)?;
+    }
+    /// `all { … }`: runs them together and waits for all.
+    public static (T1, T2, T3) All<T1, T2, T3>([Task] move Func<T1> f1, [Task] move Func<T2> f2, [Task] move Func<T3> f3)
+    {
+        var t1 = Fork(move f1);
+        var t2 = Fork(move f2);
+        var t3 = Fork(move f3);
+        return ((move t1).Join(), (move t2).Join(), (move t3).Join());
+    }
+    /// The first error cancels the others.
+    public static (T1, T2, T3) All<T1, T2, T3, E>([Task] move Func<Result<T1, E>> f1, [Task] move Func<Result<T2, E>> f2, [Task] move Func<Result<T3, E>> f3) fails E
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0, false));
+        var t2 = Fork(() => First(move f2, h, 1, false));
+        var t3 = Fork(() => First(move f3, h, 2, false));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        var r3 = (move t3).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) fail move r1.error;
+        if (won == 1) fail move r2.error;
+        if (won == 2) fail move r3.error;
+        return ((move r1)?, (move r2)?, (move r3)?);
+    }
+    /// `race { … }`: the first to finish gives the value and cancels the others.
+    public static T Race<T>([Task] move Func<T> f1, [Task] move Func<T> f2, [Task] move Func<T> f3)
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0));
+        var t2 = Fork(() => First(move f2, h, 1));
+        var t3 = Fork(() => First(move f3, h, 2));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        var r3 = (move t3).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) return move r1;
+        if (won == 1) return move r2;
+        return move r3;
+    }
+    /// `any { … }`: the first success cancels the others; if all fail, the first error in order.
+    public static T Any<T, E>([Task] move Func<Result<T, E>> f1, [Task] move Func<Result<T, E>> f2, [Task] move Func<Result<T, E>> f3) fails E
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0, true));
+        var t2 = Fork(() => First(move f2, h, 1, true));
+        var t3 = Fork(() => First(move f3, h, 2, true));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        var r3 = (move t3).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) return (move r1)?;
+        if (won == 1) return (move r2)?;
+        if (won == 2) return (move r3)?;
+        return (move r1)?;
+    }
+    /// `all { … }`: runs them together and waits for all.
+    public static (T1, T2, T3, T4) All<T1, T2, T3, T4>([Task] move Func<T1> f1, [Task] move Func<T2> f2, [Task] move Func<T3> f3, [Task] move Func<T4> f4)
+    {
+        var t1 = Fork(move f1);
+        var t2 = Fork(move f2);
+        var t3 = Fork(move f3);
+        var t4 = Fork(move f4);
+        return ((move t1).Join(), (move t2).Join(), (move t3).Join(), (move t4).Join());
+    }
+    /// The first error cancels the others.
+    public static (T1, T2, T3, T4) All<T1, T2, T3, T4, E>([Task] move Func<Result<T1, E>> f1, [Task] move Func<Result<T2, E>> f2, [Task] move Func<Result<T3, E>> f3, [Task] move Func<Result<T4, E>> f4) fails E
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0, false));
+        var t2 = Fork(() => First(move f2, h, 1, false));
+        var t3 = Fork(() => First(move f3, h, 2, false));
+        var t4 = Fork(() => First(move f4, h, 3, false));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        var r3 = (move t3).Join();
+        var r4 = (move t4).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) fail move r1.error;
+        if (won == 1) fail move r2.error;
+        if (won == 2) fail move r3.error;
+        if (won == 3) fail move r4.error;
+        return ((move r1)?, (move r2)?, (move r3)?, (move r4)?);
+    }
+    /// `race { … }`: the first to finish gives the value and cancels the others.
+    public static T Race<T>([Task] move Func<T> f1, [Task] move Func<T> f2, [Task] move Func<T> f3, [Task] move Func<T> f4)
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0));
+        var t2 = Fork(() => First(move f2, h, 1));
+        var t3 = Fork(() => First(move f3, h, 2));
+        var t4 = Fork(() => First(move f4, h, 3));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        var r3 = (move t3).Join();
+        var r4 = (move t4).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) return move r1;
+        if (won == 1) return move r2;
+        if (won == 2) return move r3;
+        return move r4;
+    }
+    /// `any { … }`: the first success cancels the others; if all fail, the first error in order.
+    public static T Any<T, E>([Task] move Func<Result<T, E>> f1, [Task] move Func<Result<T, E>> f2, [Task] move Func<Result<T, E>> f3, [Task] move Func<Result<T, E>> f4) fails E
+    {
+        var group = new TaskScope();
+        long h = group.Handle;
+        var t1 = Fork(() => First(move f1, h, 0, true));
+        var t2 = Fork(() => First(move f2, h, 1, true));
+        var t3 = Fork(() => First(move f3, h, 2, true));
+        var t4 = Fork(() => First(move f4, h, 3, true));
+        var r1 = (move t1).Join();
+        var r2 = (move t2).Join();
+        var r3 = (move t3).Join();
+        var r4 = (move t4).Join();
+        int won = Sched.ScopeWinner(h);
+        if (won == 0) return (move r1)?;
+        if (won == 1) return (move r2)?;
+        if (won == 2) return (move r3)?;
+        if (won == 3) return (move r4)?;
+        return (move r1)?;
+    }
+
+    private static T First<T>(move Func<T> body, long group, int index)
+    {
+        T r = body();
+        if (Sched.ScopeClaim(group, index)) Sched.ScopeCancel(group);
+        return r;
+    }
+    private static Result<T, E> First<T, E>(move Func<Result<T, E>> body, long group, int index, bool success)
+    {
+        Result<T, E> r = body();
+        if (r.IsOk == success && Sched.ScopeClaim(group, index)) Sched.ScopeCancel(group);
+        return r;
+    }
+}
+
+/// Cancels work from outside its scope: another task, a signal, a button.
+[Shareable]
+public sealed class CancelSource
+{
+    private readonly long _handle = Sched.SourceNew();
+    public void Cancel() => Sched.SourceCancel(_handle);
+    public bool IsCancelled => Sched.SourceCancelled(_handle);
+    /// Runs `body` here; cancelling the source cancels it and the tasks it forks.
+    public T Run<T>(Func<T> body)
+    {
+        var scope = new TaskScope();
+        Sched.SourceLink(_handle);
+        return body();
+    }
+    ~CancelSource() { Sched.SourceFree(_handle); }
+}

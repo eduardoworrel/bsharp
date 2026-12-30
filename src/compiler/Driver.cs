@@ -33,6 +33,7 @@ public static class Driver
                 case "--wasm": o = o with { Wasm = true }; break;
                 case "--keep-c": o = o with { KeepC = true }; break;
                 case "--sanitize": o = o with { Sanitize = "address,undefined" }; break;
+                case "--sanitize-threads": o = o with { Sanitize = "thread" }; break;
                 case "--": rest.AddRange(args[(i + 1)..]); i = args.Length; break;
                 default:
                     if (Directory.Exists(args[i])) files.AddRange(Directory.EnumerateFiles(args[i], "*.bs", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
@@ -80,9 +81,9 @@ public static class Driver
         var rt = Path.Combine(Frontend.Root, "runtime");
         List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", o.Output, "-fno-strict-aliasing"];
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
-        if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all"]);
+        if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
         if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"]);
-        else args.AddRange(["-fuse-ld=lld", "-lm"]);
+        else args.AddRange(["-fuse-ld=lld", "-lm", "-pthread"]);
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
         p.WaitForExit();
@@ -91,9 +92,9 @@ public static class Driver
         return true;
     }
 
-    /// <summary>runtime/bsrt.c, plus runtime/NAME.c for every NAME whose functions (`bs_NAME_...`) the program calls.</summary>
+    /// <summary>runtime/bsrt.c and bstask.c, plus runtime/NAME.c for every NAME whose functions (`bs_NAME_...`) the program calls.</summary>
     private static IEnumerable<string> RuntimeFiles(string dir, string c)
-        => Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n && (n == "bsrt" || c.Contains($"bs_{n}_")));
+        => Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n && (n is "bsrt" or "bstask" || c.Contains($"bs_{n}_")));
 
     public static string Render(Diag d)
     {

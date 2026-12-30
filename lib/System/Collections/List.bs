@@ -26,6 +26,9 @@ namespace System.Collections.Generic
             Raw.Free(_items);
         }
 
+        /// Takes over memory from `Raw.Alloc` whose `count` elements are filled.
+        internal static List<T> FromRaw(T* items, int count) { var r = new List<T>(); r._items = items; r._count = count; r._capacity = count; return r; }
+
         public int Count => _count;
         public int Capacity => _capacity;
         public bool IsEmpty => _count == 0;

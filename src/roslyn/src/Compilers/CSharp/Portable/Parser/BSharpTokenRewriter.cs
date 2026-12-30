@@ -277,7 +277,10 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
                     case "provide" when K(i + 1) == SyntaxKind.OpenParenToken && _match[i + 1] >= 0 && K(_match[i + 1] + 1) == SyntaxKind.OpenBraceToken: Provide(i); break;
                     case "defer" or "errdefer" when AtItemStart(i) && K(i + 1) is not (SyntaxKind.DotToken or SyntaxKind.EqualsToken): Defer(i); break;
                     case "scope" when AtItemStart(i) && K(i + 1) == SyntaxKind.OpenBraceToken: _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword); break;
-                    case "fork" when IsId(i + 1) || K(i + 1) is SyntaxKind.OpenBraceToken or SyntaxKind.ThisKeyword: Fork(i); break;
+                    case "scope" when AtItemStart(i) && K(i + 1) == SyntaxKind.OpenParenToken && _match[i + 1] > 0 && K(_match[i + 1] + 1) == SyntaxKind.OpenBraceToken: LimitedScope(i); break;
+                    case "all" or "race" or "any" when K(i + 1) == SyntaxKind.OpenBraceToken && _match[i + 1] > 0 && K(i - 1) is not (SyntaxKind.IsKeyword or SyntaxKind.NewKeyword or SyntaxKind.ClassKeyword or SyntaxKind.StructKeyword) && !IsId(i - 1): Together(i); break;
+                    case "shareable" when IsServiceOrLayer(i + 1): _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword); break;
+                    case "fork" when IsId(i + 1) || K(i + 1) is SyntaxKind.OpenBraceToken or SyntaxKind.ThisKeyword or SyntaxKind.NewKeyword: Fork(i); break;
                     case "service" when IsServiceOrLayer(i): _replace[i] = As(_src[i], SyntaxKind.InterfaceKeyword); break;
                     case "layer" when IsServiceOrLayer(i): _replace[i] = As(_src[i], SyntaxKind.ClassKeyword); break;
                     case "type" when IsId(i + 1) && K(i + 2) == SyntaxKind.EqualsToken && RegionOf(i) is Region.Namespace or Region.Type: Refinement(i); break;
@@ -537,11 +540,39 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             After(end, Syn(SyntaxKind.CloseBraceToken));
         }
 
+        private SyntaxToken[] TaskMember() => new[] { Contextual(SyntaxKind.GlobalKeyword), Syn(SyntaxKind.ColonColonToken), Id("System"), Syn(SyntaxKind.DotToken), Id("Threading"), Syn(SyntaxKind.DotToken), Id("Tasks"), Syn(SyntaxKind.DotToken), Id("Task"), Syn(SyntaxKind.DotToken) };
+
+        /// <summary>`scope (n) { }`: `unsafe { Task.Limit(n); { } }`.</summary>
+        private void LimitedScope(int i)
+        {
+            int close = _match[i + 1];
+            _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword);
+            After(i, new[] { Syn(SyntaxKind.OpenBraceToken) }.Concat(TaskMember()).Append(Id("Limit")).ToArray());
+            After(close, Syn(SyntaxKind.SemicolonToken));
+            After(_match[close + 1], Syn(SyntaxKind.CloseBraceToken));
+        }
+
+        /// <summary>`all { a, b }`, `race { a, b }`, `any { a, b }`: `Task.All(() => a, () => b)`.</summary>
+        private void Together(int i)
+        {
+            int open = i + 1, close = _match[open];
+            Before(i, TaskMember());
+            _replace[i] = AsId(_src[i], T(i) switch { "all" => "All", "race" => "Race", _ => "Any" });
+            _replace[open] = As(_src[open], SyntaxKind.OpenParenToken);
+            _replace[close] = As(_src[close], SyntaxKind.CloseParenToken);
+            for (int j = open + 1; j < close;)
+            {
+                Before(j, Syn(SyntaxKind.OpenParenToken), Syn(SyntaxKind.CloseParenToken), Syn(SyntaxKind.EqualsGreaterThanToken));
+                while (j < close && K(j) != SyntaxKind.CommaToken) j = IsOpen(K(j)) && _match[j] > j ? _match[j] + 1 : j + 1;
+                j++;
+            }
+        }
+
         private void Fork(int i)
         {
             int end = K(i + 1) == SyntaxKind.OpenBraceToken ? _match[i + 1] + 1 : OperandEnd(i + 1);
             if (end <= i) return;
-            Before(i, Contextual(SyntaxKind.GlobalKeyword), Syn(SyntaxKind.ColonColonToken), Id("System"), Syn(SyntaxKind.DotToken), Id("Threading"), Syn(SyntaxKind.DotToken), Id("Tasks"), Syn(SyntaxKind.DotToken), Id("Task"), Syn(SyntaxKind.DotToken));
+            Before(i, TaskMember());
             _replace[i] = AsId(_src[i], "Fork");
             After(i, Syn(SyntaxKind.OpenParenToken), Syn(SyntaxKind.OpenParenToken), Syn(SyntaxKind.CloseParenToken), Syn(SyntaxKind.EqualsGreaterThanToken));
             After(end - 1, Syn(SyntaxKind.CloseParenToken));
@@ -659,6 +690,9 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             switch (K(p))
             {
                 case SyntaxKind.CloseParenToken: break;
+                case SyntaxKind.CloseBraceToken:
+                    if (_match[p] < 1 || T(_match[p] - 1) is not ("all" or "race" or "any")) return false;
+                    break;
                 case SyntaxKind.CloseBracketToken:
                     if (K(p - 1) is SyntaxKind.OpenBracketToken or SyntaxKind.CommaToken) return false;
                     break;
