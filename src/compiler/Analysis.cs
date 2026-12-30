@@ -75,7 +75,9 @@ public sealed class Analysis
             // A switch with an arm for every named value of an enum is complete; a number that is not one of them ends the program.
             if (d.Id == "CS8524") continue;
             if (d.Id is "CS8509" or "CS8846") { a.Diagnostics.Add(Diag.Create("BS5001", d.Location, MissingPattern(d))); continue; }
-            var diag = new Diag(d.Id, d.Location, d.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+            var text = d.GetMessage(System.Globalization.CultureInfo.InvariantCulture);
+            var lends = d.Id is "CS0029" or "CS0266" or "CS1503" && text.Contains("to 'System.Collections.Generic.IEnumerable<") && !text.Contains("IEnumerable<System.View<");
+            var diag = new Diag(d.Id, d.Location, text, lends ? "collections lend their items: write `IEnumerable<view T>`" : null);
             a.Diagnostics.Add(a.Dotnet?.Explain(diag) ?? diag);
         }
 

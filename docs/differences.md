@@ -58,6 +58,7 @@ Calling a function whose service is neither declared nor provided does not compi
 ## Collections and arrays
 
 - `[a, ..xs]` builds arrays, lists, sets and what takes them. Items that have an owner are moved out of a list given with `..move xs` or `..xs.Clone()`; from a borrowed one that is an error (`BS1007`).
+- Collections lend their items, so `List<string>` is an `IEnumerable<view string>`, not an `IEnumerable<string>`. There is no variance: a function for any kind of item is generic, `Count<T>(IEnumerable<view T> xs) where T : Animal`.
 - `array[1..3]` is a view of the array, not a copy: the array cannot change while it is used. `.Clone()` gives an array of its own. `text[1..3]` is a new text.
 - `"..."u8` is a `view byte[]` over bytes that the program holds, not a `ReadOnlySpan<byte>`.
 - `==` compares arrays, tuples and records by what they hold.

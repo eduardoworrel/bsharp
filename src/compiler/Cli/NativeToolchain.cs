@@ -104,7 +104,7 @@ public static class NativeToolchain
         // TLS builds on cryptography; that and SQLite build on bsio.
         bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_") || vendor && name.Split('_')[0] is ("bscrypto" or "bsio") || sqlite && name == "bsio";
 
-        var (code, _, err) = Processes.Capture(Compiler, [.. flags, .. parts, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. fibers && o.Release ? ["-Wl,-O2,--lto-O2"] : Array.Empty<string>(), .. Libraries()]);
+        var (code, _, err) = Processes.Capture(Compiler, [.. flags, .. parts, .. more ?? [], .. objects, "-o", output, .. LinkFlags(o), .. fibers && o.Release ? ["-Wl,-O2,--lto-O2"] : o is { Wasm: true, Release: true, Measure: Measure.None } ? ["-Wl,--strip-debug"] : Array.Empty<string>(), .. Libraries()]);
         return code != 0 ? err : fibers ? Asyncify(output, o.Release) : null;
 
         IEnumerable<string> Libraries()
@@ -120,7 +120,7 @@ public static class NativeToolchain
     private static string? Asyncify(string file, bool release)
     {
         var tool = Processes.Which("wasm-opt") ?? throw new CliError("programs with tasks need wasm-opt to run on WebAssembly: install binaryen", 1);
-        var (code, _, err) = Processes.Capture(tool, ["--asyncify", release ? "-O2" : "-g", "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", file, "-o", file]);
+        var (code, _, err) = Processes.Capture(tool, ["--asyncify", .. release ? new[] { "-O2", "--strip-debug" } : ["-g"], "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", file, "-o", file]);
         return code == 0 ? null : err;
     }
 
