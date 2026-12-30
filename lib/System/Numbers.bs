@@ -4,7 +4,30 @@ namespace System;
 using System.Runtime.CompilerServices;
 
 /// What generic sums and averages need. Any value type can implement it.
-public interface INumber<T> { T Plus(T other); double ToDouble(); }
+/// The numbers. A generic function writes `where T : unmanaged, INumber<T>` and then uses `T.Zero`, `a + b * c` and `a < b`.
+public interface INumber<T> where T : INumber<T>
+{
+    T Plus(T other);
+    double ToDouble();
+    static abstract T Zero { get; }
+    static abstract T One { get; }
+    /// The number with this value; the program ends if it does not fit.
+    static abstract T FromInt(int value);
+    static abstract T operator -(T value);
+    static abstract T operator ++(T value);
+    static abstract T operator --(T value);
+    static abstract T operator +(T a, T b);
+    static abstract T operator -(T a, T b);
+    static abstract T operator *(T a, T b);
+    static abstract T operator /(T a, T b);
+    static abstract T operator %(T a, T b);
+    static abstract bool operator ==(T a, T b);
+    static abstract bool operator !=(T a, T b);
+    static abstract bool operator <(T a, T b);
+    static abstract bool operator >(T a, T b);
+    static abstract bool operator <=(T a, T b);
+    static abstract bool operator >=(T a, T b);
+}
 
 public struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>, INumber<sbyte>, IFormattable
 {
@@ -18,6 +41,23 @@ public struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>, INumber<
     public int CompareTo(sbyte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public sbyte Plus(sbyte other) => (sbyte)(m_value + other);
     public double ToDouble() => (double)m_value;
+    static sbyte INumber<sbyte>.Zero => (sbyte)0;
+    static sbyte INumber<sbyte>.One => (sbyte)1;
+    static sbyte INumber<sbyte>.FromInt(int value) => (sbyte)value;
+    static sbyte INumber<sbyte>.operator -(sbyte value) => (sbyte)(-value);
+    static sbyte INumber<sbyte>.operator ++(sbyte value) => (sbyte)(value + 1);
+    static sbyte INumber<sbyte>.operator --(sbyte value) => (sbyte)(value - 1);
+    static sbyte INumber<sbyte>.operator +(sbyte a, sbyte b) => (sbyte)(a + b);
+    static sbyte INumber<sbyte>.operator -(sbyte a, sbyte b) => (sbyte)(a - b);
+    static sbyte INumber<sbyte>.operator *(sbyte a, sbyte b) => (sbyte)(a * b);
+    static sbyte INumber<sbyte>.operator /(sbyte a, sbyte b) => (sbyte)(a / b);
+    static sbyte INumber<sbyte>.operator %(sbyte a, sbyte b) => (sbyte)(a % b);
+    static bool INumber<sbyte>.operator ==(sbyte a, sbyte b) => a == b;
+    static bool INumber<sbyte>.operator !=(sbyte a, sbyte b) => a != b;
+    static bool INumber<sbyte>.operator <(sbyte a, sbyte b) => a < b;
+    static bool INumber<sbyte>.operator >(sbyte a, sbyte b) => a > b;
+    static bool INumber<sbyte>.operator <=(sbyte a, sbyte b) => a <= b;
+    static bool INumber<sbyte>.operator >=(sbyte a, sbyte b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static sbyte Parse(string text) fails FormatError
     {
@@ -49,6 +89,23 @@ public struct Byte : IEquatable<byte>, IHashable, IComparable<byte>, INumber<byt
     public int CompareTo(byte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public byte Plus(byte other) => (byte)(m_value + other);
     public double ToDouble() => (double)m_value;
+    static byte INumber<byte>.Zero => (byte)0;
+    static byte INumber<byte>.One => (byte)1;
+    static byte INumber<byte>.FromInt(int value) => (byte)value;
+    static byte INumber<byte>.operator -(byte value) => (byte)(0 - value);
+    static byte INumber<byte>.operator ++(byte value) => (byte)(value + 1);
+    static byte INumber<byte>.operator --(byte value) => (byte)(value - 1);
+    static byte INumber<byte>.operator +(byte a, byte b) => (byte)(a + b);
+    static byte INumber<byte>.operator -(byte a, byte b) => (byte)(a - b);
+    static byte INumber<byte>.operator *(byte a, byte b) => (byte)(a * b);
+    static byte INumber<byte>.operator /(byte a, byte b) => (byte)(a / b);
+    static byte INumber<byte>.operator %(byte a, byte b) => (byte)(a % b);
+    static bool INumber<byte>.operator ==(byte a, byte b) => a == b;
+    static bool INumber<byte>.operator !=(byte a, byte b) => a != b;
+    static bool INumber<byte>.operator <(byte a, byte b) => a < b;
+    static bool INumber<byte>.operator >(byte a, byte b) => a > b;
+    static bool INumber<byte>.operator <=(byte a, byte b) => a <= b;
+    static bool INumber<byte>.operator >=(byte a, byte b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static byte Parse(string text) fails FormatError
     {
@@ -80,6 +137,23 @@ public struct Int16 : IEquatable<short>, IHashable, IComparable<short>, INumber<
     public int CompareTo(short other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public short Plus(short other) => (short)(m_value + other);
     public double ToDouble() => (double)m_value;
+    static short INumber<short>.Zero => (short)0;
+    static short INumber<short>.One => (short)1;
+    static short INumber<short>.FromInt(int value) => (short)value;
+    static short INumber<short>.operator -(short value) => (short)(-value);
+    static short INumber<short>.operator ++(short value) => (short)(value + 1);
+    static short INumber<short>.operator --(short value) => (short)(value - 1);
+    static short INumber<short>.operator +(short a, short b) => (short)(a + b);
+    static short INumber<short>.operator -(short a, short b) => (short)(a - b);
+    static short INumber<short>.operator *(short a, short b) => (short)(a * b);
+    static short INumber<short>.operator /(short a, short b) => (short)(a / b);
+    static short INumber<short>.operator %(short a, short b) => (short)(a % b);
+    static bool INumber<short>.operator ==(short a, short b) => a == b;
+    static bool INumber<short>.operator !=(short a, short b) => a != b;
+    static bool INumber<short>.operator <(short a, short b) => a < b;
+    static bool INumber<short>.operator >(short a, short b) => a > b;
+    static bool INumber<short>.operator <=(short a, short b) => a <= b;
+    static bool INumber<short>.operator >=(short a, short b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static short Parse(string text) fails FormatError
     {
@@ -111,6 +185,23 @@ public struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>, INumb
     public int CompareTo(ushort other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public ushort Plus(ushort other) => (ushort)(m_value + other);
     public double ToDouble() => (double)m_value;
+    static ushort INumber<ushort>.Zero => (ushort)0;
+    static ushort INumber<ushort>.One => (ushort)1;
+    static ushort INumber<ushort>.FromInt(int value) => (ushort)value;
+    static ushort INumber<ushort>.operator -(ushort value) => (ushort)(0 - value);
+    static ushort INumber<ushort>.operator ++(ushort value) => (ushort)(value + 1);
+    static ushort INumber<ushort>.operator --(ushort value) => (ushort)(value - 1);
+    static ushort INumber<ushort>.operator +(ushort a, ushort b) => (ushort)(a + b);
+    static ushort INumber<ushort>.operator -(ushort a, ushort b) => (ushort)(a - b);
+    static ushort INumber<ushort>.operator *(ushort a, ushort b) => (ushort)(a * b);
+    static ushort INumber<ushort>.operator /(ushort a, ushort b) => (ushort)(a / b);
+    static ushort INumber<ushort>.operator %(ushort a, ushort b) => (ushort)(a % b);
+    static bool INumber<ushort>.operator ==(ushort a, ushort b) => a == b;
+    static bool INumber<ushort>.operator !=(ushort a, ushort b) => a != b;
+    static bool INumber<ushort>.operator <(ushort a, ushort b) => a < b;
+    static bool INumber<ushort>.operator >(ushort a, ushort b) => a > b;
+    static bool INumber<ushort>.operator <=(ushort a, ushort b) => a <= b;
+    static bool INumber<ushort>.operator >=(ushort a, ushort b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static ushort Parse(string text) fails FormatError
     {
@@ -142,6 +233,23 @@ public struct Int32 : IEquatable<int>, IHashable, IComparable<int>, INumber<int>
     public int CompareTo(int other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public int Plus(int other) => m_value + other;
     public double ToDouble() => (double)m_value;
+    static int INumber<int>.Zero => (int)0;
+    static int INumber<int>.One => (int)1;
+    static int INumber<int>.FromInt(int value) => (int)value;
+    static int INumber<int>.operator -(int value) => -value;
+    static int INumber<int>.operator ++(int value) => value + 1;
+    static int INumber<int>.operator --(int value) => value - 1;
+    static int INumber<int>.operator +(int a, int b) => a + b;
+    static int INumber<int>.operator -(int a, int b) => a - b;
+    static int INumber<int>.operator *(int a, int b) => a * b;
+    static int INumber<int>.operator /(int a, int b) => a / b;
+    static int INumber<int>.operator %(int a, int b) => a % b;
+    static bool INumber<int>.operator ==(int a, int b) => a == b;
+    static bool INumber<int>.operator !=(int a, int b) => a != b;
+    static bool INumber<int>.operator <(int a, int b) => a < b;
+    static bool INumber<int>.operator >(int a, int b) => a > b;
+    static bool INumber<int>.operator <=(int a, int b) => a <= b;
+    static bool INumber<int>.operator >=(int a, int b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static int Parse(string text) fails FormatError
     {
@@ -173,6 +281,23 @@ public struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>, INumber<u
     public int CompareTo(uint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public uint Plus(uint other) => m_value + other;
     public double ToDouble() => (double)m_value;
+    static uint INumber<uint>.Zero => (uint)0;
+    static uint INumber<uint>.One => (uint)1;
+    static uint INumber<uint>.FromInt(int value) => (uint)value;
+    static uint INumber<uint>.operator -(uint value) => 0 - value;
+    static uint INumber<uint>.operator ++(uint value) => value + 1;
+    static uint INumber<uint>.operator --(uint value) => value - 1;
+    static uint INumber<uint>.operator +(uint a, uint b) => a + b;
+    static uint INumber<uint>.operator -(uint a, uint b) => a - b;
+    static uint INumber<uint>.operator *(uint a, uint b) => a * b;
+    static uint INumber<uint>.operator /(uint a, uint b) => a / b;
+    static uint INumber<uint>.operator %(uint a, uint b) => a % b;
+    static bool INumber<uint>.operator ==(uint a, uint b) => a == b;
+    static bool INumber<uint>.operator !=(uint a, uint b) => a != b;
+    static bool INumber<uint>.operator <(uint a, uint b) => a < b;
+    static bool INumber<uint>.operator >(uint a, uint b) => a > b;
+    static bool INumber<uint>.operator <=(uint a, uint b) => a <= b;
+    static bool INumber<uint>.operator >=(uint a, uint b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static uint Parse(string text) fails FormatError
     {
@@ -204,6 +329,23 @@ public struct Int64 : IEquatable<long>, IHashable, IComparable<long>, INumber<lo
     public int CompareTo(long other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public long Plus(long other) => m_value + other;
     public double ToDouble() => (double)m_value;
+    static long INumber<long>.Zero => (long)0;
+    static long INumber<long>.One => (long)1;
+    static long INumber<long>.FromInt(int value) => (long)value;
+    static long INumber<long>.operator -(long value) => -value;
+    static long INumber<long>.operator ++(long value) => value + 1;
+    static long INumber<long>.operator --(long value) => value - 1;
+    static long INumber<long>.operator +(long a, long b) => a + b;
+    static long INumber<long>.operator -(long a, long b) => a - b;
+    static long INumber<long>.operator *(long a, long b) => a * b;
+    static long INumber<long>.operator /(long a, long b) => a / b;
+    static long INumber<long>.operator %(long a, long b) => a % b;
+    static bool INumber<long>.operator ==(long a, long b) => a == b;
+    static bool INumber<long>.operator !=(long a, long b) => a != b;
+    static bool INumber<long>.operator <(long a, long b) => a < b;
+    static bool INumber<long>.operator >(long a, long b) => a > b;
+    static bool INumber<long>.operator <=(long a, long b) => a <= b;
+    static bool INumber<long>.operator >=(long a, long b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static long Parse(string text) fails FormatError
     {
@@ -235,6 +377,23 @@ public struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>, INumber
     public int CompareTo(ulong other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public ulong Plus(ulong other) => m_value + other;
     public double ToDouble() => (double)m_value;
+    static ulong INumber<ulong>.Zero => (ulong)0;
+    static ulong INumber<ulong>.One => (ulong)1;
+    static ulong INumber<ulong>.FromInt(int value) => (ulong)value;
+    static ulong INumber<ulong>.operator -(ulong value) => 0 - value;
+    static ulong INumber<ulong>.operator ++(ulong value) => value + 1;
+    static ulong INumber<ulong>.operator --(ulong value) => value - 1;
+    static ulong INumber<ulong>.operator +(ulong a, ulong b) => a + b;
+    static ulong INumber<ulong>.operator -(ulong a, ulong b) => a - b;
+    static ulong INumber<ulong>.operator *(ulong a, ulong b) => a * b;
+    static ulong INumber<ulong>.operator /(ulong a, ulong b) => a / b;
+    static ulong INumber<ulong>.operator %(ulong a, ulong b) => a % b;
+    static bool INumber<ulong>.operator ==(ulong a, ulong b) => a == b;
+    static bool INumber<ulong>.operator !=(ulong a, ulong b) => a != b;
+    static bool INumber<ulong>.operator <(ulong a, ulong b) => a < b;
+    static bool INumber<ulong>.operator >(ulong a, ulong b) => a > b;
+    static bool INumber<ulong>.operator <=(ulong a, ulong b) => a <= b;
+    static bool INumber<ulong>.operator >=(ulong a, ulong b) => a >= b;
     /// Parses decimal text; fails if there is anything besides the number or if it does not fit.
     public static ulong Parse(string text) fails FormatError
     {
@@ -264,6 +423,23 @@ public struct IntPtr : IEquatable<nint>, IHashable, IComparable<nint>, INumber<n
     public int CompareTo(nint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public nint Plus(nint other) => m_value + other;
     public double ToDouble() => (double)m_value;
+    static nint INumber<nint>.Zero => (nint)0;
+    static nint INumber<nint>.One => (nint)1;
+    static nint INumber<nint>.FromInt(int value) => (nint)value;
+    static nint INumber<nint>.operator -(nint value) => -value;
+    static nint INumber<nint>.operator ++(nint value) => value + 1;
+    static nint INumber<nint>.operator --(nint value) => value - 1;
+    static nint INumber<nint>.operator +(nint a, nint b) => a + b;
+    static nint INumber<nint>.operator -(nint a, nint b) => a - b;
+    static nint INumber<nint>.operator *(nint a, nint b) => a * b;
+    static nint INumber<nint>.operator /(nint a, nint b) => a / b;
+    static nint INumber<nint>.operator %(nint a, nint b) => a % b;
+    static bool INumber<nint>.operator ==(nint a, nint b) => a == b;
+    static bool INumber<nint>.operator !=(nint a, nint b) => a != b;
+    static bool INumber<nint>.operator <(nint a, nint b) => a < b;
+    static bool INumber<nint>.operator >(nint a, nint b) => a > b;
+    static bool INumber<nint>.operator <=(nint a, nint b) => a <= b;
+    static bool INumber<nint>.operator >=(nint a, nint b) => a >= b;
 }
 
 public struct UIntPtr : IEquatable<nuint>, IHashable, IComparable<nuint>, INumber<nuint>, IFormattable
@@ -276,6 +452,23 @@ public struct UIntPtr : IEquatable<nuint>, IHashable, IComparable<nuint>, INumbe
     public int CompareTo(nuint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public nuint Plus(nuint other) => m_value + other;
     public double ToDouble() => (double)m_value;
+    static nuint INumber<nuint>.Zero => (nuint)0;
+    static nuint INumber<nuint>.One => (nuint)1;
+    static nuint INumber<nuint>.FromInt(int value) => (nuint)value;
+    static nuint INumber<nuint>.operator -(nuint value) => 0 - value;
+    static nuint INumber<nuint>.operator ++(nuint value) => value + 1;
+    static nuint INumber<nuint>.operator --(nuint value) => value - 1;
+    static nuint INumber<nuint>.operator +(nuint a, nuint b) => a + b;
+    static nuint INumber<nuint>.operator -(nuint a, nuint b) => a - b;
+    static nuint INumber<nuint>.operator *(nuint a, nuint b) => a * b;
+    static nuint INumber<nuint>.operator /(nuint a, nuint b) => a / b;
+    static nuint INumber<nuint>.operator %(nuint a, nuint b) => a % b;
+    static bool INumber<nuint>.operator ==(nuint a, nuint b) => a == b;
+    static bool INumber<nuint>.operator !=(nuint a, nuint b) => a != b;
+    static bool INumber<nuint>.operator <(nuint a, nuint b) => a < b;
+    static bool INumber<nuint>.operator >(nuint a, nuint b) => a > b;
+    static bool INumber<nuint>.operator <=(nuint a, nuint b) => a <= b;
+    static bool INumber<nuint>.operator >=(nuint a, nuint b) => a >= b;
 }
 
 public struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IFormattable
@@ -292,6 +485,23 @@ public struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IF
     public int CompareTo(float other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public float Plus(float other) => m_value + other;
     public double ToDouble() => (double)m_value;
+    static float INumber<float>.Zero => (float)0;
+    static float INumber<float>.One => (float)1;
+    static float INumber<float>.FromInt(int value) => (float)value;
+    static float INumber<float>.operator -(float value) => -value;
+    static float INumber<float>.operator ++(float value) => value + 1;
+    static float INumber<float>.operator --(float value) => value - 1;
+    static float INumber<float>.operator +(float a, float b) => a + b;
+    static float INumber<float>.operator -(float a, float b) => a - b;
+    static float INumber<float>.operator *(float a, float b) => a * b;
+    static float INumber<float>.operator /(float a, float b) => a / b;
+    static float INumber<float>.operator %(float a, float b) => a % b;
+    static bool INumber<float>.operator ==(float a, float b) => a == b;
+    static bool INumber<float>.operator !=(float a, float b) => a != b;
+    static bool INumber<float>.operator <(float a, float b) => a < b;
+    static bool INumber<float>.operator >(float a, float b) => a > b;
+    static bool INumber<float>.operator <=(float a, float b) => a <= b;
+    static bool INumber<float>.operator >=(float a, float b) => a >= b;
     public static bool IsNaN(float v) => v != v;
     public static bool IsInfinity(float v) => v == PositiveInfinity || v == NegativeInfinity;
     public static bool IsFinite(float v) => v - v == 0.0f;
@@ -317,6 +527,23 @@ public struct Double : IEquatable<double>, IComparable<double>, INumber<double>,
     public int CompareTo(double other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public double Plus(double other) => m_value + other;
     public double ToDouble() => m_value;
+    static double INumber<double>.Zero => (double)0;
+    static double INumber<double>.One => (double)1;
+    static double INumber<double>.FromInt(int value) => (double)value;
+    static double INumber<double>.operator -(double value) => -value;
+    static double INumber<double>.operator ++(double value) => value + 1;
+    static double INumber<double>.operator --(double value) => value - 1;
+    static double INumber<double>.operator +(double a, double b) => a + b;
+    static double INumber<double>.operator -(double a, double b) => a - b;
+    static double INumber<double>.operator *(double a, double b) => a * b;
+    static double INumber<double>.operator /(double a, double b) => a / b;
+    static double INumber<double>.operator %(double a, double b) => a % b;
+    static bool INumber<double>.operator ==(double a, double b) => a == b;
+    static bool INumber<double>.operator !=(double a, double b) => a != b;
+    static bool INumber<double>.operator <(double a, double b) => a < b;
+    static bool INumber<double>.operator >(double a, double b) => a > b;
+    static bool INumber<double>.operator <=(double a, double b) => a <= b;
+    static bool INumber<double>.operator >=(double a, double b) => a >= b;
     public static bool IsNaN(double v) => v != v;
     public static bool IsInfinity(double v) => v == PositiveInfinity || v == NegativeInfinity;
     public static bool IsFinite(double v) => v - v == 0.0;

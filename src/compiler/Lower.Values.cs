@@ -61,6 +61,7 @@ public sealed partial class Lowering
             case ITranslatedQueryOperation q: return Rvalue(q.Operation, ty);
             case IAnonymousObjectCreationOperation o: return Anonymous(o, ty.Bare);
             case ITupleBinaryOperation t: return SameTuples(t);
+            case IUtf8StringOperation u: return new RUse(Operand.Const(System.Text.Encoding.UTF8.GetBytes(u.Value), Ty.Of(u.Type)));
             case ISizeOfOperation s: return new RRaw("SizeOf", Ty.Of(s.TypeOperand), [], Ty.I32);
             case IThrowOperation t: Fail(t); return new RDefault(ty);
             case IAddressOfOperation a: return new RCast(Operand.Of(Use.RefMut, MutPlaceOf(a.Reference)), false, Ty.Of(a.Type));
@@ -71,7 +72,8 @@ public sealed partial class Lowering
                 return new RUse(Take(t2));
         }
         if (IsPlace(op)) return new RUse(Borrow(PlaceOf(op)));
-        Report("BS9001", op, op.Kind + " (" + op.Syntax.Kind() + ")");
+        if (op is ITypeOfOperation) Report("BS9002", op, "typeof", "there is no reflection: use a type parameter, `nameof`, a `switch` on the value, or a trait with `@derive`");
+        else Report("BS9001", op, op.Kind + " (" + op.Syntax.Kind() + ")");
         return new RDefault(ty);
     }
 
@@ -284,7 +286,8 @@ public sealed partial class Lowering
     private void Spread(ISpreadOperation s, Ty want, Action<Operand> add)
     {
         PushScope();
-        var from = Unconverted(s.Operand);
+        var from = s.Operand;
+        while (from is IConversionOperation { IsImplicit: true } c && !Ty.Of(c.Operand.Type).IsBorrow) from = c.Operand;
         bool copies = want.IsBorrow || want.IsCopy;
         bool owned = IsMoved(from) || Category(from) != Cat.Place;
         var seq = Frontend.Library.GetTypeByMetadataName("System.Collections.Generic.Seq`1")!;
@@ -740,6 +743,13 @@ public sealed partial class Lowering
         }
         if (target is IPropertyReferenceOperation p && (!IsPlace(target) || p.Property is { ReturnsByRef: true, SetMethod: not null }))
         {
+            // A constructor gives the first value of `override T P { get; }`.
+            if (p.Property.SetMethod is null && Signature.Kept(p.Property) is { } kept)
+            {
+                var field = kept.IsStatic ? new Place(-1, [], ty, kept) : MutPlaceOf(p.Instance!).Field(Ty.FieldName(kept), ty);
+                Assign(field, Eval(a.Value, ty), false);
+                return field;
+            }
             var set = p.Property.SetMethod!;
             var value = Snapshot(Eval(a.Value, ty), true);
             Operand? recv = p.Instance is null ? null : Receiver(p.Instance, set);

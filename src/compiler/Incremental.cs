@@ -49,7 +49,7 @@ internal sealed class Incremental
             foreach (var s in bodies[t].OrderBy(s => s.Start)) { if (s.Start < at) continue; rest.Append(text, at, s.Start - at).Append('\u0001'); at = s.End; }
             rest.Append(text, at, text.Length - at).Append('\0');
         }
-        foreach (var m in methods) if (m.IsIterator()) rest.Append(_now[m].Key).Append('\0');
+        foreach (var m in methods) if (m.IsIterator() || m.MethodKind == MethodKind.PropertyGet && Getters.GivesOwned(m)) rest.Append(_now[m].Key).Append('\0');
         foreach (var t in types) foreach (var p in Ty.CapturedPrimaryParameters(t)) rest.Append(Stamps.Key(t)).Append('.').Append(p.Name).Append('\0');
         foreach (var r in References(c)) foreach (var t in r.SyntaxTrees) rest.Append(t.GetText().ToString()).Append('\0');
         _declarations = Hash(rest.ToString());

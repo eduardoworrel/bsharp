@@ -546,6 +546,12 @@ public sealed class Checker
         _s.Moved = _s.Moved.RemoveRange(_s.Moved.Keys.Where(k => Overlap(k, l.ToString())));
     }
 
+    private void TooShort(Loan loan, bool returned)
+    {
+        if (returned && _b.Method is { MethodKind: MethodKind.PropertyGet } g && Getters.DeclaredBy(g) is { } first) Report("BS1016", loan.At, null, first.ToDisplayString());
+        else Report("BS1006", loan.At, null, Name(loan.Place!));
+    }
+
     /// <summary>The storage goes away: nobody alive may still borrow it.</summary>
     private void Ends(Place p)
     {
@@ -554,7 +560,7 @@ public sealed class Checker
         foreach (var (loan, holder) in Active(p.Local))
             if (IsPrefix(path, loan.Path) && !ThroughBorrow(loan.Place!))
             {
-                Report("BS1006", loan.At, null, Name(loan.Place!));
+                TooShort(loan, holder == 0);
                 return;
             }
     }
@@ -577,7 +583,8 @@ public sealed class Checker
         {
             if (_b.IsClosure && l is { Param: 0, Inner: false }) Report("BS1006", _returnAt, null, "a captured value");
             else if (l.Param >= 0) _returns.Add(new(l.Param, l.Inner, toInner));
-            else if (l.Place is { Static: null } p && !ThroughBorrow(p)) Report("BS1006", l.At, null, Name(p));
+            else if (l.Place is { Static: null } p && !ThroughBorrow(p))
+                TooShort(l, true);
         }
     }
 

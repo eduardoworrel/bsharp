@@ -27,7 +27,7 @@ public static class Msg
     private static readonly Dictionary<string, (string Text, string? Hint)> s_all = new()
     {
         ["BS1001"] = ("use of `{0}` after move", "assign a new value before using it, or move a `.Clone()`"),
-        ["BS1002"] = ("cannot mutate `{0}`: it is a read-only borrow", "declare the parameter or method `mut`"),
+        ["BS1002"] = ("cannot mutate `{0}`: it is a read-only borrow", "declare the parameter or method `mut`, or use the place that owns the value, as in `mut order.Total`"),
         ["BS1003"] = ("cannot move out of `{0}`: it is borrowed here", "take it by `move`, or use `.Clone()`"),
         ["BS1004"] = ("`{0}` cannot be changed while {1} borrows it", "finish using {1} first, or keep a `.Clone()`"),
         ["BS1005"] = ("`{0}` cannot be read while {1} borrows it with `mut`", null),
@@ -41,6 +41,8 @@ public static class Msg
         ["BS1013"] = ("`{1}` cannot give back `{0}`: it may borrow what the call protects", "return an owned value with `.Clone()`"),
         ["BS1014"] = ("`{0}` keeps or returns a borrow that the method it implements does not show", "return an owned value, or declare the parameter or result as `view` in the base"),
         ["BS1015"] = ("`{0}` gives back a value that may hold borrows, and `{1}` does not say so", "mark `{1}` with `[HoldsBorrows]`"),
+        ["BS1016"] = ("this value is new, and `{0}` declares a property that gives a borrow", "mark that declaration `[Owned]`: then every version of it gives a new value"),
+        ["BS1017"] = ("`{0}` gives a borrow of the value it keeps, and its declaration asks for a new value", "write the getter, as in `get => field.Clone();`"),
         ["BS2001"] = ("`{0}` needs service `{1}`, which `{2}` does not declare", "add `needs {1}` to the signature or use `provide`"),
         ["BS2002"] = ("`{0}` does not implement any service", null),
         ["BS2003"] = ("`{0}` declares `needs {1}`, which the base method does not", null),
@@ -62,6 +64,7 @@ public static class Msg
         ["BS8001"] = ("an iterator returns `Seq<T>`", "`Seq<T>` is one walk over the items; a type that can be walked many times implements `IEnumerable<T>` and starts one in `Iter()`"),
         ["BS8501"] = ("package `{0}` uses `{1}`, which needs the service `{2}`, and the project does not grant it", "add \"{2}\" to `services` of `{0}` in bsharp.toml, or to `{0}` in [grants], if you trust it"),
         ["BS8502"] = ("package `{0}` uses `{1}`: only the base library may use native code and raw memory", null),
+        ["BS9002"] = ("`{0}` is not part of B#", "{1}"),
         ["BS9001"] = ("not implemented in code generation yet: {0}", null),
     };
 

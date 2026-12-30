@@ -5,7 +5,7 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 | Code | What happened | What to do |
 |---|---|---|
 | `BS1001` | The value was moved, so the variable is empty. | Move it last, assign a new value first, or move a `.Clone()`. |
-| `BS1002` | A plain parameter or method only reads. | Mark the parameter `mut T x` or the method `mut`. |
+| `BS1002` | A plain parameter or method only reads, and so does a variable that borrows a value. | Mark the parameter `mut T x` or the method `mut`. For a variable that borrows, use the place that owns the value: `Put(mut box.Item)`. |
 | `BS1003` | Only the owner can give a value away, and here it is borrowed. | Take the parameter by `move`, or move a `.Clone()`. |
 | `BS1004` | Something changes, moves or frees a value that is still being looked at. | Finish using the borrow before the change, or keep a `.Clone()`. |
 | `BS1005` | The value is lent as `mut`, so nobody else may read it meanwhile. | Read it before, or after the `mut` borrow ends. For a task, after `Join`. |
@@ -19,6 +19,8 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 | `BS1013` | The result may borrow what a lock or another guard protects. | Return an owned value with `.Clone()`. |
 | `BS1014` | An implementation keeps or returns a borrow that its base does not mention. | Return an owned value, or write `view` in the base. |
 | `BS1015` | A generic function receives a borrow, or a service that may hold one, for a type parameter that does not say so. | Mark the parameter `[HoldsBorrows] T`, or pass an owned value. |
+| `BS1016` | A property computes a new value, and the base class or interface that declares it gives a borrow. | Mark the declaration `[Owned]`: `[Owned] string Title { get; }`. |
+| `BS1017` | `get;` lends the value that the object keeps, and the base class or interface asks for a new one with `[Owned]`. | Write the getter: `get => field.Clone();`. |
 | `BS2001` | The function uses a service that it does not declare. | Add it to `needs`, or `provide` it. |
 | `BS2002` | The object given to `provide` is not a layer. | Declare the class as `layer Name : Service`. |
 | `BS2003` | An implementation needs a service that the base method does not declare. | Add `needs` to the base method, or keep the service out. |
@@ -40,6 +42,7 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 | `BS8001` | A function with `yield` returns something other than `Seq<T>`. | Return `Seq<T>`. |
 | `BS8501` | A package uses a service that the project has not allowed. | If you trust it, add the service to the dependency in `bsharp.toml`. |
 | `BS8502` | A package uses native code or raw memory. | Only the base library may; use a package that does not. |
+| `BS9002` | C# has this and B# does not, such as `event` and `typeof`. | The message says what to use. |
 
 ## Null
 

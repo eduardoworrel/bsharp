@@ -1,0 +1,32 @@
+// Members that belong to a type, not to an object, reached through a type parameter.
+interface IRing<T> where T : IRing<T>
+{
+    static abstract T Zero { get; }
+    static abstract T operator +(T a, T b);
+    static abstract string Label { get; }
+    static virtual int Order => 7;
+}
+record struct Mod5(int V) : IRing<Mod5>
+{
+    public static Mod5 Zero { get; } = new Mod5(0);
+    public static Mod5 operator +(Mod5 a, Mod5 b) => new Mod5((a.V + b.V) % 5);
+    public static string Label => "mod" + "5";
+}
+class Text(string s) : IRing<Text>
+{
+    public string S => s;
+    public static Text Zero => new Text("");
+    public static Text operator +(Text a, Text b) => new Text(a.S + b.S);
+    public static string Label => "text";
+    public static int Order => 8;
+}
+static T Add<T>(T[] xs) where T : IRing<T> { var sum = T.Zero; foreach (var x in xs) sum = sum + x; return sum; }
+static string About<T>() where T : IRing<T> => $"{T.Label} {T.Order}";
+Console.WriteLine($"{Add([new Mod5(3), new Mod5(4)]).V} {Add([new Text("a"), new Text("b")]).S} {About<Mod5>()} {About<Text>()}");
+
+static T Dot<T>(T[] a, T[] b) where T : unmanaged, INumber<T> { T s = T.Zero; for (int i = 0; i < a.Length; i++) s += a[i] * b[i]; return s; }
+static T Largest<T>(T[] a) where T : unmanaged, INumber<T> { T m = a[0]; foreach (var x in a) if (x > m) m = x; return m; }
+static T Power<T>(T x, int n) where T : unmanaged, INumber<T> { T r = T.One; for (int i = 0; i < n; i++) r *= x; return r; }
+static T Half<T>(T x) where T : unmanaged, INumber<T> { x++; return -x / T.FromInt(2); }
+Console.WriteLine($"{Dot([1, 2, 3], [4, 5, 6])} {Dot([0.5, 2.0], [4.0, 8.0])} {Dot([1.5m], [2m])}");
+Console.WriteLine($"{Largest([3, 9, 2])} {Largest([2.5, -1.0])} {Power((byte)2, 7)} {Power(1.5f, 2)} {Half(7)} {Half(2.0)} {Half(4m)}");

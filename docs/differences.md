@@ -17,6 +17,8 @@ Keep(move list);     // using `list` after this does not compile
 
 - `var b = a;` borrows when `a` is a place. Write `move a` or `a.Clone()` to own.
 - Returning a local moves it. A function that returns a borrow says `view T`.
+- A property whose body gives what the object holds, `Name => _name`, lends it. One that computes, `Full => $"{First} {Last}"`, gives a new value. An abstract, virtual or interface property lends, unless it is marked `[Owned]`.
+- A getter that changes the object is `mut get`.
 - A method that changes `this` is marked `mut`; one that consumes it is marked `move`.
 - `~T()` runs at a known point: the end of scope, in reverse order of declaration.
 - Numbers, `bool`, `char`, enums, views and structs made only of these are copied.
@@ -50,12 +52,14 @@ Calling a function whose service is neither declared nor provided does not compi
 - `type Port = int where value > 0 && value < 65536;` checks constants at compile time and other values when converted.
 - `char` is a full Unicode scalar and `string` is UTF-8: `Length` and indexes count bytes, `foreach` gives characters.
 - Arithmetic is checked by default; use `unchecked` to wrap.
+- A number of any type is `T` with `where T : unmanaged, INumber<T>`: it has `T.Zero`, `T.One`, `T.FromInt(2)`, arithmetic and comparisons.
 - Dereferencing a `T?` that was not tested is an error.
 
 ## Collections and arrays
 
 - `[a, ..xs]` builds arrays, lists, sets and what takes them. Items that have an owner are moved out of a list given with `..move xs` or `..xs.Clone()`; from a borrowed one that is an error (`BS1007`).
 - `array[1..3]` is a view of the array, not a copy: the array cannot change while it is used. `.Clone()` gives an array of its own. `text[1..3]` is a new text.
+- `"..."u8` is a `view byte[]` over bytes that the program holds, not a `ReadOnlySpan<byte>`.
 - `==` compares arrays, tuples and records by what they hold.
 - `T[,]` up to `T[,,,]` keep their items in one block and are printed as nested lists.
 - `new { X = 1, Name = "p" }` is a tuple with names: at most 7 members, no `ToString` with the names.
@@ -93,7 +97,7 @@ File-level functions are visible everywhere. `static` ones never capture; others
 
 ## Not in B#
 
-`dynamic`, reflection, finalizers that run at arbitrary times, `unsafe` outside the library, exceptions, `event` (keep a `List<Action<T>>`).
+`dynamic`, reflection, finalizers that run at arbitrary times, `unsafe` outside the library, exceptions, `event` (keep a `List<Action<T>>`), `typeof` (use a type parameter, `nameof` or `@derive`). They give `BS9002`.
 
 ## Tasks
 

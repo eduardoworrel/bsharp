@@ -229,6 +229,7 @@ public sealed partial class Lowering
         }
 
         var v = Rvalue(op, ty);
+        if (v is RUse { Value: { Use: Use.Const, Ty.Kind: TyKind.View } } && !ty.IsBorrow) Report("BS1007", op, Describe(op));
         if (v is RUse u) return u.Value;
         var held = Hold(v);
         if (held.Ty.Kind == TyKind.View && !ty.IsBorrow && !held.Ty.Elem!.IsCopy) Report("BS1007", op, Describe(op));

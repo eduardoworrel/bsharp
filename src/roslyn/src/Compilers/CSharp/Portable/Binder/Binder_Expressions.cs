@@ -5399,7 +5399,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                     Error(diagnostics, ErrorCode.ERR_BadSpreadInCatchFilter, syntax);
                 }
 
-                var expression = @this.BindRValueWithoutTargetType(syntax.Expression, diagnostics);
+                var expression = @this.UnwrapView(@this.BindRValueWithoutTargetType(syntax.Expression, diagnostics), diagnostics);
                 ForEachEnumeratorInfo.Builder builder;
                 bool hasErrors = !@this.GetEnumeratorInfoAndInferCollectionElementType(syntax, syntax.Expression, ref expression, isAsync: false, isSpread: true, diagnostics, inferredType: out _, out builder) ||
                     builder.IsIncomplete;
@@ -7605,7 +7605,11 @@ namespace Microsoft.CodeAnalysis.CSharp
             CheckFeatureAvailability(node, MessageID.IDS_FeatureUtf8StringLiterals, diagnostics);
 
             var value = (string)node.Token.Value;
-            var type = GetWellKnownType(WellKnownType.System_ReadOnlySpan_T, diagnostics, node).Construct(GetSpecialType(SpecialType.System_Byte, diagnostics, node));
+            var bytes = GetSpecialType(SpecialType.System_Byte, diagnostics, node);
+            // B#: the program holds the bytes, and everyone reads them as `view byte[]`.
+            var type = node.IsBSharp() && Compilation.GetTypeByMetadataName("System.View`1") is { } view
+                ? view.Construct(ArrayTypeSymbol.CreateCSharpArray(Compilation.Assembly, TypeWithAnnotations.Create(bytes)))
+                : GetWellKnownType(WellKnownType.System_ReadOnlySpan_T, diagnostics, node).Construct(bytes);
 
             return new BoundUtf8String(node, value, type);
         }

@@ -93,6 +93,7 @@ public sealed partial class Lowering
         _at = syntax;
         if (_body.IsIterator) Suspend(first: true);
         if (_method.MethodKind == MethodKind.Constructor && !_method.IsStatic) LowerConstructor(syntax);
+        else if (_method.AssociatedSymbol is IPropertySymbol auto && syntax is not (AccessorDeclarationSyntax { Body: not null } or AccessorDeclarationSyntax { ExpressionBody: not null } or ArrowExpressionClauseSyntax) && Signature.Kept(auto) is { } kept) Accessor(kept, Ty.Of(auto.Type));
         else
         {
             IOperation? op = syntax switch
@@ -114,6 +115,14 @@ public sealed partial class Lowering
         _cur = _exit;
         Terminate(new TReturn());
         return true;
+    }
+
+    /// <summary>The body of `get;` or `set;`. Code that knows the object reads the field itself; this is for calls through an interface or a base class.</summary>
+    private void Accessor(IFieldSymbol kept, Ty ty)
+    {
+        var place = kept.IsStatic ? new Place(-1, [], ty, kept) : Strip(LocalPlace(1)).Field(Ty.FieldName(kept), ty);
+        if (_method.MethodKind == MethodKind.PropertyGet) Assign(LocalPlace(0), Borrow(place), true);
+        else Assign(place, Take(LocalPlace(_body.ParamCount)), false);
     }
 
     private void Suspend(bool first)
@@ -154,7 +163,7 @@ public sealed partial class Lowering
                 var field = m as IFieldSymbol;
                 EqualsValueClauseSyntax? value = null;
                 if (field != null && SymbolFacts.Syntax(field) is VariableDeclaratorSyntax v) value = v.Initializer;
-                else if (m is IPropertySymbol p && SymbolFacts.Syntax(p) is PropertyDeclarationSyntax { Initializer: { } pi }) { value = pi; field = Signature.BackingField(p); }
+                else if (m is IPropertySymbol p && SymbolFacts.Syntax(p) is PropertyDeclarationSyntax { Initializer: { } pi }) { value = pi; field = Signature.Kept(p); }
                 if (value is null || field is null || Model(value).GetOperation(value) is not ISymbolInitializerOperation iv) continue;
                 WithTemps(value, () =>
                 {
@@ -295,7 +304,7 @@ public sealed partial class Lowering
 
     // ---- variables ----
 
-    private enum Cat { Neutral, Own, Place }
+    internal enum Cat { Neutral, Own, Place }
 
     /// <summary>Decides whether each variable is an owner or a borrow by looking at all its assignments.</summary>
     private readonly Dictionary<ISymbol, Cat> _cats = new(SymbolEqualityComparer.Default);
@@ -318,19 +327,19 @@ public sealed partial class Lowering
         }
     }
 
-    private Cat Category(IOperation op)
+    internal static Cat Category(IOperation op)
     {
         if (op.ConstantValue.HasValue) return Cat.Neutral;
         if (IsMoved(op)) return Cat.Own;
         switch (op)
         {
             case ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or IArrayElementReferenceOperation or IInstanceReferenceOperation or IConditionalAccessInstanceOperation: return Cat.Place;
-            case IPropertyReferenceOperation: return Cat.Place;
+            case IPropertyReferenceOperation p: return p.Property is { GetMethod: { } g } && Getters.GivesOwned(g) ? Cat.Own : Cat.Place;
             case IInvocationOperation i when i.TargetMethod.ReturnsByRef || i.TargetMethod.ReturnsByRefReadonly: return Cat.Place;
             case IUnaryOperation { OperatorKind: UnaryOperatorKind.None }: return Cat.Place;
             case IParenthesizedOperation p: return Category(p.Operand);
             case IDefaultValueOperation: return Cat.Neutral;
-            case IDelegateCreationOperation: return Cat.Place;
+            case IDelegateCreationOperation or IUtf8StringOperation: return Cat.Place;
             case IConversionOperation c:
                 if (c.OperatorMethod?.ContainingType.IsSystem("View", 1) == true) return Cat.Place;
                 if (c.OperatorMethod != null || c.GetConversion().IsUnion) return Cat.Own;
@@ -465,7 +474,7 @@ public static class Signature
         var t = Ty.Of(m.ReturnType);
         if (m.ReturnsByRef) return Ty.RefTo(t, true);
         if (m.ReturnsByRefReadonly) return Ty.RefTo(t, false);
-        return m.MethodKind == MethodKind.PropertyGet ? Ty.ViewOf(t) : t;
+        return m.MethodKind == MethodKind.PropertyGet && !Getters.GivesOwned(m) ? Ty.ViewOf(t) : t;
     }
 
     public static bool Modifier(IMethodSymbol m, string text)
@@ -509,6 +518,13 @@ public static class Signature
         p = p.OriginalDefinition;
         if (p.IsVirtual || p.IsAbstract || p.IsOverride || p.ContainingType.TypeKind == TypeKind.Interface) return null;
         if (SymbolFacts.Syntax(p) is PropertyDeclarationSyntax d && (d.ExpressionBody != null || d.AccessorList!.Accessors.Any(a => a.Body != null || a.ExpressionBody != null))) return null;
+        return Kept(p);
+    }
+
+    /// <summary>The field behind `get;` or `set;`, also of a virtual property.</summary>
+    public static IFieldSymbol? Kept(IPropertySymbol p)
+    {
+        p = p.OriginalDefinition;
         return p.ContainingType.GetMembers().OfType<IFieldSymbol>().FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, p));
     }
 }

@@ -578,6 +578,13 @@ public sealed partial class CGen
                 if (kind == CallKind.Virtual && m.Def.Name == "ToString") return $"bs_obj_show({self})";
                 return Dispatch(m, kind, recv, ret, self, args.Skip(1).Select(a => (C(a.Ty), Op(a))).ToList());
             }
+            if (kind == CallKind.Static)
+            {
+                var iface = Ty.Of(m.Def.ContainingType).Subst(m.Map);
+                if (Implementation(recv!, iface, m.Def) is not { } impl) { g.Errors.Add($"`{recv}` does not implement `{m.Def.ToDisplayString()}`"); return ZeroValue(ret); }
+                if (m.Def.TypeParameters.Length > 0) impl = new MethodRef(impl.Def.OriginalDefinition, [.. impl.Args.Take(impl.Args.Length - impl.Def.TypeParameters.Length), .. m.Args.Skip(m.Args.Length - m.Def.TypeParameters.Length)]);
+                return $"{g.Function(impl)}({Join(args.Select(Op))})";
+            }
             if (kind == CallKind.Direct) return $"{g.Function(m)}({Join(args.Select(Op))})";
             return Dispatch(m, kind, recv!, ret, Lvalue(c.Args[0]), args.Skip(1).Select(a => (C(a.Ty), Op(a))).ToList());
         }
@@ -780,6 +787,7 @@ public sealed partial class CGen
         {
             case null: return ZeroOf(t);
             case string s: return StrLit(s);
+            case byte[] b: return $"(({C(t)}){{ .p = (uint8_t*)\"{string.Concat(b.Select(x => x is >= 32 and < 127 and not (byte)'"' and not (byte)'\\' and not (byte)'?' ? ((char)x).ToString() : "\\" + Convert.ToString(x, 8).PadLeft(3, '0')))}\", .len = {b.Length} }})";
             case bool b: return b ? "true" : "false";
             case char c: return "((uint32_t)" + (int)c + "u)";
             case double d: return Real(d);

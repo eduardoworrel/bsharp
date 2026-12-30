@@ -1,0 +1,11 @@
+// `"..."u8` is a view of bytes that the program holds.
+using System.Text;
+static view byte[] Magic() => "\x89PNG"u8;
+static int Sum(view byte[] xs) { int s = 0; foreach (var x in xs) s += x; return s; }
+var word = "olá"u8;
+Console.WriteLine($"{word.Length} {word[0]} {Sum("ab"u8)} {Magic().Length} {""u8.Length}");
+List<byte> all = [.. "ab"u8, .. word];
+Console.WriteLine(all.Count);
+byte[] mine = "say \"why?\\\""u8.Clone();
+mine[0] = (byte)'S';
+Console.WriteLine(Utf8.GetString(mine));

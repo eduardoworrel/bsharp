@@ -399,9 +399,13 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         /// <summary>`mut` or `move` before a method, not inside a member's initialiser or body.</summary>
         private bool IsModifier(int i) => RegionOf(i) == Region.Type && (AtItemStart(i) || K(i - 1) is SyntaxKind.OverrideKeyword or SyntaxKind.VirtualKeyword or SyntaxKind.AbstractKeyword or SyntaxKind.SealedKeyword or SyntaxKind.NewKeyword or SyntaxKind.ExternKeyword);
 
+        /// <summary>`mut get => ...` or `mut set { }` in a property.</summary>
+        private bool BeforeAccessor(int i) => T(i + 1) is "get" or "set" or "init" && K(i + 2) is SyntaxKind.OpenBraceToken or SyntaxKind.SemicolonToken or SyntaxKind.EqualsGreaterThanToken
+            && K(i - 1) is SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken or SyntaxKind.SemicolonToken or SyntaxKind.CloseBracketToken or SyntaxKind.PrivateKeyword or SyntaxKind.ProtectedKeyword or SyntaxKind.InternalKeyword;
+
         private void Mut(int i)
         {
-            if (IsModifier(i)) _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword);
+            if (IsModifier(i) || BeforeAccessor(i)) _replace[i] = As(_src[i], SyntaxKind.UnsafeKeyword);
             else if (K(i - 1) == SyntaxKind.InKeyword) Wrap(i, "mut");
             else _replace[i] = As(_src[i], SyntaxKind.RefKeyword);
         }

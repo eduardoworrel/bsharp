@@ -63,7 +63,8 @@ public sealed record MethodRef(IMethodSymbol Def, ImmutableArray<Ty> Args)
     public override int GetHashCode() { var h = new HashCode(); h.Add(Def, SymbolEqualityComparer.Default); foreach (var a in Args) h.Add(a.Id); return h.ToHashCode(); }
 }
 
-public enum CallKind { Direct, Virtual, Interface, Constrained }
+/// <summary>Static: a `static abstract` member of an interface, called on the type in Recv.</summary>
+public enum CallKind { Direct, Virtual, Interface, Constrained, Static }
 
 public abstract record Rvalue(Ty Ty);
 public sealed record RUse(Operand Value) : Rvalue(Value.Ty);

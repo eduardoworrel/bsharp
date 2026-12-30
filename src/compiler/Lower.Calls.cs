@@ -38,7 +38,17 @@ public sealed partial class Lowering
     {
         if (Signature.Modifier(m, "move")) return Eval(op, Ty.Of(op.Type), implicitMove: IsMoved(op));
         mut |= Signature.IsMut(m);
-        return ReceiverOf(mut ? MutPlaceOf(op, hoist) : PlaceOf(op, hoist), m, mut);
+        var at = mut ? MutPlaceOf(op, hoist) : PlaceOf(op, hoist);
+        // The method changes the value itself, not an object that it points to.
+        if (mut && at.Ty.Bare.Kind is TyKind.Struct or TyKind.Sum or TyKind.Param) Owned(at, at.Ty.Bare, op);
+        return ReceiverOf(at, m, mut);
+    }
+
+    /// <summary>A `mut` parameter may replace the whole value, and only the place that owns it can take the new one: a variable that borrows it cannot.</summary>
+    private Place Owned(Place p, Ty wanted, IOperation at)
+    {
+        if (p.Ty is { Kind: TyKind.View, Mut: false } && wanted.Kind != TyKind.View && !p.Ty.Bare.IsCopy) Report("BS1002", at, Describe(at));
+        return p;
     }
 
     private Operand Argument(IParameterSymbol p, IOperation value)
@@ -49,7 +59,7 @@ public sealed partial class Lowering
         {
             case TyKind.Ref:
                 if (value is IDiscardOperation) return Operand.Of(Use.RefMut, Hold(new RDefault(ty.Elem!)));
-                return ty.Mut ? Operand.Of(Use.RefMut, MutPlaceOf(value)) : Operand.Of(Use.RefShare, Strip(PlaceOf(value)));
+                return ty.Mut ? Operand.Of(Use.RefMut, Owned(MutPlaceOf(value), ty.Elem!, value)) : Operand.Of(Use.RefShare, Strip(PlaceOf(value)));
             case TyKind.View when !p.IsMoveParam(): return Borrowed(value, ty.Elem!);
             default: return Eval(value, ty);
         }
@@ -182,8 +192,16 @@ public sealed partial class Lowering
                 case "GetHashCode": return new RNative("$hash", all, ret);
             }
         }
+        if (m.IsStatic && (m.IsAbstract || m.IsVirtual) && ConstrainedTo(at) is { } type) { kind = CallKind.Static; recvTy = Ty.Of(type); }
         return new RCall(MethodRef.Of(m), kind, all, recvTy, ServicesOf(m, at), ret);
     }
+
+    /// <summary>The `T` of `T.Zero`, or of the operands of an operator that an interface declares.</summary>
+    private static ITypeSymbol? ConstrainedTo(IOperation at) => at switch
+    {
+        IInvocationOperation i => i.ConstrainedToType, IPropertyReferenceOperation p => p.ConstrainedToType, IBinaryOperation b => b.ConstrainedToType, IUnaryOperation u => u.ConstrainedToType,
+        ICompoundAssignmentOperation c => c.ConstrainedToType, IIncrementOrDecrementOperation i => i.ConstrainedToType, IConversionOperation c => c.ConstrainedToType, _ => null,
+    };
 
     /// <summary>`expr?`: continues with the value or returns the error/None to the caller.</summary>
     private Rvalue Propagate(IInvocationOperation i)
@@ -433,7 +451,7 @@ public sealed partial class Lowering
             var field = m as IFieldSymbol;
             EqualsValueClauseSyntax? value = null;
             if (field is { IsConst: false } && SymbolFacts.Syntax(field) is VariableDeclaratorSyntax v) value = v.Initializer;
-            else if (m is IPropertySymbol p && SymbolFacts.Syntax(p) is PropertyDeclarationSyntax { Initializer: { } pi }) { value = pi; field = Signature.BackingField(p); }
+            else if (m is IPropertySymbol p && SymbolFacts.Syntax(p) is PropertyDeclarationSyntax { Initializer: { } pi }) { value = pi; field = Signature.Kept(p); }
             if (value is null || field is null || Model(value).GetOperation(value) is not ISymbolInitializerOperation iv) continue;
             any = true;
             l.WithTemps(value, () =>

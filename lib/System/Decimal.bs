@@ -173,6 +173,23 @@ public struct Decimal : IEquatable<decimal>, IHashable, IComparable<decimal>, IN
     public static explicit operator ulong(decimal v) => v.ToULong(ulong.MaxValue, "ulong");
     public static explicit operator char(decimal v) => (char)(uint)v.ToULong(0x10ffffUL, "char");
     public static explicit operator double(decimal v) => v.ToDouble();
+    static decimal INumber<decimal>.Zero => (decimal)0;
+    static decimal INumber<decimal>.One => (decimal)1;
+    static decimal INumber<decimal>.FromInt(int value) => (decimal)value;
+    static decimal INumber<decimal>.operator -(decimal value) => -value;
+    static decimal INumber<decimal>.operator ++(decimal value) => value + 1;
+    static decimal INumber<decimal>.operator --(decimal value) => value - 1;
+    static decimal INumber<decimal>.operator +(decimal a, decimal b) => a + b;
+    static decimal INumber<decimal>.operator -(decimal a, decimal b) => a - b;
+    static decimal INumber<decimal>.operator *(decimal a, decimal b) => a * b;
+    static decimal INumber<decimal>.operator /(decimal a, decimal b) => a / b;
+    static decimal INumber<decimal>.operator %(decimal a, decimal b) => a % b;
+    static bool INumber<decimal>.operator ==(decimal a, decimal b) => a == b;
+    static bool INumber<decimal>.operator !=(decimal a, decimal b) => a != b;
+    static bool INumber<decimal>.operator <(decimal a, decimal b) => a < b;
+    static bool INumber<decimal>.operator >(decimal a, decimal b) => a > b;
+    static bool INumber<decimal>.operator <=(decimal a, decimal b) => a <= b;
+    static bool INumber<decimal>.operator >=(decimal a, decimal b) => a >= b;
     public static explicit operator float(decimal v) => (float)v.ToDouble();
     /// The nearest `double`.
     public double ToDouble() { var self = this; return DecimalNative.ToDouble(mut self); }

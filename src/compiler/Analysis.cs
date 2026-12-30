@@ -151,7 +151,10 @@ public sealed class Analysis
     {
         foreach (var t in Types(((Compilation)c).Assembly.GlobalNamespace))
             foreach (var m in t.GetMembers())
-                if (m is IFieldSymbol { IsStatic: true, IsConst: false, IsReadOnly: false, IsImplicitlyDeclared: false } or IPropertySymbol { IsStatic: true, SetMethod: not null })
+                if (m is IEventSymbol) Diagnostics.Add(Diag.Create("BS9002", m.Locations[0], "event", "keep the listeners in a `List<Action<T>>`, or send the values through a `Channel<T>`"));
+                else if (m is IPropertySymbol { GetMethod: { } get, Type: var kept } p && t.TypeKind != TypeKind.Interface && !Ty.Of(kept).IsCopy && Signature.BackingField(p) != null && Getters.GivesOwned(get))
+                    Diagnostics.Add(Diag.Create("BS1017", p.Locations[0], p.Name));
+                else if (m is IFieldSymbol { IsStatic: true, IsConst: false, IsReadOnly: false, IsImplicitlyDeclared: false } or IPropertySymbol { IsStatic: true, SetMethod: not null })
                     Diagnostics.Add(Diag.Create("BS6004", m.Locations[0], m.Name));
         foreach (var m in methods)
         {

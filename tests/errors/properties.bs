@@ -1,0 +1,22 @@
+// A property lends what the object holds, unless the first declaration asks for a new value.
+class Base { public virtual string Name => "base"; }
+class Derived : Base { public override string Name => "derived" + base.Name; } //! BS1016
+interface ITitled { [Owned] string Title { get; } }
+class Kept : ITitled { public string Title { get; set; } = "kept"; } //! BS1017
+class Lent(string title) : ITitled { public string Title => title; } //! BS1007
+class Counter { int n; public int Next { get { n++; return n; } } } //! BS1002
+
+// A variable that borrows a value cannot replace it for its owner.
+struct Point { public string Label; public mut void Rename() { Label = "new"; } }
+class Box { public Base Item = new Base(); public Point Corner = new Point { Label = "a" }; }
+static void Put(mut Base b) { b = new Base(); }
+static void Fill(mut byte[] b) { b[0] = 1; }
+static void Lose(Box box) { var item = box.Item; Put(mut item); } //! BS1002
+static void Shift(Box box) { var corner = box.Corner; corner.Rename(); } //! BS1002
+static void Write() { var text = "ab"u8; Fill(mut text); } //! BS1002
+static byte[] Own() => "ab"u8; //! BS1007
+
+// What C# has and B# does not.
+class Button { public event Action? Clicked; } //! BS9002
+static void Reflect() { var t = typeof(int); } //! BS9002
+Console.WriteLine("x");

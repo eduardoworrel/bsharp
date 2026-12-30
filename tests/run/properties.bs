@@ -1,0 +1,48 @@
+// Properties: the ones that lend what the object holds, the ones that compute a new value, and `get;`/`set;` seen through interfaces and base classes.
+class Person(string first, string last)
+{
+    public string First => first;
+    public string Full => $"{first} {last}";
+    public string Initials { get { if (last == "") return first[..1].Clone(); return first[..1] + last[..1]; } }
+    public string this[int i] => $"{first}:{i}";
+    int reads;
+    public int Reads { mut get { reads++; return reads; } }
+    public string Nick { get; mut set { field = value + "!"; } } = "none";
+}
+
+interface ITitled { [Owned] string Title { get; } }
+class Page(int number) : ITitled { public string Title => $"page {number}"; }
+
+abstract class Shape { public abstract string Name { get; set; } public abstract int Sides { get; } [Owned] public virtual string Info => "shape " + Name; }
+class Square : Shape { public override string Name { get; set; } = "square"; public override int Sides { get; } = 4; }
+class Polygon : Shape
+{
+    public override string Name { get; set; }
+    public override int Sides { get; }
+    public override string Info => $"{Name} of {Sides}";
+    public Polygon(int sides) { Sides = sides; Name = $"poly{sides}"; }
+}
+
+interface INamed { string Name { get; } int Size { get; set; } }
+class Folder : INamed { public string Name { get; } = "home"; public int Size { get; set; } }
+record struct Leaf(string Name, int Size) : INamed;
+static int Weigh<T>(T x) where T : INamed => x.Name.Length + x.Size;
+
+var ana = new Person("Ana", "Souza");
+string full = ana.Full;
+full += "?";
+Console.WriteLine($"{ana.First} | {full} | {ana.Full} | {ana.Initials} | {ana[2]}");
+ana.Nick = "Nana";
+Console.WriteLine($"{ana.Reads} {ana.Reads} {ana.Nick}");
+
+ITitled page = new Page(7);
+string title = page.Title;
+Console.WriteLine(title);
+
+List<Shape> shapes = [new Square(), new Polygon(6)];
+shapes[0].Name = shapes[0].Name + "!";
+foreach (var s in shapes) Console.WriteLine($"{s.Name} {s.Sides} {s.Info}");
+
+INamed folder = new Folder();
+folder.Size = 3;
+Console.WriteLine($"{folder.Name} {folder.Size} {Weigh(new Folder())} {Weigh(new Leaf("oak", 10))}");
