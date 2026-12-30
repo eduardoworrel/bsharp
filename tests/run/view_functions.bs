@@ -1,0 +1,35 @@
+// A borrowed function kept in a struct or a class is called like any other.
+struct Twice
+{
+    private view Func<int, int> _f;
+    public Twice(view Func<int, int> f) { _f = f; }
+    public int Of(int x) => _f(_f(x));
+    public view Func<int, int> F => _f;
+}
+
+int step = 3;
+Func<int, int> add = x => x + step;
+var t = new Twice(add);
+Console.WriteLine($"{t.Of(1)} {t.F(10)}");
+
+var numbers = new List<int>();
+int seed = 7;
+for (int i = 0; i < 1000; i++) { seed = (seed * 131 + 17) % 1009; numbers.Add(seed); }
+numbers.Sort();
+bool ordered = true;
+for (int i = 1; i < numbers.Count; i++) if (numbers[i - 1] > numbers[i]) ordered = false;
+Console.WriteLine(ordered);
+
+// Equal items stay in the order they had.
+var pairs = new List<(int Key, string Name)>();
+for (int i = 0; i < 100; i++) pairs.Add((i * 7 % 10, $"n{i}"));
+pairs.Sort((a, b) => b.Key - a.Key);
+int last = -1;
+bool stable = true;
+for (int i = 0; i < pairs.Count; i++)
+{
+    int n = int.Parse(pairs[i].Name.Substring(1)) ?? -1;
+    if (i % 10 != 0 && n < last || pairs[i].Key != 9 - i / 10) stable = false;
+    last = n;
+}
+Console.WriteLine($"{stable} {pairs[0].Name} {pairs[99].Name}");

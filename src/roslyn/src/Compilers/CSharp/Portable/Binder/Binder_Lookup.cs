@@ -1848,6 +1848,7 @@ symIsHidden:;
                     break;
             }
 
+            if (type.IsView()) type = ((NamedTypeSymbol)type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type; // B#: `view Func<T>`
             return (object)type != null && (type.IsDelegateType() || type.IsDynamic() || type.IsFunctionPointer());
         }
 

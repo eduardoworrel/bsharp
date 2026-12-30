@@ -126,11 +126,18 @@ public sealed partial class CGen
         return name;
     }
 
+    private HashSet<INamedTypeSymbol>? _extended;
+    /// <summary>A reference to the class always points to that very class, because no other extends it.</summary>
+    private bool IsExact(Ty t) => t.Kind == TyKind.Class && !t.Def!.IsAbstract && t.Def.SpecialType == SpecialType.None && !IsSequence(t) && !(_extended ??= Models.Extended()).Contains(t.Def.OriginalDefinition);
+    /// <summary>Iterators are subclasses made by the compiler.</summary>
+    private static bool IsSequence(Ty t) => t.Def is { Name: "Seq", Arity: 1 };
+
     /// <summary>Frees the value at an address and leaves it empty.</summary>
     public string Drop(Ty t, string address)
     {
         if (!t.NeedsDrop) return "(void)0";
         if (t.Kind == TyKind.String) return $"bs_str_drop({address})";
+        if (IsExact(t)) return Fn("dobj", t, "inline void $(bs_obj** p)", () => $"  bs_obj* o = *p; if (!o) return; *p = 0; {ObjectDrop(t)}(o); bs_free_sized(o, sizeof({ObjectStruct(t)}));\n") + $"({address})";
         if (t.IsObject) return $"bs_obj_drop({address})";
         if (t.Kind == TyKind.Delegate) return $"bs_fn_drop({address})";
         return Fn("drop", t, $"void $({C(t)}* p)", () =>

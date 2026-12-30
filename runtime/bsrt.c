@@ -58,14 +58,115 @@ static _Atomic int64_t s_live;
 #define COUNT(n) ((void)0)
 #endif
 
+// Small blocks in optimised native programs come from here: spans of 64 KB, each cut into blocks of one size, inside one
+// reserved range of addresses. Freed blocks go to a list of the thread that frees them, and the lists that grow too much are
+// shared through a common one. Other builds use malloc, so that the sanitizers, the profiler and the leak count see everything.
+#if defined __has_feature
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define SANITIZED 1
+#endif
+#endif
+#if defined NDEBUG && !defined malloc && !defined __wasm__ && !defined SANITIZED && UINTPTR_MAX > UINT32_MAX
+#define SMALL_BLOCKS 1
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+enum { SMALL_MAX = 512, CLASSES = SMALL_MAX / 16 + 1, SPAN = 64 << 10, SPANS = 1 << 20 };
+typedef struct block { struct block *next, *batch; } block;
+typedef struct { block* free; char *at, *end; uint32_t count; } cache;
+static _Thread_local cache t_cache[CLASSES];
+#define NOWHERE ((char*)(1ull << 62)) // no pointer is in a range that starts here, null included
+static char* s_range = NOWHERE;     // SPANS spans
+static bool s_reserved;
+static uint32_t s_spans;
+static uint8_t s_span_class[SPANS];
+static block* s_shared[CLASSES];    // batches of free blocks
+static bool s_memory_lock;
+
+static void lock_memory(void) { while (__atomic_test_and_set(&s_memory_lock, __ATOMIC_ACQUIRE)) { } }
+static void unlock_memory(void) { __atomic_clear(&s_memory_lock, __ATOMIC_RELEASE); }
+static inline uint32_t batch_size(uint32_t c) { return 2048 / c; } // 32 KB
+
+static bool is_small(const void* p) { return (uintptr_t)p - (uintptr_t)s_range < (uintptr_t)SPANS * SPAN; }
+
+static __attribute__((noinline)) void* refill(uint32_t c) {
+    cache* h = &t_cache[c];
+    lock_memory();
+    block* b = s_shared[c];
+    if (b) s_shared[c] = b->batch;
+    else if (!s_reserved) {
+        s_reserved = true;
+#ifdef _WIN32
+        char* r = VirtualAlloc(0, (size_t)SPANS * SPAN, MEM_RESERVE, PAGE_READWRITE);
+        if (r) s_range = r;
+#else
+        int flags = MAP_PRIVATE | MAP_ANON;
+#ifdef MAP_NORESERVE
+        flags |= MAP_NORESERVE;
+#endif
+        char* r = mmap(0, (size_t)SPANS * SPAN, PROT_READ | PROT_WRITE, flags, -1, 0);
+        if (r != MAP_FAILED) s_range = r;
+#endif
+    }
+    uint32_t n = b ? 0 : s_range == NOWHERE || s_spans == SPANS ? SPANS : s_spans++;
+    unlock_memory();
+    if (b) { h->free = b->next; h->count = batch_size(c) - 1; return b; }
+    if (n == SPANS) return malloc(c * 16); // outside the range, so `free` takes it
+    char* p = s_range + (size_t)n * SPAN;
+#ifdef _WIN32
+    if (!VirtualAlloc(p, SPAN, MEM_COMMIT, PAGE_READWRITE)) return 0;
+#endif
+    s_span_class[n] = (uint8_t)c;
+    h->at = p + c * 16; h->end = p + SPAN - SPAN % (c * 16);
+    return p;
+}
+static inline void* small_alloc(uint32_t c) {
+    cache* h = &t_cache[c];
+    block* b = h->free;
+    if (b) { h->free = b->next; h->count--; return b; }
+    if (h->at != h->end) { char* p = h->at; h->at = p + c * 16; return p; }
+    return refill(c);
+}
+static __attribute__((noinline)) void share_batch(uint32_t c) {
+    cache* h = &t_cache[c];
+    block *first = h->free, *last = first;
+    for (uint32_t i = 1; i < batch_size(c); i++) last = last->next;
+    h->free = last->next; h->count -= batch_size(c);
+    last->next = 0;
+    lock_memory();
+    first->batch = s_shared[c]; s_shared[c] = first;
+    unlock_memory();
+}
+static inline void small_put(void* p, uint32_t c) {
+    cache* h = &t_cache[c];
+    ((block*)p)->next = h->free; h->free = p;
+    if (++h->count >= 2 * batch_size(c)) share_batch(c);
+}
+static inline void small_free(void* p) { small_put(p, s_span_class[((uintptr_t)p - (uintptr_t)s_range) / SPAN]); }
+#endif
+
 void* bs_alloc_raw(int64_t size) {
     if (size < 0) bs_fail("negative allocation size");
+#ifdef SMALL_BLOCKS
+    void* p = size <= SMALL_MAX ? small_alloc(size ? (uint32_t)(size + 15) / 16 : 1) : malloc((size_t)size);
+#else
     void* p = malloc(size ? (size_t)size : 1);
+#endif
     if (!p) bs_fail("out of memory");
     COUNT(1);
     return p;
 }
 void* bs_alloc(int64_t size) {
+#ifdef SMALL_BLOCKS
+    if (size >= 0 && size <= SMALL_MAX) {
+        uint32_t c = size ? (uint32_t)(size + 15) / 16 : 1;
+        void* q = small_alloc(c);
+        if (!q) bs_fail("out of memory");
+        return memset(q, 0, c * 16);
+    }
+#endif
     if (size < 0) bs_fail("negative allocation size");
     void* p = calloc(1, size ? (size_t)size : 1);
     if (!p) bs_fail("out of memory");
@@ -74,11 +175,35 @@ void* bs_alloc(int64_t size) {
 }
 void* bs_realloc(void* p, int64_t size) {
     if (!p) return bs_alloc_raw(size);
+#ifdef SMALL_BLOCKS
+    if (is_small(p)) {
+        int64_t room = s_span_class[((uintptr_t)p - (uintptr_t)s_range) / SPAN] * 16;
+        if (size <= room && size * 4 >= room) return p;
+        void* r = bs_alloc_raw(size);
+        memcpy(r, p, (size_t)(size < room ? size : room));
+        small_free(p);
+        return r;
+    }
+#endif
     void* q = realloc(p, size > 0 ? (size_t)size : 1);
     if (!q) bs_fail("out of memory");
     return q;
 }
-void bs_free(void* p) { if (p) { COUNT(-1); free(p); } }
+void bs_free_sized(void* p, size_t size) {
+#ifdef SMALL_BLOCKS
+    if (size <= SMALL_MAX && is_small(p)) { small_put(p, (uint32_t)(size + 15) / 16); return; }
+#else
+    (void)size;
+#endif
+    COUNT(-1);
+    free(p);
+}
+void bs_free(void* p) {
+#ifdef SMALL_BLOCKS
+    if (is_small(p)) { small_free(p); return; }
+#endif
+    if (p) { COUNT(-1); free(p); }
+}
 void* bs_array(int64_t count, size_t size) {
     int64_t total;
     if (count < 0) bs_fail("negative array length");
@@ -265,7 +390,112 @@ static bs_str real(double v, int lo, int hi, bool single) {
     else snprintf(out, sizeof out, "%.*E", prec - 1, v);
     return bs_string_new(out, (int64_t)strlen(out));
 }
-bs_str bs_double_to_string(double v) { return real(v, 1, 17, false); }
+
+// Shortest decimal that reads back as the same number: Raffaello Giulietti's Schubfach. Reading is Clinger's fast path, then
+// Daniel Lemire's, and strtod for the rest.
+typedef struct { uint64_t hi, lo; } pow10;
+static const pow10 s_pow10[] = {
+#include "pow10.h"
+};
+enum { POW10_MIN = -292, POW10_MAX = 324 };
+static uint64_t mul(uint64_t a, uint64_t b, uint64_t* low) { unsigned __int128 p = (unsigned __int128)a * b; *low = (uint64_t)p; return (uint64_t)(p >> 64); }
+static uint64_t round_to_odd(pow10 g, uint64_t c) {
+    uint64_t x0, y0, x1 = mul(g.lo, c, &x0), y1 = mul(g.hi, c, &y0);
+    y0 += x1; y1 += y0 < x1;
+    return y1 | (y0 > 1);
+}
+/// v = digits * 10^exponent, for v finite and above zero.
+static uint64_t shortest(double v, int* exponent) {
+    uint64_t bits, sig, c, digits;
+    memcpy(&bits, &v, 8);
+    sig = bits & ((1ull << 52) - 1);
+    int e = (int)(bits >> 52 & 0x7ff), q = e ? e - 1075 : -1074, k = 0;
+    c = e ? sig | 1ull << 52 : sig;
+    if (q <= 0 && q > -53 && (c & ((1ull << -q) - 1)) == 0) digits = c >> -q;
+    else {
+        bool even = !(c & 1), closer = sig == 0 && e > 1;
+        k = closer ? (q * 1262611 - 524031) >> 22 : (q * 1262611) >> 22;
+        int h = q + ((-k * 1741647) >> 19) + 1;
+        pow10 g = s_pow10[-k - POW10_MIN];
+        uint64_t low = round_to_odd(g, (4 * c - 2 + closer) << h) + !even, at = round_to_odd(g, (4 * c) << h), high = round_to_odd(g, (4 * c + 2) << h) - !even;
+        uint64_t s = at / 4, t = s / 10;
+        bool under = low <= 40 * t, over = 40 * t + 40 <= high;
+        if (s >= 10 && under != over) { digits = t + over; k++; }
+        else {
+            under = low <= 4 * s; over = 4 * s + 4 <= high;
+            digits = s + (under != over ? over : at > 4 * s + 2 || (at == 4 * s + 2 && (s & 1)));
+        }
+    }
+    while (digits % 10 == 0) { digits /= 10; k++; }
+    *exponent = k;
+    return digits;
+}
+bs_str bs_double_to_string(double v) {
+    if (v != v || v - v != 0 || v == 0) return real(v, 1, 17, false);
+    char b[32], out[64];
+    int k, n = 0, o = 0;
+    uint64_t d = shortest(v < 0 ? -v : v, &k);
+    for (; d; d /= 10) b[31 - n++] = (char)('0' + d % 10);
+    const char* p = b + 32 - n;
+    int point = n + k; // digits before the point
+    if (v < 0) out[o++] = '-';
+    if (point > 15 || point < -4) { // as %g decides, with 15 digits
+        out[o++] = *p;
+        if (n > 1) { out[o++] = '.'; memcpy(out + o, p + 1, (size_t)n - 1); o += n - 1; }
+        return bs_string_new(out, o + snprintf(out + o, sizeof out - (size_t)o, "E%+03d", point - 1));
+    }
+    if (point <= 0) { out[o++] = '0'; out[o++] = '.'; for (int i = point; i < 0; i++) out[o++] = '0'; memcpy(out + o, p, (size_t)n); o += n; }
+    else if (point >= n) { memcpy(out + o, p, (size_t)n); o += n; for (int i = n; i < point; i++) out[o++] = '0'; }
+    else { memcpy(out + o, p, (size_t)point); o += point; out[o++] = '.'; memcpy(out + o, p + point, (size_t)(n - point)); o += n - point; }
+    return bs_string_new(out, o);
+}
+
+static bool read_decimal(uint64_t w, int q, double* v) {
+    static const double exact[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+    if (w == 0) { *v = 0; return true; }
+    if (w <= 1ull << 53 && q >= -22 && q <= 22) { *v = q < 0 ? (double)w / exact[-q] : (double)w * exact[q]; return true; }
+    if (q < POW10_MIN || q > 308) return false;
+    pow10 g = s_pow10[q - POW10_MIN];
+    if (q < 0 || q > 55) { if (g.lo-- == 0) g.hi--; } // rounded down here
+    int zeros = __builtin_clzll(w);
+    w <<= zeros;
+    uint64_t low, high = mul(w, g.hi, &low), ignored;
+    if ((high & 0x1ff) == 0x1ff) { uint64_t more = mul(w, g.lo, &ignored); low += more; high += low < more; }
+    if (low == UINT64_MAX && (q < -27 || q > 55)) return false;
+    int upper = (int)(high >> 63), e = (int)(((152170 + 65536) * (int64_t)q) >> 16) + 63 + upper - zeros + 1023;
+    uint64_t m = high >> (upper + 9);
+    if (e <= 0 || e >= 0x7fe) return false;
+    if (low <= 1 && q >= -4 && q <= 23 && (m & 3) == 1 && m << (upper + 9) == high) m &= ~1ull;
+    m = (m + (m & 1)) >> 1;
+    if (m >= 2ull << 52) { m = 1ull << 52; e++; }
+    m = (m & ~(1ull << 52)) | (uint64_t)e << 52;
+    memcpy(v, &m, 8);
+    return true;
+}
+/// The usual form, `-12.5e3`, with up to 19 digits. False leaves the text to strtod.
+static bool read_simple(bs_str s, double* v) {
+    const char *p = s.p, *end = p + s.len;
+    bool neg = p < end && *p == '-';
+    if (neg) p++;
+    uint64_t w = 0;
+    int digits = 0, q = 0, any = 0;
+    for (; p < end && (unsigned)(*p - '0') < 10; p++) { w = w * 10 + (uint64_t)(*p - '0'); digits += w != 0; any = 1; }
+    if (p < end && *p == '.') for (p++; p < end && (unsigned)(*p - '0') < 10; p++) { w = w * 10 + (uint64_t)(*p - '0'); digits += w != 0; q--; any = 1; }
+    if (!any || digits > 19) return false;
+    if (p < end && (*p | 32) == 'e') {
+        p++;
+        bool minus = p < end && *p == '-';
+        if (p < end && (*p == '-' || *p == '+')) p++;
+        int e = 0;
+        if (p == end || end - p > 4) return false;
+        for (; p < end; p++) { if ((unsigned)(*p - '0') >= 10) return false; e = e * 10 + *p - '0'; }
+        q += minus ? -e : e;
+    }
+    if (p != end || !read_decimal(w, q, v)) return false;
+    if (neg) *v = -*v;
+    return true;
+}
+
 bs_str bs_float_to_string(float v) { return real(v, 1, 9, true); }
 
 static int format_spec(bs_str f, int def) { int n = 0; if (f.len < 2) return def; for (int32_t i = 1; i < f.len; i++) { if (f.p[i] < '0' || f.p[i] > '9') bs_fail("invalid format"); n = n * 10 + f.p[i] - '0'; } return n > 60 ? 60 : n; }
@@ -321,6 +551,7 @@ bool bs_parse_int(bs_str s, int64_t* v) {
     return true;
 }
 bool bs_parse_double(bs_str s, double* v) {
+    if (read_simple(s, v)) return true;
     char b[512];
     if (s.len == 0 || s.len >= (int32_t)sizeof b || !strchr("+-.0123456789NI", s.p[0])) return false;
     memcpy(b, s.p, (size_t)s.len);

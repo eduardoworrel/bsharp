@@ -196,7 +196,7 @@ public sealed class Checker
         return _loanIds[(_b, param * 2 + (inner ? 1 : 0))] = _loans.Count - 1;
     }
 
-    private static IEnumerable<Operand> Operands(Rvalue v) => v switch
+    internal static IEnumerable<Operand> Operands(Rvalue v) => v switch
     {
         RUse u => [u.Value], RBin b => [b.A, b.B], RUn u => [u.A], RCast c => [c.A], RCall c => c.Args.Concat(c.Services), RInvoke i => i.Args.Prepend(i.Fn),
         RNative n => n.Args, RRaw r => r.Args, RSum s => [s.Payload], RArray a => [a.Length], RClosure c => c.Captures, RMethodGroup m => m.Receiver, RBox b => [b.A], RIsType t => [t.A],

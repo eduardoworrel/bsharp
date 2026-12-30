@@ -353,6 +353,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             BoundExpression result;
             NamedTypeSymbol delegateType;
+            if (boundExpression.Kind != BoundKind.MethodGroup && boundExpression.Syntax.IsBSharp()) boundExpression = UnwrapView(boundExpression, diagnostics); // B#: calls a borrowed function
 
             if ((object)boundExpression.Type != null && boundExpression.Type.IsDynamic())
             {
