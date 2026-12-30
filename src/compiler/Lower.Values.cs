@@ -127,6 +127,7 @@ public sealed partial class Lowering
         var ty = Ty.Of(o.Type);
         var ctor = o.Constructor!;
         var args = Arguments(ctor, o.Arguments);
+        LeavesEmpty(ctor, o);
         Place t;
         if (ty.Kind == TyKind.Case)
         {

@@ -1,0 +1,9 @@
+// `x!` on what is lent: the value is checked there too, and the item stays borrowed.
+class C { public int V = 1; }
+
+var list = new List<C?> { new C { V = 5 }, null };
+foreach (var x in list.Where(z => z != null)) Console.WriteLine(x!.V);
+view C? first = list[0];
+view C sure = first!;
+Console.WriteLine(sure.V + first!.V);
+foreach (var x in list.Where(z => true)) { view C y = x!; Console.WriteLine(y.V); }
