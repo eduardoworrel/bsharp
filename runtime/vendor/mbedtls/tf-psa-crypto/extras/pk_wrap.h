@@ -87,6 +87,9 @@ extern const mbedtls_pk_info_t mbedtls_eckeydh_info;
 extern const mbedtls_pk_info_t mbedtls_ecdsa_info;
 #endif
 
+/* B#: Ed25519, computed by Monocypher. `hash` holds the message itself, and `md_alg` is MBEDTLS_MD_NONE. */
+extern const mbedtls_pk_info_t mbedtls_ed25519_info;
+
 extern const mbedtls_pk_info_t mbedtls_ecdsa_opaque_info;
 extern const mbedtls_pk_info_t mbedtls_rsa_opaque_info;
 

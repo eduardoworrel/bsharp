@@ -760,6 +760,11 @@ int mbedtls_x509_get_sig_alg(const mbedtls_x509_buf *sig_oid, const mbedtls_x509
         }
     } else
 #endif /* MBEDTLS_X509_RSASSA_PSS_SUPPORT */
+    if (*pk_alg == MBEDTLS_PK_SIGALG_ED25519) { /* B#: RFC 8410 wants them absent */
+        if (sig_params->tag != 0 || sig_params->len != 0) {
+            return MBEDTLS_ERR_X509_INVALID_ALG;
+        }
+    } else
     {
         /* Make sure parameters are absent or NULL */
         if ((sig_params->tag != MBEDTLS_ASN1_NULL && sig_params->tag != 0) ||
