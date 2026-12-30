@@ -1,0 +1,85 @@
+namespace System.IO;
+
+using System.Runtime.CompilerServices;
+using System.Threading;
+
+/// What went wrong. The numbers are shared with runtime/bsio.h.
+public enum IoErrorKind
+{
+    Other = 1, NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory, DirectoryNotEmpty, InvalidInput, TimedOut, ConnectionRefused, ConnectionReset,
+    AddressInUse, Unreachable, HostNotFound, Unsupported, BrokenPipe, UnexpectedEnd, StorageFull, InvalidData, Closed, Cancelled, Busy, Security,
+}
+
+/// Failure of a file, network, process or TLS operation.
+public sealed class IoError
+{
+    public readonly IoErrorKind Kind;
+    /// What was being done, as in "open".
+    public readonly string Operation;
+    /// The path, address or program involved; may be empty.
+    public readonly string Target;
+    /// Extra explanation; may be empty.
+    public readonly string Detail;
+
+    public IoError(IoErrorKind kind, string operation, string target, string detail = "")
+    {
+        Kind = kind;
+        Operation = operation.Clone();
+        Target = target.Clone();
+        Detail = detail.Clone();
+    }
+
+    public override string ToString()
+    {
+        var target = Target.Length == 0 ? "" : $" \"{Target}\"";
+        var detail = Detail.Length == 0 ? "" : $" ({Detail})";
+        return $"cannot {Operation}{target}: {Describe(Kind)}{detail}";
+    }
+
+    public static string Describe(IoErrorKind kind) => kind switch
+    {
+        IoErrorKind.NotFound => "not found",
+        IoErrorKind.PermissionDenied => "permission denied",
+        IoErrorKind.AlreadyExists => "already exists",
+        IoErrorKind.NotADirectory => "not a directory",
+        IoErrorKind.IsADirectory => "is a directory",
+        IoErrorKind.DirectoryNotEmpty => "directory not empty",
+        IoErrorKind.InvalidInput => "invalid argument",
+        IoErrorKind.TimedOut => "timed out",
+        IoErrorKind.ConnectionRefused => "connection refused",
+        IoErrorKind.ConnectionReset => "connection reset",
+        IoErrorKind.AddressInUse => "address in use",
+        IoErrorKind.Unreachable => "unreachable",
+        IoErrorKind.HostNotFound => "host not found",
+        IoErrorKind.Unsupported => "not supported here",
+        IoErrorKind.BrokenPipe => "the other side stopped reading",
+        IoErrorKind.UnexpectedEnd => "unexpected end",
+        IoErrorKind.StorageFull => "no space left",
+        IoErrorKind.InvalidData => "invalid data",
+        IoErrorKind.Closed => "already closed",
+        IoErrorKind.Cancelled => "cancelled",
+        IoErrorKind.Busy => "in use",
+        IoErrorKind.Security => "security failure",
+        _ => "system error",
+    };
+}
+
+internal static class Sys
+{
+    [Native("bsio_error_text")] private static extern string Text(int code);
+
+    /// Turns a negative result of the C runtime into an error.
+    internal static long Check(long result, string operation, string target) fails IoError
+    {
+        if (result < 0)
+        {
+            long v = -result;
+            var kind = (IoErrorKind)(int)(v >> 32);
+            fail new IoError(kind, operation, target, kind == IoErrorKind.Other ? Text((int)(v & 0x7fffffff)) : "");
+        }
+        return result;
+    }
+
+    /// Deadline on the runtime's monotonic clock.
+    internal static long Deadline(TimeSpan? limit) => limit is TimeSpan t ? Sched.Deadline(t) : Sched.Forever;
+}
