@@ -1,69 +1,28 @@
-using System.Diagnostics;
 using Microsoft.CodeAnalysis;
 
 namespace BSharp;
 
 /// <summary>What one build produces.</summary>
-public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null);
+public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, Measure Measure = Measure.None);
+
+/// <summary>Extra support compiled into the program.</summary>
+public enum Measure { None, Benchmark, Profile, Allocations }
 
 public static class Driver
 {
-    public static int Main(string[] args)
-    {
-        if (args is ["corlib"])
-        {
-            var errs = Frontend.Library.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-            foreach (var d in errs) Console.WriteLine(d);
-            if (errs.Count > 0) return 1;
-            var own = Analysis.CheckLibrary();
-            foreach (var d in own) Console.WriteLine(Render(d));
-            return own.Count == 0 ? 0 : 1;
-        }
-        if (args.Length < 2) { Console.Error.WriteLine("usage: bsharp <check|build|run|test> <files> [-o out] [--release] [--wasm] [--keep-c]"); return 2; }
-        var files = new List<string>();
-        var output = "a.out";
-        var o = new BuildOptions(output);
-        var rest = new List<string>();
-        for (int i = 1; i < args.Length; i++)
-        {
-            switch (args[i])
-            {
-                case "-o": output = args[++i]; break;
-                case "--release": o = o with { Release = true }; break;
-                case "--wasm": o = o with { Wasm = true }; break;
-                case "--keep-c": o = o with { KeepC = true }; break;
-                case "--sanitize": o = o with { Sanitize = "address,undefined" }; break;
-                case "--": rest.AddRange(args[(i + 1)..]); i = args.Length; break;
-                default:
-                    if (Directory.Exists(args[i])) files.AddRange(Directory.EnumerateFiles(args[i], "*.bs", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
-                    else files.Add(args[i]);
-                    break;
-            }
-        }
-        bool temp = args[0] is "run" or "test" && output == "a.out";
-        if (temp) output = Path.Combine(Directory.CreateTempSubdirectory("bsharp").FullName, "program");
-        o = o with { Output = Path.GetFullPath(output), Tests = args[0] == "test" };
-        try
-        {
-            if (!Build(files, o, args[0] == "check", Console.Error)) return 1;
-            if (args[0] is not ("run" or "test")) return 0;
-            var info = o.Wasm ? new ProcessStartInfo("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), o.Output, .. rest]) : new ProcessStartInfo(o.Output, rest);
-            using var p = Process.Start(info)!;
-            p.WaitForExit();
-            return p.ExitCode;
-        }
-        finally { if (temp) Directory.Delete(Path.GetDirectoryName(output)!, true); }
-    }
-
     public static bool Build(IReadOnlyList<string> files, BuildOptions o, bool checkOnly, TextWriter log)
     {
         var trees = files.AsParallel().AsOrdered().Select(f => Frontend.Parse(File.ReadAllText(f), f)).ToList();
         var program = Analysis.Run(trees, o.Tests);
         foreach (var d in program.Diagnostics) log.WriteLine(Render(d));
         if (program.HasErrors) return false;
-        if (checkOnly) return true;
+        return checkOnly || Emit(program, o, log);
+    }
 
-        var gen = new CGen(program.Body, program.Late, !o.Release);
+    /// <summary>Generates C for a checked program and compiles it.</summary>
+    public static bool Emit(Analysis program, BuildOptions o, TextWriter log)
+    {
+        var gen = new CGen(program.Body, program.Late, !o.Release || o.Measure >= Measure.Profile);
         string c;
         if (o.Tests) c = gen.Tests(program.Tests);
         else
@@ -77,16 +36,7 @@ public static class Driver
 
         var cfile = o.Output + ".c";
         File.WriteAllText(cfile, c);
-        var rt = Path.Combine(Frontend.Root, "runtime");
-        List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, Path.Combine(rt, "bsrt.c"), "-o", o.Output, "-fno-strict-aliasing"];
-        args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
-        if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all"]);
-        if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi"]);
-        else args.AddRange(["-fuse-ld=lld", "-lm"]);
-        using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
-        var err = p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        if (p.ExitCode != 0) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
+        if (NativeToolchain.Compile(cfile, o) is { } err) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
         if (!o.KeepC) File.Delete(cfile);
         return true;
     }

@@ -35,6 +35,8 @@ public static class Msg
         ["BS3003"] = ("`?` only works on Option and Result", null),
         ["BS4001"] = ("{0} does not satisfy refinement `{1}`", null),
         ["BS5001"] = ("missing cases: {0}", null),
+        ["BS6001"] = ("package `{0}` uses `{1}`, which needs the service `{2}`, and the project does not grant it", "add \"{2}\" to `services` of `{0}` in bsharp.toml, or to `{0}` in [grants], if you trust it"),
+        ["BS6002"] = ("package `{0}` uses `{1}`: only the base library may use native code and raw memory", null),
         ["BS9001"] = ("not implemented in code generation yet: {0}", null),
     };
 
