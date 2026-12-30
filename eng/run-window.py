@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs a window app on a virtual screen, as a person would: python3 eng/run-window.py
 Needs Xvfb, xdotool, xclip, setxkbmap, xrdb and ImageMagick (apt: xvfb xdotool xclip x11-xkb-utils x11-xserver-utils imagemagick)."""
-import ctypes, os, shutil, subprocess, sys, tempfile, time
+import ctypes, http.server, os, shutil, subprocess, sys, tempfile, threading, time
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 missing = [t for t in ("Xvfb", "xdotool", "xclip", "setxkbmap", "xrdb", "import") if not shutil.which(t)]
@@ -91,9 +91,24 @@ def resizing(a):
 def dense(a):
     assert "Width: 800" in run("xdotool", "getwindowgeometry", "--shell", a.w).replace("WIDTH=", "Width: ")
     assert a.pixel(20, 120) == "ECEEF2", a.pixel(20, 120)
+class Echo(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        time.sleep(0.3)
+        self.send_response(201); self.end_headers(); self.wfile.write(f"{self.path} {body}".encode())
+    def log_message(self, *_): pass
+def requests(a):
+    server = http.server.HTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    run("xdotool", "type", f"http://127.0.0.1:{server.server_port}/there"); a.until("/there]")
+    key("ctrl+l"); key("ctrl+k"); a.until("keys=1 ")
+    assert "201" not in a.title()  # the window did not wait for the answer
+    a.until('201:/there {"q": 1}')
+    server.shutdown(); server.server_close()
+    key("ctrl+l"); a.until(" 0:")
 def dark(a): assert a.pixel(390, 250) == "16181C", a.pixel(390, 250)
 
-tests = [(typing, {}), (accents, {}), (alphabets, {}), (clipboard, {}), (long_paste, {}), (mouse, {}), (picture, {}), (resizing, {}), (dense, {"dpi": 192}), (dark, {"GTK_THEME": "Adwaita-dark"})]
+tests = [(typing, {}), (accents, {}), (alphabets, {}), (clipboard, {}), (long_paste, {}), (mouse, {}), (picture, {}), (resizing, {}), (requests, {}), (dense, {"dpi": 192}), (dark, {"GTK_THEME": "Adwaita-dark"})]
 try:
     for test, options in tests:
         run("setxkbmap", "us")

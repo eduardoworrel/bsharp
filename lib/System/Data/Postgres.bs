@@ -1,0 +1,684 @@
+namespace System.Data;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Security;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// How a connection to PostgreSQL is encrypted.
+public enum PostgresTls
+{
+    Disable,
+    /// Encrypts if the server can. Nobody reading the network sees the data, but the server is not checked.
+    Prefer,
+    /// Always encrypts, without checking who the server is.
+    Require,
+    /// Encrypts and checks the server's certificate and name.
+    Verify,
+}
+
+public sealed class PostgresOptions
+{
+    public string Host = "localhost";
+    public int Port = 5432;
+    public string User = "postgres";
+    public string Password = "";
+    /// Empty uses the user's name.
+    public string Database = "";
+    public PostgresTls Tls = PostgresTls.Prefer;
+    /// Authorities accepted by `Verify`; null uses the system's.
+    public TrustStore? Roots;
+    /// Shown in the server's list of connections.
+    public string ApplicationName = "bsharp";
+    public TimeSpan? ConnectTimeout = TimeSpan.FromSeconds(15.0);
+    /// Longest wait for a piece of an answer; null waits as long as the statement takes.
+    public TimeSpan? ReadTimeout;
+    public int MaxConnections = 8;
+    public PostgresOptions() { }
+
+    /// Reads `postgres://user:password@host:5432/database?sslmode=verify-full`.
+    public static PostgresOptions Parse(string url) fails SqlError
+    {
+        var o = new PostgresOptions();
+        Url u;
+        try { u = Url.Parse(url)?; } catch (FormatError) { fail new SqlError(SqlErrorKind.Connection, "", "the address of the database is not a valid URL"); }
+        if (u.Scheme != "postgres" && u.Scheme != "postgresql") fail new SqlError(SqlErrorKind.Connection, "", $"expected postgres://, found {u.Scheme}://");
+        o.Host = u.Host.Clone();
+        if (u.Port != 0) o.Port = u.Port;
+        int colon = u.UserInfo.IndexOf(":");
+        if (u.UserInfo.Length > 0) o.User = Url.Decode(u.UserInfo.Slice(0, colon < 0 ? u.UserInfo.Length : colon));
+        if (colon >= 0) o.Password = Url.Decode(u.UserInfo.Substring(colon + 1));
+        var path = u.Segments();
+        if (path.Count > 0) o.Database = path[0].Clone();
+        foreach (var p in u.QueryValues())
+        {
+            if (p.Name == "sslmode")
+                o.Tls = p.Value switch
+                {
+                    "disable" => PostgresTls.Disable,
+                    "allow" or "prefer" => PostgresTls.Prefer,
+                    "require" => PostgresTls.Require,
+                    "verify-ca" or "verify-full" => PostgresTls.Verify,
+                    _ => fail new SqlError(SqlErrorKind.Connection, "", $"unknown sslmode {p.Value}"),
+                };
+            else if (p.Name == "application_name") o.ApplicationName = p.Value.Clone();
+            else fail new SqlError(SqlErrorKind.Connection, "", $"unknown setting {p.Name}");
+        }
+        return o;
+    }
+}
+
+/// PostgreSQL over its network protocol, without other libraries.
+public static class Postgres
+{
+    /// Uses a database given by its URL. Connections open when the first statements need them.
+    public static SqlDatabase Open(string url) fails SqlError => Open(PostgresOptions.Parse(url)?);
+    public static SqlDatabase Open(move PostgresOptions options) => Open(move options, new HostNetwork());
+    public static SqlDatabase Open(move PostgresOptions options, move Network network)
+    {
+        int size = options.MaxConnections;
+        return new SqlDatabase(new PostgresDriver(move options, move network), size);
+    }
+}
+
+[Shareable]
+internal sealed class PostgresDriver : SqlDriver
+{
+    private readonly PostgresOptions _options;
+    private readonly Network _network;
+    private readonly HostClock _clock = new();
+    private readonly HostRandom _random = new();
+    private readonly TlsDialer _tls;
+    public PostgresDriver(move PostgresOptions options, move Network network)
+    {
+        TlsClientOptions? tls = null;
+        if (options.Tls != PostgresTls.Verify) tls = TlsClientOptions.DangerouslyTrustAnyServer();
+        else if (options.Roots != null) tls = new TlsClientOptions(Memory.Replace(mut options.Roots, null)!);
+        _tls = new TlsDialer("postgresql", move tls);
+        _options = move options;
+        _network = move network;
+    }
+
+    public override SqlSession Connect() fails SqlError
+    {
+        try
+        {
+            var link = _network.Connect(_options.Host, _options.Port, _options.ConnectTimeout)?;
+            link.ReadTimeout = _options.ConnectTimeout;
+            var wire = new PostgresWire(Secure(move link)?);
+            Start(mut wire)?;
+            wire.SetReadTimeout(_options.ReadTimeout);
+            return new PostgresSession(new Shared<Mutex<PostgresWire>>(new Mutex<PostgresWire>(move wire)));
+        }
+        catch (IoError e) { fail new SqlError(e.Kind == IoErrorKind.Cancelled ? SqlErrorKind.Cancelled : SqlErrorKind.Connection, "", e.ToString()); }
+        catch (SqlError e) { fail move e; }
+    }
+
+    private Connection Secure(move Connection link) fails IoError
+    {
+        if (_options.Tls == PostgresTls.Disable) return link;
+        link.Write(new byte[] { 0, 0, 0, 8, 4, 210, 22, 47 })?;
+        // One byte only: anything after it would come from someone in the middle.
+        var answer = new byte[1];
+        link.ReadExactly(mut answer, 0, 1)?;
+        if (answer[0] != 'S')
+        {
+            if (_options.Tls == PostgresTls.Prefer) return link;
+            fail new IoError(IoErrorKind.Security, "connect to", _options.Host, "the server does not encrypt connections");
+        }
+        provide (_clock, _random) { return _tls.Connect(move link, _options.Host)?; }
+    }
+
+    private void Start(mut PostgresWire wire) fails IoError, SqlError
+    {
+        wire.Begin(0);
+        wire.PutInt(196608);
+        Setting(mut wire, "user", _options.User)?;
+        Setting(mut wire, "database", _options.Database.Length == 0 ? _options.User.Clone() : _options.Database.Clone())?;
+        Setting(mut wire, "application_name", _options.ApplicationName)?;
+        Setting(mut wire, "client_encoding", "UTF8")?;
+        Setting(mut wire, "DateStyle", "ISO")?;
+        Setting(mut wire, "TimeZone", "UTC")?;
+        Setting(mut wire, "extra_float_digits", "3")?;
+        wire.PutByte(0);
+        wire.End();
+        wire.Send()?;
+        Authenticate(mut wire)?;
+        while (true)
+        {
+            byte type = wire.Receive()?;
+            if (type == 'Z') { wire.Status = wire.GetByte(); return; }
+            if (type == 'E') fail wire.GetError("");
+        }
+    }
+
+    private static void Setting(mut PostgresWire wire, string name, string value) fails SqlError
+    {
+        if (value.Contains("\0")) fail Refused($"{name} has a zero character");
+        wire.PutText(name);
+        wire.PutText(value);
+    }
+
+    private void Authenticate(mut PostgresWire wire) fails IoError, SqlError
+    {
+        string first = "";
+        string serverProof = "";
+        var nonce = new byte[18];
+        while (true)
+        {
+            byte type = wire.Receive()?;
+            if (type == 'E') fail wire.GetError("");
+            if (type != 'R') fail Unexpected(type);
+            int kind = wire.GetInt();
+            switch (kind)
+            {
+                case 0:
+                    // A server that skipped the last step of the exchange did not prove that it knows the password.
+                    if (first.Length > 0 && serverProof != "ok") fail Refused("the server did not prove who it is");
+                    return;
+                case 3: Reply(mut wire, _options.Password)?; break;
+                case 5:
+                    var salt = wire.GetBytes(4);
+                    var inner = Hex.Encode(Digest.Compute(HashAlgorithm.MD5, _options.Password + _options.User));
+                    Reply(mut wire, "md5" + Hex.Encode(Digest.Compute(HashAlgorithm.MD5, Bytes.Concat(Utf8.View(inner), salt))))?;
+                    break;
+                case 10:
+                    bool known = false;
+                    while (true) { var m = wire.GetText(); if (m.Length == 0) break; if (m == "SCRAM-SHA-256") known = true; }
+                    if (!known) fail Refused("the server asks for an unknown kind of authentication");
+                    _random.Fill(mut nonce);
+                    first = $"n=,r={Base64.Encode(nonce)}";
+                    wire.Begin('p');
+                    wire.PutText("SCRAM-SHA-256");
+                    var opening = "n,," + first;
+                    wire.PutInt(opening.Length);
+                    wire.PutRaw(Utf8.View(opening));
+                    wire.End();
+                    wire.Send()?;
+                    break;
+                case 11: serverProof = Prove(mut wire, first)?; break;
+                case 12:
+                    if (serverProof.Length == 0 || Field(wire.GetRest(), "v=") != serverProof) fail Refused("the server did not prove who it is");
+                    serverProof = "ok";
+                    break;
+                default: fail Refused($"the server asks for an unsupported kind of authentication ({kind})");
+            }
+        }
+    }
+    private static SqlError Refused(string why) => new SqlError(SqlErrorKind.Connection, "", why);
+    internal static SqlError Unexpected(byte type) => Refused($"unexpected message `{(char)type}` from the server");
+    private static void Reply(mut PostgresWire wire, string password) fails IoError { wire.Begin('p'); wire.PutText(password); wire.End(); wire.Send()?; }
+    private static string Field(string text, string name)
+    {
+        foreach (var part in text.Split(",")) if (part.StartsWith(name)) return part.Substring(name.Length).Clone();
+        return "";
+    }
+
+    /// The client's part of SCRAM-SHA-256 (RFC 7677). Returns what the server has to answer.
+    private string Prove(mut PostgresWire wire, string first) fails IoError, SqlError
+    {
+        var challenge = wire.GetRest();
+        var nonce = Field(challenge, "r=");
+        int rounds = HttpText.Number(Field(challenge, "i="), 10000000);
+        var salt = Base64.Decode(Field(challenge, "s=")) ?? new byte[0];
+        if (!nonce.StartsWith(Field(first, "r=")) || nonce.Length <= Field(first, "r=").Length || rounds < 1 || salt.Length == 0) fail Refused("the server sent an invalid challenge");
+        var salted = Kdf.Pbkdf2(HashAlgorithm.SHA256, Utf8.View(_options.Password), salt, rounds, 32);
+        var key = Hmac.Compute(HashAlgorithm.SHA256, salted, "Client Key");
+        var last = $"c=biws,r={nonce}";
+        var all = $"{first},{challenge},{last}";
+        var proof = Hmac.Compute(HashAlgorithm.SHA256, Digest.SHA256(key), all);
+        for (int i = 0; i < proof.Length; i++) proof[i] = (byte)(proof[i] ^ key[i]);
+        wire.Begin('p');
+        wire.PutRaw(Utf8.View($"{last},p={Base64.Encode(proof)}"));
+        wire.End();
+        wire.Send()?;
+        return Base64.Encode(Hmac.Compute(HashAlgorithm.SHA256, Hmac.Compute(HashAlgorithm.SHA256, salted, "Server Key"), all));
+    }
+}
+
+/// Messages of protocol 3.0, on both directions of one connection.
+internal sealed class PostgresWire
+{
+    private Connection _link;
+    private ByteBuffer _out = new();
+    private int _start;
+    private byte[] _in = new byte[16384];
+    private int _from;
+    private int _to;
+    // Body of the current message.
+    private int _at;
+    private int _end;
+    /// `I` when idle, `T` inside a transaction, `E` inside one that failed. 0 when the connection is lost.
+    public byte Status;
+    /// Makes the names of portals.
+    public long Next;
+
+    public PostgresWire(move Connection link) { _link = move link; }
+    ~PostgresWire() { if (Status != 0) { _out.Clear(); Begin('X'); End(); _ = Send(); } }
+    public mut void SetReadTimeout(TimeSpan? limit) { _link.ReadTimeout = limit; }
+
+    // ---- writing ----
+
+    public mut void Begin(byte type) { if (type != 0) _out.Add(type); _start = _out.Length; PutInt(0); }
+    public mut void Begin(char type) => Begin((byte)type);
+    public mut void End()
+    {
+        int n = _out.Length - _start;
+        _out.WriteAt(_start, new byte[] { (byte)(n >> 24 & 255), (byte)(n >> 16 & 255), (byte)(n >> 8 & 255), (byte)(n & 255) }, 0, 4);
+    }
+    public mut void PutByte(byte v) => _out.Add(v);
+    public mut void PutShort(int v) { _out.Add((byte)(v >> 8 & 255)); _out.Add((byte)(v & 255)); }
+    public mut void PutInt(int v) { PutShort(v >> 16 & 0xffff); PutShort(v & 0xffff); }
+    public mut void PutRaw(byte[] v) => _out.Add(v);
+    /// Text ends with a zero, so it cannot have one inside; callers check values that come from outside.
+    public mut void PutText(string v) { _out.Add(v); _out.Add(0); }
+    public mut void Send() fails IoError
+    {
+        var r = _link.Write(_out.Data, 0, _out.Length);
+        _out.Clear();
+        if (r.IsError) Status = 0;
+        (move r)?;
+    }
+
+    // ---- reading ----
+
+    private mut void Need(int count) fails IoError
+    {
+        if (_to - _from >= count) return;
+        if (_in.Length - _from < count)
+        {
+            if (_in.Length >= count) Bytes.Move(mut _in, _from, 0, _to - _from);
+            else
+            {
+                var bigger = new byte[Math.Max(count, _in.Length * 2)];
+                Bytes.Copy(_in, _from, mut bigger, 0, _to - _from);
+                _in = move bigger;
+            }
+            _to -= _from;
+            _from = 0;
+        }
+        while (_to - _from < count)
+        {
+            var got = _link.Read(mut _in, _to, _in.Length - _to);
+            int n = got ?? 0;
+            if (n == 0)
+            {
+                Status = 0;
+                if (got.IsError) _ = (move got)?;
+                fail new IoError(IoErrorKind.UnexpectedEnd, "read from", "the database");
+            }
+            _to += n;
+        }
+    }
+    private int IntAt(int i) => _in[i] << 24 | _in[i + 1] << 16 | _in[i + 2] << 8 | _in[i + 3];
+
+    /// Waits for the next message that is not about the connection itself, and returns its type.
+    public mut byte Receive() fails IoError
+    {
+        while (true)
+        {
+            Need(5)?;
+            byte type = _in[_from];
+            int size = IntAt(_from + 1);
+            if (size < 4 || size > 1 << 30) { Status = 0; fail new IoError(IoErrorKind.InvalidData, "read from", "the database"); }
+            Need(size + 1)?;
+            _at = _from + 5;
+            _end = _from + 1 + size;
+            _from = _end;
+            if (_from == _to) { _from = 0; _to = 0; }
+            // Notices, changed settings and notifications
+            if (type != 'N' && type != 'S' && type != 'A') return type;
+        }
+    }
+    // Reads past the end of a message give zeros, as if the message had ended well.
+    public mut byte GetByte() { if (_at >= _end) return 0; _at++; return _in[_at - 1]; }
+    public mut int GetShort() { int a = GetByte(); return a << 8 | GetByte(); }
+    public mut int GetInt() { if (_end - _at < 4) { _at = _end; return 0; } _at += 4; return IntAt(_at - 4); }
+    public mut byte[] GetBytes(int count) { int n = Math.Max(0, Math.Min(count, _end - _at)); _at += n; return Bytes.Slice(_in, _at - n, n); }
+    public mut string GetString(int count) { int n = Math.Max(0, Math.Min(count, _end - _at)); _at += n; return Utf8.GetString(_in, _at - n, n); }
+    public mut string GetText()
+    {
+        int from = _at;
+        while (_at < _end && _in[_at] != 0) _at++;
+        var text = Utf8.GetString(_in, from, _at - from);
+        _at++;
+        return text;
+    }
+    public mut string GetRest() => GetString(_end - _at);
+
+    public mut SqlError GetError(string statement)
+    {
+        string code = "";
+        string message = "";
+        string detail = "";
+        while (true)
+        {
+            byte field = GetByte();
+            if (field == 0) break;
+            var value = GetText();
+            if (field == 'C') code = move value;
+            else if (field == 'M') message = move value;
+            else if (field == 'D') detail = move value;
+        }
+        var kind = code switch
+        {
+            "23505" => SqlErrorKind.Unique, "23503" => SqlErrorKind.ForeignKey, "23502" => SqlErrorKind.NotNull, "23514" => SqlErrorKind.Check,
+            "40001" or "40P01" or "55P03" or "53300" => SqlErrorKind.Busy, "25006" => SqlErrorKind.ReadOnly, "57014" => SqlErrorKind.Cancelled,
+            _ => (code.Length < 2 ? "".Slice(0, 0) : code.Slice(0, 2)) switch { "42" => SqlErrorKind.Syntax, "08" or "28" or "3D" or "57" => SqlErrorKind.Connection, "22" => SqlErrorKind.Conversion, _ => SqlErrorKind.Other },
+        };
+        return new SqlError(kind, code, detail.Length == 0 ? message : $"{message}: {detail}", statement);
+    }
+
+    // ---- statements ----
+
+    /// Sends a statement with its values. `rows` 0 asks for all of them.
+    public mut void Ask(string text, SqlValue[] args, string portal, int rows, bool sync) fails SqlError
+    {
+        if (Status == 0) fail new SqlError(SqlErrorKind.Connection, "", "the connection to the database was lost");
+        if (args.Length > 65535) fail new SqlError(SqlErrorKind.Syntax, "", "more than 65535 values", text);
+        int count = 0;
+        var numbered = PostgresText.Number(text, mut count);
+        if (numbered.Contains("\0")) fail new SqlError(SqlErrorKind.Syntax, "", "the statement has a zero character", text);
+        if (count > 0 && count != args.Length) fail new SqlError(SqlErrorKind.Syntax, "", $"the statement takes {count} values and got {args.Length}", text);
+        for (int i = 0; i < args.Length; i++) if (args[i] is Text(var t) && t.Contains("\0")) fail new SqlError(SqlErrorKind.Conversion, "", "PostgreSQL does not accept text with a zero character", text);
+
+        Begin('P'); PutText(""); PutText(numbered); PutShort(0); End();
+        Begin('B');
+        PutText(portal); PutText(""); PutShort(0); PutShort(args.Length);
+        for (int i = 0; i < args.Length; i++) Put(args[i]);
+        PutShort(0);
+        End();
+        Begin('D'); PutByte((byte)'P'); PutText(portal); End();
+        More(portal, rows, sync);
+        try { Send()?; } catch (IoError e) { fail Lost(e); }
+    }
+    public mut void More(string portal, int rows, bool sync)
+    {
+        Begin('E'); PutText(portal); PutInt(rows); End();
+        Begin(sync ? 'S' : 'H'); End();
+    }
+    private mut void Put(SqlValue v)
+    {
+        switch (v)
+        {
+            case Null: PutInt(-1); break;
+            case Bool(var b): PutValue(b ? "t" : "f"); break;
+            case Int(var n): PutValue(n.ToString()); break;
+            case Float(var f): PutValue(double.IsNaN(f) ? "NaN" : f - f != 0.0 ? (f > 0.0 ? "Infinity" : "-Infinity") : f.ToString()); break;
+            case Text(var s): PutValue(s); break;
+            case Blob(var b): PutValue("\\x" + Hex.Encode(b)); break;
+        }
+    }
+    private mut void PutValue(string s) { PutInt(s.Length); PutRaw(Utf8.View(s)); }
+    public static SqlError Lost(IoError e) => new SqlError(e.Kind == IoErrorKind.Cancelled ? SqlErrorKind.Cancelled : SqlErrorKind.Connection, "", e.ToString());
+
+    /// Reads to the end of a round, so that another statement can follow.
+    public mut void Settle() fails IoError
+    {
+        while (true) if (Receive()? == 'Z') { Status = GetByte(); return; }
+    }
+
+    /// Names and types from a row description.
+    public mut void GetColumns(mut List<string> names, mut List<int> types)
+    {
+        int n = GetShort();
+        for (int i = 0; i < n; i++)
+        {
+            names.Add(GetText());
+            GetInt(); GetShort();
+            types.Add(GetInt());
+            GetShort(); GetInt(); GetShort();
+        }
+    }
+    public mut List<SqlValue> GetRow(List<int> types)
+    {
+        int n = GetShort();
+        var row = new List<SqlValue>(n);
+        for (int i = 0; i < n; i++)
+        {
+            int size = GetInt();
+            row.Add(size < 0 ? SqlValue.Null : PostgresText.Value(i < types.Count ? types[i] : 0, GetString(size)));
+        }
+        return row;
+    }
+}
+
+[Shareable]
+internal sealed class PostgresSession : SqlSession
+{
+    private readonly Shared<Mutex<PostgresWire>> _wire;
+    public PostgresSession(move Shared<Mutex<PostgresWire>> wire) { _wire = move wire; }
+    public override SqlSession Share() => new PostgresSession(_wire.Share());
+    public override bool IsHealthy => _wire.Value.Lock().Value.Status != 0;
+
+    public override SqlDone Execute(string text, SqlValue[] args) fails SqlError
+    {
+        var cursor = Run(text, args, true)?;
+        while (cursor.Next()?) { }
+        // The server answers a commit of a failed transaction with a rollback, which is not an error for it.
+        if (cursor.Tag == "ROLLBACK" && PostgresText.Same(text, "commit")) fail new SqlError(SqlErrorKind.Other, "", "a statement had failed, so the transaction was undone");
+        return new SqlDone(PostgresText.Changes(cursor.Tag), 0L);
+    }
+    public override SqlCursor Open(string text, SqlValue[] args, bool all) fails SqlError => Run(text, args, all)?;
+
+    private PostgresCursor Run(string text, SqlValue[] args, bool all) fails SqlError
+    {
+        var g = _wire.Value.Lock();
+        // Inside a transaction other statements may come between the parts of a result, so its portal has a name and
+        // each part is a round. Alone on the connection, the round stays open until the result ends.
+        bool shared = g.Value.Status == 'T';
+        string portal = "";
+        if (!all && shared) { g.Value.Next++; portal = $"bsharp_{g.Value.Next}"; }
+        g.Value.Ask(text, args, portal, all ? 0 : PostgresCursor.Part, all || shared)?;
+        var cursor = new PostgresCursor(_wire.Share(), text.Clone(), move portal, !all && !shared);
+        cursor.Load(mut g.Value)?;
+        return cursor;
+    }
+
+    public override void Script(string text) fails SqlError
+    {
+        if (text.Contains("\0")) fail new SqlError(SqlErrorKind.Syntax, "", "the statement has a zero character", text);
+        var g = _wire.Value.Lock();
+        if (g.Value.Status == 0) fail new SqlError(SqlErrorKind.Connection, "", "the connection to the database was lost");
+        SqlError? error = null;
+        try
+        {
+            g.Value.Begin('Q'); g.Value.PutText(text); g.Value.End();
+            g.Value.Send()?;
+            while (true)
+            {
+                byte type = g.Value.Receive()?;
+                if (type == 'E') error = g.Value.GetError(text);
+                if (type == 'Z') { g.Value.Status = g.Value.GetByte(); break; }
+                if (type == 'G') { g.Value.Begin('f'); g.Value.PutText("COPY is not supported here"); g.Value.End(); g.Value.Send()?; }
+            }
+        }
+        // A server that closes the connection says why first.
+        catch (IoError e) { fail error == null ? PostgresWire.Lost(e) : move error; }
+        if (error != null) fail move error;
+    }
+}
+
+internal sealed class PostgresCursor : SqlCursor
+{
+    /// Rows asked for at a time when a result is read in parts.
+    internal const int Part = 256;
+    private readonly Shared<Mutex<PostgresWire>> _wire;
+    private readonly string _text;
+    private readonly string _portal;
+    /// The round is open: the server waits for more requests about this result.
+    private bool _open;
+    private List<int> _types = new();
+    private List<List<SqlValue>> _rows = new();
+    private int _at;
+    private bool _more;
+    public string Tag = "";
+
+    public PostgresCursor(move Shared<Mutex<PostgresWire>> wire, move string text, move string portal, bool open) { _wire = move wire; _text = move text; _portal = move portal; _open = open; }
+
+    public override mut bool Next() fails SqlError
+    {
+        if (_at == _rows.Count)
+        {
+            if (!_more) return false;
+            _rows.Clear();
+            _at = 0;
+            var g = _wire.Value.Lock();
+            if (g.Value.Status == 0) fail new SqlError(SqlErrorKind.Connection, "", "the connection to the database was lost");
+            g.Value.More(_portal, Part, !_open);
+            try { g.Value.Send()?; } catch (IoError e) { fail PostgresWire.Lost(e); }
+            Load(mut g.Value)?;
+            if (_rows.Count == 0) return false;
+        }
+        Row = Memory.Replace(mut _rows[_at], new List<SqlValue>());
+        _at++;
+        return true;
+    }
+
+    /// Receives the rows of one request.
+    public mut void Load(mut PostgresWire wire) fails SqlError
+    {
+        _more = false;
+        SqlError? error = null;
+        try
+        {
+            while (true)
+            {
+                byte type = wire.Receive()?;
+                switch ((char)type)
+                {
+                    case 'T': wire.GetColumns(mut Columns, mut _types); break;
+                    case 'D': _rows.Add(wire.GetRow(_types)); break;
+                    case 's': _more = true; break;
+                    case 'C': Tag = wire.GetText(); break;
+                    case 'E': error = wire.GetError(_text); break;
+                    // COPY needs a conversation of its own.
+                    case 'G': wire.Begin('f'); wire.PutText("COPY is not supported here"); wire.End(); wire.Begin('S'); wire.End(); wire.Send()?; break;
+                    case 'Z': wire.Status = wire.GetByte(); if (error != null) { _more = false; fail move error; } return;
+                    default: break;
+                }
+                if (!_open) continue;
+                if (type == 's') return;
+                if (type == 'C' || type == 'E' || type == 'I') { _open = false; wire.Begin('S'); wire.End(); wire.Send()?; }
+            }
+        }
+        // A server that closes the connection says why first.
+        catch (IoError e) { _more = false; fail error == null ? PostgresWire.Lost(e) : move error; }
+        catch (SqlError e) { fail move e; }
+    }
+
+    ~PostgresCursor()
+    {
+        if (!_more) return;
+        // The rest of the result is not wanted.
+        var g = _wire.Value.Lock();
+        if (g.Value.Status == 0) return;
+        if (_portal.Length > 0) { g.Value.Begin('C'); g.Value.PutByte((byte)'P'); g.Value.PutText(_portal); g.Value.End(); }
+        g.Value.Begin('S'); g.Value.End();
+        if (g.Value.Send().IsOk) _ = g.Value.Settle();
+    }
+}
+
+internal static class PostgresText
+{
+    internal static bool Same(string a, string b) => HttpText.Same(a.Trim(), b);
+
+    /// Rows changed, from `UPDATE 3` or `INSERT 0 1`.
+    internal static long Changes(string tag)
+    {
+        if (tag.StartsWith("SELECT")) return 0;
+        int at = tag.Length;
+        while (at > 0 && tag[at - 1] != ' ') at--;
+        return at == 0 ? 0 : Math.Max(0L, HttpText.LongNumber(tag.Substring(at)));
+    }
+
+    /// Writes each `?` as `$1`, `$2`…, but not inside text, names and comments. `??` is the operator `?`.
+    internal static string Number(string text, mut int count)
+    {
+        if (!text.Contains("?")) return text.Clone();
+        var sb = new StringBuilder();
+        int i = 0;
+        while (i < text.Length)
+        {
+            int end = Skip(text, i);
+            if (end > i) { sb.Append(text.Slice(i, end - i)); i = end; continue; }
+            if (text[i] == '?')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '?') { sb.Append('?'); i += 2; continue; }
+                count++;
+                sb.Append('$');
+                sb.Append(count);
+            }
+            else sb.AppendByte(text[i]);
+            i++;
+        }
+        return sb.ToString();
+    }
+    /// End of the text, name or comment that starts at `i`, or `i` when none does.
+    private static int Skip(string s, int i)
+    {
+        byte c = s[i];
+        byte next = i + 1 < s.Length ? s[i + 1] : (byte)0;
+        if (c == '\'' || c == '"')
+        {
+            bool escapes = c == '\'' && i > 0 && (s[i - 1] | 32) == 'e' && (i == 1 || !IsWord(s[i - 2]));
+            int j = i + 1;
+            while (j < s.Length && s[j] != c) j += escapes && s[j] == '\\' ? 2 : 1;
+            return Math.Min(j + 1, s.Length);
+        }
+        if (c == '-' && next == '-') { int j = i; while (j < s.Length && s[j] != '\n') j++; return j; }
+        if (c == '/' && next == '*')
+        {
+            int depth = 1;
+            int j = i + 2;
+            while (j < s.Length && depth > 0)
+            {
+                bool pair = j + 1 < s.Length;
+                if (pair && s[j] == '*' && s[j + 1] == '/') { depth--; j += 2; }
+                else if (pair && s[j] == '/' && s[j + 1] == '*') { depth++; j += 2; }
+                else j++;
+            }
+            return j;
+        }
+        if (c == '$' && (i == 0 || !IsWord(s[i - 1])))
+        {
+            int j = i + 1;
+            while (j < s.Length && IsWord(s[j]) && !(j == i + 1 && HttpText.IsDigit(s[j]))) j++;
+            if (j >= s.Length || s[j] != '$') return i;
+            var tag = s.Slice(i, j + 1 - i);
+            int end = s.IndexOf(tag, j + 1);
+            return end < 0 ? s.Length : end + tag.Length;
+        }
+        return i;
+    }
+    private static bool IsWord(byte c) => HttpText.IsAlpha(c) || HttpText.IsDigit(c) || c == '_' || c >= 128;
+
+    /// A value from its type and its text form.
+    internal static SqlValue Value(int type, move string text)
+    {
+        switch (type)
+        {
+            case 16: return SqlValue.Bool(text == "t");
+            case 20: case 21: case 23: case 26: return SqlValue.Int(long.Parse(text) ?? 0L);
+            case 700: case 701:
+                if (text == "NaN") return SqlValue.Float(double.NaN);
+                if (text == "Infinity") return SqlValue.Float(double.PositiveInfinity);
+                if (text == "-Infinity") return SqlValue.Float(double.NegativeInfinity);
+                return SqlValue.Float(double.Parse(text) ?? 0.0);
+            case 17: return SqlValue.Blob(text.StartsWith("\\x") ? Hex.Decode(text.Substring(2)) ?? new byte[0] : Utf8.GetBytes(text));
+            // `2026-12-30 16:46:00.5+00`, always in UTC because the connection asks for it
+            case 1114: case 1184:
+                if (text.Length < 19 || text[10] != ' ') return SqlValue.Text(move text);
+                var time = text.Substring(11);
+                if (time.EndsWith("+00")) time = time.Slice(0, time.Length - 3);
+                return SqlValue.Text($"{text.Slice(0, 10)}T{time}Z");
+            default: return SqlValue.Text(move text);
+        }
+    }
+}

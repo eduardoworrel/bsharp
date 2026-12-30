@@ -16,7 +16,9 @@ suite() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & jobs[$name]=$!; }
 suite corlib ./bsharp corlib
 suite programs eng/run-tests.sh
 suite errors python3 eng/run-errors.py
+suite examples eng/run-examples.sh
 suite library ./bsharp test tests/lib
+{ command -v initdb || ls /usr/lib/postgresql/*/bin/initdb; } >/dev/null 2>&1 && suite postgres eng/postgres-tests.sh
 suite cli python3 tests/cli/run.py
 suite tools eng/run-tools.sh
 [ -e /dev/ptmx ] && [ -f eng/run-tty.py ] && suite tty python3 eng/run-tty.py
