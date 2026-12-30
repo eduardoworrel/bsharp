@@ -120,6 +120,9 @@ var r = Task.WithTimeout(TimeSpan.FromSeconds(2.0), () => Fetch(u))?;
 - Two tasks cannot change the same variable: the borrow rules apply across tasks. Share with `Mutex<T>`, `Atomic<T>`, `Channel<T>` or `Shared<T>`.
 - A `service` belongs to one task at a time. A `shareable service` has no `mut` methods and can be used by many.
 - A `static` must be `readonly` and safe to share.
+- Constructors and operators can say `needs`, after the parameters: `public Report(string title) needs Clock : base(title) { … }`. They cannot say `fails`: write a static function that returns the value.
+- A `mut` method can move a value out of a field, or out of a `mut` parameter, when it puts another there before it ends (`BS1019`): `_items = Sorted(move _items);`.
+- `p += 1` on a type with a condition follows the rule of `p = p + 1`: it compiles when the result is proved to meet the condition.
 - Statics get their values in the order they are written, but one whose initializer reads another, itself or through the functions it calls, comes after it. In C# it would read zero. A static that needs its own value does not compile (`BS4004`).
 - Cancelling is cooperative: waits (`Sleep`, `Receive`, `Send`, sockets) end early, and `Task.IsCancelled` tells the rest.
 - WebAssembly has one thread: tasks take turns, and switch where they wait, start or touch an `Atomic` or a lock. A task that only computes keeps the turn. `Task.Yield()` gives it away.

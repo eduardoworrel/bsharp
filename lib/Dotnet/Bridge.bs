@@ -4,13 +4,13 @@ namespace Dotnet;
 using global::System.Runtime.CompilerServices;
 
 /// Capability to use .NET: static members and constructors of .NET types need it.
-public shareable service DotnetRuntime
+[Owned] public shareable service DotnetRuntime
 {
     string Version();
 }
 
 /// The .NET runtime inside this process. Callbacks handed to .NET stop working when the last host is dropped.
-public unsafe layer DotnetHost : DotnetRuntime
+[Owned] public unsafe layer DotnetHost : DotnetRuntime
 {
     /// Finds and starts the installed .NET runtime. Starting it again is cheap.
     public static DotnetHost Start() fails DotnetStartError

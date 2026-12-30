@@ -35,6 +35,11 @@ public sealed class ShapeTraitAttribute : global::System.Attribute { }
 /// `[Skip]` on a member: a Shape leaves it out, so it needs a default value. `[Skip("why")]` before a `test`: does not run it.
 [global::System.AttributeUsage(global::System.AttributeTargets.All)]
 public sealed class SkipAttribute : global::System.Attribute { public SkipAttribute() { } public SkipAttribute(string why) { } }
+/// `needs` and `fails` of a constructor or an operator.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class needsAttribute : global::System.Attribute { public needsAttribute(params global::System.Type[] services) { } }
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class failsAttribute : global::System.Attribute { public failsAttribute(params global::System.Type[] errors) { } }
 /// `@derive(Eq, Json)`.
 [global::System.AttributeUsage(global::System.AttributeTargets.All, AllowMultiple = true)]
 public sealed class deriveAttribute : global::System.Attribute { public deriveAttribute(params global::System.Type[] traits) { } }

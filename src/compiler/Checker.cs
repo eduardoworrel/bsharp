@@ -380,6 +380,7 @@ public sealed class Checker
                 case SDead d: Dead(d.Local); break;
             }
         }
+        if (b.Term is TReturn) Refilled();
         if (b.Term is TReturn && !_b.IsIterator || b.Term is TYield { First: false }) { _returnAt = b.Term.At; Return(); }
         // The item belongs to whoever asked for it.
         if (b.Term is TYield) _s.Held[0] = Held.None;
@@ -579,6 +580,8 @@ public sealed class Checker
             {
                 var loan = _loans[id];
                 if (loan.Param >= 0 && _b.Locals[loan.Param + 1].Symbol?.HasAttribute("OwnedAttribute") == true) continue;
+                // Callbacks may keep the .NET runtime: they stop working when it ends.
+                if ((loan.Param >= 0 ? _b.Locals[loan.Param + 1].Ty : loan.Place?.Ty)?.Bare.Def?.HasAttribute("OwnedAttribute") == true) continue;
                 Report("BS1006", _stmt?.At, null, loan.Param >= 0 ? _b.Locals[loan.Param + 1].Name : loan.Place is { } p ? Name(p) : "a parameter");
                 break;
             }
@@ -657,11 +660,11 @@ public sealed class Checker
                 Read(p);
                 return !p.Ty.HoldsViews ? Held.None : p.IsLocal ? root : Inside(p, root);
             case Use.Move:
-                Movable(p);
+                bool leaves = Movable(p);
                 Read(p);
                 foreach (var (loan, holder) in Active(p.Static is null ? p.Local : -1))
                     if (Overlap(loan.Path, Path(p)) && holder != 0) { Report("BS1004", _stmt?.At, loan, Name(p), HolderName(holder, loan)); break; }
-                if (p.Static is null && p.Projs.All(x => x.Kind is ProjKind.Field or ProjKind.Case or ProjKind.Capture)) _s.Moved = _s.Moved.SetItem(Path(p), _stmt?.At);
+                if (leaves && p.Static is null && p.Projs.All(x => x.Kind is ProjKind.Field or ProjKind.Case or ProjKind.Capture or ProjKind.Deref)) { _s.Moved = _s.Moved.SetItem(Path(p), _stmt?.At); _names[Path(p)] = Name(p); }
                 if (p.IsLocal && p.Static is null) _s.Held[p.Local] = Held.None; // the borrows go with the value
                 return !p.Ty.HoldsViews ? Held.None : p.IsLocal ? root : Inside(p, root);
             case Use.Share or Use.RefShare:
@@ -764,6 +767,8 @@ public sealed class Checker
         }
     }
 
+    private readonly Dictionary<string, string> _names = [];
+
     private void Read(Place p, bool writing = false)
     {
         if (!_reporting || p.Static != null) return;
@@ -817,18 +822,31 @@ public sealed class Checker
         if (!ok) Report("BS1002", _stmt?.At, null, Name(p));
     }
 
-    private void Movable(Place p)
+    /// <returns>Whether the value may leave this place.</returns>
+    private bool Movable(Place p)
     {
-        if (!_reporting) return;
-        if (p.Static != null) { Report("BS1003", _stmt?.At, null, Name(p)); return; }
+        if (p.Static != null) { Report("BS1003", _stmt?.At, null, Name(p)); return false; }
         var t = _b.Locals[p.Local].Ty;
         foreach (var x in p.Projs)
         {
             if (x.Kind == ProjKind.Capture && _b.Once && !x.Ty.IsBorrow) { t = x.Ty; continue; }
-            if (t.IsBorrow) { Report("BS1003", _stmt?.At, null, Name(p)); return; }
-            if (t.Kind == TyKind.Pointer) return;
-            if (x.Kind == ProjKind.Index) { Report("BS1010", _stmt?.At, null, Name(new Place(p.Local, p.Projs[..p.Projs.IndexOf(x)], t))); return; }
+            // A parameter lent as `mut` may be empty for a while: `Refilled` checks that it has a value again at the end.
+            if (t.IsBorrow && !(t.Mut && p.Local > 0 && p.Local <= _b.ParamCount && !p.Projs.Any(y => y.Kind == ProjKind.Capture))) { Report("BS1003", _stmt?.At, null, Name(p)); return false; }
+            if (t.Kind == TyKind.Pointer) return true;
+            if (x.Kind == ProjKind.Index) { Report("BS1010", _stmt?.At, null, Name(new Place(p.Local, p.Projs[..p.Projs.IndexOf(x)], t))); return false; }
             t = x.Ty;
+        }
+        return true;
+    }
+
+    /// <summary>What was moved out of something lent as `mut` has to be there again when the function gives it back.</summary>
+    private void Refilled()
+    {
+        if (!_reporting) return;
+        foreach (var (k, at) in _s.Moved)
+        {
+            int l = int.Parse(k.Split('.')[0]);
+            if (l > 0 && l <= _b.ParamCount && _b.Locals[l].Ty.IsBorrow && !k.Contains(".^")) Report("BS1019", at, null, at is null ? "this" : _names.GetValueOrDefault(k, "this"));
         }
     }
 

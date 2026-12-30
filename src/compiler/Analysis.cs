@@ -81,13 +81,15 @@ public sealed class Analysis
                 if (d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan).StartsWith("await")) a.Diagnostics.Add(Diag.Create("BS9002", d.Location, "await", "a call waits for its result; `fork F(x)` runs it at the same time, and `(move task).Join()` gives what it returned"));
                 continue;
             }
+            if (d.Id == "CS1061" && text.Contains("'Propagate'")) { a.Diagnostics.Add(Diag.Create("BS3003", d.Location)); continue; }
+            if (d.Id is "CS1510" or "CS0192" or "CS0199" or "CS0206" or "CS1605" or "CS1657") { a.Diagnostics.Add(Diag.Create("BS1009", d.Location, d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan))); continue; }
             var diag = new Diag(d.Id, d.Location, text, Hints.For(d, text));
             a.Diagnostics.Add(a.Dotnet?.Explain(diag) ?? diag);
         }
 
         Driver.Step("types and names");
         // A function C# already rejected has an incomplete tree; the others still get every B# check.
-        var broken = a.Diagnostics.Where(d => d.Id.StartsWith("CS")).Select(d => d.Location).ToList();
+        var broken = a.Diagnostics.Where(d => d.Id.StartsWith("CS") || d.Id is "BS1009" or "BS3003").Select(d => d.Location).ToList();
         methods.RemoveAll(m => SymbolFacts.Syntax(m) is { } s && broken.Any(l => l.SourceTree == s.SyntaxTree && l.SourceSpan.IntersectsWith(s.Span)));
         var summaries = new Checker.Summaries(a.Body);
         if (past != null)
@@ -187,6 +189,8 @@ public sealed class Analysis
         static bool Initialized(IFieldSymbol f) => SymbolFacts.Syntax(f.AssociatedSymbol ?? f) is VariableDeclaratorSyntax { Initializer: not null } or PropertyDeclarationSyntax { Initializer: not null };
         foreach (var m in methods.Where(m => m.IsAsync && m.Name != WellKnownMemberNames.TopLevelStatementsEntryPointMethodName))
             Diagnostics.Add(Diag.Create("BS9002", m.Locations[0], "async", "any function can wait: return the value itself, not a `Task`, and start it with `fork` where it should run at the same time"));
+        foreach (var m in methods.Where(SymbolFacts.CannotFail))
+            Diagnostics.Add(Diag.Create("BS9002", m.Locations[0], m.MethodKind == MethodKind.Constructor ? "fails on a constructor" : "fails on an operator", $"write a static function, as in `static {m.ContainingType.Name} Make(…) fails {Signature.ClauseTypes(m, "fails").First()}`"));
         foreach (var m in methods)
         {
             if (m.MethodKind != MethodKind.Ordinary || !Signature.Modifier(m, "mut")) continue;

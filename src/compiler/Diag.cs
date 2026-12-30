@@ -43,6 +43,7 @@ public static class Msg
         ["BS1016"] = ("this value is new, and `{0}` declares a property that gives a borrow", "mark that declaration `[Owned]`: then every version of it gives a new value"),
         ["BS1017"] = ("`{0}` gives a borrow of the value it keeps, and its declaration asks for a new value", "write the getter, as in `get => field.Clone();`"),
         ["BS1018"] = ("`{0}` is only lent for this call, so the function cannot keep it", "keep `{0}.Clone()`, or write the type of the function with a borrow, as in `Action<view T>`"),
+        ["BS1019"] = ("`{0}` was moved out of something that is only lent, and has no value when the function ends", "give it another value on every way out, also when a call fails, or use `Memory.Replace(mut {0}, other)`"),
         ["BS2001"] = ("`{0}` needs service `{1}`, which `{2}` does not declare", "add `needs {1}` to the signature or use `provide`"),
         ["BS2002"] = ("`{0}` does not implement any service", null),
         ["BS2003"] = ("`{0}` declares `needs {1}`, which `{2}` does not", "whoever calls `{2}` has no `{1}` to give: add `needs {1}` there, or make the object with what it uses"),

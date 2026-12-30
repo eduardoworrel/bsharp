@@ -100,6 +100,8 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             boundRight = FixTupleLiteral(locals.NestedVariables, boundRight, deconstruction, deconstructionDiagnostics);
             boundRight = BindToNaturalType(boundRight, diagnostics);
+            // B#: the parts are lent as the whole is.
+            if (boundRight.Type.IsView()) boundRight = CreateConversion(boundRight, ((NamedTypeSymbol)boundRight.Type!).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type, diagnostics);
 
             bool resultIsUsed = resultIsUsedOverride || IsDeconstructionResultUsed(left);
             var assignment = BindDeconstructionAssignment(deconstruction, left, boundRight, locals.NestedVariables, resultIsUsed, deconstructionDiagnostics);

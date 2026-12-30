@@ -1,0 +1,15 @@
+// Items of a query are lent, and so are the parts they are taken apart into.
+var xs = new List<(string N, int A)> { ("x", 3), ("y", 1) };
+foreach (var (n, a) in xs) Console.WriteLine(n);
+foreach (var (n, a) in xs.Where(p => p.A > 1)) Console.WriteLine($"{n} {a}");
+record struct R(string S, (int, string) T); record C(string S, int V);
+List<R> rs = [new("r", (1, "in")), new("q", (2, "ner"))];
+foreach (var (s, (i, t)) in rs.Where(r => r.S != "")) Console.WriteLine($"{s}{i}{t}");
+List<C> cs = [new("c", 4)];
+foreach (var (s, v) in cs.Select(c => c)) Console.WriteLine($"{s}{v}");
+view (string, int) lent = xs[0]; var (k, z) = lent; Console.WriteLine($"{k}{z}");
+Console.WriteLine(xs.Count(p => p is (_, 3)));
+var d = new Dictionary<string, int> { ["one"] = 1 };
+foreach (var (key, value) in d) Console.WriteLine($"{key}={value}");
+foreach (var (key, value) in d.Where(p => p.Value > 0)) Console.WriteLine($"{key}={value}");
+var firsts = xs.Select(p => { var (n, a) = p; return a; }); Console.WriteLine(firsts.Sum());

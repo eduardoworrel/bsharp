@@ -30,6 +30,7 @@ public sealed partial class Lowering
             or IInstanceReferenceOperation or IInterpolatedStringHandlerArgumentPlaceholderOperation or IConditionalAccessInstanceOperation => true,
         IPropertyReferenceOperation p => IsAuto(p) || p.Property.ReturnsByRef || p.Property.ReturnsByRefReadonly,
         IInvocationOperation i => i.TargetMethod.ReturnsByRef || i.TargetMethod.ReturnsByRefReadonly,
+        IImplicitIndexerReferenceOperation i => IsItem(i),
         IParenthesizedOperation p => IsPlace(p.Operand),
         IUnaryOperation { OperatorKind: UnaryOperatorKind.None } => true,
         ISimpleAssignmentOperation => true,
@@ -106,6 +107,17 @@ public sealed partial class Lowering
             }
             case IUnaryOperation { OperatorKind: UnaryOperatorKind.None } u: return Pointee(u.Operand);
             case ISimpleAssignmentOperation a: return AssignTo(a);
+            case IImplicitIndexerReferenceOperation i when IsItem(i):
+            {
+                var (from, position) = FromEnd(i, hoist);
+                if (from.Ty.Bare.Kind == TyKind.Array) return from.Index(position.Local, Ty.Of(i.Type));
+                var getter = ((IPropertySymbol)i.IndexerSymbol).GetMethod!;
+                var item = Call(getter, ReceiverOf(from, getter, _wantMut), [Operand.Of(Use.Copy, position)], KindOf(getter, i.Instance), from.Ty.Bare, i);
+                if (!_wantMut) item = Narrowed(item);
+                var slot = Temp(item.Ty, hoist);
+                Emit(slot, item);
+                return slot;
+            }
             case IConversionOperation c when PassThrough(c) && IsPlace(c.Operand):
                 return PlaceOf(c.Operand, hoist);
         }

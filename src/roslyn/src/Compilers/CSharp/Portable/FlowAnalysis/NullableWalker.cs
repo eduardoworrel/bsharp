@@ -11711,7 +11711,8 @@ namespace Microsoft.CodeAnalysis.CSharp
             }
             if (rightResultOpt is { } rightResult)
             {
-                expr = CreatePlaceholderIfNecessary(expr, rightResult.ToTypeWithAnnotations(compilation));
+                // B#: `expr` already converts a lent tuple to the tuple.
+                expr = CreatePlaceholderIfNecessary(expr, rightResult.Type.IsView() ? ((NamedTypeSymbol)rightResult.Type!).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0] : rightResult.ToTypeWithAnnotations(compilation));
             }
 
             if (expr.Type is NamedTypeSymbol { IsTupleType: true } tupleType)

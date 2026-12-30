@@ -1,0 +1,13 @@
+// Words of C# that B# answers in its own way.
+type Pos = int where value > 0;
+class K { public readonly int A = 1; }
+static void Inc(mut int x) { x++; }
+static void Field() { var k = new K(); Inc(mut k.A); } //! BS1009
+static void Literal() { Inc(mut 5); } //! BS1009
+static int Wrong(int x) => x?; //! BS3003
+static void Dynamic() { dynamic d = 4; Console.WriteLine(d); } //! BS9002
+class E : Exception { }
+class B { public B(int x) fails E { throw new E(); } } //! BS9002
+class C { public static C operator +(C a, C b) fails E { throw new E(); } } //! BS9002
+static void Less() { Pos p = 5; p -= 5; } //! BS4001
+static void Down(Pos p) { var q = p; q--; } //! BS4002

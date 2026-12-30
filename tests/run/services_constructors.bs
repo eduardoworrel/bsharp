@@ -1,0 +1,24 @@
+// Constructors and operators say what services they need.
+service Log { void W(string s); }
+layer Con : Log { public void W(string s) { Console.WriteLine(s); } }
+class B
+{
+    public int V;
+    public B() needs Log { Log.W("b"); }
+    /// With a base call after the clause.
+    public B(int x) needs Log : this() { V = x; Log.W($"b{x}"); }
+    public static B operator +(B a, B b) needs Log { Log.W("op"); return new B(a.V + b.V); }
+    public static explicit operator int(B b) needs Log => b.V + One();
+    static int One() => 1;
+}
+class D : B { public D() needs Log { Log.W("d"); } public D(int y) needs Log : base(y) { } }
+class E2(int k) needs Log { public int K = k; public void Show() needs Log => Log.W($"e{K}"); }
+struct S { public int Q; public S(int q) needs Log { Q = q; Log.W("s"); } }
+provide (new Con())
+{
+    var b = new B(2) + new B(3);
+    Console.WriteLine((int)b);
+    var d = new D(); var e = new D(7);
+    new E2(4).Show();
+    Console.WriteLine(new S(5).Q + e.V);
+}

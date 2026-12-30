@@ -204,7 +204,7 @@ public sealed partial class Lowering
             if (syntax is TypeDeclarationSyntax { BaseList: { } bases } && bases.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault() is { } pb
                 && Model(pb).GetOperation(pb) is IInvocationOperation call) WithTemps(pb, () => Discard(call));
             else if (b.InstanceConstructors.FirstOrDefault(x => x.Parameters.IsEmpty) is { } bc && !IsTrivialBase(bc))
-                Emit(null, new RCall(MethodRef.Of(bc), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(_this))], null, [], Ty.Void));
+                Emit(null, new RCall(MethodRef.Of(bc), CallKind.Direct, [Operand.Of(Use.Mut, LocalPlace(_this))], null, ServicesOf(bc, op ?? _root!), Ty.Void));
         }
     }
 
@@ -445,7 +445,7 @@ public sealed partial class Lowering
         return Operand.Const(null, Ty.Of(service));
     }
 
-    private string OwnerName() => _parent?.OwnerName() ?? (_method.Name == "<Main>$" ? "the program" : _method.Name);
+    private string OwnerName() => _parent?.OwnerName() ?? (_method.Name == "<Main>$" ? "the program" : _method.MethodKind == MethodKind.Constructor ? _method.ContainingType.Name : _method.Name);
 }
 
 /// <summary>Passing conventions derived from the signature.</summary>
@@ -507,11 +507,16 @@ public static class Signature
 
     public static IEnumerable<Ty> ClauseTypes(IMethodSymbol m, string keyword)
     {
-        var clauses = SymbolFacts.Syntax(m) switch { MethodDeclarationSyntax d => d.ConstraintClauses, LocalFunctionStatementSyntax l => l.ConstraintClauses, _ => default };
+        var clauses = SymbolFacts.Syntax(m) switch { MethodDeclarationSyntax d => d.ConstraintClauses, LocalFunctionStatementSyntax l => l.ConstraintClauses, TypeDeclarationSyntax t => t.ConstraintClauses, _ => default };
         foreach (var c in clauses)
             if (c.WhereKeyword.Text == keyword)
                 foreach (var t in c.Constraints.OfType<TypeConstraintSyntax>())
                     if (Models.For(t.SyntaxTree).GetTypeInfo(t.Type).Type is { } ty) yield return Ty.Of(ty);
+        if (SymbolFacts.Syntax(m) is ConstructorDeclarationSyntax or OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax)
+            foreach (var a in ((MemberDeclarationSyntax)SymbolFacts.Syntax(m)!).AttributeLists.SelectMany(l => l.Attributes))
+                if (a.Name is IdentifierNameSyntax { Identifier.ValueText: var name } && name == keyword + "Attribute")
+                    foreach (var x in a.ArgumentList!.Arguments)
+                        if (x.Expression is TypeOfExpressionSyntax of && Models.For(of.SyntaxTree).GetTypeInfo(of.Type).Type is { } ty) yield return Ty.Of(ty);
     }
 
     public static IFieldSymbol? BackingField(IPropertySymbol p)

@@ -24,6 +24,7 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         private readonly int[] _match;
         private readonly int[] _parent;
         private readonly Region[] _region; // with '{'
+        private readonly HashSet<int> _hidden = new();
         private int _tests;
 
         private BSharpTokenRewriter(List<SyntaxToken> src)
@@ -378,9 +379,11 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
 
         private void View(int i)
         {
-            if (K(i - 1) == SyntaxKind.DotToken || !(IsId(i + 1) || SyntaxFacts.IsPredefinedType(K(i + 1)))) return;
+            // `view (string, int) pair`, and not a call of a function named `view`.
+            bool tuple = K(i + 1) == SyntaxKind.OpenParenToken;
+            if (K(i - 1) == SyntaxKind.DotToken || !(tuple || IsId(i + 1) || SyntaxFacts.IsPredefinedType(K(i + 1)))) return;
             int end = ScanType(i + 1);
-            if (end < 0) return;
+            if (end < 0 || tuple && !IsId(end) && !(K(end) == SyntaxKind.GreaterThanToken && K(i - 1) == SyntaxKind.LessThanToken)) return;
             var q = Qualified("View");
             Before(i, q.Take(4).ToArray());
             _replace[i] = AsId(_src[i], "View");
@@ -458,7 +461,8 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
                 if (K(j) != SyntaxKind.CommaToken) break;
                 j++;
             }
-            if (T(i) == "needs") return;
+            if (T(i) == "needs" && !IsSpecialMember(head)) return;
+            if (IsSpecialMember(head)) { ClauseOfSpecialMember(i, j, errors); return; }
 
             // Return type: between the modifiers and the name.
             int name = _match[head] - 1;
@@ -510,6 +514,36 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             if (!isVoid) return;
             while (j < Count && K(j) is not (SyntaxKind.OpenBraceToken or SyntaxKind.SemicolonToken or SyntaxKind.EqualsGreaterThanToken)) j++;
             if (K(j) == SyntaxKind.OpenBraceToken && _match[j] > j) CompleteVoidBody(j, _match[j]);
+        }
+
+        /// <summary>Constructor or operator: C# has no place for clauses there.</summary>
+        private bool IsSpecialMember(int head)
+        {
+            int open = _match[head];
+            for (int j = ItemStart(open); j < open; j++) if (K(j) == SyntaxKind.OperatorKeyword) return true;
+            if (!IsId(open - 1) || RegionOf(open) != Region.Type) return false;
+            int before = open - 2;
+            return SyntaxFacts.IsAccessibilityModifier(K(before)) || K(before) is SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken or SyntaxKind.SemicolonToken or SyntaxKind.CloseBracketToken && K(_match[before] - 1) is SyntaxKind.OpenBraceToken or SyntaxKind.CloseBraceToken or SyntaxKind.SemicolonToken
+                || K(before) == SyntaxKind.UnsafeKeyword;
+        }
+
+        /// <summary>`C() needs Log { }` becomes `[needsAttribute(typeof(Log))] C() { }`, and the text of the clause stays as trivia.</summary>
+        private void ClauseOfSpecialMember(int i, int end, List<(int from, int to)> types)
+        {
+            int start = ItemStart(_match[ClauseHead(i)]);
+            var t = new List<SyntaxToken> { Syn(SyntaxKind.OpenBracketToken), Id(T(i) + "Attribute"), Syn(SyntaxKind.OpenParenToken) };
+            foreach (var (from, to) in types)
+            {
+                if (t.Count > 3) t.Add(Syn(SyntaxKind.CommaToken));
+                t.Add(Syn(SyntaxKind.TypeOfKeyword));
+                t.Add(Syn(SyntaxKind.OpenParenToken));
+                t.AddRange(Ghosts(from, to));
+                t.Add(Syn(SyntaxKind.CloseParenToken));
+            }
+            t.Add(Syn(SyntaxKind.CloseParenToken));
+            t.Add(Syn(SyntaxKind.CloseBracketToken));
+            Before(start, t.ToArray());
+            for (int k = i; k < end; k++) _hidden.Add(k);
         }
 
         private void CompleteVoidBody(int open, int close)
@@ -767,8 +801,25 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         private List<SyntaxToken> Build()
         {
             var r = new List<SyntaxToken>(Count + 64);
+            var hidden = new List<GreenNode>();
             for (int i = 0; i < Count; i++)
             {
+                if (_hidden.Contains(i))
+                {
+                    if (_src[i].LeadingTrivia.Node is { } lead) hidden.Add(lead);
+                    hidden.Add(SyntaxTrivia.Create(SyntaxKind.MultiLineCommentTrivia, _src[i].Text));
+                    if (_src[i].TrailingTrivia.Node is { } trail) hidden.Add(trail);
+                    continue;
+                }
+                if (hidden.Count > 0)
+                {
+                    if (_src[i].LeadingTrivia.Node is { } own) hidden.Add(own);
+                    var next = _replace[i] ?? _src[i];
+                    r.Add(next.TokenWithLeadingTrivia(Microsoft.CodeAnalysis.Syntax.InternalSyntax.SyntaxList.List(hidden.ToArray())));
+                    hidden.Clear();
+                    if (_after[i] is { } more) r.AddRange(more);
+                    continue;
+                }
                 if (_before[i] is { } b) r.AddRange(b);
                 r.Add(_replace[i] ?? _src[i]);
                 if (_after[i] is { } a) r.AddRange(a);

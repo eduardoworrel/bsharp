@@ -513,7 +513,7 @@ public sealed partial class Lowering
             var text = Text(held);
             Emit(null, new RNative("bs_unhandled", [text], Ty.Void));
         }
-        else Report("BS3001", at, error.Ty, OwnerName());
+        else if (_method is null || !SymbolFacts.CannotFail(_method)) Report("BS3001", at, error.Ty, OwnerName());
         CleanupTo(0, true);
         Goto(_exit);
         _cur = NewBlock();

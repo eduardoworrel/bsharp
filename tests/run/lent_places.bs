@@ -1,0 +1,26 @@
+// Something lent as `mut` can be empty for a while inside the function.
+class E1 : Exception { }
+class Node { public int V; public Node? Next; public Node(int v) { V = v; } }
+class Holder
+{
+    private List<int>? _l = new() { 1 };
+    private string _a = "a".Clone(), _b = "b".Clone();
+    private Node? _head;
+    public mut int Go() { _l = Pass(move _l); return _l!.Count; }
+    static List<int>? Pass(move List<int>? l) => l;
+    public mut void Swap() { var t = move _a; _a = move _b; _b = move t; }
+    public mut void Swap2() { (_a, _b) = (move _b, move _a); }
+    public string Text() => _a + _b;
+    public mut void Push(int v) { var n = new Node(v); n.Next = move _head; _head = move n; }
+    public mut void Reverse()
+    {
+        Node? done = null; Node? left = move _head; _head = null;
+        while (left != null) { var next = move left.Next; left.Next = move done; done = move left; left = move next; }
+        _head = move done;
+    }
+    public int Sum() { int s = 0; int i = 1; var n = _head; while (n != null) { s = s * 10 + n.V; n = n.Next; } return s; }
+}
+static void Turn(mut string s) { var t = move s; s = t + "!"; }
+var h = new Holder(); Console.WriteLine(h.Go()); h.Swap(); Console.WriteLine(h.Text()); h.Swap2(); Console.WriteLine(h.Text());
+h.Push(1); h.Push(2); h.Push(3); Console.WriteLine(h.Sum()); h.Reverse(); Console.WriteLine(h.Sum());
+string w = "w".Clone(); Turn(mut w); Console.WriteLine(w);

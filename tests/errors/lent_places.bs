@@ -1,0 +1,22 @@
+// What is lent as `mut` can be empty for a while, but not when the function gives it back.
+class Oops : Exception { }
+class Box
+{
+    private string _a = "a".Clone();
+    private List<string> _l = [];
+    static string Make(move string s) fails Oops { if (s.Length > 3) throw new Oops(); return s; }
+    static string Same(move string s) => s;
+    void Show() => Console.WriteLine(_a);
+    public mut void Fine() { _a = Same(move _a); }
+    public mut void Leaves() { var t = move _a; } //! BS1019
+    public mut void Sometimes(bool b) { var t = move _a; if (b) _a = move t; } //! BS1019
+    public mut void Fails() fails Oops { _a = Make(move _a)?; } //! BS1019
+    public mut void Seen() { var t = move _a; Show(); _a = move t; } //! BS1001
+    public mut void Twice() { var t = move _a; var u = move _a; _a = move t; } //! BS1001
+    public mut void Kept() { view string v = _a; var t = move _a; Console.WriteLine(v); _a = move t; } //! BS1004
+    public mut void Item() { var t = move _l[0]; _l[0] = move t; } //! BS1003
+    public void Shared() { var t = move _a; } //! BS1003
+    public mut void Through() { ref string r = ref _a; var t = move r; } //! BS1003
+    public mut void Lent() { Action f = () => { var t = move _a; }; f(); } //! BS1003
+}
+static void Param(mut string s) { var t = move s; } //! BS1019

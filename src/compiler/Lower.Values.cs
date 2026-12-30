@@ -77,6 +77,7 @@ public sealed partial class Lowering
         }
         if (IsPlace(op)) return new RUse(Borrow(PlaceOf(op)));
         if (op is ITypeOfOperation) Report("BS9002", op, "typeof", "there is no reflection: use a type parameter, `nameof`, a `switch` on the value, or a trait with `@derive`");
+        else if (op.Syntax.DescendantNodesAndSelf().Any(n => Model(n).GetTypeInfo(n).Type is IDynamicTypeSymbol)) Report("BS9002", op, "dynamic", "the compiler checks every type: use a type parameter, an interface, or an `enum` whose cases hold the possible values");
         else Report("BS9001", op, op.Kind + " (" + op.Syntax.Kind() + ")");
         return new RDefault(ty);
     }
@@ -136,7 +137,7 @@ public sealed partial class Lowering
             t = Temp(ty);
             Emit(t, new RDefault(ty));
             if (!(ctor.IsImplicitlyDeclared && ctor.Parameters.IsEmpty))
-                Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.RefMut, t), .. args], null, [], Ty.Void));
+                Emit(null, new RCall(MethodRef.Of(ctor), CallKind.Direct, [Operand.Of(Use.RefMut, t), .. args], null, ServicesOf(ctor, o), Ty.Void));
             else StartsAsDefault(o, ty);
         }
         if (o.Initializer != null) Initialize(t, o.Initializer);
@@ -472,34 +473,39 @@ public sealed partial class Lowering
     }
 
     /// <summary>x[^1] and x[a..b] on types with Length/Count.</summary>
+    /// <summary>`xs[^1]` is one of the items, which can change, and not a part or a computed value.</summary>
+    private static bool IsItem(IImplicitIndexerReferenceOperation i) => Unconverted(i.Argument) is not IRangeOperation && (i.IndexerSymbol is IPropertySymbol { ReturnsByRef: true } or IPropertySymbol { ReturnsByRefReadonly: true } || Ty.Of(i.Instance.Type).Bare.Kind == TyKind.Array);
+
+    private Operand LengthOf(Place recv, IImplicitIndexerReferenceOperation i)
+    {
+        if (recv.Ty.Bare.Kind == TyKind.Array) return Operand.Of(Use.Copy, Hold(new RArrayLength(recv)));
+        var g = ((IPropertySymbol)i.LengthSymbol).GetMethod!;
+        return Operand.Of(Use.Copy, Hold(Call(g, ReceiverOf(recv, g), [], KindOf(g, i.Instance), recv.Ty.Bare, i)));
+    }
+
+    /// <summary>The collection of `xs[^n]`, and the position counted from its start.</summary>
+    private (Place From, Place Position) FromEnd(IImplicitIndexerReferenceOperation i, bool hoist = false)
+    {
+        var recv = Strip(PlaceOf(i.Instance, hoist));
+        return (recv, Hold(new RUse(FromEnd(i.Argument, () => LengthOf(recv, i)))));
+    }
+
     private Rvalue ImplicitIndexer(IImplicitIndexerReferenceOperation i)
     {
-        var inst = i.Instance;
-        var recv = Strip(PlaceOf(inst));
-        Operand Len()
+        if (Unconverted(i.Argument) is not IRangeOperation r)
         {
-            if (recv.Ty.Bare.Kind == TyKind.Array) return Operand.Of(Use.Copy, Hold(new RArrayLength(recv)));
-            var g = ((IPropertySymbol)i.LengthSymbol).GetMethod!;
-            return Operand.Of(Use.Copy, Hold(Call(g, ReceiverOf(recv, g), [], KindOf(g, inst), recv.Ty.Bare, i)));
+            var (from, position) = FromEnd(i);
+            var getter = ((IPropertySymbol)i.IndexerSymbol).GetMethod!;
+            return Call(getter, ReceiverOf(from, getter), [Operand.Of(Use.Copy, position)], KindOf(getter, i.Instance), from.Ty.Bare, i);
         }
-        var len = Len();
+        var recv = Strip(PlaceOf(i.Instance));
+        var len = LengthOf(recv, i);
         Operand Offset(IOperation? e, Operand missing) => e is null ? missing : FromEnd(e, () => len);
-        if (Unconverted(i.Argument) is IRangeOperation r)
-        {
-            var from = Offset(r.LeftOperand, Operand.Const(0, Ty.I32));
-            var to = Offset(r.RightOperand, len);
-            var count = Operand.Of(Use.Copy, Hold(new RBin("-", to, from, Ty.I32, true, Ty.I32)));
-            var m = (IMethodSymbol)i.IndexerSymbol;
-            return Call(m, ReceiverOf(recv, m), [from, count], KindOf(m, inst), recv.Ty.Bare, i);
-        }
-        var at = Offset(i.Argument, len);
-        if (recv.Ty.Bare.Kind == TyKind.Array)
-        {
-            var ix = Hold(new RUse(at));
-            return new RUse(Borrow(recv.Index(ix.Local, recv.Ty.Bare.Elem!)));
-        }
-        var getter = ((IPropertySymbol)i.IndexerSymbol).GetMethod!;
-        return Call(getter, ReceiverOf(recv, getter), [at], KindOf(getter, inst), recv.Ty.Bare, i);
+        var first = Offset(r.LeftOperand, Operand.Const(0, Ty.I32));
+        var end = Offset(r.RightOperand, len);
+        var count = Operand.Of(Use.Copy, Hold(new RBin("-", end, first, Ty.I32, true, Ty.I32)));
+        var m = (IMethodSymbol)i.IndexerSymbol;
+        return Call(m, ReceiverOf(recv, m), [first, count], KindOf(m, i.Instance), recv.Ty.Bare, i);
     }
 
     /// <summary>Position given by an index expression: a number, `^n` or an Index value.</summary>
@@ -682,6 +688,16 @@ public sealed partial class Lowering
             Emit(null, Call(set, recv is null ? null : ReceiverOf(recv, set), [.. args, now.Ty.IsCopy ? Operand.Of(Use.Copy, now) : Operand.Of(Use.Move, now)], p.Instance is null ? CallKind.Direct : KindOf(set, p.Instance), recv?.Ty.Bare, target));
             return new RUse(Borrow(returnOld ? old : now));
         }
+        if (target is IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol { SetMethod: { } put, GetMethod: { } take } } e && !IsItem(e))
+        {
+            _wantMut = true;
+            var (from, position) = FromEnd(e);
+            _wantMut = false;
+            var old = Hold(Call(take, ReceiverOf(from, take), [Operand.Of(Use.Copy, position)], KindOf(take, e.Instance), from.Ty.Bare, target));
+            var now = Hold(change(Borrow(old)));
+            Emit(null, Call(put, ReceiverOf(from, put), [Operand.Of(Use.Copy, position), Operand.Of(now.Ty.IsCopy ? Use.Copy : Use.Move, now)], KindOf(put, e.Instance), from.Ty.Bare, target));
+            return new RUse(Borrow(returnOld ? old : now));
+        }
         var at = MutPlaceOf(target);
         Place? before = returnOld && at.Ty.IsCopy ? Hold(new RUse(Operand.Of(Use.Copy, at))) : null;
         var v = change(Borrow(at));
@@ -702,6 +718,11 @@ public sealed partial class Lowering
     private Rvalue Increment(IIncrementOrDecrementOperation i)
     {
         var ty = Ty.Of(i.Target.Type).Bare;
+        if (i.OperatorMethod is null && ty.Def.IsRefinement())
+        {
+            var number = ty.OwnFields[0].Type;
+            return Update(i.Target, i.IsPostfix, old => Refined(Arith(i.Kind == OperationKind.Increment ? "+" : "-", ValueOf(old), number, Operand.Const(1, number), number, i.IsChecked, i), ty, i));
+        }
         return Update(i.Target, i.IsPostfix, old => i.OperatorMethod is { } m
             ? Call(m, null, [old], CallKind.Direct, null, i)
             : Arith(i.Kind == OperationKind.Increment ? "+" : "-", old, ty, Operand.Const(1, ty.Kind == TyKind.Pointer ? Ty.I32 : ty), ty, i.IsChecked, i));
@@ -731,8 +752,27 @@ public sealed partial class Lowering
         }
         var vt = Ty.Of(c.Value.Type).Bare;
         var v = Snapshot(Eval(c.Value, vt), HasEffects(c.Target));
+        if (c.InConversion.MethodSymbol is { } read && c.OutConversion.MethodSymbol is { } write)
+        {
+            var number = Ty.Of(read.ReturnType);
+            return Update(c.Target, false, old => Through(write, Arith(BinOp(c.OperatorKind), Through(read, old, c), number, v, vt, c.IsChecked, c), ty, c));
+        }
         return Update(c.Target, false, old => Arith(BinOp(c.OperatorKind), old, ty, v, vt, c.IsChecked, c));
     }
+
+    private Operand ValueOf(Operand refined)
+    {
+        var p = refined.Place ?? Hold(new RUse(refined));
+        return Operand.Of(Use.Copy, Strip(p).Field("f_Value", refined.Ty.Bare.OwnFields[0].Type));
+    }
+
+    /// <summary>`x += 1` where the type of `x` converts to a number and back.</summary>
+    private Operand Through(IMethodSymbol read, Operand old, IOperation at)
+        => old.Ty.Bare.Def.IsRefinement() ? ValueOf(old) : Operand.Of(Use.Copy, Hold(Call(read, null, [old], CallKind.Direct, null, at)));
+    private Rvalue Through(IMethodSymbol write, Rvalue now, Ty ty, IOperation at)
+        => ty.Def.IsRefinement() ? Refined(now, ty, at) : Call(write, null, [Borrowish(Hold(now))], CallKind.Direct, null, at);
+    private Rvalue Refined(Rvalue now, Ty ty, IOperation at)
+        => Checked(Hold(now), ty.Def!.GetMembers("Check").OfType<IMethodSymbol>().First(), ty, at.Syntax, false);
 
     private Rvalue CoalesceAssign(ICoalesceAssignmentOperation c)
     {
@@ -779,6 +819,16 @@ public sealed partial class Lowering
             Operand? recv = p.Instance is null ? null : Receiver(p.Instance, set);
             Emit(null, Call(set, recv, [.. Arguments(set, p.Arguments), value], p.Instance is null ? CallKind.Direct : KindOf(set, p.Instance), p.Instance is null ? null : Ty.Of(p.Instance.Type).Bare, a));
             return value.Place ?? Hold(new RDefault(Ty.ViewOf(ty)));
+        }
+        if (target is IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol { SetMethod: { } put } } e && !IsItem(e))
+        {
+            var given = Snapshot(Eval(a.Value, ty), true);
+            var saved = _wantMut;
+            _wantMut = true;
+            var (from, position) = FromEnd(e);
+            _wantMut = saved;
+            Emit(null, Call(put, ReceiverOf(from, put), [Operand.Of(Use.Copy, position), given], KindOf(put, e.Instance), from.Ty.Bare, a));
+            return given.Place ?? Hold(new RDefault(Ty.ViewOf(ty)));
         }
         if (target is ILocalReferenceOperation lr && Strip(Variable(lr.Local)) is { Ty.Kind: TyKind.View } view && !ty.IsBorrow)
         {
@@ -1001,7 +1051,12 @@ public sealed partial class Lowering
             Assign(r.Field("f_Value", from), Take(v), true);
             return new RUse(Take(r));
         }
-        _cur.Stmts.Add(new SRefine(v, ty, !c.IsImplicit) { At = c.Operand.Syntax });
+        return Checked(v, check, ty, c.Operand.Syntax, !c.IsImplicit);
+    }
+
+    private Rvalue Checked(Place v, IMethodSymbol check, Ty ty, SyntaxNode at, bool isExplicit)
+    {
+        _cur.Stmts.Add(new SRefine(v, ty, isExplicit) { At = at });
         var ok = Hold(new RCall(MethodRef.Of(check), CallKind.Direct, [Borrow(v)], null, [], Ty.Bool));
         Block good = NewBlock(), bad = NewBlock();
         Branch(Operand.Of(Use.Copy, ok), good, bad);
@@ -1011,7 +1066,7 @@ public sealed partial class Lowering
         _cur = good;
         var t = Temp(ty);
         Emit(t, new RDefault(ty));
-        Assign(t.Field("f_Value", from), Take(v), true);
+        Assign(t.Field("f_Value", v.Ty), Take(v), true);
         return new RUse(Take(t));
     }
 

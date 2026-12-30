@@ -437,6 +437,9 @@ public static class SymbolFacts
 
     public static bool IsShareableService(this ITypeSymbol? t) => t.IsService() && ((Microsoft.CodeAnalysis.CSharp.Syntax.InterfaceDeclarationSyntax)Syntax(t!)!).Modifiers.Any(m => m.Text == "shareable");
 
+    /// <summary>A constructor or an operator that says `fails`: neither can give an error back.</summary>
+    public static bool CannotFail(IMethodSymbol m) => m.MethodKind is MethodKind.Constructor or MethodKind.UserDefinedOperator or MethodKind.Conversion && Signature.ClauseTypes(m, "fails").Any();
+
     public static bool IsRefinement(this ITypeSymbol? t) => t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n
         && Syntax(n) is Microsoft.CodeAnalysis.CSharp.Syntax.StructDeclarationSyntax { Keyword.Text: "type" };
 

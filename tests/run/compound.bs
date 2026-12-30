@@ -1,0 +1,20 @@
+// `+=`, `++` and `xs[^1]` on types that convert, and on items that a collection lends or computes.
+type Pos = int where value > 0;
+type Small = byte where value < 200;
+struct M(int c) { public int C = c; public static implicit operator int(M m) => m.C; public static implicit operator M(int c) => new M(c); }
+class H { public Pos P = 3; public Pos Q { get; set; } = 4; }
+static Pos Grow(Pos p) { if (p < 100) p += 5; return p; }
+Pos p = 5; p += 5; p *= 2; p++; ++p; var old = p++; Console.WriteLine($"{p} {old}");
+Pos[] a = [3]; a[0] = (Pos)(a[0] + 4); Console.WriteLine(a[0]);
+var h = new H(); h.P = 6; if (h.Q < 9) h.Q += 2; Console.WriteLine($"{h.P} {h.Q}");
+Small s = 7; s += 3; s++; Console.WriteLine(s);
+M m = 4; m += 3; Console.WriteLine(m.C);
+Console.WriteLine(Grow(7));
+List<int> l = [4, 5]; Console.WriteLine(l[^1]); l[^1] = 9; l[^2] += 1; Console.WriteLine($"{l[0]} {l[1]}");
+List<string> n = ["a", "b"]; Console.WriteLine(n[^1]); n[^1] = "z"; Console.WriteLine(n[1]);
+class Ring { int[] _d = [1, 2, 3]; public int Count => 3; public int this[int i] { get => _d[i]; set { Console.Write($"set{i} "); _d[i] = value; } } }
+var ring = new Ring(); ring[^1] = 7; ring[^3] += 4; ring[^2]++; Console.WriteLine($"{ring[0]} {ring[^2]} {ring[^1]}");
+string[] ar = ["p", "q"]; ar[^1] = "w"; ar[^2] += "!"; Console.WriteLine(ar[0] + ar[1]);
+"hello"[^1].ToString().Length.ToString(); Console.WriteLine("hello"[^1]); Console.WriteLine("hello"[1..^1]);
+static ref string Last(mut List<string> x) => ref x[^1];
+Last(mut n) = "fin"; Console.WriteLine(n[^1].Length + n[^1]);
