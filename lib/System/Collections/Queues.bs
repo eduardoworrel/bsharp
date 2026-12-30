@@ -222,7 +222,7 @@ internal sealed unsafe class StackSeq<T>(view List<T> items) : Seq<view T>
 }
 
 /// Gives back the item with the lowest priority value first; equal priorities come out in the order they went in.
-public sealed class PriorityQueue<T, P>
+public sealed class PriorityQueue<T, P> : ICloneable<PriorityQueue<T, P>>
 {
     private List<(T Item, P Priority, long Order)> _heap = new();
     private long _next;
@@ -250,23 +250,46 @@ public sealed class PriorityQueue<T, P>
         }
     }
 
+    public mut void EnqueueRange(move Seq<(T Item, P Priority)> pairs)
+    {
+        while (pairs.Next() is Some(var pair)) { var (item, priority) = move pair; Enqueue(move item, move priority); }
+    }
+
     public mut Option<T> Dequeue()
     {
+        if (DequeueEntry() is Some(var (item, priority))) return Option<T>.Some(move item);
+        return Option<T>.None;
+    }
+
+    /// Next item and its priority, with ownership of both.
+    public mut Option<(T Item, P Priority)> DequeueEntry()
+    {
         int last = _heap.Count - 1;
-        if (last < 0) return Option<T>.None;
+        if (last < 0) return Option<(T Item, P Priority)>.None;
         _heap.Swap(0, last);
         var (item, priority, order) = _heap.RemoveAt(last);
-        int i = 0;
+        SiftDown(0);
+        return Option<(T Item, P Priority)>.Some((move item, move priority));
+    }
+
+    private mut void SiftDown(int i)
+    {
         while (true)
         {
             int child = 2 * i + 1;
-            if (child >= last) break;
-            if (child + 1 < last && Before(child + 1, child)) child++;
+            if (child >= _heap.Count) break;
+            if (child + 1 < _heap.Count && Before(child + 1, child)) child++;
             if (!Before(child, i)) break;
             _heap.Swap(i, child);
             i = child;
         }
-        return Option<T>.Some(move item);
+    }
+
+    /// Removes every item the function accepts; the others keep their order.
+    public mut void RemoveAll(Func<T, P, bool> test)
+    {
+        _heap.RemoveAll(((T Item, P Priority, long Order) e) => test(e.Item, e.Priority));
+        for (int i = _heap.Count / 2 - 1; i >= 0; i--) SiftDown(i);
     }
 
     /// Next item and its priority, without removing it.
@@ -277,4 +300,42 @@ public sealed class PriorityQueue<T, P>
     }
 
     public mut void Clear() => _heap.Clear();
+
+    /// Every item and its priority, in no particular order. `Drain` gives them in order.
+    public Seq<(view T Item, view P Priority)> Iter() => new PrioritySeq<T, P>(this);
+    internal view T ItemAt(int i) => _heap[i].Item;
+    internal view P PriorityAt(int i) => _heap[i].Priority;
+    /// Empties the queue into a sequence that owns the items, in the order `Dequeue` gives.
+    public move Seq<T> Drain() => new PriorityDrain<T, P>(move this);
+
+    public PriorityQueue<T, P> Clone()
+    {
+        var copy = new PriorityQueue<T, P>();
+        copy._heap = _heap.Clone();
+        copy._next = _next;
+        return copy;
+    }
+}
+
+internal sealed unsafe class PriorityDrain<T, P>(move PriorityQueue<T, P> queue) : Seq<T>
+{
+    private PriorityQueue<T, P> _queue = move queue;
+    internal override mut bool Advance(T* slot)
+    {
+        if (_queue.Dequeue() is not Some(var item)) return false;
+        Raw.Put(slot, move item);
+        return true;
+    }
+}
+
+internal sealed unsafe class PrioritySeq<T, P>(view PriorityQueue<T, P> queue) : Seq<(view T Item, view P Priority)>
+{
+    private int _at;
+    internal override mut bool Advance((view T Item, view P Priority)* slot)
+    {
+        if (_at >= queue.Count) return false;
+        Raw.Put(slot, (queue.ItemAt(_at), queue.PriorityAt(_at)));
+        _at++;
+        return true;
+    }
 }
