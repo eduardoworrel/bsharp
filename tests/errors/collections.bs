@@ -42,3 +42,8 @@ static void TakenView() { var a = Names(); var d = new Dictionary<int, view stri
 static void SetOfViews() { var a = Names(); var h = new HashSet<view string>(); h.Add(a[0]); var c = h.Clone(); h.Clear(); a.Clear(); Console.WriteLine(c.Count); } //! BS1004
 static void FoldedViews() { var a = Names(); var c = a.Aggregate(new List<view string>(), (t, x) => { t.Add(x); return t; }); a.Clear(); Console.WriteLine(c.Count); } //! BS1004
 static void UnfoldedView() { var a = Names(); var q = Enumerable.Unfold(0, n => Option.Some(((view string)a[0], n + 1))).Take(3).ToList(); a.Clear(); Console.WriteLine(q.Count); } //! BS1004
+static void SortedEntryGone() { var d = new SortedDictionary<int, string>(); var v = d.First(); d.Clear(); Console.WriteLine(v.IsSome); } //! BS1004
+static void SortedRangeGone() { var d = new SortedDictionary<int, string>(); var q = d.Range(1, 2); d.Set(1, "a"); Console.WriteLine(q.Count()); } //! BS1004
+static void SortedSetWalk() { var s = new SortedSet<string>(); foreach (var x in s) s.Add(x.Clone()); } //! BS1004
+static void SortedValueGone() { var d = new SortedDictionary<int, string>(); view string v = d[1]; d.Remove(1); Console.WriteLine(v); } //! BS1004
+static void HeapWalkGone() { var q = new PriorityQueue<string, int>(); var w = q.Iter(); q.Clear(); Console.WriteLine(w.Count()); } //! BS1004

@@ -121,10 +121,30 @@ public abstract unsafe class Seq<T>
         return set;
     }
 
+    public mut SortedSet<T> ToSortedSet()
+    {
+        var set = new SortedSet<T>();
+        while (Next() is Some(var item)) set.Add(move item);
+        return set;
+    }
+
     /// Repeated keys end the program, as in `Dictionary.Add`.
     public mut Dictionary<K, V> ToDictionary<K, V>(Mapper<T, K> key, Mapper<T, V> value)
     {
         var map = new Dictionary<K, V>();
+        while (MoveNext())
+        {
+            K k = key(Structural.Copy(_slot));
+            _full = false;
+            map.Add(move k, value(Raw.Take(_slot)));
+        }
+        return map;
+    }
+
+    /// Repeated keys end the program, as in `SortedDictionary.Add`.
+    public mut SortedDictionary<K, V> ToSortedDictionary<K, V>(Mapper<T, K> key, Mapper<T, V> value)
+    {
+        var map = new SortedDictionary<K, V>();
         while (MoveNext())
         {
             K k = key(Structural.Copy(_slot));

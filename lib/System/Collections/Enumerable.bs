@@ -96,7 +96,9 @@ public static unsafe class Enumerable
     public static List<T> ToList<T>(this IEnumerable<T> xs) => xs.Iter().ToList();
     public static T[] ToArray<T>(this IEnumerable<T> xs) => xs.Iter().ToArray();
     public static HashSet<T> ToHashSet<T>(this IEnumerable<T> xs) => xs.Iter().ToHashSet();
+    public static SortedSet<T> ToSortedSet<T>(this IEnumerable<T> xs) => xs.Iter().ToSortedSet();
     public static Dictionary<K, V> ToDictionary<T, K, V>(this IEnumerable<T> xs, Mapper<T, K> key, Mapper<T, V> value) => xs.Iter().ToDictionary(key, value);
+    public static SortedDictionary<K, V> ToSortedDictionary<T, K, V>(this IEnumerable<T> xs, Mapper<T, K> key, Mapper<T, V> value) => xs.Iter().ToSortedDictionary(key, value);
     public static int Count<T>(this IEnumerable<T> xs) => xs.Iter().Count();
     public static int Count<T>(this IEnumerable<T> xs, Func<T, bool> test) => xs.Iter().Count(test);
     public static bool Any<T>(this IEnumerable<T> xs) => xs.Iter().Any();
@@ -148,7 +150,9 @@ public static unsafe class Enumerable
     public static List<view T> ToList<T>(this T[] xs) => xs.Iter().ToList();
     public static View<T>[] ToArray<T>(this T[] xs) => xs.Iter().ToArray();
     public static HashSet<view T> ToHashSet<T>(this T[] xs) => xs.Iter().ToHashSet();
+    public static SortedSet<view T> ToSortedSet<T>(this T[] xs) => xs.Iter().ToSortedSet();
     public static Dictionary<K, V> ToDictionary<T, K, V>(this T[] xs, Mapper<view T, K> key, Mapper<view T, V> value) => xs.Iter().ToDictionary(key, value);
+    public static SortedDictionary<K, V> ToSortedDictionary<T, K, V>(this T[] xs, Mapper<view T, K> key, Mapper<view T, V> value) => xs.Iter().ToSortedDictionary(key, value);
     public static int Count<T>(this T[] xs) => xs.Iter().Count();
     public static int Count<T>(this T[] xs, Func<view T, bool> test) => xs.Iter().Count(test);
     public static bool Any<T>(this T[] xs) => xs.Iter().Any();

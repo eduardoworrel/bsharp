@@ -1,0 +1,214 @@
+// SortedDictionary, SortedSet and the rest of PriorityQueue. Values that count their own instances show what is freed.
+using System.Threading;
+
+class Held(int id) : ICloneable<Held>, IComparable<Held>, IEquatable<Held>
+{
+    static readonly Atomic<int> s_live = new(0);
+    public static int Live => s_live.Load();
+    public int Id = Born(id);
+    static int Born(int id) { s_live.Add(1); return id; }
+    ~Held() { s_live.Add(-1); }
+    public Held Clone() => new Held(Id);
+    public int CompareTo(Held other) => Id.CompareTo(other.Id);
+    public bool Equals(Held other) => Id == other.Id;
+    public override string ToString() => $"#{Id}";
+}
+
+@derive(Json, Eq)
+class Board
+{
+    public SortedDictionary<string, int> Points { get; set; } = new();
+    public SortedSet<int> Days { get; set; } = new();
+}
+
+static class Seeds
+{
+    public static int Next(mut uint seed, int below) { seed = unchecked(seed * 1664525u + 1013904223u); return (int)(seed >> 8) % below; }
+}
+
+test "sorted dictionary: entries come in key order"
+{
+    var d = new SortedDictionary<string, int> { { "pear", 1 }, { "apple", 2 }, { "fig", 3 } };
+    d["kiwi"] = 4;
+    d["fig"]++;
+    d.GetOrAdd("fig".Clone(), 0) += 10;
+    d.GetOrAdd("lime".Clone(), 5)++;
+    Assert.Equal("{apple: 2, fig: 14, kiwi: 4, lime: 6, pear: 1}", $"{d}");
+    Assert.True(!d.TryAdd("fig".Clone(), 9) && d.TryAdd("date".Clone(), 9));
+    d.Set("date".Clone(), 8);
+    Assert.Equal(8, d["date"]);
+    Assert.True(d.Get("nut").IsNone && d.ContainsKey("pear"));
+    Assert.True(d.Remove("apple") && !d.Remove("apple"));
+    Assert.Equal("date, fig, kiwi, lime, pear", d.Keys().Join(", "));
+    Assert.Equal(33, d.Values().Sum());
+    Assert.Equal("pear, lime, kiwi, fig, date", d.Descending().Select(e => e.Key.Clone()).Join(", "));
+}
+
+test "sorted dictionary: neighbours and ranges"
+{
+    var d = Enumerable.Range(1, 500).ToSortedDictionary(i => i * 10, i => i);
+    int Key(Option<(int Key, int Value)> e) => e is Some(var (k, v)) ? k : -1;
+    Assert.Equal(10, Key(d.First()));
+    Assert.Equal(5000, Key(d.Last()));
+    Assert.Equal(1280, Key(d.AtLeast(1280)));
+    Assert.Equal(1290, Key(d.AtLeast(1281)));
+    Assert.Equal(1290, Key(d.Above(1280)));
+    Assert.Equal(1280, Key(d.AtMost(1280)));
+    Assert.Equal(1280, Key(d.AtMost(1289)));
+    Assert.Equal(1270, Key(d.Below(1280)));
+    Assert.Equal(-1, Key(d.Below(10)));
+    Assert.Equal(-1, Key(d.Above(5000)));
+    Assert.Equal(-1, Key(d.AtLeast(5001)));
+    Assert.Equal(-1, Key(d.AtMost(9)));
+    Assert.Equal(100, d.Range(1000, 2000).Count());
+    Assert.Equal("30, 40", string.Join(", ", d.Range(25, 45).Select(e => e.Key).ToList()));
+    Assert.Equal(0, d.Range(50, 50).Count());
+    Assert.Equal(0, d.Range(90, 20).Count());
+    Assert.Equal(1, d.From(5000).Count());
+    Assert.Equal(0, d.From(5001).Count());
+    Assert.Equal(500, d.From(0).Count());
+    Assert.Equal(2, d.Until(30).Count());
+    Assert.Equal(500, d.Until(9999).Count());
+    var none = new SortedDictionary<int, int>();
+    Assert.True(none.First().IsNone && none.Last().IsNone && none.AtLeast(1).IsNone && none.AtMost(1).IsNone);
+    Assert.Equal(0, none.From(3).Count() + none.Until(3).Count() + none.Descending().Count());
+}
+
+test "sorted dictionary: agrees with a plain dictionary over random changes"
+{
+    uint seed = 7;
+    var sorted = new SortedDictionary<int, int>();
+    var plain = new Dictionary<int, int>();
+    for (int round = 0; round < 6; round++)
+    {
+        // Growing rounds and shrinking rounds, so blocks split and join.
+        int adds = round % 2 == 0 ? 8 : 2;
+        for (int i = 0; i < 6000; i++)
+        {
+            int key = Seeds.Next(mut seed, 4000);
+            if (Seeds.Next(mut seed, 10) < adds) { sorted.Set(key, i); plain.Set(key, i); }
+            else Assert.Equal(plain.Take(key) is Some(var a) ? a : -1, sorted.Take(key) is Some(var b) ? b : -1);
+        }
+        Assert.Equal(plain.Count, sorted.Count);
+        Assert.Equal(plain.Keys().Select(k => k).Order().ToList(), sorted.Keys().Select(k => k).ToList());
+        Assert.True(sorted.Iter().All(e => plain[e.Key] == e.Value));
+        Assert.Equal(sorted.Count, sorted.Descending().Count());
+    }
+    sorted.RemoveAll((k, v) => k % 3 != 0);
+    Assert.True(sorted.Keys().All(k => k % 3 == 0));
+    Assert.Equal(plain.Keys().Count(k => k % 3 == 0), sorted.Count);
+    while (sorted.TakeLast() is Some(var (k, v))) Assert.Equal(k, plain.Keys().Where(x => x % 3 == 0).Max() is Some(var m) ? Drop(mut plain, m) : -1);
+    Assert.True(sorted.IsEmpty);
+
+    static int Drop(mut Dictionary<int, int> map, int key) { map.Remove(key); return key; }
+}
+
+test "sorted dictionary: whole values"
+{
+    var a = new SortedDictionary<string, List<int>>();
+    for (int i = 0; i < 300; i++) a.Add($"k{i}", [i]);
+    var b = a.Clone();
+    Assert.True(a.Equals(b) && a.Hash() == b.Hash());
+    b["k7"].Add(1);
+    Assert.True(!a.Equals(b));
+    Assert.Equal(1, a["k7"].Count);
+    // The same entries in differently cut blocks are still equal.
+    var c = new SortedDictionary<string, List<int>>();
+    for (int i = 299; i >= 0; i--) c.Add($"k{i}", [i]);
+    Assert.Equal(a, c);
+    Assert.Equal(a.Hash(), c.Hash());
+}
+
+test "sorted dictionary frees keys and values"
+{
+    {
+        var d = new SortedDictionary<Held, Held>();
+        for (int i = 0; i < 400; i++) d.Set(new Held(i * 37 % 400), new Held(i));
+        Assert.Equal(800, Held.Live);
+        d.Set(new Held(5), new Held(1));
+        d[new Held(5)] = new Held(2);
+        Assert.Equal(800, Held.Live);
+        for (int i = 0; i < 400; i += 2) d.Remove(new Held(i));
+        Assert.Equal(400, Held.Live);
+        d.RemoveAll((k, v) => k.Id < 100);
+        Assert.Equal(300, Held.Live);
+        var copy = d.Clone();
+        Assert.Equal(600, Held.Live);
+        d.Clear();
+        d.Add(new Held(1), new Held(1));
+        var rest = (move copy).Drain();
+        Assert.Equal(101, rest.Next() is Some(var (k, v)) ? k.Id : -1);
+    }
+    Assert.Equal(0, Held.Live);
+}
+
+test "sorted set"
+{
+    var s = new SortedSet<int> { 5, 1, 3, 1 };
+    Assert.Equal("{1, 3, 5}", $"{s}");
+    Assert.True(!s.Add(3) && s.Add(4) && s.Contains(4));
+    Assert.Equal("5, 4, 3, 1", s.Descending().Join(", "));
+    Assert.Equal("3, 4", s.Range(2, 5).Join(", "));
+    Assert.Equal("4, 5", s.From(4).Join(", "));
+    Assert.Equal("1, 3", s.Until(4).Join(", "));
+    Assert.True(s.AtLeast(2) is Some(3) && s.Above(3) is Some(4) && s.AtMost(2) is Some(1) && s.Below(1).IsNone);
+    Assert.True(s.First() is Some(1) && s.Last() is Some(5));
+    Assert.True(s.TakeFirst() is Some(1) && s.TakeLast() is Some(5));
+    var small = new SortedSet<int> { 3 };
+    Assert.True(small.IsSubsetOf(s) && s.IsSupersetOf(small) && s.Overlaps(small) && !s.IsSubsetOf(small));
+    Assert.Equal(s, new List<int> { 4, 3, 4 }.ToSortedSet());
+    int sum = 0;
+    foreach (var x in s) sum += x;
+    Assert.Equal(7, sum);
+    var words = new List<string> { "b", "a", "b" };
+    Assert.Equal("a, b", words.ToSortedSet().Drain().Join(", "));
+    s.RemoveAll(x => x == 3);
+    Assert.Equal("{4}", $"{s}");
+}
+
+test "tuples order by their parts"
+{
+    var s = new SortedSet<(int, string)> { (2, "a"), (1, "b"), (1, "a") };
+    Assert.Equal("{(1, a), (1, b), (2, a)}", $"{s}");
+}
+
+test "sorted collections go to JSON and come back"
+{
+    var b = new Board();
+    b.Points["zoe"] = 1; b.Points["ana"] = 2;
+    b.Days.Add(9); b.Days.Add(4);
+    string json = Json.Write(b);
+    Assert.Equal("{\"Points\":{\"ana\":2,\"zoe\":1},\"Days\":[4,9]}", json);
+    Assert.Equal(b, Json.Parse<Board>(json).Value);
+    Assert.True(Json.Parse<SortedDictionary<string, int>>("{\"a\": 1, \"a\": 2}").IsError);
+}
+
+test "priority queue: walk, clone, remove and drain"
+{
+    var q = new PriorityQueue<string, int>();
+    q.EnqueueRange(new List<(string, int)> { ("c", 3), ("a", 1), ("b", 2), ("a2", 1), ("d", 4) }.Drain());
+    Assert.Equal(11, q.Iter().Select(e => e.Priority).Sum());
+    var copy = q.Clone();
+    Assert.Equal("a, a2, b, c, d", (move copy).Drain().Join(", "));
+    q.RemoveAll((item, priority) => priority == 1);
+    Assert.True(q.DequeueEntry() is Some(("b", 2)));
+    q.Enqueue("z", 0);
+    Assert.Equal("z, c, d", (move q).Drain().Join(", "));
+}
+
+test "priority queue: removing keeps the order"
+{
+    uint seed = 3;
+    var q = new PriorityQueue<int, int>();
+    for (int i = 0; i < 1000; i++) q.Enqueue(i, Seeds.Next(mut seed, 50));
+    q.RemoveAll((item, priority) => item % 3 == 0);
+    int count = 0;
+    var last = (Priority: -1, Item: -1);
+    while (q.DequeueEntry() is Some(var (item, priority)))
+    {
+        Assert.True(priority > last.Priority || priority == last.Priority && item > last.Item);
+        last = (priority, item);
+        count++;
+    }
+    Assert.Equal(666, count);
+}
