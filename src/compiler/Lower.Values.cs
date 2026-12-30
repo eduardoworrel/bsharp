@@ -54,6 +54,7 @@ public sealed partial class Lowering
             case IIsTypeOperation i: return IsType(i);
             case IIsPatternOperation: return Branched(op);
             case IInterpolatedStringOperation s: return Concat(s.Parts.Select(Part).ToList());
+            case IInterpolatedStringHandlerCreationOperation h: return Handler(h);
             case IDelegateCreationOperation d: return new RUse(Closure(d, !ty.IsBorrow));
             case IWithOperation w: return With(w);
             case IRangeOperation r: return Range(r);
@@ -141,6 +142,36 @@ public sealed partial class Lowering
             else Discard(i);
         }
         _implicitReceivers.Pop();
+    }
+
+    private Place? _validity;
+
+    /// <summary>`$"..."` where a parameter is an `[InterpolatedStringHandler]`: creates it, then appends each part.</summary>
+    private Rvalue Handler(IInterpolatedStringHandlerCreationOperation h)
+    {
+        var outer = _validity;
+        var t = Temp(Ty.Of(h.Type), block: true);
+        if (h.HandlerCreationHasSuccessParameter) { _validity = Temp(Ty.Bool, block: true); Emit(_validity, new RDefault(Ty.Bool)); }
+        Emit(t, new RUse(Eval(h.HandlerCreation, t.Ty)));
+        var end = NewBlock();
+        void Unless(Operand go) { var next = NewBlock(); Branch(go, next, end); _cur = next; }
+        if (h.HandlerCreationHasSuccessParameter) Unless(Operand.Of(Use.Copy, _validity!));
+        _implicitReceivers.Push(t);
+        void Parts(IOperation content)
+        {
+            if (content is IInterpolatedStringAdditionOperation a) { Parts(a.Left); Parts(a.Right); return; }
+            foreach (var p in ((IInterpolatedStringOperation)content).Parts)
+            {
+                var call = ((IInterpolatedStringAppendOperation)p).AppendCall;
+                if (h.HandlerAppendCallsReturnBool) Unless(Eval(call, Ty.Bool)); else Discard(call);
+            }
+        }
+        Parts(h.Content);
+        _implicitReceivers.Pop();
+        _validity = outer;
+        Goto(end);
+        _cur = end;
+        return new RUse(Take(t));
     }
 
     private Rvalue With(IWithOperation w)
@@ -688,6 +719,7 @@ public sealed partial class Lowering
                 return new RUse(Take(res));
             }
         }
+        if (conv.IsInterpolatedStringHandler && c.Operand is IInterpolatedStringHandlerCreationOperation handler) return Handler(handler);
         if (conv.IsNumeric || conv.IsEnumeration || conv.IsPointer || conv.IsIntPtr) return new RCast(Eval(c.Operand, from), c.IsChecked, ty);
         if (c.Conversion.IsReference || conv.IsBoxing || conv.IsUnboxing)
         {

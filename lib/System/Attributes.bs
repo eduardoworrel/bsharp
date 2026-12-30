@@ -40,6 +40,8 @@ namespace System.Runtime.CompilerServices
 {
     /// Stands for the arguments of a service method in the code of a `Shape.Proxy`. The compiler gives it its members.
     public struct MethodArguments { }
+    /// Type that a `$"..."` can become: it is created with the lengths and receives each part through `AppendLiteral` and `AppendFormatted`.
+    public sealed class InterpolatedStringHandlerAttribute : Attribute { }
     public sealed class IsReadOnlyAttribute : Attribute { }
     public sealed class IsExternalInit { }
     public sealed class TupleElementNamesAttribute : Attribute { public TupleElementNamesAttribute(string?[] names) { } }

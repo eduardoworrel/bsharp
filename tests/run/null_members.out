@@ -1,0 +1,5 @@
+{"Name":"a","Tags":null,"Words":null,"Nick":null,"Boss":null}
+{"Name":"a","Tags":["x"],"Words":[],"Nick":"","Boss":{"Name":"c","Tags":null,"Words":null,"Nick":null,"Boss":null}}
+true false false true true false true
+User { Name = a, Tags = , Words = [], Nick = , Boss =  } User { Name = a, Tags = [x], Words = [], Nick = , Boss = User { Name = c, Tags = , Words = [], Nick = , Boss =  } }
+true true true false

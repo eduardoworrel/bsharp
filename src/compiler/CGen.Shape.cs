@@ -134,7 +134,7 @@ public sealed partial class CGen
             }
             string Arg(string shape) => $"({C(Ty.Of(SystemType("Shape")))}){{ {ShapeArg(shape)} }}";
             if (t == UnitTy) { }
-            else if (IsShaped(t)) sb.Append($"  {Shaped(t, "WriteShape", writer)}({(t.IsObject ? "*p" : "p")}, w);\n");
+            else if (IsShaped(t)) sb.Append($"{(t.IsObject ? $"  if (!*p) {{ {Visit(writer, iface, "Null")}; return; }}\n" : "")}  {Shaped(t, "WriteShape", writer)}({(t.IsObject ? "*p" : "p")}, w);\n");
             else if (t.Def.IsRefinement()) sb.Append($"  {ShapeWriter(t.OwnFields[0].Type, writer)}(&p->{t.OwnFields[0].Name}, w);\n");
             else switch (KindOf(t))
             {
