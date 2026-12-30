@@ -1,0 +1,181 @@
+using System.IO;
+using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
+
+static string NetKind<T>(Result<T, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
+
+test "addresses are read and written"
+{
+    foreach (var good in new[] { "127.0.0.1", "0.0.0.0", "255.255.255.255", "::", "::1", "2001:db8::1", "2001:db8:0:1:1:1:1:1", "::ffff:1.2.3.4", "fe80::1%2", "1::", "1:2:3:4:5:6:7:8", "2001:0:0:1::1" })
+        Assert.Equal(good, IpAddress.Parse(good)?.ToString());
+    Assert.Equal("2001:db8::1", IpAddress.Parse("2001:0DB8:0000:0000:0000:0000:0000:0001")?.ToString());
+    Assert.Equal("1:0:0:2::3", IpAddress.Parse("1:0:0:2:0:0:0:3")?.ToString());
+    foreach (var bad in new[] { "", "1.2.3", "1.2.3.4.5", "256.1.1.1", "01.2.3.4", "1.2.3.4 ", ":", ":::", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "12345::", "::1:", "::1.2.3", "1:2:3:4:5:6:7:1.2.3.4", "g::", "::1%x", "example.com" })
+        if (IpAddress.Read(bad) is IpAddress a) Assert.Fail($"accepted {bad} as {a}");
+    var b = IpAddress.Parse("2001:db8::ff")?.ToBytes();
+    Assert.Equal(16, b.Length);
+    Assert.True(IpAddress.FromBytes(b, 0, 16) is IpAddress back && back.ToString() == "2001:db8::ff");
+    Assert.Equal("[::1]:80", new EndPoint(IpAddress.LoopbackV6, 80).ToString());
+    Assert.True(IpAddress.Parse("::1")?.IsLoopback);
+    Assert.True(IpAddress.Parse("127.8.8.8")?.IsLoopback);
+}
+
+/// Sends back everything one client says, then says goodbye.
+static void Echo(Listener listener) fails IoError
+{
+    var c = listener.Accept()?;
+    var buffer = new byte[1000];
+    while (true)
+    {
+        int n = c.Read(mut buffer, 0, buffer.Length)?;
+        if (n == 0) break;
+        c.Write(buffer, 0, n)?;
+    }
+    c.Write("bye")?;
+}
+
+// The same conversation over the real network and the one in memory.
+static void Contract() needs Network fails IoError
+{
+    var listener = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+    Assert.True(listener.Local.Port > 0);
+    Assert.Equal("AddressInUse", NetKind(Network.Listen(listener.Local)));
+
+    // Echo, with half close
+    {
+        var server = fork Echo(listener);
+        var c = Network.Connect("127.0.0.1", listener.Local.Port, TimeSpan.FromSeconds(5.0))?;
+        Assert.Equal(listener.Local, c.Remote);
+        c.Write("hello ")?;
+        c.Write("network")?;
+        var got = new byte[13];
+        c.ReadExactly(mut got, 0, 13)?;
+        Assert.Equal("hello network", Utf8.GetString(got));
+        c.CloseWrite()?;
+        Assert.Equal("bye", c.ReadTextToEnd()?);
+        Assert.Equal("BrokenPipe", NetKind(c.Write("x")));
+        (move server).Join()?;
+    }
+
+    // One task reads while another writes more than any buffer holds.
+    {
+        var server = fork Echo(listener);
+        var c = Network.Connect(listener.Local, null)?;
+        var writer = c.Share();
+        var sending = fork Pour(move writer);
+        long total = 0;
+        var buffer = new byte[60000];
+        while (true) { int n = c.Read(mut buffer, 0, buffer.Length)?; if (n == 0) break; total += n; }
+        Assert.Equal(4000003L, total);
+        (move sending).Join()?;
+        (move server).Join()?;
+    }
+
+    // Time limits
+    {
+        var c = Network.Connect(listener.Local, null)?;
+        var s = listener.Accept()?;
+        Assert.Equal(c.Local, s.Remote);
+        c.ReadTimeout = TimeSpan.FromMilliseconds(20);
+        var b = new byte[1];
+        Assert.Equal("TimedOut", NetKind(c.Read(mut b, 0, 1)));
+        Assert.Equal("TimedOut", NetKind(listener.Accept(TimeSpan.FromMilliseconds(20))));
+        s.Write("z")?;
+        c.ReadTimeout = TimeSpan.FromSeconds(5.0);
+        Assert.Equal(1, c.Read(mut b, 0, 1)?);
+    }
+
+    // Cancelling a wait
+    {
+        var start = Task.Elapsed;
+        var r = Task.WithTimeout(TimeSpan.FromMilliseconds(30), () => NetKind(listener.Accept()));
+        Assert.True(r.IsError);
+        Assert.True(Task.Elapsed - start < TimeSpan.FromSeconds(5.0));
+    }
+
+    // UDP
+    {
+        var a = Network.Bind(new EndPoint(IpAddress.Loopback, 0))?;
+        var b = Network.Bind(new EndPoint(IpAddress.Loopback, 0))?;
+        a.Send(Utf8.View("ping"), b.Local)?;
+        a.Send(new byte[0], b.Local)?;
+        var m = b.Receive(TimeSpan.FromSeconds(5.0))?;
+        Assert.Equal("ping", Utf8.GetString(m.Data));
+        Assert.Equal(a.Local, m.From);
+        Assert.Equal(0, b.Receive(TimeSpan.FromSeconds(5.0))?.Data.Length);
+        Assert.Equal("TimedOut", NetKind(b.Receive(TimeSpan.FromMilliseconds(10))));
+    }
+
+    int port = listener.Local.Port;
+    { var closing = move listener; }
+    Assert.Equal("ConnectionRefused", NetKind(Network.Connect("127.0.0.1", port)));
+}
+static void Pour(move Connection c) fails IoError
+{
+    var block = new byte[40000];
+    for (int i = 0; i < 100; i++) c.Write(block)?;
+    c.CloseWrite()?;
+}
+
+test "network contract in memory" { provide (new MemoryNetwork()) { Contract()?; } }
+test "network contract on the host" { provide (new HostNetwork()) { Contract()?; } }
+
+test "names on the host"
+{
+    provide (new HostNetwork())
+    {
+        var all = Network.Resolve("localhost")?;
+        Assert.True(all.Count > 0);
+        foreach (var a in all) Assert.True(a.IsLoopback);
+        Assert.Equal("::1", Network.Resolve("::1")?[0].ToString());
+    }
+}
+test "names in memory, with a machine that is off"
+{
+    var net = new MemoryNetwork();
+    net.AddHost("db.test", IpAddress.Parse("10.0.0.1")?);
+    net.AddHost("db.test", IpAddress.Parse("10.0.0.2")?);
+    net.Unplug(IpAddress.Parse("10.0.0.1")?);
+    provide (net)
+    {
+        var l = Network.Listen(new EndPoint(IpAddress.Any, 5432))?;
+        var start = Task.Elapsed;
+        var c = Network.Connect("db.test", 5432, TimeSpan.FromSeconds(10.0))?;
+        Assert.Equal("10.0.0.2:5432", c.Remote.ToString());
+        Assert.Equal(TimeSpan.FromSeconds(5.0), Task.Elapsed - start);
+        Assert.Equal("HostNotFound", NetKind(Network.Connect("other.test", 1)));
+    }
+}
+test "latency costs no real time"
+{
+    var net = new MemoryNetwork();
+    net.SetLatency(TimeSpan.FromSeconds(30.0));
+    provide (net)
+    {
+        var l = Network.Listen(new EndPoint(IpAddress.Loopback, 80))?;
+        var c = Network.Connect("localhost", 80)?;
+        var s = l.Accept()?;
+        var start = Task.Elapsed;
+        c.Write("a")?;
+        s.ReadTimeout = TimeSpan.FromSeconds(10.0);
+        var b = new byte[1];
+        Assert.Equal("TimedOut", NetKind(s.Read(mut b, 0, 1)));
+        Assert.Equal(TimeSpan.FromSeconds(10.0), Task.Elapsed - start);
+        s.ReadTimeout = null;
+        Assert.Equal(1, s.Read(mut b, 0, 1)?);
+        Assert.Equal(TimeSpan.FromSeconds(30.0), Task.Elapsed - start);
+    }
+}
+test "lost datagrams"
+{
+    var net = new MemoryNetwork();
+    net.LoseDatagrams(1);
+    provide (net)
+    {
+        var a = Network.Bind(new EndPoint(IpAddress.Any, 53))?;
+        a.Send(Utf8.View("1"), new EndPoint(IpAddress.Loopback, 53))?;
+        a.Send(Utf8.View("2"), new EndPoint(IpAddress.Loopback, 53))?;
+        Assert.Equal("2", Utf8.GetString(a.Receive()?.Data));
+    }
+}
