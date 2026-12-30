@@ -1,0 +1,10 @@
+ok   collections are drawn (100 cases)
+ok   dates and decimals (100 cases)
+  ages = {: 0, a: 0}
+  seen = {0}
+panic: expected true
+  replay: bsharp test tests/testing/collections.bs -k "small collections" --replay bs1_DQEAAAEBAAAAAAABAAA
+FAIL small collections (case 3)
+ok   reversing twice (100 cases)
+3 passed, 1 failed
+exit 1

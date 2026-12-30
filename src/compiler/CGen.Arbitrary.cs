@@ -111,7 +111,7 @@ public sealed partial class CGen
         => t.Def is null ? null : Frontend.Library.GetTypeByMetadataName("System.Testing.Generators")!.GetMembers().OfType<IMethodSymbol>()
             .FirstOrDefault(m => m.MethodKind == MethodKind.Ordinary && SymbolEqualityComparer.Default.Equals(m.ReturnType.OriginalDefinition, t.Def.OriginalDefinition)) is { } g ? new MethodRef(g, t.Args) : null;
 
-    private static bool IsPlainData(Ty t) => t.Def!.IsRecord || t.Def.IsSumCase() || t.Def.Name == "ValueTuple" || t.Def.IsSystem("Unit", 0) || t.Derives("Arbitrary")
+    private static bool IsPlainData(Ty t) => t.Def!.IsRecord || t.Def.IsSumCase() || t.Def.Name == "ValueTuple" || t.Def.IsSystem("Unit", 0)
         || t.Kind == TyKind.Struct && t.Def.GetMembers().OfType<IFieldSymbol>().All(f => f.IsStatic || f.DeclaredAccessibility == Accessibility.Public);
 
     /// <summary>Null when values of the type can be drawn; otherwise the reason they cannot.</summary>

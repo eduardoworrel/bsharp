@@ -115,8 +115,88 @@ internal static class Generators
             if (!more) return r;
         }
     }
+    internal static Queue<T> Queue<T>()
+    {
+        var r = new Queue<T>();
+        while (true)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(6);
+            if (more) r.Enqueue(Draws.Arbitrary<T>());
+            Draws.SpanEnd(2);
+            if (!more) return r;
+        }
+    }
+    internal static Stack<T> Stack<T>()
+    {
+        var r = new Stack<T>();
+        while (true)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(6);
+            if (more) r.Push(Draws.Arbitrary<T>());
+            Draws.SpanEnd(2);
+            if (!more) return r;
+        }
+    }
+    internal static HashSet<T> HashSet<T>()
+    {
+        var r = new HashSet<T>();
+        while (true)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(6);
+            if (more) r.Add(Draws.Arbitrary<T>());
+            Draws.SpanEnd(2);
+            if (!more) return r;
+        }
+    }
+    internal static SortedSet<T> SortedSet<T>()
+    {
+        var r = new SortedSet<T>();
+        while (true)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(6);
+            if (more) r.Add(Draws.Arbitrary<T>());
+            Draws.SpanEnd(2);
+            if (!more) return r;
+        }
+    }
+    internal static Dictionary<K, V> Dictionary<K, V>()
+    {
+        var r = new Dictionary<K, V>();
+        while (true)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(6);
+            if (more) r.Set(Draws.Arbitrary<K>(), Draws.Arbitrary<V>());
+            Draws.SpanEnd(2);
+            if (!more) return r;
+        }
+    }
+    internal static SortedDictionary<K, V> SortedDictionary<K, V>()
+    {
+        var r = new SortedDictionary<K, V>();
+        while (true)
+        {
+            Draws.SpanBegin(2);
+            bool more = Draws.More(6);
+            if (more) r.Set(Draws.Arbitrary<K>(), Draws.Arbitrary<V>());
+            Draws.SpanEnd(2);
+            if (!more) return r;
+        }
+    }
     internal static Option<T> Option<T>() => Draws.Bool() ? System.Option.Some(Draws.Arbitrary<T>()) : System.Option.None<T>();
     internal static TimeSpan TimeSpan() => System.TimeSpan.FromMilliseconds(Draws.Int(0L, 86400000L));
+    /// 1970 to 2100, in whole seconds.
+    internal static DateTime DateTime() => System.DateTime.FromUnixTimeSeconds(Draws.Int(0L, 4102444800L));
+    /// Up to nine digits, at most six of them after the point.
+    internal static decimal Decimal()
+    {
+        int digits = (int)Draws.Int(-999999999L, 999999999L);
+        return new decimal(digits < 0 ? -digits : digits, 0, 0, digits < 0, (byte)Draws.UInt(0UL, 6UL));
+    }
 }
 
 /// Before a `test`: how many cases a property runs (100 without it).

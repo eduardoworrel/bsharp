@@ -1,0 +1,44 @@
+// Property tests: a test with parameters runs with many values, and a failure is cut down to the simplest one.
+//   bsharp test examples/properties.bs
+using System.Collections.Generic;
+using System.Testing;
+
+type PageSize = int where value >= 1 && value <= 50;
+
+static int PageCount(int items, PageSize size) => (items + (int)size - 1) / (int)size;
+
+static List<int> Page(List<int> items, int page, PageSize size)
+{
+    var r = new List<int>();
+    for (int i = page * (int)size; i < items.Count && i < (page + 1) * (int)size; i++) r.Add(items[i]);
+    return r;
+}
+
+// `List<int>` and `PageSize` are drawn without any code, and a size is always from 1 to 50.
+test "the pages together are the whole list" (List<int> items, PageSize size)
+{
+    var all = new List<int>();
+    for (int p = 0; p < PageCount(items.Count, size); p++)
+        foreach (var x in Page(items, p, size)) all.Add(x);
+    Assert.Equal(items, all);
+    Property.Sometimes("a last page that is not full", items.Count % (int)size != 0);
+}
+
+// With the usual mistake, `items / size`, the last page is lost. The test above would find a long list and cut it down to this:
+//
+//     items = [0]
+//     size = 2
+//   panic: expected [0], got []
+//     replay: bsharp test examples/properties.bs -k "the pages together are the whole list" --replay ...
+//   FAIL the pages together are the whole list
+static int WrongPageCount(int items, PageSize size) => items / (int)size;
+
+test "the mistake shows with one item and pages of two" { Assert.Equal(0, WrongPageCount(1, (PageSize)2)); }
+
+// An obvious version is a good judge of a clever one.
+test "pages counted one by one" (List<int> items, PageSize size)
+{
+    int slow = 0;
+    while (Page(items, slow, size).Count > 0) slow++;
+    Assert.Equal(slow, PageCount(items.Count, size));
+}
