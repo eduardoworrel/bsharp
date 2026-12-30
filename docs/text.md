@@ -1,0 +1,39 @@
+# Text
+
+`string` is UTF-8 and immutable. `char` is a whole Unicode character, never half of one. `Length` and every position count bytes; `CharCount` counts characters.
+
+```csharp
+string s = "olá";
+s.Length            // 4
+s.CharCount         // 3
+s[0]                // a byte
+foreach (char c in s) { … }
+s.Chars().Reverse().Join("")   // "álo"; Chars() has every query method
+```
+
+## Views
+
+Methods that only choose a part of a text return a `view string`, which copies nothing and keeps the text borrowed: `s[2..]`, `Substring`, `Slice`, `Trim`, `TrimStart`, `TrimEnd`, `TrimPrefix`, `TrimSuffix`, `Split`, `SplitOnce`, `Lines`, `Words`. Use `.Clone()` to keep the part longer than the text.
+
+```csharp
+if (line.SplitOnce("=") is Some(var (key, value))) config.Set(key.Trim().Clone(), value.Trim().Clone());
+foreach (var word in text.Words()) counts.GetOrAdd(word.Clone(), 0)++;
+```
+
+`Lines` and `Words` read as they go; `Split` returns a list. A range that cuts a character in half gives a view that is not valid text on its own, so take positions from `IndexOf` or the methods above.
+
+## Characters and case
+
+`char.IsLetter`, `IsUpper`, `IsNumber`, `IsPunctuation`, `IsWhiteSpace` and the others follow the Unicode categories. `ToUpper`, `ToLower`, `EqualsIgnoreCase` and `CompareIgnoreCase` map one character to one character and depend on no language: `ß` stays `ß` in upper case, and `İ` is not treated as in Turkish. `CompareTo` and sorting follow character order.
+
+Texts are compared byte by byte, so `é` written as one character differs from `e` followed by an accent.
+
+## Bytes
+
+`ToBytes()` copies the UTF-8 bytes. `string.FromBytes(bytes)` fails with `FormatError` when they are not valid UTF-8, so a `string` always holds valid text.
+
+## Building
+
+`StringBuilder` appends in place, and has `AppendJoin`, `Insert`, `Remove`, `Replace` and `Truncate`. `string.Format("{0,8:F2}", x)` takes the same width and format as `$"{x,8:F2}"`; prefer interpolation, which the compiler checks. A format that names a missing argument ends the program.
+
+`eng/unicode_categories.py` generates the tables in `runtime/unicode.inc`.

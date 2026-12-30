@@ -93,10 +93,12 @@ public static class Driver
         File.WriteAllText(cfile, c);
         var rt = Path.Combine(Frontend.Root, "runtime");
         List<string> args = ["-std=gnu17", "-w", "-I" + rt, cfile, .. RuntimeFiles(rt, c), "-o", target, "-fno-strict-aliasing"];
+        List<string> platform = o.Wasm ? ["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi"] : [];
+        if (UsesVendor(c)) args.AddRange([.. Vendor.Includes(rt), .. Vendor.Objects(rt, platform), .. o.Wasm ? Array.Empty<string>() : [OperatingSystem.IsMacOS() ? "-Wl,-dead_strip" : "-Wl,--gc-sections"]]);
         args.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
         if (program.Dotnet is { } net) { args.AddRange(net.Write(o.Output)); args.AddRange(["-ldl"]); }
         if (o.Sanitize != null) args.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow"]);
-        if (o.Wasm) args.AddRange(["--target=wasm32-wasi", "--sysroot=/usr", "-I/usr/include/wasm32-wasi", "-L/usr/lib/wasm32-wasi", "-Wl,-z,stack-size=1048576"]);
+        if (o.Wasm) args.AddRange([.. platform, "-L/usr/lib/wasm32-wasi", "-Wl,-z,stack-size=1048576"]);
         else args.AddRange(["-fuse-ld=lld", "-lm", "-pthread"]);
         using var p = Process.Start(new ProcessStartInfo("clang", args) { RedirectStandardError = true })!;
         var err = p.StandardError.ReadToEnd();
@@ -107,9 +109,18 @@ public static class Driver
         return true;
     }
 
-    /// <summary>runtime/bsrt.c and bstask.c, plus runtime/NAME.c for every NAME whose functions (`bs_NAME_...`) the program calls.</summary>
+    private static bool UsesVendor(string c) => c.Contains("bscrypto_") || c.Contains("bstls_");
+
+    /// <summary>
+    /// runtime/bsrt.c and bstask.c, plus runtime/NAME.c for every NAME whose functions (`bs_NAME_...`) the program calls.
+    /// Files called bsNAME.c or bsNAME_part.c export `bsNAME_...`; TLS builds on cryptography, and cryptography on bsio.
+    /// </summary>
     private static IEnumerable<string> RuntimeFiles(string dir, string c)
-        => Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n && (n is "bsrt" or "bstask" || c.Contains(n.StartsWith("bs") ? n.Split('_')[0] + "_" : $"bs_{n}_")));
+    {
+        bool Uses(string name) => c.Contains(name + "_") || name == "bscrypto" && UsesVendor(c) || name == "bsio" && UsesVendor(c);
+        return Directory.EnumerateFiles(dir, "*.c").Order(StringComparer.Ordinal).Where(f => Path.GetFileNameWithoutExtension(f) is var n
+            && (n is "bsrt" or "bstask" || (n.StartsWith("bs") ? Uses(n.Split('_')[0]) : c.Contains($"bs_{n}_"))));
+    }
 
     public static string Render(Diag d)
     {
