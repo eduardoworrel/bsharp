@@ -210,6 +210,20 @@ Console.WriteLine($"{ages.Count}{seen.Count}{line.Count}{pile.Count}{empty.Count
 
 
 @test
+def shows_sorted_collections(_):
+    s = Session("""var ages = new SortedDictionary<string, int>(); ages["rui"] = 41; ages["ana"] = 30;
+var many = new SortedSet<int>(); for (int i = 500; i > 0; i--) many.Add(i);
+var none = new SortedDictionary<int, int>(); var empty = new SortedSet<string>();
+Console.WriteLine($"{ages.Count}{many.Count}{none.Count}{empty.Count}"); //@ a
+""", ["a"])
+    s.stop()
+    got = s.values()
+    equal(('(2) { "ana": 30, "rui": 41 }', "(0) {}", "(0) []"), (got["ages"], got["none"], got["empty"]))
+    equal(("41", "1", "300", "500"), tuple(s.eval(e) for e in ['ages["rui"]', "many[0]", "many[299]", "many[499]"]))
+    s.close()
+
+
+@test
 def says_when_a_value_was_moved(_):
     s = Session('static void Take(move string s) { }\nstatic void F()\n{\n    string s = "a" + 1; //@ a\n    Take(move s); //@ b\n    Console.WriteLine("x"); //@ c\n}\nF();\n', ["a", "b", "c"])
     s.stop()

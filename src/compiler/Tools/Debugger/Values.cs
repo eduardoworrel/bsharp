@@ -77,7 +77,7 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
                 long head = Number(o, "_head"), capacity = Number(o, "_capacity");
                 return new(Number(o, "_count"), elem, i => first + (ulong)((head + i) % capacity * elem.Size));
             case "Stack": return Sequence(Member(o, "_items")) is { } s ? s with { At = i => s.At(s.Count - 1 - i) } : null; // the top first
-            case "HashSet": return Entries(Member(o, "_map"))?.Keys;
+            case "HashSet" or "SortedSet": return Entries(Member(o, "_map"))?.Keys;
         }
         return null;
     }
@@ -85,11 +85,37 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
     private static Items Dense(ulong first, long count, TypeInfo elem) => new(count, elem, i => first + (ulong)(i * elem.Size));
     private long Number(Value o, string field) => (long)Scalar(Member(o, field))!;
 
-    /// <summary>Keys and values of a dictionary, in the order they were added.</summary>
+    /// <summary>Keys and values of a sorted dictionary, which keeps them in blocks.</summary>
+    private (Items Keys, Items Values) Sorted(Value o)
+    {
+        long count = Number(o, "_count");
+        var blocks = Member(o, "_blocks");
+        var block = blocks.Type!.Elem!;
+        ulong first = backend.Pointer(blocks.Address);
+        var starts = new List<long> { 0 }; // position of the first entry of each block read so far
+        ulong Find(long i, string field)
+        {
+            Value At(int b) => new(block, first + (ulong)(b * block.Size));
+            while (starts[^1] <= i)
+            {
+                long n = Number(At(starts.Count - 1), "Count");
+                if (n <= 0) throw new DebugError("the dictionary is being changed");
+                starts.Add(starts[^1] + n);
+            }
+            int b = starts.BinarySearch(i) is >= 0 and var x ? x : ~starts.BinarySearch(i) - 1;
+            var items = Member(At(b), field);
+            return backend.Pointer(items.Address) + (ulong)((i - starts[b]) * items.Type!.Elem!.Size);
+        }
+        TypeInfo Elem(string field) => Member(new(block, first), field).Type!.Elem!;
+        return (new(count, Elem("Keys"), i => Find(i, "Keys")), new(count, Elem("Values"), i => Find(i, "Values")));
+    }
+
+    /// <summary>Keys and values of a dictionary, in its order.</summary>
     public (Items Keys, Items Values)? Entries(Value v)
     {
         v = Bare(v);
-        if (v.Type is not { IsObject: true, Def: "System.Collections.Generic.Dictionary" } || Object(v) is not { } o) return null;
+        if (v.Type is not { IsObject: true, Def: "System.Collections.Generic.Dictionary" or "System.Collections.Generic.SortedDictionary" } || Object(v) is not { } o) return null;
+        if (v.Type.Def.EndsWith("SortedDictionary", StringComparison.Ordinal)) return Sorted(o);
         long count = Number(o, "_count"), used = Number(o, "_used");
         Value keys = Member(o, "_keys"), values = Member(o, "_values");
         ulong k = backend.Pointer(keys.Address), x = backend.Pointer(values.Address), hashes = backend.Pointer(Member(o, "_hashes").Address);
