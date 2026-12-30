@@ -1,5 +1,5 @@
 @derive(Json)
-record Order(Guid Id, int Count);
+record TaggedOrder(Guid Id, int Count);
 
 test "identifiers: text"
 {
@@ -39,9 +39,9 @@ test "identifiers: new ones"
 
 test "identifiers in JSON"
 {
-    var order = Json.Parse<Order>("{\"Id\":\"0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e\",\"Count\":2}")?;
+    var order = Json.Parse<TaggedOrder>("{\"Id\":\"0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e\",\"Count\":2}")?;
     Assert.Equal("{\"Id\":\"0189f7e2-7b1c-7c3a-9d2e-5f6a7b8c9d0e\",\"Count\":2}", Json.Write(order));
     bool failed = false;
-    try { Json.Parse<Order>("{\"Id\":\"x\",\"Count\":2}")?; } catch (JsonError e) { failed = true; }
+    try { Json.Parse<TaggedOrder>("{\"Id\":\"x\",\"Count\":2}")?; } catch (JsonError e) { failed = true; }
     Assert.True(failed);
 }
