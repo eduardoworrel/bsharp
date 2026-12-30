@@ -1,0 +1,7 @@
+int k = 5;
+Seq<int> Local(int n) { yield return n; yield return n + k; }
+foreach (var x in Local(3)) Console.WriteLine(x);
+Seq<string> Named(string p) { for (int i = 0; i < 2; i++) yield return $"{p}{i}{k}"; }
+foreach (var x in Named("n")) Console.WriteLine(x);
+static void In() { Seq<int> L(int n) { yield return n; } foreach (var x in L(9)) Console.WriteLine(x); }
+In();

@@ -1016,7 +1016,7 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             BinaryOperatorKind resultOperatorKind = signature.Kind;
             bool hasErrors = false;
-            if (!foundOperator && BindStructuralEquality(node, kind, left, right, diagnostics) is { } structural)
+            if ((!foundOperator || signature.Method is null && signature.Kind.OperandTypes() == BinaryOperatorKind.Object) && BindStructuralEquality(node, kind, left, right, diagnostics) is { } structural)
             {
                 operatorResolutionForReporting.Free();
                 return structural;
