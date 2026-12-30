@@ -6,6 +6,27 @@ A C# with what sets the [Blood](https://github.com/anomalyco/blood) language apa
 
 The compiler is derived from [Roslyn](https://github.com/dotnet/roslyn) (`src/roslyn`, tag `Visual-Studio-2026-Version-18.9.3`, commit `35d9211b`), MIT license.
 
+```csharp
+static int PageSize() needs FileSystem => int.Parse((File.ReadAllText("page_size.txt") ?? "").Trim()) ?? 25;
+
+test "the page size comes from a file"
+{
+    provide (new MemoryFileSystem())
+    {
+        File.WriteAllText("page_size.txt", "50\n")?;
+        Assert.Equal(50, PageSize());
+    }
+}
+```
+
+`PageSize` says that it needs files, so the test can give it some in memory. `??` handles the errors, which are part of the signature of `ReadAllText`. Everything is freed when its owner's scope ends.
+
+- [Guide](docs/guide/README.md): start here.
+- [Examples](examples/README.md): one program for each thing that B# takes from Blood.
+- [Reference](docs/reference/README.md) of the base library.
+- [Benchmarks](bench/README.md) against C# and Blood.
+- [Differences from C#](docs/differences.md) on one page.
+
 ## Using it with .NET
 
 A B# program can call .NET, NuGet packages and C# projects without writing bindings. See [docs/dotnet.md](docs/dotnet.md).

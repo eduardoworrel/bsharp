@@ -1,0 +1,120 @@
+// An API with a database: orders are taken by many requests at once, and stock never goes below zero.
+// It compiles to one native file, with SQLite inside and no garbage collector.
+//   bsharp run examples/shop_api.bs                 then: curl -d '{"item":"nail","count":3}' localhost:8080/orders
+//   bsharp test examples/shop_api.bs --seeds 20     tries other orders of the tasks
+using System.Data;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+
+@derive(SqlRow, Json)
+record Stock(string Item, int Left);
+
+@derive(Json)
+record Order([JsonName("item")] string Item, [JsonName("count")] int Count);
+
+record SoldOut(string Item);
+
+static void Prepare() needs Database fails SqlError
+{
+    Sql.Migrate(
+        "create table stock (item text primary key, left_over int not null); insert into stock values ('nail', 100), ('saw', 2)",
+        "create table orders (id integer primary key, item text not null, count int not null)")?;
+}
+
+static List<Stock> AllStock() needs Database fails SqlError => Sql.Query<Stock>("select item, left_over as left from stock order by item")?;
+
+/// Takes the goods and writes the order, or does neither: leaving without `Commit` undoes everything.
+static void Place(Order order) needs Database fails SqlError, SoldOut
+{
+    var t = Sql.Begin()?;
+    provide (t)
+    {
+        var done = Sql.Execute("update stock set left_over = left_over - ? where item = ? and left_over >= ?", order.Count, order.Item, order.Count)?;
+        if (done.Changes == 0) fail new SoldOut(order.Item.Clone());
+        Sql.Execute("insert into orders (item, count) values (?, ?)", order.Item, order.Count)?;
+    }
+    (move t).Commit()?;
+}
+
+static HttpResponse TakeOrder(mut HttpRequest request) needs Database
+{
+    try
+    {
+        var order = Json.Parse<Order>(request.Body.ReadTextToEnd(65536)?)?;
+        if (order.Count < 1) return HttpResponse.Error(400);
+        Place(order)?;
+        return HttpResponse.NoContent();
+    }
+    catch (JsonError e) { return new HttpResponse(400, "text/plain", HttpBody.Of(e.ToString())); }
+    catch (SoldOut e) { return new HttpResponse(409, "text/plain", HttpBody.Of($"not enough of {e.Item}")); }
+    catch (IoError) { return HttpResponse.Error(400); }
+    catch (SqlError) { return HttpResponse.Error(500); }
+}
+
+static HttpResponse ShowStock() needs Database
+{
+    try { return new HttpResponse(200, "application/json", HttpBody.Of(Json.Write(AllStock()?))); }
+    catch (SqlError) { return HttpResponse.Error(500); }
+}
+
+static HttpResponse Handle(move HttpRequest request) needs Database
+{
+    var app = new HttpRouter();
+    app.Get("/stock", r => ShowStock());
+    app.Post("/orders", r => TakeOrder(mut r));
+    return app.Handle(move request);
+}
+
+try
+{
+    provide (new HostNetwork(), new HostClock(), Sqlite.Open("shop.db")?)
+    {
+        Prepare()?;
+        var server = HttpServer.Listen(8080)?;
+        Console.WriteLine("listening on http://localhost:8080");
+        server.Run(r => Handle(move r));
+    }
+}
+catch (SqlError e) { Console.WriteLine(e); }
+catch (IoError e) { Console.WriteLine(e); }
+
+/// Sends one order and gives the status.
+static int Send(string item, int count) needs Http
+{
+    try { return Http.Post("http://shop/orders", "application/json", HttpBody.Of(Json.Write(new Order(item.Clone(), count))))?.Status; }
+    catch (IoError) { return 0; }
+}
+
+test "an order takes from the stock"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Prepare()?;
+        provide (new LoopbackHttp(r => Handle(move r)))
+        {
+            Assert.Equal(204, Send("nail", 30));
+            Assert.Equal(409, Send("saw", 3));
+            Assert.Equal(409, Send("boat", 1));
+            Assert.Equal(400, Send("nail", 0));
+            Assert.Equal("""[{"Item":"nail","Left":70},{"Item":"saw","Left":2}]""", Http.Get("http://shop/stock")?.ReadText()?);
+        }
+    }
+}
+
+test "ten customers and two saws"
+{
+    provide (Sqlite.Memory()?)
+    {
+        Prepare()?;
+        var sold = new Atomic<int>(0);
+        provide (new LoopbackHttp(r => Handle(move r)))
+        {
+            scope { for (int i = 0; i < 10; i++) fork { if (Send("saw", 1) == 204) sold.Add(1); }; }
+        }
+        Assert.Equal(2, sold.Load());
+        Assert.Equal(2, Sql.First<int>("select count(*) from orders")? ?? 0);
+        Assert.Equal(0, AllStock()?[1].Left);
+    }
+}
