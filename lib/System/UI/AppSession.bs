@@ -14,9 +14,9 @@ internal sealed class AppSession<[Owned] M>
     private int _height;
     private bool _stale = true;
 
-    public AppSession(move App<M> app, move TextMetrics metrics, int lineUnits, int width, int height, long now)
+    public AppSession(move App<M> app, move TextMetrics metrics, int lineUnits, int width, int height, long now, bool keepRequests = false)
     {
-        _host = new Host<M>(move app, now);
+        _host = new Host<M>(move app, now, keepRequests);
         _metrics = move metrics;
         _lineUnits = lineUnits;
         _width = width;

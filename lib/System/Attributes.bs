@@ -50,6 +50,8 @@ namespace System.Runtime.CompilerServices
     public sealed class RequiredMemberAttribute : Attribute { }
     public sealed class CompilerFeatureRequiredAttribute : Attribute { public CompilerFeatureRequiredAttribute(string name) { } }
     public sealed class UnionAttribute : Attribute { }
+    /// Class that receives the parts of an interpolated text one by one instead of the finished text.
+    public sealed class InterpolatedStringHandlerAttribute : Attribute { }
     public interface IUnion { object? Value { get; } }
     /// Method implemented in C by the runtime or by a native library.
     public sealed class NativeAttribute : Attribute { public NativeAttribute(string symbol) { } }

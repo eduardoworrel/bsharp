@@ -208,7 +208,12 @@ void bs_tty_leave(void);
 int32_t bs_tty_read(bs_str* into, int32_t timeout);
 int32_t bs_tty_colors(void);
 
-bool bs_web_available(void);
+// Known while compiling, so that what only the other platforms need is left out of the program.
+#ifdef __wasm__
+static inline bool bs_web_available(void) { return true; }
+#else
+static inline bool bs_web_available(void) { return false; }
+#endif
 void bs_web_loop(bs_fn* handler);
 void bs_web_create(int32_t id, bs_str tag);
 void bs_web_insert(int32_t parent, int32_t id, int32_t before);
@@ -259,6 +264,8 @@ void bs_task_yield(void);
 #ifdef __wasm__
 #define main bs_main // the real one, in bstask.c, runs it as the first fiber
 void bs_run_fibers(void (*body)(void*), void* arg);
+bool bs_run_pending(int64_t ns);
+extern bool bs_in_page;
 #endif
 void bs_block_enter(void);
 void bs_block_exit(void);
