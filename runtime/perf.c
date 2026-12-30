@@ -9,7 +9,6 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE // dl_iterate_phdr, dladdr and register names
 #endif
-#include "perf.h"
 #include <inttypes.h>
 #include <signal.h>
 #include <stdatomic.h>

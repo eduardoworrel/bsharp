@@ -1,0 +1,155 @@
+using System.IO;
+using System.Threading;
+
+test "dates and the calendar"
+{
+    var d = new DateTime(2026, 12, 30, 16, 12, 47);
+    Assert.Equal("2026-12-30T16:12:47Z", d.ToString());
+    Assert.Equal(1798647167L, d.ToUnixTimeSeconds());
+    Assert.Equal(DayOfWeek.Wednesday, d.DayOfWeek);
+    Assert.Equal(364, d.DayOfYear);
+    Assert.Equal("Wed, 30 Dec 2026 16:12:47 GMT", d.ToHttpDate());
+    Assert.Equal(new DateTime(2027, 1, 1), d.AddDays(2).Date);
+    Assert.Equal(new DateTime(2028, 2, 29), new DateTime(2027, 12, 31).AddMonths(2));
+    Assert.Equal(new DateTime(2025, 2, 28), new DateTime(2024, 2, 29).AddYears(1));
+    Assert.Equal(TimeSpan.FromHours(24.0), new DateTime(2024, 3, 1) - new DateTime(2024, 2, 29));
+    Assert.True(DateTime.Create(2025, 2, 29) is null);
+    Assert.Equal("1969-12-31T23:59:59.500Z", (DateTime.UnixEpoch - TimeSpan.FromMilliseconds(500)).ToString());
+    Assert.Equal(DayOfWeek.Wednesday, DateTime.FromUnixTimeSeconds(-1).DayOfWeek);
+    Assert.Equal("0001-01-01T00:00:00Z", new DateTime(1, 1, 1).ToString());
+    Assert.Equal("9999-12-31T23:59:59Z", new DateTime(9999, 12, 31, 23, 59, 59).ToString());
+}
+test "every day of 800 years survives the round trip"
+{
+    long first = new DateTime(1600, 1, 1).ToUnixTimeSeconds();
+    int year = 1600; int month = 1; int day = 1;
+    for (long i = 0; i < 292194; i++)
+    {
+        var d = DateTime.FromUnixTimeSeconds(first + i * 86400);
+        if (d.Year != year || d.Month != month || d.Day != day) Assert.Fail($"{d} is not {year}-{month}-{day}");
+        if (new DateTime(year, month, day) != d) Assert.Fail($"{d}");
+        day++;
+        if (day > DateTime.DaysInMonth(year, month)) { day = 1; month++; }
+        if (month > 12) { month = 1; year++; }
+    }
+    Assert.Equal(2400, year);
+}
+test "reading dates"
+{
+    Assert.Equal(new DateTime(2026, 12, 30), DateTime.Parse("2026-12-30")?);
+    Assert.Equal(new DateTime(2026, 12, 30, 19, 12, 47), DateTime.Parse("2026-12-30T16:12:47-03:00")?);
+    Assert.Equal(new DateTime(2026, 12, 30, 10, 42), DateTime.Parse("2026-12-30T16:12+0530")?);
+    Assert.Equal("2026-12-30T16:12:47.000000012Z", DateTime.Parse("2026-12-30 16:12:47.0000000129Z") is { IsOk: true } p ? p.Value.ToString() : "");
+    foreach (var bad in new[] { "", "2026-13-01", "2026-02-30", "2026-1-1", "2026-12-30T", "2026-12-30T25:00", "2026-12-30T10:00:0", "2026-12-30T10:00:00.", "2026-12-30T10:00:00+", "2026-12-30T10:00:00Zx", "0001-01-01T00:00:00+01:00", "x026-12-30" })
+        if (DateTime.Parse(bad).IsOk) Assert.Fail($"accepted {bad}");
+}
+test "the manual clock moves only when told"
+{
+    var clock = new ManualClock(new DateTime(2030, 1, 1));
+    provide (clock)
+    {
+        var watch = Stopwatch.StartNew();
+        Clock.Sleep(TimeSpan.FromHours(2.0));
+        Assert.Equal(new DateTime(2030, 1, 1, 2), Clock.Now());
+        Assert.Equal(TimeSpan.FromHours(2.0), watch.Elapsed());
+    }
+    clock.Advance(TimeSpan.FromMinutes(5.0));
+    provide (clock) { Assert.Equal(new DateTime(2030, 1, 1, 2, 5), Clock.Now()); }
+}
+test "the host clock"
+{
+    provide (new HostClock())
+    {
+        Assert.True(Clock.Now() > new DateTime(2024, 1, 1));
+        var a = Clock.Monotonic();
+        Clock.Sleep(TimeSpan.FromMilliseconds(3));
+        Assert.True(Clock.Monotonic() - a >= TimeSpan.FromMilliseconds(3));
+    }
+}
+static List<int> Rolls(ulong seed) { var r = new List<int>(); provide (new SeededRandom(seed)) { for (int i = 0; i < 50; i++) r.Add(Random.Next(1, 7)); } return r; }
+test "seeded randomness repeats"
+{
+    var a = Rolls(7);
+    var b = Rolls(7);
+    var c = Rolls(8);
+    int same = 0;
+    for (int i = 0; i < 50; i++) { Assert.Equal(a[i], b[i]); Assert.True(a[i] >= 1 && a[i] <= 6); if (a[i] == c[i]) same++; }
+    Assert.True(same < 30);
+}
+static void Ranges() needs Random
+{
+    var counts = new int[10];
+    for (int i = 0; i < 20000; i++) counts[Random.Next(10)]++;
+    foreach (var n in counts) if (n < 1700 || n > 2300) Assert.Fail($"uneven: {n}");
+    for (int i = 0; i < 1000; i++) { double d = Random.NextDouble(); Assert.True(d >= 0.0 && d < 1.0); }
+    long wide = Random.NextInt64(long.MinValue, long.MaxValue);
+    Assert.True(wide < long.MaxValue);
+    Assert.Equal(5, Random.Next(5, 6));
+    Assert.Equal(int.MinValue, Random.Next(int.MinValue, int.MinValue + 1));
+}
+test "ranges are even" { provide (new SeededRandom(3)) { Ranges(); } provide (new HostRandom()) { Ranges(); } }
+test "random bytes fill any length"
+{
+    provide (new HostRandom())
+    {
+        Assert.Equal(0, Random.NextBytes(0).Length);
+        var a = Random.NextBytes(1000);
+        var b = Random.NextBytes(1000);
+        Assert.False(Bytes.Equal(a, b));
+        int zeros = 0;
+        for (int i = 990; i < 1000; i++) if (a[i] == 0) zeros++;
+        Assert.True(zeros < 6);
+    }
+}
+test "environment on the host"
+{
+    provide (new HostEnvironment())
+    {
+        Assert.True(Environment.GetVariable("PATH") is string path && path.Length > 0);
+        Assert.True(Environment.GetVariable("BSHARP_NOT_SET") is null);
+        Assert.Equal("x", Environment.GetVariable("BSHARP_NOT_SET", "x"));
+        bool found = false;
+        foreach (var n in Environment.VariableNames()) if (n == "PATH") found = true;
+        Assert.True(found);
+        Assert.True(Path.IsAbsolute(Environment.CurrentDirectory()?));
+        Assert.True(Path.IsAbsolute(Environment.HomeDirectory()?));
+        Assert.True(Environment.ProcessorCount() >= 1);
+        Assert.True(Environment.ProcessId() > 0);
+        if (Environment.Platform() == Platform.WebAssembly) return;
+        var user = Environment.UserName()?;
+        Assert.True(user.Length > 0);
+        var machine = Environment.MachineName()?;
+        Assert.True(machine.Length > 0);
+    }
+}
+test "environment in memory"
+{
+    var env = new MemoryEnvironment();
+    env.SetVariable("MODE", "a");
+    env.SetVariable("MODE", "b");
+    env.SetPlatform(Platform.Windows);
+    provide (env)
+    {
+        Assert.Equal("b", Environment.GetVariable("MODE", ""));
+        Assert.Equal(1, Environment.VariableNames().Count);
+        Assert.Equal(Platform.Windows, Environment.Platform());
+        Assert.True(Environment.GetVariable("PATH") is null);
+    }
+}
+test "bytes and text"
+{
+    var b = Utf8.GetBytes("olá");
+    Assert.Equal(4, b.Length);
+    Assert.Equal("olá", Utf8.GetString(b));
+    Assert.True(Utf8.IsValid(b));
+    foreach (var bad in new[] { new byte[] { 0xc0, 0x80 }, new byte[] { 0xe2, 0x82 }, new byte[] { 0xed, 0xa0, 0x80 }, new byte[] { 0xf4, 0x90, 0x80, 0x80 }, new byte[] { 0x80 } }) Assert.False(Utf8.IsValid(bad));
+    Assert.True(Utf8.IsValid(new byte[] { 0xf0, 0x9f, 0x98, 0x80 }));
+    var buffer = new ByteBuffer();
+    buffer.Add("abcdef");
+    buffer.Consume(2);
+    buffer.Add((byte)'!');
+    buffer.WriteAt(1, Utf8.View("DEFGH"), 0, 5);
+    Assert.Equal("cDEFGH", Utf8.GetString(buffer.ToArray()));
+    Assert.Equal(6, buffer.Take().Length);
+    Assert.Equal(0, buffer.Length);
+}

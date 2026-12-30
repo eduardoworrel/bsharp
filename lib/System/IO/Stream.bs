@@ -1,0 +1,160 @@
+namespace System.IO;
+
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// Bytes in order: a file, a connection, a pipe or memory. Freed when its owner's scope ends.
+public abstract class Stream
+{
+    /// Reads up to `count` bytes into `buffer` from `offset` on. Returns how many arrived; 0 is the end.
+    public abstract mut int Read(mut byte[] buffer, int offset, int count) fails IoError;
+    /// Writes all of the given bytes.
+    public abstract mut void Write(byte[] data, int offset, int count) fails IoError;
+    public virtual mut void Flush() fails IoError { }
+
+    public mut void Write(byte[] data) fails IoError { Write(data, 0, data.Length)?; }
+    public mut void Write(string text) fails IoError { Write(Utf8.View(text), 0, text.Length)?; }
+
+    /// Fills the range or fails with `UnexpectedEnd`.
+    public mut void ReadExactly(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        while (count > 0)
+        {
+            int n = Read(mut buffer, offset, count)?;
+            if (n == 0) fail new IoError(IoErrorKind.UnexpectedEnd, "read", "");
+            offset += n;
+            count -= n;
+        }
+    }
+
+    /// Everything that is left, up to `limit` bytes; more than that fails with `InvalidData`.
+    public mut byte[] ReadToEnd(int limit = int.MaxValue) fails IoError
+    {
+        var data = new byte[4096];
+        int length = 0;
+        while (true)
+        {
+            if (length == data.Length)
+            {
+                if (length > int.MaxValue / 2) fail new IoError(IoErrorKind.InvalidData, "read", "", "too large for one array");
+                var bigger = new byte[length * 2];
+                Bytes.Copy(data, 0, mut bigger, 0, length);
+                data = move bigger;
+            }
+            int n = Read(mut data, length, data.Length - length)?;
+            if (n == 0) return Bytes.Slice(data, 0, length);
+            length += n;
+            if (length > limit) fail new IoError(IoErrorKind.InvalidData, "read", "", $"more than {limit} bytes");
+        }
+    }
+
+    public mut string ReadTextToEnd(int limit = int.MaxValue) fails IoError
+    {
+        var bytes = ReadToEnd(limit)?;
+        if (!Utf8.IsValid(bytes)) fail new IoError(IoErrorKind.InvalidData, "read", "", "the text is not UTF-8");
+        return Utf8.GetString(bytes);
+    }
+
+    /// Copies what is left to another stream and returns how many bytes that was.
+    public mut long CopyTo<[Owned] S>(mut S to) fails IoError where S : Stream
+    {
+        var buffer = new byte[16384];
+        long total = 0;
+        while (true)
+        {
+            int n = Read(mut buffer, 0, buffer.Length)?;
+            if (n == 0) return total;
+            to.Write(buffer, 0, n)?;
+            total += n;
+        }
+    }
+}
+
+/// Growing byte array.
+public sealed class ByteBuffer
+{
+    private byte[] _data = new byte[0];
+    private int _length;
+    public ByteBuffer() { }
+
+    public int Length => _length;
+    /// The storage; only the first `Length` bytes hold data.
+    public ref byte[] Data => ref _data;
+    public byte this[int index] { get { if ((uint)index >= (uint)_length) Rt.Panic($"index {index} is outside a buffer of {_length} bytes"); return _data[index]; } }
+
+    /// Makes room for at least `count` more bytes and returns how many fit now.
+    public mut int Reserve(int count)
+    {
+        if (_data.Length - _length < count)
+        {
+            long size = Math.Max((long)_data.Length * 2, (long)_length + count);
+            var bigger = new byte[(int)Math.Min(size, Math.Max((long)int.MaxValue - 64, (long)_length + count))];
+            Bytes.Copy(_data, 0, mut bigger, 0, _length);
+            _data = move bigger;
+        }
+        return _data.Length - _length;
+    }
+    /// Appends what one read of the stream gives and returns how many bytes that was; 0 is the end.
+    public mut int Fill(mut Stream from, int room = 16384) fails IoError
+    {
+        int n = from.Read(mut _data, _length, Reserve(room))?;
+        _length += n;
+        return n;
+    }
+    public mut void Add(byte value) { Reserve(1); _data[_length] = value; _length++; }
+    public mut void Add(byte[] data) => Add(data, 0, data.Length);
+    public mut void Add(byte[] data, int offset, int count) { Reserve(count); Bytes.Copy(data, offset, mut _data, _length, count); _length += count; }
+    public mut void Add(string text) => Add(Utf8.View(text), 0, text.Length);
+    /// Drops the first `count` bytes and moves the rest down.
+    public mut void Consume(int count)
+    {
+        if (count < 0 || count > _length) Rt.Panic("consume more than the buffer holds");
+        Bytes.Move(mut _data, count, 0, _length - count);
+        _length -= count;
+    }
+    public mut void Clear() { _length = 0; }
+    /// Cuts the end or adds zeros.
+    public mut void Resize(int length)
+    {
+        if (length > _length) { Reserve(length - _length); Bytes.Fill(mut _data, _length, length - _length, 0); }
+        _length = length;
+    }
+    /// Replaces bytes from `at` on, growing if they go past the end.
+    public mut void WriteAt(int at, byte[] data, int offset, int count)
+    {
+        if (at < 0 || at > _length) Rt.Panic($"position {at} is outside a buffer of {_length} bytes");
+        if (count > _length - at) Reserve(count - (_length - at));
+        Bytes.Copy(data, offset, mut _data, at, count);
+        _length = Math.Max(_length, at + count);
+    }
+    /// The contents as an array of the exact size; the buffer is left empty.
+    public mut byte[] Take()
+    {
+        byte[] all = Memory.Replace(mut _data, new byte[0]);
+        int n = _length;
+        _length = 0;
+        if (n == all.Length) return all;
+        return Bytes.Slice(all, 0, n);
+    }
+    public byte[] ToArray() => Bytes.Slice(_data, 0, _length);
+}
+
+/// Stream over memory: reads what is written to it, or a given content.
+public sealed class MemoryStream : Stream
+{
+    private ByteBuffer _data = new();
+    private int _at;
+    public MemoryStream() { }
+    public MemoryStream(byte[] content) { _data.Add(content); }
+    public MemoryStream(string content) { _data.Add(content); }
+
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        int n = Math.Min(count, _data.Length - _at);
+        Bytes.Copy(_data.Data, _at, mut buffer, offset, n);
+        _at += n;
+        return n;
+    }
+    public override mut void Write(byte[] data, int offset, int count) fails IoError { _data.Add(data, offset, count); }
+    public byte[] ToArray() => _data.ToArray();
+}

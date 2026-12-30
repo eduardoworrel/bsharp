@@ -1,0 +1,87 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+using System.Threading;
+
+/// Randomness as a service. `HostRandom` is fit for keys and tokens; `SeededRandom` repeats itself, for tests and simulations.
+public shareable service Random
+{
+    ulong NextUInt64();
+    void Fill(mut byte[] buffer);
+
+    /// From `min` to `max - 1`, all equally likely.
+    int Next(int min, int max)
+    {
+        if (min >= max) Rt.Panic($"empty range: {min} to {max}");
+        return (int)(min + (long)Below((ulong)((long)max - min)));
+    }
+    int Next(int max) => Next(0, max);
+    long NextInt64(long min, long max)
+    {
+        if (min >= max) Rt.Panic($"empty range: {min} to {max}");
+        return unchecked(min + (long)Below((ulong)max - (ulong)min));
+    }
+    /// From 0 to `bound - 1`. Values that would favour the low results are drawn again.
+    ulong Below(ulong bound)
+    {
+        if (bound == 0) Rt.Panic("empty range");
+        ulong excess = (ulong.MaxValue % bound + 1) % bound;
+        while (true)
+        {
+            ulong v = NextUInt64();
+            if (v <= ulong.MaxValue - excess) return v % bound;
+        }
+    }
+    /// From 0 inclusive to 1 exclusive.
+    double NextDouble() => (double)(NextUInt64() >> 11) / 9007199254740992.0;
+    bool NextBool() => (NextUInt64() & 1UL) == 1UL;
+    byte[] NextBytes(int count) { var b = new byte[count]; Fill(mut b); return b; }
+}
+
+[Host]
+public layer HostRandom : Random
+{
+    public ulong NextUInt64() => Native.Next();
+    public void Fill(mut byte[] buffer) => Native.Fill(buffer);
+
+    private static class Native
+    {
+        [Native("bsio_random")] internal static extern void Fill(byte[] buffer);
+        [Native("bsio_random_u64")] internal static extern ulong Next();
+    }
+}
+
+/// Repeats the same sequence for the same seed (xoshiro256**). Never use it for secrets.
+public layer SeededRandom(ulong seed) : Random
+{
+    private struct State { public ulong A; public ulong B; public ulong C; public ulong D; }
+    private readonly Mutex<State> _state = new(Start(seed));
+
+    private static State Start(ulong seed) => new State
+    {
+        A = Rt.Mix(seed), B = Rt.Mix(unchecked(seed + 1UL)), C = Rt.Mix(unchecked(seed + 2UL)), D = Rt.Mix(unchecked(seed + 3UL)),
+    };
+    private static ulong Rotate(ulong v, int n) => v << n | v >> (64 - n);
+    private static ulong Step(mut State s)
+    {
+        unchecked
+        {
+            ulong r = Rotate(s.B * 5UL, 7) * 9UL;
+            ulong t = s.B << 17;
+            s.C ^= s.A; s.D ^= s.B; s.B ^= s.C; s.A ^= s.D;
+            s.C ^= t;
+            s.D = Rotate(s.D, 45);
+            return r;
+        }
+    }
+    public ulong NextUInt64() { var s = _state.Lock(); return Step(mut s.Value); }
+    private static void Fill(mut State s, mut byte[] buffer)
+    {
+        for (int i = 0; i < buffer.Length; i += 8)
+        {
+            ulong v = Step(mut s);
+            for (int k = 0; k < 8 && i + k < buffer.Length; k++) buffer[i + k] = (byte)(v >> (8 * k) & 255UL);
+        }
+    }
+    public void Fill(mut byte[] buffer) { var s = _state.Lock(); Fill(mut s.Value, mut buffer); }
+}

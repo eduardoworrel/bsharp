@@ -66,10 +66,9 @@ public static class NativeToolchain
         var sources = Directory.EnumerateFiles(RuntimeDir, "*.c").Where(f => Used(Path.GetFileNameWithoutExtension(f))).Order(StringComparer.Ordinal).ToList();
         var (objects, error) = Runtime(flags, sources);
         if (error != null) return error;
-        foreach (var h in sources.Select(f => Path.ChangeExtension(f, ".h")).Where(File.Exists)) flags.AddRange(["-include", h]);
 
-        // bsrt.c and bstask.c always; NAME.c when the program calls its functions, `bs_NAME_...`.
-        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains($"bs_{name}_");
+        // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
+        bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_");
 
         var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. objects, "-o", o.Output, .. LinkFlags(o)]);
         return code == 0 ? null : err;

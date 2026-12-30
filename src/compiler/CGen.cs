@@ -520,7 +520,7 @@ public sealed partial class CGen
                 case "$compareTo": return g.Compare(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
             }
             if (n.Name[0] == '$') { g.Errors.Add($"extern method without an implementation: {n.Name[1..]}"); return ZeroValue(ty); }
-            if (!n.Name.StartsWith("bs_") && g._made.Add("native " + n.Name))
+            if ((!n.Name.StartsWith("bs_") || n.Name.StartsWith("bs_perf_")) && g._made.Add("native " + n.Name))
                 g._protos.Append($"extern {g.C(ty)} {n.Name}({string.Join(", ", n.Args.Select(a => C(a.Ty)).DefaultIfEmpty("void"))});\n");
             return $"{n.Name}({string.Join(", ", n.Args.Select(a => T(a.Ty) is { Kind: TyKind.Ref } ? Op(a) : Op(a)))})";
         }
