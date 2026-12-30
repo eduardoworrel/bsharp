@@ -54,6 +54,7 @@ public static partial class Cli
           -p, --package NAME   choose one package of a workspace
           --release            optimise; without it, builds check for memory leaks
           --wasm               build for WebAssembly (WASI)
+          --web                build a web page that runs the program; `run` serves it
           --sanitize           build with Clang's address and undefined behaviour checks
           --sanitize-threads   build with Clang's data race checks
           --keep-c             keep the generated C file
@@ -140,7 +141,7 @@ public static partial class Cli
 
     // ---- what a command works on ----
 
-    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
+    private static readonly string[] s_targetFlags = ["--release", "--wasm", "--web", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
     private static readonly string[] s_targetValues = ["-p|--package"];
 
     /// <summary>Loose files compiled as one program, or packages of a project. Only names the files the user pointed at inside a package.</summary>
@@ -218,7 +219,8 @@ public static partial class Cli
     private static int Compile(string command, string[] args)
     {
         var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds", "--explore?"] : Array.Empty<string>()]);
-        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null);
+        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"));
+        if (o.Web && command == "test") throw new CliError("`test` has no --web; use --wasm");
         var t = Select(a);
         var rest = a.Rest;
         if (command == "test")
@@ -262,14 +264,14 @@ public static partial class Cli
     {
         var dir = Path.Combine(p.Root.Dir, ".bsharp", o.Release ? "release" : "debug");
         Directory.CreateDirectory(dir);
-        return NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o.Wasm);
+        return o.Web ? Path.Combine(dir, u.Name + "-web") : NativeToolchain.Executable(Path.Combine(dir, u.Name + suffix), o.Wasm);
     }
 
     private static int Loose(string command, List<string> files, string? output, BuildOptions o, IReadOnlyList<string> rest)
     {
         string? temp = null;
-        if (output is null) output = command == "build" ? NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o.Wasm)
-            : NativeToolchain.Executable(Path.Combine(temp = Directory.CreateTempSubdirectory("bsharp").FullName, "program"), o.Wasm);
+        if (output is null) output = command == "build" ? o.Web ? Path.GetFileNameWithoutExtension(files[0]) + "-web" : NativeToolchain.Executable(Path.GetFileNameWithoutExtension(files[0]), o.Wasm)
+            : NativeToolchain.Executable(Path.Combine(temp = Directory.CreateTempSubdirectory("bsharp").FullName, "program"), o.Wasm && !o.Web);
         o = o with { Output = Path.GetFullPath(output) };
         try
         {
@@ -279,7 +281,7 @@ public static partial class Cli
         finally { if (temp != null) Directory.Delete(temp, true); }
     }
 
-    internal static int Launch(string program, BuildOptions o, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null) => o.Wasm
+    internal static int Launch(string program, BuildOptions o, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env = null) => o.Web ? WebBundle.Serve(program) : o.Wasm
         ? Processes.Run("node", ["--no-warnings", Path.Combine(Frontend.Root, "runtime", "run-wasm.mjs"), program, .. args], env)
         : Processes.Run(program, args, env);
 }

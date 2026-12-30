@@ -1,0 +1,287 @@
+namespace System.Net;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// A network inside one test. Every address belongs to the same machine, so a listener on `Any` hears all of them.
+/// Waits use the scheduler's clock, which is virtual in tests: a slow network costs no real time.
+public layer MemoryNetwork : Network
+{
+    private readonly Shared<Mutex<NetState>> _state = new(new Mutex<NetState>(new NetState()));
+
+    /// Gives a name to an address. A name can have several, tried in the order they were added.
+    public void AddHost(string name, IpAddress address) { var s = _state.Value.Lock(); s.Value.Hosts.Add((name.Clone(), address)); }
+    /// Time everything sent from now on takes to arrive.
+    public void SetLatency(TimeSpan time) { var s = _state.Value.Lock(); s.Value.Latency = time; }
+    /// The next `count` UDP messages get lost.
+    public void LoseDatagrams(int count) { var s = _state.Value.Lock(); s.Value.Lose = count; }
+    /// Connections to this address wait until their time runs out, as with a machine that is off.
+    public void Unplug(IpAddress address) { var s = _state.Value.Lock(); s.Value.Dead.Add(address); }
+
+    public List<IpAddress> Resolve(string host) fails IoError
+    {
+        var all = new List<IpAddress>();
+        if (IpAddress.Read(host) is IpAddress literal) { all.Add(literal); return all; }
+        var s = _state.Value.Lock();
+        foreach (var h in s.Value.Hosts) if (h.Item1 == host) all.Add(h.Item2);
+        if (all.Count == 0 && host == "localhost") all.Add(IpAddress.Loopback);
+        if (all.Count == 0) fail new IoError(IoErrorKind.HostNotFound, "resolve", host);
+        return all;
+    }
+
+    public Connection Connect(EndPoint to, TimeSpan? timeout) fails IoError
+    {
+        if (IsDead(to.Address))
+        {
+            bool waited = Task.Sleep(timeout ?? TimeSpan.FromMinutes(2.0));
+            fail new IoError(waited ? IoErrorKind.TimedOut : IoErrorKind.Cancelled, "connect to", to.ToString());
+        }
+        var s = _state.Value.Lock();
+        int at = Find(s.Value.Listeners, to);
+        if (at < 0) fail new IoError(IoErrorKind.ConnectionRefused, "connect to", to.ToString());
+        int port = s.Value.FreePort();
+        var here = new EndPoint(to.Address.IsV6 ? IpAddress.LoopbackV6 : IpAddress.Loopback, port);
+        var there = new Shared<Pipe>(new Pipe());
+        var back = new Shared<Pipe>(new Pipe());
+        var theirs = new MemoryConnection(new Shared<MemorySocket>(new MemorySocket(there.Share(), back.Share(), _state.Share())), to, here);
+        if (s.Value.Listeners[at].Waiting.Value.TrySend(move theirs) is Some(_)) fail new IoError(IoErrorKind.ConnectionRefused, "connect to", to.ToString());
+        return new MemoryConnection(new Shared<MemorySocket>(new MemorySocket(move back, move there, _state.Share())), here, to);
+    }
+    private bool IsDead(IpAddress address)
+    {
+        var s = _state.Value.Lock();
+        foreach (var d in s.Value.Dead) if (d == address) return true;
+        return false;
+    }
+    /// The exact address wins over `Any`.
+    private static int Find(List<Door> doors, EndPoint to)
+    {
+        for (int i = 0; i < doors.Count; i++) if (doors[i].At == to) return i;
+        for (int i = 0; i < doors.Count; i++) if (doors[i].At.Port == to.Port && doors[i].At.Address.IsAny && doors[i].At.Address.IsV6 == to.Address.IsV6) return i;
+        return -1;
+    }
+
+    public Listener Listen(EndPoint at, int backlog) fails IoError
+    {
+        var s = _state.Value.Lock();
+        var local = at.Port == 0 ? new EndPoint(at.Address, s.Value.FreePort()) : at;
+        foreach (var d in s.Value.Listeners)
+            if (d.At.Port == local.Port && d.At.Address.IsV6 == local.Address.IsV6 && (d.At == local || d.At.Address.IsAny || local.Address.IsAny))
+                fail new IoError(IoErrorKind.AddressInUse, "listen on", at.ToString());
+        var waiting = new Shared<Channel<MemoryConnection>>(new Channel<MemoryConnection>(Math.Max(1, backlog)));
+        s.Value.Listeners.Add(new Door(local, waiting.Share()));
+        return new MemoryListener(local, move waiting, _state.Share());
+    }
+
+    public UdpSocket Bind(EndPoint at) fails IoError
+    {
+        var s = _state.Value.Lock();
+        var local = at.Port == 0 ? new EndPoint(at.Address, s.Value.FreePort()) : at;
+        foreach (var b in s.Value.Boxes) if (b.At == local) fail new IoError(IoErrorKind.AddressInUse, "bind to", at.ToString());
+        var inbox = new Shared<Channel<Datagram>>(new Channel<Datagram>());
+        s.Value.Boxes.Add(new Box(local, inbox.Share()));
+        return new MemoryUdpSocket(local, move inbox, _state.Share());
+    }
+}
+
+internal sealed class NetState
+{
+    public List<(string, IpAddress)> Hosts = new();
+    public List<IpAddress> Dead = new();
+    public List<Door> Listeners = new();
+    public List<Box> Boxes = new();
+    public TimeSpan Latency;
+    public int Lose;
+    private int _next = 49152;
+    public NetState() { }
+    public mut int FreePort() { int p = _next; _next = _next == 65535 ? 49152 : _next + 1; return p; }
+}
+internal sealed class Door
+{
+    public readonly EndPoint At;
+    public readonly Shared<Channel<MemoryConnection>> Waiting;
+    public Door(EndPoint at, move Shared<Channel<MemoryConnection>> waiting) { At = at; Waiting = move waiting; }
+}
+internal sealed class Box
+{
+    public readonly EndPoint At;
+    public readonly Shared<Channel<Datagram>> Inbox;
+    public Box(EndPoint at, move Shared<Channel<Datagram>> inbox) { At = at; Inbox = move inbox; }
+}
+
+/// Bytes on their way, and when they arrive.
+internal sealed class Chunk
+{
+    public readonly byte[] Data;
+    public readonly TimeSpan Due;
+    public Chunk(move byte[] data, TimeSpan due) { Data = move data; Due = due; }
+}
+
+internal sealed class Rest
+{
+    public ByteBuffer Data = new();
+    public TimeSpan Due;
+    public Rest() { }
+}
+
+/// One direction of a connection. Holds a limited number of writes, so a writer waits for a slow reader.
+internal sealed class Pipe
+{
+    public readonly Channel<Chunk> Chunks = new(64);
+    /// The chunk being read, or what is left of it.
+    public readonly Mutex<Rest> Rest = new(new Rest());
+    /// The writer said it was done.
+    public readonly Atomic<bool> Ended = new(false);
+    /// The reader has gone away.
+    public readonly Atomic<bool> Abandoned = new(false);
+    public Pipe() { }
+}
+
+/// One end of a connection; when it goes away, the other end notices.
+internal sealed class MemorySocket
+{
+    public readonly Shared<Pipe> In;
+    public readonly Shared<Pipe> Out;
+    public readonly Shared<Mutex<NetState>> Net;
+    public MemorySocket(move Shared<Pipe> incoming, move Shared<Pipe> outgoing, move Shared<Mutex<NetState>> net) { In = move incoming; Out = move outgoing; Net = move net; }
+    ~MemorySocket() { In.Value.Abandoned.Store(true); In.Value.Chunks.Close(); Out.Value.Chunks.Close(); }
+}
+
+internal sealed class MemoryConnection : Connection
+{
+    private readonly Shared<MemorySocket> _socket;
+    private readonly EndPoint _local;
+    private readonly EndPoint _remote;
+    internal MemoryConnection(move Shared<MemorySocket> socket, EndPoint local, EndPoint remote) { _socket = move socket; _local = local; _remote = remote; }
+
+    public override EndPoint Local => _local;
+    public override EndPoint Remote => _remote;
+    public override Connection Share()
+    {
+        var c = new MemoryConnection(_socket.Share(), _local, _remote);
+        c.ReadTimeout = ReadTimeout;
+        c.WriteTimeout = WriteTimeout;
+        return c;
+    }
+
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        if (count == 0) return 0;
+        var pipe = _socket.Value.In;
+        var limit = ReadTimeout is TimeSpan t ? Task.Elapsed + t : TimeSpan.MaxValue;
+        while (true)
+        {
+            TimeSpan due = TimeSpan.Zero;
+            int n = Take(pipe.Value.Rest, mut buffer, offset, count, mut due);
+            if (n > 0) return n;
+            var now = Task.Elapsed;
+            if (n < 0)
+            {
+                // The bytes are on their way.
+                bool late = due > limit;
+                if (!Task.Sleep((late ? limit : due) - now)) fail new IoError(IoErrorKind.Cancelled, "read from", _remote.ToString());
+                if (late) fail new IoError(IoErrorKind.TimedOut, "read from", _remote.ToString());
+                continue;
+            }
+            if (pipe.Value.Chunks.Receive(limit - now) is Some(var chunk))
+            {
+                var r = pipe.Value.Rest.Lock();
+                r.Value.Data.Add(chunk.Data);
+                r.Value.Due = chunk.Due;
+                continue;
+            }
+            if (Task.IsCancelled) fail new IoError(IoErrorKind.Cancelled, "read from", _remote.ToString());
+            if (pipe.Value.Chunks.IsClosed) return 0;
+            fail new IoError(IoErrorKind.TimedOut, "read from", _remote.ToString());
+        }
+    }
+    /// Bytes taken; 0 if there are none, and -1 if they arrive only at `due`.
+    private static int Take(Mutex<Rest> rest, mut byte[] buffer, int offset, int count, mut TimeSpan due)
+    {
+        var g = rest.Lock();
+        int n = Math.Min(count, g.Value.Data.Length);
+        if (n == 0) return 0;
+        due = g.Value.Due;
+        if (due > Task.Elapsed) return -1;
+        Bytes.Copy(g.Value.Data.Data, 0, mut buffer, offset, n);
+        g.Value.Data.Consume(n);
+        return n;
+    }
+
+    public override mut void Write(byte[] data, int offset, int count) fails IoError
+    {
+        if (count == 0) return;
+        var chunk = new Chunk(Bytes.Slice(data, offset, count), Task.Elapsed + Latency());
+        var pipe = _socket.Value.Out;
+        var limit = WriteTimeout is TimeSpan t ? Task.Elapsed + t : TimeSpan.MaxValue;
+        while (true)
+        {
+            if (pipe.Value.Ended.Load()) fail new IoError(IoErrorKind.BrokenPipe, "write to", _remote.ToString());
+            if (pipe.Value.Abandoned.Load()) fail new IoError(IoErrorKind.ConnectionReset, "write to", _remote.ToString());
+            if (pipe.Value.Chunks.TrySend(move chunk) is Some(var back)) chunk = move back;
+            else return;
+            if (Task.Elapsed >= limit) fail new IoError(IoErrorKind.TimedOut, "write to", _remote.ToString());
+            if (!Task.Sleep(1)) fail new IoError(IoErrorKind.Cancelled, "write to", _remote.ToString());
+        }
+    }
+    private TimeSpan Latency() { var s = _socket.Value.Net.Value.Lock(); return s.Value.Latency; }
+    public override mut void CloseWrite() fails IoError { _socket.Value.Out.Value.Ended.Store(true); _socket.Value.Out.Value.Chunks.Close(); }
+}
+
+[Shareable]
+internal sealed class MemoryListener : Listener
+{
+    private readonly EndPoint _local;
+    private readonly Shared<Channel<MemoryConnection>> _waiting;
+    private readonly Shared<Mutex<NetState>> _net;
+    internal MemoryListener(EndPoint local, move Shared<Channel<MemoryConnection>> waiting, move Shared<Mutex<NetState>> net) { _local = local; _waiting = move waiting; _net = move net; }
+    ~MemoryListener()
+    {
+        var s = _net.Value.Lock();
+        for (int i = 0; i < s.Value.Listeners.Count; i++) if (s.Value.Listeners[i].At == _local) { s.Value.Listeners.RemoveAt(i); break; }
+    }
+    public override EndPoint Local => _local;
+    public override Connection Accept(TimeSpan? timeout = null) fails IoError
+    {
+        var got = timeout is TimeSpan t ? _waiting.Value.Receive(t) : _waiting.Value.Receive();
+        if (move got is Some(var c)) return move c;
+        fail new IoError(Task.IsCancelled ? IoErrorKind.Cancelled : IoErrorKind.TimedOut, "accept", "");
+    }
+}
+
+[Shareable]
+internal sealed class MemoryUdpSocket : UdpSocket
+{
+    private readonly EndPoint _local;
+    private readonly Shared<Channel<Datagram>> _inbox;
+    private readonly Shared<Mutex<NetState>> _net;
+    internal MemoryUdpSocket(EndPoint local, move Shared<Channel<Datagram>> inbox, move Shared<Mutex<NetState>> net) { _local = local; _inbox = move inbox; _net = move net; }
+    ~MemoryUdpSocket()
+    {
+        var s = _net.Value.Lock();
+        for (int i = 0; i < s.Value.Boxes.Count; i++) if (s.Value.Boxes[i].At == _local) { s.Value.Boxes.RemoveAt(i); break; }
+    }
+    public override EndPoint Local => _local;
+    public override void Send(byte[] data, EndPoint to) fails IoError
+    {
+        if (data.Length > 65507) fail new IoError(IoErrorKind.InvalidInput, "send to", to.ToString());
+        var s = _net.Value.Lock();
+        if (s.Value.Lose > 0) { s.Value.Lose--; return; }
+        var from = _local.Address.IsAny ? new EndPoint(to.Address.IsV6 ? IpAddress.LoopbackV6 : IpAddress.Loopback, _local.Port) : _local;
+        foreach (var b in s.Value.Boxes)
+            if (b.At == to || b.At.Port == to.Port && b.At.Address.IsAny && b.At.Address.IsV6 == to.Address.IsV6)
+            {
+                _ = b.Inbox.Value.TrySend(new Datagram(Bytes.Clone(data), from));
+                return;
+            }
+    }
+    public override Datagram Receive(TimeSpan? timeout = null) fails IoError
+    {
+        var got = timeout is TimeSpan t ? _inbox.Value.Receive(t) : _inbox.Value.Receive();
+        if (move got is Some(var d)) return move d;
+        fail new IoError(Task.IsCancelled ? IoErrorKind.Cancelled : IoErrorKind.TimedOut, "receive", "");
+    }
+}

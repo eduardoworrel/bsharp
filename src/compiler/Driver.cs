@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 namespace BSharp;
 
 /// <summary>What one build produces.</summary>
-public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, Measure Measure = Measure.None);
+public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, Measure Measure = Measure.None, bool Web = false);
 
 /// <summary>Extra support compiled into the program.</summary>
 public enum Measure { None, Benchmark, Profile, Allocations }
@@ -34,11 +34,14 @@ public static class Driver
         foreach (var e in gen.Errors.Distinct()) log.WriteLine("error: " + e);
         if (gen.Errors.Count > 0 || program.Late.Count > 0) return false;
 
-        var cfile = o.Output + ".c";
+        if (o.Web) Directory.CreateDirectory(o.Output);
+        var target = o.Web ? WebBundle.Program(o.Output) : o.Output;
+        var cfile = target + ".c";
         File.WriteAllText(cfile, c);
-        if (NativeToolchain.Compile(cfile, o) is { } err) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
+        if (NativeToolchain.Compile(cfile, target, o) is { } err) { log.WriteLine("internal error: the C compiler rejected the generated code\n" + err); return false; }
         if (o.Measure >= Measure.Profile) File.WriteAllLines(o.Output + ".names", gen.FunctionNames.Select(n => $"{n.C}\t{n.Name}"));
         if (!o.KeepC) File.Delete(cfile);
+        if (o.Web) WebBundle.WritePage(o.Output);
         return true;
     }
 

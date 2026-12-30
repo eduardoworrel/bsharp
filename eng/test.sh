@@ -12,6 +12,7 @@ suite cli python3 tests/cli/run.py
 [ -e /dev/ptmx ] && [ -f eng/run-tty.py ] && suite tty python3 eng/run-tty.py
 # WebAssembly needs the WASI libraries.
 if [ -d /usr/include/wasm32-wasi ] || [ -n "${WASI_SDK_PATH:-}" ]; then suite wasm eng/run-tests.sh -w; fi
+command -v npm >/dev/null && [ -e "$(npm root -g)/playwright" ] && suite web node eng/run-web.mjs
 bad=0
 for name in "${!jobs[@]}"; do
   if wait "${jobs[$name]}" && ! grep -q '^FAIL' "$logs/$name"; then echo "ok   $name"

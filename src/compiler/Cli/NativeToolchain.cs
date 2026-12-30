@@ -41,7 +41,7 @@ public static class NativeToolchain
 
     private static List<string> LinkFlags(BuildOptions o)
     {
-        if (o.Wasm) return ["-Wl,--gc-sections"];
+        if (o.Wasm) return ["-Wl,--gc-sections", "-Wl,-z,stack-size=1048576"];
         if (OperatingSystem.IsMacOS()) return ["-Wl,-dead_strip"];
         if (OperatingSystem.IsWindows()) return ["-fuse-ld=lld", "-Wl,/OPT:REF"];
         List<string> a = ["-lm", "-pthread", "-Wl,--gc-sections"];
@@ -58,7 +58,7 @@ public static class NativeToolchain
     }
 
     /// <summary>Compiles and links. Returns what the compiler printed when it fails.</summary>
-    public static string? Compile(string cfile, BuildOptions o)
+    public static string? Compile(string cfile, string output, BuildOptions o)
     {
         var flags = CompileFlags(o);
         // The runtime rarely changes, so its objects are kept between builds.
@@ -70,7 +70,7 @@ public static class NativeToolchain
         // bsrt.c and bstask.c always; NAME.c when the program calls its functions: `bs_NAME_...`, or `bsNAME_...` for files that begin with bs.
         bool Used(string name) => name is "bsrt" or "bstask" || name == "perf" && o.Measure != Measure.None || c.Contains(name.StartsWith("bs") ? name.Split('_')[0] + "_" : $"bs_{name}_");
 
-        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. objects, "-o", o.Output, .. LinkFlags(o)]);
+        var (code, _, err) = Processes.Capture(Compiler, [.. flags, cfile, .. objects, "-o", output, .. LinkFlags(o)]);
         return code == 0 ? null : err;
     }
 
