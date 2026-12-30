@@ -20,6 +20,10 @@ public static class NativeToolchain
     });
     public static string Compiler => s_cc.Value;
 
+    /// <summary>Changes when the C compiler or the runtime does.</summary>
+    internal static string Stamp => string.Join(';', Directory.EnumerateFiles(RuntimeDir, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Append(new FileInfo(Compiler).ResolveLinkTarget(true)?.FullName ?? Compiler)
+        .Select(f => new FileInfo(f)).Select(f => $"{f.FullName}:{f.Length}:{f.LastWriteTimeUtc.Ticks}"));
+
     /// <summary>Name of the finished program for the target.</summary>
     public static string Executable(string path, BuildOptions? o = null) => o is { Wasm: true, Web: false } ? path + ".wasm" : o?.ForWindows ?? OperatingSystem.IsWindows() ? path + ".exe" : path;
 

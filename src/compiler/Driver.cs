@@ -58,6 +58,7 @@ public static class Driver
             c += gen.LayoutChecks();
             File.WriteAllText(o.Output + ".bsdbg", gen.DebugMap());
         }
+        if (o.Tests) File.WriteAllLines(o.Output + ".tests", Shards.Fingerprints(c, gen.TestFunctions));
         if (o.Web) Directory.CreateDirectory(o.Output);
         var target = o.Web ? WebBundle.Program(o.Output) : o.Output;
         var cfile = target + ".c";

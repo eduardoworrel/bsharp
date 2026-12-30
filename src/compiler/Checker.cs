@@ -20,10 +20,41 @@ public sealed class Checker
         public static readonly Summary Nothing = new([], []);
         public Summary Union(Summary o) => new(Returns.Union(o.Returns), Stores.Union(o.Stores));
         public bool Same(Summary o) => Returns.SetEquals(o.Returns) && Stores.SetEquals(o.Stores);
+        public override string ToString() => string.Join(',', Returns.Select(f => $"{f.From}{Bit(f.FromInner)}{Bit(f.ToInner)}").Order(StringComparer.Ordinal)) + "/"
+            + string.Join(',', Stores.Select(f => $"{f.From}{Bit(f.FromInner)}{f.To}").Order(StringComparer.Ordinal));
+        private static char Bit(bool b) => b ? 'i' : 'o';
+        public static Summary Parse(string s)
+        {
+            var p = s.Split('/');
+            static int At(string x) => x.IndexOfAny(['i', 'o']);
+            return new([.. p[0].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => new Flow(int.Parse(x[..At(x)]), x[At(x)] == 'i', x[^1] == 'i'))],
+                [.. p[1].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => (int.Parse(x[..At(x)]), x[At(x)] == 'i', int.Parse(x[(At(x) + 1)..])))]);
+        }
     }
 
     public sealed class Summaries(Func<IMethodSymbol, MirBody?> bodies)
     {
+        /// <summary>Summaries of the library that earlier runs left.</summary>
+        internal Incremental.Library? Library;
+        private readonly Dictionary<IMethodSymbol, HashSet<IMethodSymbol>> _uses = new(SymbolEqualityComparer.Default);
+
+        internal void Learn(IMethodSymbol m, Summary s) => _done[m] = s;
+        internal Summary? Done(IMethodSymbol m) => _done.GetValueOrDefault(m);
+        /// <summary>The summary of a function, as a call to it with the types of its declaration would see it.</summary>
+        internal Summary? Find(IMethodSymbol m)
+        {
+            if (bodies(m) is not { } b) return null;
+            Of(m, [.. b.Locals.Skip(1).Take(b.ParamCount).Select(l => l.Ty)], b.ReturnTy);
+            return Done(m);
+        }
+        /// <summary>The functions of the program that a checked one calls.</summary>
+        internal IEnumerable<IMethodSymbol> Uses(IMethodSymbol m) => _uses.TryGetValue(m, out var u) ? u : [];
+        internal void Used(IMethodSymbol by, IMethodSymbol m)
+        {
+            if (Stamps.InLibrary(m)) return;
+            if (!_uses.TryGetValue(by, out var u)) _uses[by] = u = new(SymbolEqualityComparer.Default);
+            u.Add(m);
+        }
         private readonly ConcurrentDictionary<IMethodSymbol, Summary> _done = new(SymbolEqualityComparer.Default);
 
         /// <summary>
@@ -48,6 +79,7 @@ public sealed class Checker
             if (w.Entries.TryGetValue(m, out var e) && (e.Running || e.Seen)) { w.Low = Math.Min(w.Low, e.Low); return e.Now; }
             // Hides its borrows from the types on purpose (tasks, guards).
             if (m.IsIterator() || m.ContainingType.HasAttribute("HoldsBorrowsAttribute") || m.ReturnType.HasAttribute("HoldsBorrowsAttribute")) return ByTypes(args, ret);
+            if (Library is { } l && Stamps.InLibrary(m) && l.Find(m) is { } known) return _done[m] = known;
             if (bodies(m) is not { } body) return ByTypes(args, ret);
 
             if (e == null) w.Entries[m] = e = new();
@@ -68,7 +100,7 @@ public sealed class Checker
                     for (int i = first + 1; i < w.Order.Count; i++) w.Entries[w.Order[i]].Seen = false;
                     w.Order.RemoveRange(first + 1, w.Order.Count - first - 1);
                 }
-                for (int i = first; i < w.Order.Count; i++) { _done[w.Order[i]] = w.Entries[w.Order[i]].Now; w.Entries.Remove(w.Order[i]); }
+                for (int i = first; i < w.Order.Count; i++) { _done[w.Order[i]] = w.Entries[w.Order[i]].Now; if (Library != null && Stamps.InLibrary(w.Order[i])) Library.Add(w.Order[i], w.Entries[w.Order[i]].Now); w.Entries.Remove(w.Order[i]); }
                 w.Order.RemoveRange(first, w.Order.Count - first);
                 w.Low = outer;
                 return s;
@@ -154,12 +186,15 @@ public sealed class Checker
 
     private Checker(MirBody b, Summaries s, List<Diag>? diags) { _b = b; _summaries = s; _diags = diags; }
 
-    public static void Check(MirBody body, Summaries summaries, List<Diag> diags)
+    /// <param name="owner">The function that the closures inside it belong to.</param>
+    public static void Check(MirBody body, Summaries summaries, List<Diag> diags, IMethodSymbol? owner = null)
     {
-        var c0 = new Checker(body, summaries, diags);
+        owner ??= body.Method;
+        var c0 = new Checker(body, summaries, diags) { _owner = owner };
         c0.Conforms(c0.Run());
-        foreach (var c in body.Closures) Check(c, summaries, diags);
+        foreach (var c in body.Closures) Check(c, summaries, diags, owner);
     }
+    private IMethodSymbol? _owner;
 
     /// <summary>Callers of a virtual method only see its declaration, so an implementation cannot do more with the borrows.</summary>
     private void Conforms(Summary s)
@@ -415,6 +450,7 @@ public sealed class Checker
             case RCall { Kind: CallKind.Direct } c:
                 args = args[..c.Args.Length];
                 s = _summaries.Of(c.Method.Def, args, c.Ty);
+                if (_owner != null) _summaries.Used(_owner, c.Method.Def);
                 // `T x` receiving a `view U`: for the callee the whole value is content, for us it is a borrow.
                 var formals = new List<Ty>();
                 if (Signature.ThisTy(c.Method.Def) is { } self) formals.Add(self);

@@ -91,7 +91,7 @@ public sealed partial class CGen
         using var buffer = new MemoryStream();
         var types = new Dictionary<Ty, bool>();
         var pending = new Queue<Ty>();
-        int Ref(Ty t) { if (types.TryAdd(t, true)) pending.Enqueue(t); return t.Id; }
+        long Ref(Ty t) { if (types.TryAdd(t, true)) pending.Enqueue(t); return t.Stamp; }
         using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
         {
             w.WriteStartObject();
@@ -118,7 +118,7 @@ public sealed partial class CGen
         return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
-    private static void Function(Utf8JsonWriter w, string name, MirBody body, TyMap map, Func<Ty, int> type)
+    private static void Function(Utf8JsonWriter w, string name, MirBody body, TyMap map, Func<Ty, long> type)
     {
         var syntax = body.Method is { } m ? SymbolFacts.Syntax(m) : null;
         w.WriteStartObject(name);
@@ -206,9 +206,9 @@ public sealed partial class CGen
         return "?";
     }
 
-    private void Type(Utf8JsonWriter w, Ty t, Func<Ty, int> type)
+    private void Type(Utf8JsonWriter w, Ty t, Func<Ty, long> type)
     {
-        w.WriteStartObject(t.Id.ToString(CultureInfo.InvariantCulture));
+        w.WriteStartObject(t.Stamp.ToString(CultureInfo.InvariantCulture));
         w.WriteString("name", t.ToString());
         w.WriteString("kind", t.Kind.ToString().ToLowerInvariant());
         w.WriteNumber("size", Layout(t).Size);

@@ -60,6 +60,10 @@ test "adds twice"
 }
 ```
 
+## Only what a change affects
+
+`bsharp test --affected` leaves out the tests that already passed and that no change since can reach. It follows the code each test runs, through functions, types and values, so a change to one function repeats the tests that use it and no others. A test that failed runs until it passes. Files and other things outside the program are not followed: a test that reads them needs the plain command when they change.
+
 ## Memory
 
 Debug builds and tests count what is allocated, and a program that ends with memory still in use says so. `--sanitize` adds the address and undefined behaviour sanitizers of Clang, and `--sanitize-threads` the one for data races.

@@ -858,9 +858,24 @@ static bool explore(const bs_test* t, int bound, int64_t* schedules) {
     return ok;
 }
 
+// BSHARP_TESTS_SKIP has the numbers of the tests that need not run, in order.
+static bool skipped(int i) {
+    const char* p = getenv("BSHARP_TESTS_SKIP");
+    while (p && *p) {
+        char* end;
+        long n = strtol(p, &end, 10);
+        if (n == i) return true;
+        if (end == p || n > i) return false;
+        p = *end ? end + 1 : end;
+    }
+    return false;
+}
+
 int bs_run_tests(const bs_test* tests, int count) {
     run_requested(tests);
-    int failed = 0, ran = 0;
+    int failed = 0, ran = 0, same = 0;
+    const char* log = getenv("BSHARP_TESTS_LOG");
+    FILE* passed = log ? fopen(log, "w") : 0;
     const char* only = s_argc > 1 && s_argv[1][0] != '-' ? s_argv[1] : 0;
     int64_t seed = option("--seed", 0, 0), seeds = option("--seeds", 1, 100), bound = option("--explore", -1, 2);
     bool threads = option("--threads", 0, 1) != 0;
@@ -881,6 +896,7 @@ int bs_run_tests(const bs_test* tests, int count) {
     }
     for (int i = 0; i < count; i++) {
         if (only && !strstr(tests[i].name, only)) continue;
+        if (skipped(i)) { same++; continue; }
         ran++;
         bool ok = true;
         char note[64] = "";
@@ -910,8 +926,12 @@ int bs_run_tests(const bs_test* tests, int count) {
 #endif
         printf("%s %s%s\n", ok ? "ok  " : "FAIL", tests[i].name, note);
         failed += !ok;
+        if (ok && passed) { fprintf(passed, "%d\n", i); fflush(passed); }
     }
-    printf("%d passed, %d failed\n", ran - failed, failed);
+    if (passed) fclose(passed);
+    printf("%d passed, %d failed", ran - failed, failed);
+    if (same) printf(", %d not affected", same);
+    printf("\n");
     fflush(stdout);
     return failed ? 1 : 0;
 }

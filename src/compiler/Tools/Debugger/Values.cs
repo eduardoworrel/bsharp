@@ -41,7 +41,7 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
         ulong p = backend.Pointer(v.Address);
         if (p == 0) return null;
         var symbol = backend.Symbol(backend.Pointer(p));
-        if (symbol.Length > 2 && symbol[0] == 't' && int.TryParse(symbol.AsSpan(2), out int id) && info.Types.TryGetValue(id, out var real))
+        if (symbol.Length > 2 && symbol[0] == 't' && long.TryParse(symbol.AsSpan(2), out long id) && info.Types.TryGetValue(id, out var real))
         {
             if (symbol[1] == 'i') return new Value(real, p);
             if (symbol[1] is 'b' or 'v') return new Value(real, p + (ulong)((8 + real.Align - 1) / real.Align * real.Align)); // boxed

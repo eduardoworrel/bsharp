@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 
 namespace BSharp;
@@ -22,18 +23,7 @@ internal static class Shards
     public static List<string> Split(string c)
     {
         var prologue = new StringBuilder();
-        var items = Parse(c, prologue);
-        // A declaration counts when the function is not in the program but in the runtime.
-        var defined = items.Where(i => i.Kind != Kind.Declaration).Select(i => i.Name).ToHashSet();
-        var byName = items.Where(i => i.Kind != Kind.Declaration || !defined.Contains(i.Name)).DistinctBy(i => i.Kind == Kind.Declaration ? i.Name : (object)i).ToLookup(i => i.Name);
-        var known = byName.ToDictionary(g => g.Key, g => g.ToArray());
-        var lookup = known.GetAlternateLookup<ReadOnlySpan<char>>();
-        Parallel.ForEach(items, i =>
-        {
-            i.Uses = Names(i.Text, i);
-            i.HeadUses = i.Kind is Kind.Function or Kind.Data ? Names(i.Head, i) : i.Uses;
-        });
-
+        var items = Link(c, prologue);
         var shards = items.Where(i => i.Kind is Kind.Function or Kind.Data).GroupBy(Shard).OrderBy(g => g.Key, StringComparer.Ordinal).ToList();
         var texts = new string[shards.Count];
         Parallel.For(0, shards.Count, k => texts[k] = Write([.. shards[k]]));
@@ -41,14 +31,6 @@ internal static class Shards
 
         string Shard(Item i) => i.Name is "main" or "bs_statics_init" or "bs_statics_drop" ? "main" : Stamps.IsOwn(i.Name) ? i.File is { } f && !InLibrary(f) ? "file " + f : "program"
             : "library " + (uint)Stamps.Of(i.Name) % LibraryShards;
-
-        List<Item> Names(string text, Item self)
-        {
-            var found = new HashSet<Item>();
-            foreach (var (start, end) in Identifiers(text))
-                if (lookup.TryGetValue(text.AsSpan(start, end - start), out var defs)) foreach (var d in defs) if (d != self) found.Add(d);
-            return [.. found];
-        }
 
         string Write(HashSet<Item> mine)
         {
@@ -69,6 +51,53 @@ internal static class Shards
             foreach (var i in mine.Where(i => i.Kind == Kind.Function).OrderBy(i => i.Name, StringComparer.Ordinal)) sb.Append(Public(i.Text)).Append('\n');
             return sb.ToString();
         }
+    }
+
+    /// <summary>The items of the program, each with those it names.</summary>
+    private static List<Item> Link(string c, StringBuilder prologue)
+    {
+        var items = Parse(c, prologue);
+        // A declaration counts when the function is not in the program but in the runtime.
+        var defined = items.Where(i => i.Kind != Kind.Declaration).Select(i => i.Name).ToHashSet();
+        var byName = items.Where(i => i.Kind != Kind.Declaration || !defined.Contains(i.Name)).DistinctBy(i => i.Kind == Kind.Declaration ? i.Name : (object)i).ToLookup(i => i.Name);
+        var known = byName.ToDictionary(g => g.Key, g => g.ToArray());
+        var lookup = known.GetAlternateLookup<ReadOnlySpan<char>>();
+        Parallel.ForEach(items, i =>
+        {
+            i.Uses = Names(i.Text, i);
+            i.HeadUses = i.Kind is Kind.Function or Kind.Data ? Names(i.Head, i) : i.Uses;
+        });
+        return items;
+
+        List<Item> Names(string text, Item self)
+        {
+            var found = new HashSet<Item>();
+            foreach (var (start, end) in Identifiers(text))
+                if (lookup.TryGetValue(text.AsSpan(start, end - start), out var defs)) foreach (var d in defs) if (d != self) found.Add(d);
+            return [.. found];
+        }
+    }
+
+    /// <summary>For each function, a text that changes when something it can reach does: its own code, a function it calls, a type or a value.</summary>
+    public static List<string> Fingerprints(string c, IReadOnlyList<string> functions)
+    {
+        var items = Link(c, new());
+        var hashes = new byte[items.Count][];
+        // Where the code is does not matter, only what it does.
+        Parallel.ForEach(items, i => hashes[i.Index] = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', i.Text.Split('\n').Where(l => !l.StartsWith("#line"))))));
+        var byName = items.Where(i => i.Kind == Kind.Function).ToDictionary(i => i.Name);
+        var results = new string[functions.Count];
+        Parallel.For(0, functions.Count, f =>
+        {
+            var first = byName[functions[f]];
+            var seen = new HashSet<Item> { first };
+            var pending = new Stack<Item>([first]);
+            while (pending.TryPop(out var i)) foreach (var u in i.Uses) if (seen.Add(u)) pending.Push(u);
+            using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (var i in seen.OrderBy(i => i.Name, StringComparer.Ordinal).ThenBy(i => i.Index)) h.AppendData(hashes[i.Index]);
+            results[f] = Convert.ToHexStringLower(h.GetHashAndReset())[..32];
+        });
+        return [.. results];
     }
 
     private static bool InLibrary(string file) => file.StartsWith(Path.Combine(Frontend.Root, "lib") + Path.DirectorySeparatorChar, StringComparison.Ordinal) || file == "<generated>";
