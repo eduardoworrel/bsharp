@@ -117,5 +117,9 @@ eng/run-tests.sh [-w]    tests/run: programs with expected output; -w runs them 
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-errors.py        tests/errors: programs that must not compile
 eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols
+eng/run-errors.py        tests/errors and examples/rejected: programs that must not compile
+eng/run-guide.py         examples/, and the code in docs/guide: it must compile and print what the page says
+bench/run.py             the benchmarks against C# and Blood
+dotnet run --project src/reference   writes docs/reference from the /// texts in lib/
 eng/regen.sh             regenerate Roslyn's derived sources
 ```
