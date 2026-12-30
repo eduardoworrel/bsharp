@@ -26,17 +26,17 @@ public static class Permissions
                 {
                     if (n is PointerTypeSyntax or FunctionPointerTypeSyntax or StackAllocArrayCreationExpressionSyntax or FixedStatementSyntax
                         || n is PrefixUnaryExpressionSyntax && n.Kind() is SyntaxKind.AddressOfExpression or SyntaxKind.PointerIndirectionExpression)
-                    { Report("BS7002", n, package, n.ToString()); continue; }
-                    if (n is MemberDeclarationSyntax m && m.Modifiers.FirstOrDefault(SyntaxKind.ExternKeyword) is { Text: "extern" }) Report("BS7002", n, package, "extern");
+                    { Report("BS8002", n, package, n.ToString()); continue; }
+                    if (n is MemberDeclarationSyntax m && m.Modifiers.FirstOrDefault(SyntaxKind.ExternKeyword) is { Text: "extern" }) Report("BS8002", n, package, "extern");
                 }
                 if (n is not (ExpressionSyntax or AttributeSyntax or ConstructorInitializerSyntax)) continue;
                 foreach (var t in Types(model, n))
                 {
-                    if (!nativeCode && IsNative(t)) Report("BS7002", n, package, t.Name);
+                    if (!nativeCode && IsNative(t)) Report("BS8002", n, package, t.Name);
                     else if (allowed != null && IsHost(t))
                     {
                         var names = Services(t);
-                        if (names.Find(s => !allowed.Contains(s)) is { } missing) Report("BS7001", n, package, t.Name, missing);
+                        if (names.Find(s => !allowed.Contains(s)) is { } missing) Report("BS8001", n, package, t.Name, missing);
                     }
                 }
             }

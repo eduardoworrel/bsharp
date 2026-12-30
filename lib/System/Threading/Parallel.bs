@@ -41,8 +41,9 @@ public static unsafe class Parallel
     public static void Update<T>(mut List<T> items, [Concurrent] MutAction<T> body)
     {
         if (items.Count == 0) return;
+        int count = items.Count;
         T* p = Raw.AddressOf(mut items[0]);
-        For(0, items.Count, i => body(mut p[i]));
+        For(0, count, i => body(mut p[i]));
     }
 
     /// The results, in the order of the items.

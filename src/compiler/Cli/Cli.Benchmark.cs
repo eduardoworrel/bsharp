@@ -157,7 +157,7 @@ public static partial class Cli
                 : m.Parameters is not [{ RefKind: RefKind.Ref, Type.Name: "Bencher" }] ? "must take one parameter, `mut Bencher b`"
                 : SymbolFacts.Syntax(m) is Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax { ConstraintClauses.Count: > 0 } ? "cannot have `needs` or `fails`; use `provide` and handle errors inside it"
                 : m.DeclaredAccessibility == Accessibility.Private && m.ContainingType.Name != "Globals" ? "cannot be private" : null;
-            if (why != null) { problem = new Diag("BS7003", m.Locations[0], $"benchmark `{m.Name}` {why}"); return r; }
+            if (why != null) { problem = new Diag("BS8003", m.Locations[0], $"benchmark `{m.Name}` {why}"); return r; }
             r.Add(m);
         }
         return r;

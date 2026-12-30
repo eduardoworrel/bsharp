@@ -47,6 +47,7 @@ public sealed class Analysis
         }
         foreach (var r in results) a.Diagnostics.AddRange(r.Diags);
         a.SharedState(compilation, methods);
+        foreach (var t in Types(((Compilation)compilation).Assembly.GlobalNamespace)) Deriving.Check(t, a.Diagnostics);
         var summaries = new Checker.Summaries(a.Body);
         for (int i = 0; i < results.Length; i++)
             if (results[i].Body is { } b && results[i].Diags.Count == 0) Checker.Check(b, summaries, a.Diagnostics);

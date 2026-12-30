@@ -129,7 +129,7 @@ def test_benchmark(b):
 
 def test_benchmark_mistakes(b):
     b.write("a.bs", "[Benchmark] static void Bad(int x) { }\n")
-    has(b.bsharp("benchmark", "a.bs", code=1), "error BS7003: benchmark `Bad` must take one parameter")
+    has(b.bsharp("benchmark", "a.bs", code=1), "error BS8003: benchmark `Bad` must take one parameter")
     b.write("a.bs", "[Benchmark] static void Never(mut Bencher b) { }\n")
     has(b.bsharp("benchmark", "a.bs", code=1), "a benchmark must loop with `while (b.Step())`", "failed")
     has(b.bsharp("benchmark", "a.bs", "--save", "../x", code=2), "not a valid name")

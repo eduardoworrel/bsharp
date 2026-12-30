@@ -145,7 +145,10 @@ public sealed partial class Lowering
     {
         var ret = Signature.ReturnTy(m);
         for (int i = 0; i < m.TypeArguments.Length; i++)
+        {
             if (m.OriginalDefinition.TypeParameters[i].HasAttribute("OwnedAttribute") && Ty.Of(m.TypeArguments[i]) is { HoldsViews: true } held) Report("BS1013", at, held, m.Name);
+            if (Deriving.Required(m.OriginalDefinition.TypeParameters[i]) is { } trait && Deriving.WhyNot(Ty.Of(m.TypeArguments[i]), trait) is { } why) Report("BS7002", at, Ty.Of(m.TypeArguments[i]), trait.Name, why);
+        }
         ImmutableArray<Operand> all = recv is null ? args : [recv, .. args];
         var def = m.OriginalDefinition;
         if (def.IsExtern || def.AssociatedSymbol is { IsExtern: true })
