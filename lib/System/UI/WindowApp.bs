@@ -21,6 +21,10 @@ internal sealed class WindowMetrics : TextMetrics
     public int UnitY => Px(8.0);
     public int BorderSize => Math.Max(1, Px(1.0));
     public int TextWidth(string text, Style style) => (int)Math.Ceiling(Picture.TextWidth(text, FontSize(style), Look(style)) - 0.2);
+    public bool FromRight(string text) => Picture.FromRight(text);
+    public int CaretX(string line, int at, Style style, bool right) => (int)Math.Ceiling(Picture.CaretX(line, at, FontSize(style), Look(style) | Direction(right)) - 0.2);
+    public int OffsetAt(string line, int x, Style style, bool right) => Picture.OffsetAt(line, (double)x, FontSize(style), Look(style) | Direction(right));
+    internal static TextLook Direction(bool right) => right ? TextLook.FromRight : TextLook.FromLeft;
     public int LineHeight(Style style) => (int)(FontSize(style) * 1.4 + 0.5);
     public int ControlWidth(NodeKind kind) => Px(kind switch
     {
@@ -100,7 +104,7 @@ internal sealed class WindowPainter
     private mut void Use(Clip c) => _p.Clip(c.Left, c.Top, c.Right, c.Bottom);
 
     /// One line of text, `y` at the top of the line.
-    private mut void Line(double x, int y, string text, Style s, Color color)
+    private mut void Line(double x, int y, string text, Style s, Color color, TextLook direction = TextLook.None)
     {
         if (text.Length == 0) return;
         double size = _m.FontSize(s);
@@ -108,7 +112,7 @@ internal sealed class WindowPainter
         // Letters reach 0.97 above and 0.24 below the line they stand on.
         double baseline = Math.Floor((double)y + (line - size * 1.21) / 2.0 + size * 0.97 + 0.5);
         double opacity = s.Dim ? _opacity * 0.65 : _opacity;
-        _p.Text(x, baseline, text, size, color, WindowMetrics.Look(s), opacity);
+        _p.Text(x, baseline, text, size, color, WindowMetrics.Look(s) | direction, opacity);
         if (!s.Underline && !s.Strike) return;
         double width = Picture.TextWidth(text, size, WindowMetrics.Look(s));
         int thick = Math.Max(1, (int)(size / 15.0 + 0.3));
@@ -191,9 +195,10 @@ internal sealed class WindowPainter
                 for (int l = 0; l < n.Lines.Count; l++)
                 {
                     var t = n.Lines[l];
-                    int shift = s.TextAlign == Align.Center ? (w - t.Width) / 2 : s.TextAlign == Align.End ? w - t.Width : 0;
+                    // The start is the right side for what reads from there.
+                    int shift = s.TextAlign == Align.Center ? (w - t.Width) / 2 : (s.TextAlign == Align.End) != t.Right ? w - t.Width : 0;
                     if (t.Width > w) Line((double)x, y + l * line, Shortened(n.Text.Slice(t.Start, t.Length), w, s), s, fg);
-                    else Line((double)(x + Math.Max(0, shift)), y + l * line, n.Text.Slice(t.Start, t.Length), s, fg);
+                    else Line((double)(x + Math.Max(0, shift)), y + l * line, n.Text.Slice(t.Start, t.Length), s, fg, WindowMetrics.Direction(t.Right));
                 }
                 break;
             case NodeKind.Link: Line((double)x, middle, n.Text, s, fg); break;
@@ -320,12 +325,25 @@ internal sealed class WindowPainter
         // The cursor needs one more column at the end.
         Use(clip.Within(left - 1, n.Y, room + 2, n.H));
         if (n.Text.Length == 0) Line((double)left, y, n.Extra, n.Style, Theme(Role.Muted));
-        int start = left - n.Offset;
-        int caret = start + Scene.Span(_m, n, 0, n.Caret);
-        int anchor = start + Scene.Span(_m, n, 0, n.Anchor);
-        if (focused && caret != anchor) _p.Fill(Math.Min(caret, anchor), y, Math.Abs(caret - anchor), line, Selection);
-        Line((double)start, y, Scene.Shown(n), n.Style, fg);
-        if (focused) Caret(caret, y, line);
+        int start = left + Scene.InputShift(_m, n) - n.Offset;
+        string shown = Scene.Shown(n);
+        if (focused)
+        {
+            Selected(start, y, shown, n.Secret ? Scene.Dots(n, Math.Min(n.Caret, n.Anchor)) : Math.Min(n.Caret, n.Anchor), n.Secret ? Scene.Dots(n, Math.Max(n.Caret, n.Anchor)) : Math.Max(n.Caret, n.Anchor), n.Style, _m.FromRight(shown));
+        }
+        Line((double)start, y, shown, n.Style, fg);
+        if (focused) Caret(start + Scene.CaretX(_m, n, n.Caret), y, line);
+    }
+    /// Marks a part of a line. A part of a line that mixes directions may be in several places.
+    private mut void Selected(int x, int y, string line, int from, int to, Style s, bool right)
+    {
+        double l = 0.0;
+        double r = 0.0;
+        for (int k = 0; Picture.TextSpan(line, from, to, k, _m.FontSize(s), WindowMetrics.Look(s) | WindowMetrics.Direction(right), mut l, mut r); k++)
+        {
+            int a = (int)Math.Ceiling(l - 0.2);
+            _p.Fill(x + a, y, (int)Math.Ceiling(r - 0.2) - a, _m.LineHeight(s), Selection);
+        }
     }
     private mut void Caret(int x, int y, int line) => _p.Fill(x, y + _m.Px(1.0), Math.Max(1, _m.Px(1.3)), line - 2 * _m.Px(1.0), Theme(Role.Text));
 
@@ -345,19 +363,20 @@ internal sealed class WindowPainter
             var t = n.Lines[l];
             int y = top + l * line - n.Offset;
             int end = t.Start + t.Length;
+            int x = left + Scene.LineShift(_m, n, t);
             if (focused && from != to && to >= t.Start && from <= end)
             {
-                int a = _m.TextWidth(n.Text.Slice(t.Start, Math.Max(0, Math.Min(from, end) - t.Start)), n.Style);
-                int b = _m.TextWidth(n.Text.Slice(t.Start, Math.Min(to, end) - t.Start), n.Style) + (to > end ? _m.Px(5.0) : 0);
-                _p.Fill(left + a, y, b - a, line, Selection);
+                Selected(x, y, n.Text.Slice(t.Start, t.Length), Math.Max(0, from - t.Start), Math.Min(to, end) - t.Start, n.Style, t.Right);
+                // The end of the line is selected too.
+                if (to > end) _p.Fill(t.Right ? x - _m.Px(5.0) : x + t.Width, y, _m.Px(5.0), line, Selection);
             }
-            Line((double)left, y, n.Text.Slice(t.Start, t.Length), n.Style, fg);
+            Line((double)x, y, n.Text.Slice(t.Start, t.Length), n.Style, fg, WindowMetrics.Direction(t.Right));
         }
         if (focused)
         {
             int l = Scene.LineOf(n, n.Caret);
-            int start = n.Lines[l].Start;
-            Caret(left + _m.TextWidth(n.Text.Slice(start, n.Caret - start), n.Style), top + l * line - n.Offset, line);
+            var t = n.Lines[l];
+            Caret(left + Scene.LineShift(_m, n, t) + _m.CaretX(n.Text.Slice(t.Start, t.Length), Math.Min(t.Length, n.Caret - t.Start), n.Style, t.Right), top + l * line - n.Offset, line);
         }
         Use(clip);
         Bar(n.X + n.W - _m.Px(2.0), top, high, n.Offset, n.ContentHeight, high);

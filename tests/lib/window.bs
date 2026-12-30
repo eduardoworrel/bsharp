@@ -271,3 +271,75 @@ test "text is drawn right however late its key arrives"
     provide (screen) { WindowApp.RunOn(new Form(), "First"); }
     Assert.True(screen.Shown >= 4);
 }
+
+// ---- other directions ----
+
+static string Order(string text, TextLook look = TextLook.None)
+{
+    // The places of the characters from left to right, which do not depend on the fonts there are.
+    var at = new List<int>();
+    var x = new List<double>();
+    for (int i = 0; i < text.Length; i = TextUnits.Next(text, i))
+    {
+        double l = 0.0;
+        double r = 0.0;
+        Assert.True(Picture.TextSpan(text, i, TextUnits.Next(text, i), 0, 20.0, look, mut l, mut r));
+        int k = 0;
+        while (k < x.Count && x[k] < l) k++;
+        x.Insert(k, l);
+        at.Insert(k, i);
+    }
+    var sb = new StringBuilder();
+    foreach (var i in at) sb.Append(text.Slice(i, TextUnits.Next(text, i) - i));
+    return sb.ToString();
+}
+test "mixed directions are put in order"
+{
+    Assert.Equal("abc ", Order("abc "));
+    Assert.Equal("גבא", Order("אבג"));
+    Assert.Equal("ab גבא cd", Order("ab אבג cd"));
+    Assert.Equal("cd גבא", Order("אבג cd"));
+    // Numbers keep their order, and so does the sign next to them.
+    Assert.Equal("12.5% גבא", Order("אבג 12.5%"));
+    Assert.Equal("!)גב( א", Order("א (בג)!"));
+    Assert.Equal("cd גבא", Order("cd אבג", TextLook.FromLeft));
+    Assert.Equal("גבא cd", Order("cd אבג", TextLook.FromRight));
+    Assert.True(Picture.FromRight("12 אבג cd"));
+    Assert.False(Picture.FromRight("12 cd אבג"));
+    Assert.False(Picture.FromRight("12"));
+}
+test "the caret and clicks agree in every direction"
+{
+    foreach (var text in new string[] { "one two", "אבג דהו", "ab אבג 12 cd", "مرحبا بالعالم", "नमस्ते दुनिया", "e\u0301a\u0308o", "לא" })
+    {
+        double width = Picture.TextWidth(text, 20.0);
+        for (int i = 0; i < text.Length; i = TextUnits.Next(text, i))
+        {
+            double x = Picture.CaretX(text, i, 20.0);
+            Assert.True(x >= -0.01 && x <= width + 0.01);
+            double l = 0.0;
+            double r = 0.0;
+            Assert.True(Picture.TextSpan(text, i, TextUnits.Next(text, i), 0, 20.0, TextLook.None, mut l, mut r));
+            Assert.True(Math.Abs(x - l) < 0.01 || Math.Abs(x - r) < 0.01);
+            // A click on the half nearer to the caret goes back to the same place.
+            if (r - l > 1.0) Assert.Equal(x, Picture.CaretX(text, Picture.OffsetAt(text, Math.Abs(x - l) < 0.01 ? l + (r - l) * 0.2 : r - (r - l) * 0.2, 20.0), 20.0));
+        }
+        // All of it is one stretch as wide as the text.
+        double from = 0.0;
+        double to = 0.0;
+        Assert.True(Picture.TextSpan(text, 0, text.Length, 0, 20.0, TextLook.None, mut from, mut to));
+        Assert.True(Math.Abs(to - from - width) < 0.01);
+        Assert.False(Picture.TextSpan(text, 0, text.Length, 1, 20.0, TextLook.None, mut from, mut to));
+    }
+}
+test "a field that reads from right to left is edited where the letters are"
+{
+    var app = new AppTester<Msg>(new Form(), 500, 700, 1.0);
+    app.Click("name");
+    app.Type("אבג");
+    // The left arrow goes on through the text, which here means towards its end.
+    app.Press(Key.Of(KeyCode.Home));
+    app.Press(Key.Of(KeyCode.Left));
+    app.Type("X");
+    Assert.True(app.Shows("אXבג"));
+}

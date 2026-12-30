@@ -1,0 +1,11 @@
+panic: expected 4, got 3
+  with 1 task switch
+  replay: bsharp test tests/testing/schedules.bs -k "lost update" --replay bs1_AA8B
+FAIL lost update
+  extra = 3
+panic: expected 3, got 2
+  with 1 task switch
+  replay: bsharp test tests/testing/schedules.bs -k "data and schedule together" --replay bs1_AQMKAQ
+FAIL data and schedule together (case 1)
+0 passed, 2 failed
+exit 1

@@ -175,6 +175,14 @@ internal sealed class Scene
         return sb.ToString();
     }
 
+    /// Where a place of a hidden text is in the dots shown for it.
+    public static int Dots(Node n, int at)
+    {
+        int dots = 0;
+        for (int i = 0; i < at; i = TextUnits.Next(n.Text, i)) dots += "•".Length;
+        return dots;
+    }
+
     /// Width of the text of an editor between two offsets.
     public static int Span(TextMetrics m, Node n, int from, int to)
     {
@@ -183,6 +191,12 @@ internal sealed class Scene
         for (int i = from; i < to; i = TextUnits.Next(n.Text, i)) count++;
         return count * m.TextWidth("•", n.Style);
     }
+
+    /// How far from the left of the text of an editor the caret stands.
+    public static int CaretX(TextMetrics m, Node n, int at) => n.Secret ? Span(m, n, 0, at) : m.CaretX(n.Text, at, n.Style, m.FromRight(n.Text));
+    /// What goes from right to left begins at the right side.
+    public static int InputShift(TextMetrics m, Node n) => !n.Secret && m.FromRight(n.Text) ? Math.Max(0, TextRoom(m, n) - m.TextWidth(n.Text, n.Style)) : 0;
+    public static int LineShift(TextMetrics m, Node n, TextLine line) => line.Right ? Math.Max(0, TextRoom(m, n) - line.Width) : 0;
 
     public static int TextLeft(TextMetrics m, Node n) => n.X + n.Style.Padding.Left * m.UnitX + (n.Style.Border == BorderKind.None ? 0 : m.BorderSize) + m.ControlWidth(n.Kind) / 2;
     public static int TextTop(TextMetrics m, Node n) => n.Y + n.Style.Padding.Top * m.UnitY + (n.Style.Border == BorderKind.None ? 0 : m.BorderSize) + m.ControlHeight(n.Kind) / 2;
@@ -202,7 +216,7 @@ internal sealed class Scene
         int caret = _tree.Nodes[i].Caret;
         if (_tree.Nodes[i].Kind == NodeKind.Input)
         {
-            int at = Span(m, _tree.Nodes[i], 0, caret);
+            int at = CaretX(m, _tree.Nodes[i], caret);
             int all = Span(m, _tree.Nodes[i], 0, _tree.Nodes[i].Text.Length);
             // One more column, for the cursor after the last character.
             int room = TextRoom(m, _tree.Nodes[i]) - 1;
@@ -223,27 +237,19 @@ internal sealed class Scene
     /// Offset of the text nearest to a point.
     private int OffsetAt(TextMetrics m, int i, int x, int y)
     {
-        int from = 0;
-        int to = _tree.Nodes[i].Text.Length;
         int dx = x - TextLeft(m, _tree.Nodes[i]);
-        if (_tree.Nodes[i].Kind == NodeKind.Input) dx += _tree.Nodes[i].Offset;
-        else
+        if (_tree.Nodes[i].Kind != NodeKind.Input)
         {
             int line = (y - TextTop(m, _tree.Nodes[i]) + _tree.Nodes[i].Offset) / Math.Max(1, m.LineHeight(_tree.Nodes[i].Style));
             line = Math.Max(0, Math.Min(line, _tree.Nodes[i].Lines.Count - 1));
-            from = _tree.Nodes[i].Lines[line].Start;
-            to = from + _tree.Nodes[i].Lines[line].Length;
+            var l = _tree.Nodes[i].Lines[line];
+            return l.Start + m.OffsetAt(_tree.Nodes[i].Text.Slice(l.Start, l.Length), dx - LineShift(m, _tree.Nodes[i], l), _tree.Nodes[i].Style, l.Right);
         }
-        int at = from;
-        int before = 0;
-        while (at < to)
-        {
-            int next = TextUnits.Next(_tree.Nodes[i].Text, at);
-            int after = Span(m, _tree.Nodes[i], from, next);
-            if (dx < (before + after + 1) / 2) break;
-            before = after;
-            at = next;
-        }
+        dx += _tree.Nodes[i].Offset - InputShift(m, _tree.Nodes[i]);
+        if (!_tree.Nodes[i].Secret) return m.OffsetAt(_tree.Nodes[i].Text, dx, _tree.Nodes[i].Style, m.FromRight(_tree.Nodes[i].Text));
+        int dot = Math.Max(1, m.TextWidth("•", _tree.Nodes[i].Style));
+        int at = 0;
+        for (int k = (dx + dot / 2) / dot; k > 0 && at < _tree.Nodes[i].Text.Length; k--) at = TextUnits.Next(_tree.Nodes[i].Text, at);
         return at;
     }
 
@@ -440,7 +446,10 @@ internal sealed class Scene
         bool shift = key.Has(KeyMods.Shift);
         bool area = _tree.Nodes[f].Kind == NodeKind.TextArea;
         int length = _tree.Nodes[f].Text.Length;
-        switch (key.Code)
+        // Arrows go where they point, also in what reads from right to left.
+        bool turned = !_tree.Nodes[f].Secret && m.FromRight(_tree.Nodes[f].Text);
+        var code = turned && key.Code == KeyCode.Left ? KeyCode.Right : turned && key.Code == KeyCode.Right ? KeyCode.Left : key.Code;
+        switch (code)
         {
             case KeyCode.Char:
                 if (key.IsText) { Insert(key.Char.ToString()); return true; }
@@ -497,7 +506,8 @@ internal sealed class Scene
                 int target = line + by;
                 if (target < 0) { Go(s, shift, 0); return true; }
                 if (target >= _tree.Nodes[f].Lines.Count) { Go(s, shift, length); return true; }
-                int x = TextLeft(m, _tree.Nodes[f]) + Span(m, _tree.Nodes[f], _tree.Nodes[f].Lines[line].Start, caret);
+                var here = _tree.Nodes[f].Lines[line];
+                int x = TextLeft(m, _tree.Nodes[f]) + LineShift(m, _tree.Nodes[f], here) + m.CaretX(_tree.Nodes[f].Text.Slice(here.Start, here.Length), Math.Min(here.Length, caret - here.Start), _tree.Nodes[f].Style, here.Right);
                 int y = TextTop(m, _tree.Nodes[f]) - _tree.Nodes[f].Offset + target * m.LineHeight(_tree.Nodes[f].Style);
                 Go(s, shift, OffsetAt(m, f, x, y));
                 return true;

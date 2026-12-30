@@ -10,10 +10,6 @@
 #include <io.h>
 #include <shellapi.h>
 #else
-#ifndef __wasm__
-#include <sys/wait.h>
-#include <signal.h>
-#endif
 #include <unistd.h>
 #endif
 
@@ -23,6 +19,7 @@ static char** s_argv;
 // ---- failure ----
 
 static void flush_out(void);
+void (*bs_failure_hook)(const char* message, int len, bool runtime);
 
 // Runs when the program ends by any path the runtime controls, before the last message.
 static void (*s_at_exit[8])(void);
@@ -33,23 +30,21 @@ void bs_at_exit(void (*f)(void)) {
 }
 static void run_at_exit(void) { while (s_at_exit_count > 0) s_at_exit[--s_at_exit_count](); }
 
-static const char* s_test;    // WebAssembly: the running test
-static int64_t s_test_seed;
-_Noreturn static void die(const char* kind, const char* p, int len) {
+_Noreturn static void die(const char* kind, const char* p, int len, bool runtime) {
     flush_out();
+    if (bs_failure_hook) bs_failure_hook(p, len, runtime);
     run_at_exit();
     fprintf(stderr, "%s: %.*s\n", kind, len, p);
-    if (s_test) { printf("FAIL %s", s_test); if (s_test_seed) printf(" (--seed %" PRId64 ")", s_test_seed); printf("\n"); fflush(stdout); }
     fflush(stderr);
     if (getenv("BSHARP_ABORT")) abort();
     _Exit(101);
 }
-_Noreturn void bs_panic(bs_str m) { die("panic", m.p ? m.p : "", m.len); }
-_Noreturn void bs_fail(const char* m) { die("panic", m, (int)strlen(m)); }
+_Noreturn void bs_panic(bs_str m) { die("panic", m.p ? m.p : "", m.len, false); }
+_Noreturn void bs_fail(const char* m) { die("panic", m, (int)strlen(m), true); }
 _Noreturn void bs_overflow(void) { bs_fail("arithmetic overflow"); }
 _Noreturn void bs_div_zero(void) { bs_fail("division by zero"); }
 _Noreturn void bs_no_match(void) { bs_fail("no pattern matched the value"); }
-_Noreturn void bs_unhandled(bs_str e) { die("unhandled error", e.p ? e.p : "", e.len); }
+_Noreturn void bs_unhandled(bs_str e) { die("unhandled error", e.p ? e.p : "", e.len, false); }
 _Noreturn void bs_index_fail(int64_t i, int64_t n) {
     char b[96];
     snprintf(b, sizeof b, "index %" PRId64 " is out of range for length %" PRId64, i, n);
@@ -712,10 +707,11 @@ void bs_start(int argc, char** argv) {
     if (s_code_page && s_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) bs_at_exit(restore_console);
     // `argv` has lost what the code page cannot write.
     s_argc = argc; s_argv = argv;
+    int given = argc;
     wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!wide) return;
     static char* none[] = { 0 };
-    s_argc = argc;
+    s_argc = argc < given ? argc : given; // a test program keeps its own arguments from the tests
     s_argv = argc ? malloc((size_t)argc * sizeof *s_argv) : none;
     if (!s_argv) bs_fail("out of memory");
     for (int i = 0; i < argc; i++) s_argv[i] = bs_from_wide(wide[i], -1, 0);
@@ -731,6 +727,14 @@ bs_str* bs_args(void) {
     for (int64_t i = 0; i < n; i++) a[i] = bs_string_new(s_argv[i + 1], (int64_t)strlen(s_argv[i + 1]));
     return a;
 }
+/// Blocks allocated and not freed (0 in release builds, which do not count).
+int64_t bs_live(void) {
+#ifdef BS_COUNT
+    return s_live;
+#else
+    return 0;
+#endif
+}
 void bs_flush(void) { lock_out(); flush_out(); unlock_out(); }
 int bs_finish(int code) {
     flush_out();
@@ -739,203 +743,6 @@ int bs_finish(int code) {
     if (s_live != 0) { fprintf(stderr, "memory leak: %" PRId64 " blocks were not freed\n", (int64_t)s_live); if (code == 0) code = 102; }
 #endif
     return code;
-}
-
-// Options: [name] [--seed N] [--seeds N] [--explore [BOUND]] [--threads]
-static int64_t option(const char* name, int64_t none, int64_t bare) {
-    for (int i = 1; i < s_argc; i++)
-        if (strcmp(s_argv[i], name) == 0) return i + 1 < s_argc && s_argv[i + 1][0] >= '0' && s_argv[i + 1][0] <= '9' ? atoll(s_argv[i + 1]) : bare;
-    return none;
-}
-
-#ifndef __wasm__
-#ifdef BS_COUNT
-#define LEAK_CHECK(before) do { if (s_live != (before)) { fprintf(stderr, "memory leak: %" PRId64 " blocks were not freed\n", (int64_t)(s_live - (before))); _exit(102); } } while (0)
-#define LIVE() s_live
-#else
-#define LEAK_CHECK(before) ((void)(before))
-#define LIVE() 0
-#endif
-#ifdef _WIN32
-// There is no fork: each run starts this program again, and this variable tells it what to run.
-#define ONE L"BSHARP_RUN_TEST"
-static HANDLE s_trace;
-static const bs_test* s_tests;
-static bs_trace* new_trace(void) {
-    SECURITY_ATTRIBUTES inherit = { sizeof inherit, 0, TRUE };
-    s_trace = CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(bs_trace), 0);
-    bs_trace* t = s_trace ? MapViewOfFile(s_trace, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(bs_trace)) : 0;
-    if (!t) bs_fail("out of memory");
-    return t;
-}
-static void free_trace(bs_trace* t) { UnmapViewOfFile(t); CloseHandle(s_trace); s_trace = 0; }
-static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_trace* trace, bool quiet) {
-    flush_out();
-    fflush(stdout); fflush(stderr);
-    wchar_t what[128], self[32768];
-    swprintf(what, 128, L"%d %d %llu %d %llu %d", (int)(t - s_tests), threads, (unsigned long long)seed, bound, (unsigned long long)(uintptr_t)(trace ? s_trace : 0), quiet);
-    DWORD n = GetModuleFileNameW(0, self, 32768);
-    STARTUPINFOW start = { sizeof start };
-    PROCESS_INFORMATION p;
-    SetEnvironmentVariableW(ONE, what);
-    BOOL ok = n && n < 32768 && CreateProcessW(self, GetCommandLineW(), 0, 0, TRUE, 0, 0, 0, &start, &p);
-    SetEnvironmentVariableW(ONE, 0);
-    if (!ok) { fprintf(stderr, "cannot start the test process (error %lu)\n", GetLastError()); return 128; }
-    DWORD code = 128;
-    WaitForSingleObject(p.hProcess, INFINITE);
-    GetExitCodeProcess(p.hProcess, &code);
-    CloseHandle(p.hThread); CloseHandle(p.hProcess);
-    if (code >= 0xc0000000u && !quiet) printf("  killed by exception 0x%08lx\n", code);
-    return (int)code;
-}
-// The other side of `run_one`; returns when this process was not started by it.
-static void run_requested(const bs_test* tests) {
-    wchar_t what[128];
-    s_tests = tests;
-    DWORD n = GetEnvironmentVariableW(ONE, what, 128);
-    if (!n || n >= 128) return;
-    SetEnvironmentVariableW(ONE, 0);
-    _wputenv(ONE L"=");
-    int index, threads, bound, quiet;
-    unsigned long long seed, map;
-    if (swscanf(what, L"%d %d %llu %d %llu %d", &index, &threads, &seed, &bound, &map, &quiet) != 6) return;
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    if (quiet) { freopen("NUL", "w", stdout); freopen("NUL", "w", stderr); }
-    bs_trace* trace = map ? MapViewOfFile((HANDLE)(uintptr_t)map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(bs_trace)) : 0;
-    if (map && !trace) _exit(128);
-    int64_t before = LIVE();
-    if (!threads) bs_deterministic(seed, bound, trace);
-    tests[index].run();
-    flush_out();
-    LEAK_CHECK(before);
-    _exit(0);
-}
-#else
-#include <sys/mman.h>
-static bs_trace* new_trace(void) {
-    bs_trace* t = mmap(0, sizeof *t, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (t == MAP_FAILED) bs_fail("out of memory");
-    return t;
-}
-static void free_trace(bs_trace* t) { munmap(t, sizeof *t); }
-static void run_requested(const bs_test* tests) { (void)tests; }
-
-// One process per run: a panic or a leak fails only that test.
-static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_trace* trace, bool quiet) {
-    flush_out();
-    fflush(stdout); fflush(stderr);
-    pid_t pid = fork();
-    if (pid == 0) {
-        if (getenv("BSHARP_FLUSH")) dup2(1, 2); // an editor shows each test's panic before its result
-        if (quiet) { freopen("/dev/null", "w", stdout); freopen("/dev/null", "w", stderr); }
-        int64_t before = LIVE();
-        if (!threads) bs_deterministic(seed, bound, trace);
-        t->run();
-        flush_out();
-        LEAK_CHECK(before);
-        _exit(0);
-    }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    if (WIFSIGNALED(status) && !quiet) printf("  killed by signal %d\n", WTERMSIG(status));
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
-}
-#endif
-
-#else
-static bs_trace* new_trace(void) { static bs_trace s_visit; return &s_visit; }
-static void free_trace(bs_trace* t) { (void)t; }
-static void run_requested(const bs_test* tests) { (void)tests; }
-static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_trace* trace, bool quiet) {
-    (void)threads; (void)quiet;
-    flush_out();
-    bs_deterministic(seed, bound, trace);
-    t->run();
-    flush_out();
-    return 0;
-}
-#endif
-
-// Visits every schedule with at most `bound` preemptions, depth first.
-static bool explore(const bs_test* t, int bound, int64_t* schedules) {
-    bs_trace* trace = new_trace();
-    trace->prefix = 0;
-    bool ok = true;
-    for (*schedules = 0; ok;) {
-        trace->len = 0;
-        ++*schedules;
-        if (run_one(t, false, 0, bound, trace, true) != 0) {
-            trace->prefix = trace->len; trace->len = 0;
-            run_one(t, false, 0, bound, trace, false); // again, with its output
-            ok = false;
-            break;
-        }
-        int d = trace->len - 1;
-        while (d >= 0 && trace->pick[d] + 1 >= trace->options[d]) d--;
-        if (d < 0) break;
-        trace->pick[d]++;
-        trace->prefix = d + 1;
-    }
-    free_trace(trace);
-    return ok;
-}
-
-int bs_run_tests(const bs_test* tests, int count) {
-    run_requested(tests);
-    int failed = 0, ran = 0;
-    const char* only = s_argc > 1 && s_argv[1][0] != '-' ? s_argv[1] : 0;
-    int64_t seed = option("--seed", 0, 0), seeds = option("--seeds", 1, 100), bound = option("--explore", -1, 2);
-    bool threads = option("--threads", 0, 1) != 0;
-    // The debugger runs one test, by its full name, in the process it already controls.
-    const char* here = getenv("BSHARP_DEBUG_TEST");
-    if (here) {
-        for (int i = 0; i < count; i++) {
-            if (strcmp(tests[i].name, here)) continue;
-#ifndef __wasm__
-            if (!threads) bs_deterministic((uint64_t)seed, -1, 0);
-#endif
-            tests[i].run();
-            printf("ok   %s\n", here);
-            return 0;
-        }
-        printf("no test is called \"%s\"\n", here);
-        return 1;
-    }
-    for (int i = 0; i < count; i++) {
-        if (only && !strstr(tests[i].name, only)) continue;
-        ran++;
-        bool ok = true;
-        char note[64] = "";
-#ifndef __wasm__
-        if (bound >= 0) {
-            int64_t n;
-            ok = explore(&tests[i], (int)bound, &n);
-            snprintf(note, sizeof note, " (%" PRId64 " schedule%s)", n, n == 1 ? "" : "s");
-        } else
-            for (int64_t s = seed; ok && s < seed + seeds; s++) {
-                ok = run_one(&tests[i], threads, (uint64_t)s, -1, 0, false) == 0;
-                if (!ok && !threads && s != 0) snprintf(note, sizeof note, " (--seed %" PRId64 ")", s);
-            }
-#else
-        // One process for all: a panic ends the run, and says in which test.
-        s_test = tests[i].name;
-        if (bound >= 0) {
-            int64_t n;
-            explore(&tests[i], (int)bound, &n);
-            snprintf(note, sizeof note, " (%" PRId64 " schedule%s)", n, n == 1 ? "" : "s");
-        } else
-            for (int64_t s = seed; s < seed + seeds; s++) {
-                s_test_seed = s;
-                run_one(&tests[i], threads, (uint64_t)s, -1, 0, false);
-            }
-        s_test = 0;
-#endif
-        printf("%s %s%s\n", ok ? "ok  " : "FAIL", tests[i].name, note);
-        failed += !ok;
-    }
-    printf("%d passed, %d failed\n", ran - failed, failed);
-    fflush(stdout);
-    return failed ? 1 : 0;
 }
 
 // ---- shapes ----
