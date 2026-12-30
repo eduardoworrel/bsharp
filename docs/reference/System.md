@@ -293,6 +293,12 @@ static class Console
     static void WriteLine<T>(T value);
     static void WriteLine();
     static void WriteLine(string text);
+    /// The next line of the input without its end, or null after the last one.
+    static string? ReadLine();
+    /// The input as bytes. `ReadLine` reads ahead, so a program uses one or the other.
+    static Stream OpenStandardInput();
+    static Stream OpenStandardOutput();
+    static Stream OpenStandardError();
 }
 ```
 
@@ -393,6 +399,8 @@ shareable service Environment
     List<string> VariableNames();
     /// Arguments after the program's name.
     List<string> Arguments();
+        /// Where this program is on the disk.
+    string ExecutablePath() fails IoError;
         string CurrentDirectory() fails IoError;
         string HomeDirectory() fails IoError;
     string TempDirectory();
@@ -469,6 +477,7 @@ layer HostEnvironment : Environment
     string? GetVariable(string name);
     List<string> VariableNames();
     List<string> Arguments();
+    string ExecutablePath() fails IoError;
     string CurrentDirectory() fails IoError;
     string HomeDirectory() fails IoError;
     string TempDirectory();
@@ -557,6 +566,9 @@ Supplies the parts of a value. Every method may fail with the reader's own error
 ```csharp
 interface IShapeReader<E>
 {
+    /// What comes next, without taking it, where the source says it: `Optional` for an absent value. null when only the
+    /// expected type can tell.
+    mut ShapeKind? Peek();
     /// True when the next value is absent, which also takes it.
     mut bool ReadNull() fails E;
     mut bool ReadBool() fails E;
@@ -747,6 +759,7 @@ layer MemoryEnvironment : Environment
     void SetVariable(string name, string value);
     void RemoveVariable(string name);
     void SetArguments(List<string> arguments);
+    void SetExecutablePath(string path);
     void SetCurrentDirectory(string path);
     void SetHomeDirectory(string path);
     void SetUserName(string name);
@@ -755,6 +768,7 @@ layer MemoryEnvironment : Environment
     string? GetVariable(string name);
     List<string> VariableNames();
     List<string> Arguments();
+    string ExecutablePath() fails IoError;
     string CurrentDirectory() fails IoError;
     string HomeDirectory() fails IoError;
     string TempDirectory();
@@ -1120,10 +1134,10 @@ static class Structural
 
 ## TimeSpan
 
-Length of time in nanoseconds.
+Length of time in nanoseconds. In JSON and other formats it is an ISO 8601 duration, such as `PT1M30S`.
 
 ```csharp
-readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>
+readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>, IShaped<TimeSpan>
 {
     static TimeSpan Zero { get; }
     static TimeSpan MaxValue { get; }
@@ -1144,6 +1158,12 @@ readonly record struct TimeSpan(long Nanoseconds) : IComparable<TimeSpan>
     static bool operator <=(TimeSpan a, TimeSpan b);
     static bool operator >=(TimeSpan a, TimeSpan b);
     string ToString();
+    /// ISO 8601: `P1DT2H3M4.5S`.
+    string ToIsoString();
+    /// Reads `PT1M30.5S`, or the short form `1m30s` with `d`, `h`, `m`, `s`, `ms`, `us` and `ns`.
+    static TimeSpan Parse(string text) fails FormatError;
+    /// The same, or null.
+    static TimeSpan? Read(string text);
 }
 ```
 

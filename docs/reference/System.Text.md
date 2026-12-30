@@ -57,6 +57,12 @@ class JsonError
 }
 ```
 
+## JsonKind
+
+```csharp
+enum JsonKind { Null, Bool, Number, Text, Array, Object }
+```
+
 ## JsonNameAttribute
 
 Key of a member or case in JSON.
@@ -101,6 +107,7 @@ struct JsonReader : IShapeReader<JsonError>
     JsonError Missing(Shape shape, int member);
     JsonError Invalid(Shape shape, string message);
     mut void End() fails JsonError;
+    mut ShapeKind? Peek();
     mut bool ReadNull() fails JsonError;
     mut bool ReadBool() fails JsonError;
     mut long ReadInt(long min, long max) fails JsonError;
@@ -128,6 +135,62 @@ Writes the case of an enum as a member of its own record: `[JsonTag("type")]` gi
 class JsonTagAttribute : Attribute
 {
     JsonTagAttribute(string key);
+}
+```
+
+## JsonValue
+
+Any JSON, for when its form is not known before. It can be a member of a type with `@derive(Json)`.
+Asking for something that is not there gives null, so a path such as `v["user"]["name"].AsText()` never fails.
+
+```csharp
+class JsonValue : IShaped<JsonValue>, IEquatable<JsonValue>, ICloneable<JsonValue>
+{
+    readonly JsonKind Kind;
+    JsonValue();
+    JsonValue(bool value);
+    JsonValue(long value);
+    JsonValue(ulong value);
+    JsonValue(double value);
+    JsonValue(string value);
+    JsonValue(move List<JsonValue> items);
+    JsonValue(move Dictionary<string, JsonValue> members);
+    static JsonValue Array();
+    static JsonValue Object();
+    static implicit operator JsonValue(bool v);
+    static implicit operator JsonValue(int v);
+    static implicit operator JsonValue(long v);
+    static implicit operator JsonValue(double v);
+    static implicit operator JsonValue(string? v);
+    bool IsNull { get; }
+    bool? AsBool();
+    /// A number without a fraction that fits.
+    long? AsInt();
+    double? AsFloat();
+    view string? AsText();
+    /// Items of an array; empty for anything else.
+    view List<JsonValue> Items { get; }
+    /// Members of an object in their order; empty for anything else.
+    view Dictionary<string, JsonValue> Members { get; }
+    /// Number of items or members.
+    int Count { get; }
+    /// Member of an object, or a null value.
+    view JsonValue this[string name] { get; }
+    /// Item of an array, or a null value.
+    view JsonValue this[int index] { get; }
+    /// Adds an item to an array.
+    mut void Add(move JsonValue item);
+    /// Adds or replaces a member of an object.
+    mut void Set(string name, move JsonValue value);
+    /// Reads it into a type, as `Json.Parse` does with text.
+    T To<[Derives(typeof(Json))] T>() fails JsonError;
+    /// The value of a type as JSON.
+    static JsonValue From<[Derives(typeof(Json))] T>(T value);
+    /// The JSON text.
+    string ToString();
+    /// Order of members does not matter; `1` and `1.0` are the same number.
+    bool Equals(JsonValue other);
+    JsonValue Clone();
 }
 ```
 

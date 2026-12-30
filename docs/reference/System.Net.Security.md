@@ -26,6 +26,9 @@ class TlsClientOptions
 {
     /// Protocols to offer (ALPN), the preferred one first, as in "h2" and "http/1.1".
     List<string> Protocols;
+    /// Makes later connections to a server cheaper with what it gave in earlier ones of the same `TlsClient`. The server's certificate
+    /// was checked in the first one, for the same name, and must still be within its dates.
+    bool ResumeSessions;
     /// For servers that ask who the client is.
     List<TlsIdentity> Identities;
     TlsVersion MinimumVersion;
@@ -60,6 +63,8 @@ class TlsConnection : Connection
     string Protocol();
     string CipherSuite();
     TlsVersion Version { get; }
+    /// Whether this connection goes on from the keys of an earlier one instead of checking the certificate again.
+    bool IsResumed { get; }
     /// What the other side sent, its own certificate first. Empty on servers that do not ask for one.
     List<Certificate> PeerCertificates();
 }
@@ -101,6 +106,9 @@ class TlsServerOptions
     /// Protocols accepted (ALPN), the preferred one first. A client that offers only others is refused.
     List<string> Protocols;
     ClientCertificates ClientCertificates;
+    /// Lets clients resume a session for up to a day, also when they come back in another connection. Servers that require certificates
+    /// of clients never do, so that each connection is checked.
+    bool ResumeSessions;
     /// The authorities that sign the certificates of clients.
     TrustStore ClientRoots;
     TlsVersion MinimumVersion;
