@@ -63,10 +63,16 @@ def main():
         except Exception: return traceback.format_exc(limit=-3)
         finally: shutil.rmtree(d, ignore_errors=True)
     bad = 0
+    alone = [n for n in chosen if n == "benchmark"] # it measures time, which the other tests would take from it
+    chosen = [n for n in chosen if n not in alone] + alone
+    def report(name, error):
+        nonlocal bad
+        print(("FAIL " if error else "ok   ") + name + (f"\n{error}" if error else ""), flush=True)
+        bad += error is not None
+    together = chosen[:len(chosen) - len(alone)]
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        for name, error in zip(chosen, pool.map(one, chosen)):
-            print(("FAIL " if error else "ok   ") + name + (f"\n{error}" if error else ""), flush=True)
-            bad += error is not None
+        for name, error in zip(together, pool.map(one, together)): report(name, error)
+    for name in alone: report(name, one(name))
     print(f"{len(chosen) - bad} passed, {bad} failed")
     sys.exit(bad > 0 or not chosen)
 
