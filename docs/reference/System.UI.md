@@ -275,6 +275,11 @@ layer FakeWindow : Window
     string Clipboard;
     string Opened;
     PointerShape Shape { get; }
+    /// Plays a screen reader: the program tells what the window holds.
+    bool Reader;
+    /// What the program told last.
+    List<Part> Parts { get; }
+    mut void Ask(ulong part, move PartRequest request);
     /// Where the program says that the person types.
     Option<Area> Caret { get; }
     /// How many pictures the program showed.
@@ -301,6 +306,8 @@ layer FakeWindow : Window
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
     mut void SetCaret(Option<Area> caret);
+    bool IsRead();
+    mut void Describe(move List<Part> parts);
     long Now();
     mut Option<WindowEvent> Read(int timeout);
 }
@@ -444,6 +451,75 @@ struct Painter
     mut void Circle(double x, double y, double radius, Color color);
     mut void Text(double x, double y, string text, Color color);
 }
+```
+
+## Part
+
+A part of a window as screen readers and other assistive programs see it.
+
+```csharp
+class Part
+{
+    ulong Id;
+    /// Index of the part that holds it; -1 for the window.
+    int Parent;
+    PartRole Role;
+    string Name;
+    /// The text of a label or a field. A password shows only how long it is.
+    string Text;
+    Area Place;
+    /// Some of it is on screen, not scrolled away.
+    bool Visible;
+    bool Focusable;
+    bool Focused;
+    bool Disabled;
+    bool Checked;
+    /// It answers to `Press`.
+    bool Pressable;
+    double Value;
+    double Min;
+    double Max;
+    double Step;
+    int Caret;
+    int Anchor;
+    double TextSize;
+    TextLook Look;
+    int LineHeight;
+    List<PartLine> Lines;
+}
+```
+
+## PartLine
+
+A line of text on the screen: bytes [Start, Start + Length) of the text of its part, with the left and the top in pixels.
+
+```csharp
+record struct PartLine(int Start, int Length, int X, int Y, bool Right);
+```
+
+## PartRequest
+
+What an assistive program asks a part to do in the name of the person.
+
+```csharp
+enum PartRequest
+{
+    Press,
+    Focus,
+    /// Changes the whole text of a field.
+    Write(string Text),
+    Set(double Value),
+    /// Moves the cursor to `Caret`, selecting from `Anchor`.
+    Select(int Anchor, int Caret)
+}
+```
+
+## PartRole
+
+What a part of a window is, for those who do not see it.
+
+```csharp
+enum PartRole { Window, Dialog, Group, List, Scroll, Text, Heading, Button, Field, TextArea, Password, Checkbox, Switch, Radio, Slider, Progress, Item, Link, Image }
 ```
 
 ## Picture
@@ -629,6 +705,8 @@ layer SystemWindow : Window
     mut void Browse(string address);
     mut void SetPointer(PointerShape shape);
     mut void SetCaret(Option<Area> caret);
+    bool IsRead();
+    mut void Describe(move List<Part> parts);
     long Now();
     mut Option<WindowEvent> Read(int timeout);
 }
@@ -864,6 +942,10 @@ service Window
     mut void SetPointer(PointerShape shape);
     /// Where the person types, so that input methods show their candidates beside it. None when no field takes text: the keys are commands then.
     mut void SetCaret(Option<Area> caret);
+    /// Whether a screen reader or another assistive program wants to know what the window holds.
+    bool IsRead();
+    /// Tells assistive programs what the window holds now. The first part is the window; the others come after the one that holds them.
+    mut void Describe(move List<Part> parts);
     /// Next event, or none after `timeout` milliseconds (-1 waits forever).
     mut Option<WindowEvent> Read(int timeout);
     /// Milliseconds of a clock that only moves forward.
@@ -897,6 +979,8 @@ enum WindowEvent
     Resized,
     /// An input method is building text, as people do to write Chinese or Japanese: it shows at the cursor and is not part of the field yet. Empty when it ends.
     Compose(Composition Text),
+    /// A screen reader or another assistive program asks a part to do something.
+    Ask(ulong Part, PartRequest Request),
     /// The system changed between light and dark.
     ThemeChanged,
     /// The person asked to close the window.

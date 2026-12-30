@@ -1,0 +1,165 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+/// What a part of a window is, for those who do not see it.
+public enum PartRole { Window, Dialog, Group, List, Scroll, Text, Heading, Button, Field, TextArea, Password, Checkbox, Switch, Radio, Slider, Progress, Item, Link, Image }
+
+/// A line of text on the screen: bytes [Start, Start + Length) of the text of its part, with the left and the top in pixels.
+public record struct PartLine(int Start, int Length, int X, int Y, bool Right);
+
+/// A part of a window as screen readers and other assistive programs see it.
+public sealed class Part
+{
+    public ulong Id;
+    /// Index of the part that holds it; -1 for the window.
+    public int Parent = -1;
+    public PartRole Role;
+    public string Name = "";
+    /// The text of a label or a field. A password shows only how long it is.
+    public string Text = "";
+    public Area Place;
+    /// Some of it is on screen, not scrolled away.
+    public bool Visible;
+    public bool Focusable;
+    public bool Focused;
+    public bool Disabled;
+    public bool Checked;
+    /// It answers to `Press`.
+    public bool Pressable;
+    public double Value;
+    public double Min;
+    public double Max;
+    public double Step;
+    public int Caret;
+    public int Anchor;
+    public double TextSize;
+    public TextLook Look;
+    public int LineHeight;
+    public List<PartLine> Lines = new();
+}
+
+/// What an assistive program asks a part to do in the name of the person.
+public enum PartRequest
+{
+    Press,
+    Focus,
+    /// Changes the whole text of a field.
+    Write(string Text),
+    Set(double Value),
+    /// Moves the cursor to `Caret`, selecting from `Anchor`.
+    Select(int Anchor, int Caret)
+}
+
+/// Describes a scene as parts.
+internal sealed class PartList
+{
+    internal const ulong WindowId = 1UL;
+    private readonly WindowMetrics _m;
+    private List<Part> _parts = new();
+
+    public PartList(double scale) { _m = new WindowMetrics(scale); }
+
+    public mut List<Part> Describe(Scene scene, string title, int width, int height)
+    {
+        _parts.Add(new Part { Id = WindowId, Role = PartRole.Window, Name = title.Clone(), Place = new Area(0, 0, width, height), Visible = true, Focused = scene.Focused < 0 });
+        // Behind an open dialog nothing can be reached.
+        if (!scene.Tree.Nodes.IsEmpty) Add(scene, scene.Tree.Top(), 0, new Clip(0, 0, width, height));
+        return Memory.Replace(mut _parts, new List<Part>());
+    }
+
+    private static bool HoldsItems(Tree tree, int i)
+    {
+        for (int c = i + 1; c < tree.Nodes[i].End; c = tree.Next(c)) if (tree.Nodes[c].Kind == NodeKind.Item) return true;
+        return false;
+    }
+
+    private mut void Add(Scene scene, int i, int parent, Clip outer)
+    {
+        var n = scene.Tree.Nodes[i];
+        var clip = outer.Within(n.X, n.Y, n.W, n.H);
+        if (n.IsContainer)
+        {
+            // A dialog has the title of the panel that fills it.
+            if (n.Kind == NodeKind.Overlay && n.Extra.Length == 0 && i + 1 < n.End && scene.Tree.Next(i + 1) == n.End && scene.Tree.Nodes[i + 1].IsContainer) { AddDialog(scene, i, i + 1, parent, clip); return; }
+            int inside = parent;
+            var role = n.Kind == NodeKind.Overlay ? PartRole.Dialog : HoldsItems(scene.Tree, i) ? PartRole.List : n.Kind == NodeKind.Scroll ? PartRole.Scroll : PartRole.Group;
+            // Containers that only place things are of no interest.
+            if (role != PartRole.Group || n.Extra.Length > 0)
+            {
+                inside = _parts.Count;
+                _parts.Add(new Part { Id = n.Id, Parent = parent, Role = role, Name = n.Kind == NodeKind.Scroll ? n.Key.Clone() : n.Extra.Clone(), Place = new Area(n.X, n.Y, n.W, n.H), Visible = !clip.IsEmpty });
+            }
+            for (int c = i + 1; c < n.End; c = scene.Tree.Next(c)) if (scene.Tree.Nodes[c].Kind != NodeKind.Overlay) Add(scene, c, inside, clip);
+            return;
+        }
+        if (n.Kind == NodeKind.Spacer || n.Kind == NodeKind.Divider) return;
+        var part = new Part
+        {
+            Id = n.Id, Parent = parent, Role = RoleOf(n), Name = NameOf(n), Place = new Area(n.X, n.Y, n.W, n.H), Visible = !clip.IsEmpty,
+            Focusable = n.CanFocus, Focused = scene.Focused == i, Disabled = n.Disabled, Checked = n.Checked, Pressable = !n.Disabled && (n.Message >= 0 || n.Kind == NodeKind.Link),
+            Value = n.Value, Min = n.Min, Max = n.Max, Step = n.Step, TextSize = _m.FontSize(n.Style), Look = WindowMetrics.Look(n.Style), LineHeight = _m.LineHeight(n.Style),
+        };
+        int line = part.LineHeight;
+        if (n.Kind == NodeKind.Text)
+        {
+            var box = WindowPainter.Inside(_m, n);
+            part.Text = n.Text.Clone();
+            for (int l = 0; l < n.Lines.Count; l++) part.Lines.Add(new PartLine(n.Lines[l].Start, n.Lines[l].Length, box.X + WindowPainter.TextShift(n.Style, n.Lines[l], box.Width), box.Y + l * line, n.Lines[l].Right));
+        }
+        else if (n.Kind == NodeKind.Link)
+        {
+            var box = WindowPainter.Inside(_m, n);
+            part.Text = n.Text.Clone();
+            part.Lines.Add(new PartLine(0, n.Text.Length, box.X, box.Y + (box.Height - line) / 2, _m.FromRight(n.Text)));
+        }
+        else if (n.IsEditor)
+        {
+            part.Text = Scene.Shown(n).Clone();
+            part.Caret = n.Secret ? Scene.Dots(n, n.Caret) : n.Caret;
+            part.Anchor = n.Secret ? Scene.Dots(n, n.Anchor) : n.Anchor;
+            int left = Scene.TextLeft(_m, n);
+            if (n.Kind == NodeKind.Input) part.Lines.Add(new PartLine(0, part.Text.Length, left + Scene.InputShift(_m, n) - n.Offset, n.Y + (n.H - line) / 2, _m.FromRight(part.Text)));
+            else for (int l = 0; l < n.Lines.Count; l++) part.Lines.Add(new PartLine(n.Lines[l].Start, n.Lines[l].Length, left + Scene.LineShift(_m, n, n.Lines[l]), Scene.TextTop(_m, n) + l * line - n.Offset, n.Lines[l].Right));
+        }
+        _parts.Add(move part);
+    }
+
+    private mut void AddDialog(Scene scene, int overlay, int panel, int parent, Clip outer)
+    {
+        var n = scene.Tree.Nodes[panel];
+        int me = _parts.Count;
+        _parts.Add(new Part { Id = scene.Tree.Nodes[overlay].Id, Parent = parent, Role = PartRole.Dialog, Name = n.Extra.Clone(), Place = new Area(n.X, n.Y, n.W, n.H), Visible = true });
+        var clip = outer.Within(n.X, n.Y, n.W, n.H);
+        for (int c = panel + 1; c < n.End; c = scene.Tree.Next(c)) if (scene.Tree.Nodes[c].Kind != NodeKind.Overlay) Add(scene, c, me, clip);
+    }
+
+    private static PartRole RoleOf(Node n) => n.Kind switch
+    {
+        NodeKind.Text => n.Style.Bold && n.Style.Scale >= 1.2 ? PartRole.Heading : PartRole.Text,
+        NodeKind.Button => PartRole.Button,
+        NodeKind.Input => n.Secret ? PartRole.Password : PartRole.Field,
+        NodeKind.TextArea => PartRole.TextArea,
+        NodeKind.Checkbox => PartRole.Checkbox,
+        NodeKind.Switch => PartRole.Switch,
+        NodeKind.Radio => PartRole.Radio,
+        NodeKind.Slider => PartRole.Slider,
+        NodeKind.Progress => PartRole.Progress,
+        NodeKind.Item => PartRole.Item,
+        NodeKind.Link => PartRole.Link,
+        _ => PartRole.Image,
+    };
+
+    // The same names as in a page.
+    private static string NameOf(Node n)
+    {
+        if (n.IsEditor) return n.Extra.Length > 0 ? n.Extra.Clone() : n.Key.Clone();
+        if (n.Kind == NodeKind.Slider || n.Kind == NodeKind.Progress) return n.Key.Clone();
+        if (n.Kind != NodeKind.Canvas) return n.Text.Clone();
+        // A drawing is told by the words in it.
+        var sb = new System.Text.StringBuilder();
+        foreach (var s in n.Shapes) if (s is Label(_, _, var text, _)) { if (sb.Length > 0) sb.Append(", "); sb.Append(text); }
+        return sb.ToString();
+    }
+}

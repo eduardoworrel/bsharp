@@ -5,7 +5,7 @@
 #include <time.h>
 
 // The numbers of the events and keys are those of lib/System/UI/Window.bs and Input.bs.
-enum { EV_NONE, EV_KEY, EV_PASTE, EV_DOWN, EV_UP, EV_MOVE, EV_WHEEL, EV_RESIZED, EV_THEME, EV_CLOSE, EV_COMPOSE };
+enum { EV_NONE, EV_KEY, EV_PASTE, EV_DOWN, EV_UP, EV_MOVE, EV_WHEEL, EV_RESIZED, EV_THEME, EV_CLOSE, EV_COMPOSE, EV_ASK };
 enum { K_CHAR, K_ENTER, K_TAB, K_BACKSPACE, K_DELETE, K_INSERT, K_ESCAPE, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_HOME, K_END, K_PAGE_UP, K_PAGE_DOWN, K_F1 };
 enum { M_SHIFT = 1, M_ALT = 2, M_CTRL = 4, M_SUPER = 8 };
 enum { CURSOR_ARROW, CURSOR_TEXT, CURSOR_HAND };
@@ -39,6 +39,8 @@ static inline int64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONO
 static uint32_t* s_shown; static int32_t s_shown_w, s_shown_h; // what the window has now
 static int32_t s_w, s_h; // its size in pixels
 static double s_scale = 1;
+void bs_win_copy(bs_str t);
+#include "win/parts.h"
 
 #if defined(__wasm__)
 static bool sys_open(const char* title, int32_t w, int32_t h) { (void)title; (void)w; (void)h; return false; }
@@ -49,6 +51,8 @@ static void sys_copy(const char* t, int32_t n) { (void)t; (void)n; }
 static void sys_browse(const char* t) { (void)t; }
 static void sys_cursor(int32_t k) { (void)k; }
 static void sys_caret(const area* a) { (void)a; }
+static bool sys_is_read(void) { return false; }
+static void sys_news(int what, const part* now, const part* was, int32_t from, int32_t gone, int32_t come) { (void)what; (void)now; (void)was; (void)from; (void)gone; (void)come; }
 static bool sys_dark(void) { return false; }
 static void sys_close(void) { }
 #elif defined(_WIN32)
@@ -76,9 +80,11 @@ void bs_win_caret(bool on, int32_t x, int32_t y, int32_t w, int32_t h) {
     if (on == was_on && (!on || !memcmp(&a, &was, sizeof a))) return;
     was = a; was_on = on; sys_caret(on ? &a : 0);
 }
+bool bs_win_is_read(void) { return sys_is_read(); }
 void bs_win_close(void) {
     bs_win_caret(false, 0, 0, 0, 0);
     sys_close();
+    parts_free(&s_parts);
     for (int i = s_first; i < s_last; i++) free(s_queue[i].text);
     free(s_queue); s_queue = 0; s_first = s_last = s_room = 0;
     free(s_shown); s_shown = 0; s_shown_w = s_shown_h = 0;

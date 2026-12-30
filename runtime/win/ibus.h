@@ -122,10 +122,7 @@ static void ime_finish(bool keep) {
 }
 static void ime_place(void) {
     if (!s_ime_in) return;
-    uint8_t* r = answer(REQ(40, 0, s_win, s_root, two((uint32_t)s_caret.x, (uint32_t)s_caret.y)));
-    if (!r) return;
-    area a = { (int16_t)get16(r + 12), (int16_t)get16(r + 14), s_caret.w, s_caret.h };
-    free(r);
+    area a = window_place(); a = (area){ a.x + s_caret.x, a.y + s_caret.y, s_caret.w, s_caret.h };
     if (!memcmp(&a, &s_ime_caret, sizeof a)) return;
     s_ime_caret = a;
     dbuf b = { 0 }; put_u32(&b, (uint32_t)a.x); put_u32(&b, (uint32_t)a.y); put_u32(&b, (uint32_t)a.w); put_u32(&b, (uint32_t)a.h);

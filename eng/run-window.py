@@ -164,6 +164,17 @@ try:
     without = subprocess.run([exe], env={k: v for k, v in env.items() if k != "DISPLAY"}, capture_output=True, text=True, timeout=10)
     ok = without.returncode == 0 and "no screen" in without.stdout
     print("ok  " if ok else "FAIL", "no screen"); failures += not ok
+    # The packages of the system are for its own Python, which is not always the first one.
+    pythons = [p for p in sorted(glob.glob("/usr/bin/python3*")) if "config" not in p and not subprocess.run([p, "-c", "import pyatspi"], capture_output=True).returncode]
+    if only and "reader" not in only: pass
+    elif not os.path.exists("/usr/libexec/at-spi-bus-launcher") or not shutil.which("dbus-run-session") or not pythons:
+        print("     reader: not tried, it needs at-spi2-core and python3-pyatspi")
+    else:
+        form = os.path.join(work, "form")
+        built = subprocess.run([os.path.join(root, "bsharp"), "build", os.path.join(root, "tests/window/form.bs"), "-o", form, *sys.argv[1:]], capture_output=True, text=True)
+        read = subprocess.run(["dbus-run-session", "--", pythons[0], os.path.join(root, "eng/read-window.py"), form], env=env, capture_output=True, text=True, timeout=120)
+        ok = not built.returncode and not read.returncode; failures += not ok
+        print("ok  " if ok else "FAIL", "reader"); print("" if ok else built.stdout + read.stdout + read.stderr[-3000:], end="")
 finally:
     if input_method: os.killpg(input_method.pid, signal.SIGTERM); input_method.wait()
     server.terminate()

@@ -101,6 +101,12 @@ static uint8_t* answer(uint16_t seq) {
 }
 
 #include "dbus.h"
+// Where the window is on the screen.
+static area window_place(void) {
+    uint8_t* r = answer(REQ(40, 0, s_win, s_root, 0)); area a = { 0, 0, s_w, s_h };
+    if (r) { a.x = (int16_t)get16(r + 12); a.y = (int16_t)get16(r + 14); free(r); }
+    return a;
+}
 #include "ibus.h"
 
 static uint32_t new_id(void) { return s_id_base | (s_id_next++ & s_id_mask); }
@@ -228,6 +234,8 @@ static void want_paste(bool primary) {
     if (!primary && s_clip) { push_text(EV_PASTE, s_clip, s_clip_len); return; }
     REQ(24, 0, s_win, primary ? 1 : s_atoms[A_CLIPBOARD], s_atoms[A_UTF8], s_atoms[A_PASTE], s_time);
 }
+
+#include "atspi.h"
 
 static void type_char(uint32_t c) {
     if (s_accent) {
@@ -369,7 +377,7 @@ static void on_event(const uint8_t* e) {
             if (e[8] == 1 || e[8] == 2 || e[1] == 2 || e[1] == 5) break;
             s_focused = (e[0] & 127) == 9;
             if (!s_focused) ime_finish(true);
-            ime_focus(); ime_place();
+            ime_focus(); ime_place(); at_window_focus();
             break;
         case 4: case 5: {
             int b = e[1]; bool down = (e[0] & 127) == 4; int32_t mods = mods_of(get16(e + 28));
@@ -421,10 +429,12 @@ static void handle_all(void) {
 static void sys_wait(int32_t ms) {
     handle_all();
     if (s_first != s_last || s_fd < 0) { if (s_fd < 0 && s_first == s_last) push((event){ .kind = EV_CLOSE }); return; }
-    if (s_ime.fd >= 0) {
-        struct pollfd f[2] = { { s_fd, POLLIN, 0 }, { s_ime.fd, POLLIN, 0 } };
-        if (poll(f, 2, ms) <= 0) return;
+    if (s_ime.fd >= 0 || s_session.fd >= 0) {
+        struct pollfd f[4] = { { s_fd, POLLIN, 0 }, { s_ime.fd, POLLIN, 0 }, { s_session.fd, POLLIN, 0 }, { s_reader.fd, POLLIN, 0 } }; // a negative one is skipped
+        if (poll(f, 4, ms) <= 0) return;
         if (f[1].revents) ime_arrived();
+        if (f[2].revents) at_arrived(&s_session, at_session_message);
+        if (f[3].revents) at_arrived(&s_reader, at_message);
         ms = 0;
     }
     if (fill(ms)) handle_all();
@@ -514,6 +524,7 @@ static bool sys_open(const char* title, int32_t w, int32_t h) {
     sys_title(title);
     load_keys(least, most);
     REQ(8, 0, s_win);
+    at_open();
     return s_fd >= 0;
 fail:
     if (s_fd >= 0) close(s_fd);
@@ -521,7 +532,7 @@ fail:
     return false;
 }
 static void sys_close(void) {
-    ime_close();
+    ime_close(); at_close();
     if (s_fd >= 0) close(s_fd);
     s_fd = -1; s_in_len = s_later_len = 0; s_accent = 0; s_incoming = false;
     free(s_in); free(s_later); free(s_map); free(s_clip); free(s_paste);
