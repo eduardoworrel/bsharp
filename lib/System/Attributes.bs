@@ -1,0 +1,56 @@
+namespace System
+{
+    public abstract class Attribute { }
+    public enum AttributeTargets { All = 32767 }
+    public sealed class AttributeUsageAttribute : Attribute
+    {
+        public AttributeUsageAttribute(AttributeTargets validOn) { }
+        public bool AllowMultiple { get; set; }
+        public bool Inherited { get; set; }
+    }
+    public sealed class ParamArrayAttribute : Attribute { }
+    public sealed class ObsoleteAttribute : Attribute { public ObsoleteAttribute(string message) { } }
+    public sealed class FlagsAttribute : Attribute { }
+}
+
+/// Parâmetro que recebe a posse: `move T x`.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class moveAttribute : global::System.Attribute { }
+/// Bloco `test "nome" { }`.
+public sealed class testAttribute : global::System.Attribute { public testAttribute(string name) { } }
+/// `@derive(Eq, Json)`.
+[global::System.AttributeUsage(global::System.AttributeTargets.All, AllowMultiple = true)]
+public sealed class deriveAttribute : global::System.Attribute { public deriveAttribute(params global::System.Type[] traits) { } }
+
+namespace System.Runtime.CompilerServices
+{
+    public sealed class IsReadOnlyAttribute : Attribute { }
+    public sealed class IsExternalInit { }
+    public sealed class ExtensionAttribute : Attribute { }
+    public sealed class CompilerGeneratedAttribute : Attribute { }
+    public sealed class RequiredMemberAttribute : Attribute { }
+    public sealed class CompilerFeatureRequiredAttribute : Attribute { public CompilerFeatureRequiredAttribute(string name) { } }
+    public sealed class UnionAttribute : Attribute { }
+    public interface IUnion { object? Value { get; } }
+    /// Método implementado em C pelo runtime ou por uma biblioteca nativa.
+    public sealed class NativeAttribute : Attribute { public NativeAttribute(string symbol) { } }
+    public static class RuntimeHelpers { }
+}
+
+namespace System.Runtime.InteropServices
+{
+    public sealed class InAttribute : Attribute { }
+    public sealed class OutAttribute : Attribute { }
+}
+
+namespace System.Diagnostics.CodeAnalysis
+{
+    public sealed class UnscopedRefAttribute : Attribute { }
+    public sealed class NotNullWhenAttribute : Attribute { public NotNullWhenAttribute(bool returnValue) { } }
+    public sealed class DoesNotReturnAttribute : Attribute { }
+}
+
+namespace System.Reflection
+{
+    public sealed class DefaultMemberAttribute : Attribute { public DefaultMemberAttribute(string name) { } }
+}

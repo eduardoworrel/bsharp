@@ -1,0 +1,29 @@
+namespace System.Text;
+
+using System.Runtime.CompilerServices;
+
+public sealed unsafe class StringBuilder
+{
+    private byte* _data;
+    private int _length;
+    private int _capacity;
+
+    public StringBuilder() { }
+    ~StringBuilder() { Raw.Free(_data); }
+
+    public int Length => _length;
+
+    public mut void Append(string? text) { if (text != null) Ops.Append(this, text); }
+    public mut void Append(char c) => Ops.AppendChar(this, c);
+    public mut void Append(int value) => Append(value.ToString());
+    public mut void AppendLine(string text) { Append(text); Append('\n'); }
+    public mut void Clear() { _length = 0; }
+    public override string ToString() => Ops.ToText(_data, _length);
+
+    private static class Ops
+    {
+        [Native("bs_sb_append")] internal static extern void Append(StringBuilder sb, string text);
+        [Native("bs_sb_append_char")] internal static extern void AppendChar(StringBuilder sb, char c);
+        [Native("bs_sb_to_string")] internal static extern string ToText(byte* data, int length);
+    }
+}

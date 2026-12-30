@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -18,6 +18,12 @@ namespace Microsoft.CodeAnalysis.CSharp
     {
         internal static void Analyze(CSharpCompilation compilation, MethodSymbol symbol, BoundNode node, BindingDiagnosticBag diagnostics)
         {
+            if (node.Syntax.IsBSharp())
+            {
+                // B#: o checador de empréstimos (BSharp.Compiler) cobre escapes de referência com regras próprias.
+                return;
+            }
+
             var visitor = new RefSafetyAnalysis(
                 compilation,
                 symbol,

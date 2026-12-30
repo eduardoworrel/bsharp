@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -393,6 +393,12 @@ namespace Microsoft.CodeAnalysis.CSharp
         private BoundExpression BindThrownExpression(ExpressionSyntax exprSyntax, BindingDiagnosticBag diagnostics, ref bool hasErrors)
         {
             var boundExpr = BindValue(exprSyntax, diagnostics, BindValueKind.RValue);
+            if (exprSyntax.IsBSharp())
+            {
+                // B#: `fail e` aceita qualquer tipo de erro; o compilador B# confere com a cláusula `fails`.
+                return BindToNaturalType(boundExpr, diagnostics);
+            }
+
             if (Compilation.LanguageVersion < MessageID.IDS_FeatureSwitchExpression.RequiredVersion())
             {
                 // This is the pre-C# 8 algorithm for binding a thrown expression.
@@ -3347,7 +3353,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 {
                     CompoundUseSiteInfo<AssemblySymbol> useSiteInfo = GetNewCompoundUseSiteInfo(diagnostics);
                     TypeSymbol effectiveType = type.EffectiveType(ref useSiteInfo);
-                    if (!Compilation.IsExceptionType(effectiveType, ref useSiteInfo))
+                    if (!declaration.IsBSharp() && !Compilation.IsExceptionType(effectiveType, ref useSiteInfo))
                     {
                         // "The type caught or thrown must be derived from System.Exception"
                         Error(diagnostics, ErrorCode.ERR_BadExceptionType, declaration.Type);

@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -5664,9 +5664,9 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             TypeSymbol optLeftType = leftOperand.Type;   // "A"
             TypeSymbol optRightType = rightOperand.Type; // "B"
-            bool isLeftNullable = (object)optLeftType != null && optLeftType.IsNullableType();
+            bool isLeftNullable = (object)optLeftType != null && (optLeftType.IsNullableType() || optLeftType.CarrierValueType() is not null);
             TypeSymbol optLeftType0 = isLeftNullable ?  // "A0"
-                optLeftType.GetNullableUnderlyingType() :
+                optLeftType.CarrierValueType() ?? optLeftType.GetNullableUnderlyingType() :
                 optLeftType;
 
             // SPEC: The left hand side must be either the null literal or it must have a type. Lambdas and method groups do not have a type,

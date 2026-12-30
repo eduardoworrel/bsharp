@@ -1,0 +1,337 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+
+namespace BSharp;
+
+public enum TyKind
+{
+    Void, Bool, Char, Int, Float,
+    /// <summary>Texto UTF-8: { ptr, len, cap } por valor.</summary>
+    String,
+    Array, Struct, Enum,
+    /// <summary>Union/enum com carga: etiqueta + carga.</summary>
+    Sum,
+    /// <summary>Caso de um enum: record tratado por valor, dentro da soma.</summary>
+    Case,
+    /// <summary>Classe, interface e object: ponteiro com cabeçalho de tipo.</summary>
+    Class, Interface,
+    Delegate, Pointer,
+    /// <summary>Referência a um lugar (`mut`, `ref`, `in`): ponteiro.</summary>
+    Ref,
+    /// <summary>Empréstimo com os mesmos bits do valor; nunca é liberado.</summary>
+    View,
+    Param,
+    Error,
+}
+
+/// <summary>Tipo do B# depois da análise: estrutural, interno e com empréstimo explícito.</summary>
+public sealed class Ty
+{
+    public TyKind Kind { get; private init; }
+    public INamedTypeSymbol? Def { get; private init; }
+    public ImmutableArray<Ty> Args { get; private init; } = [];
+    public Ty? Elem { get; private init; }
+    public bool Mut { get; private init; }
+    public ITypeParameterSymbol? Param { get; private init; }
+    public int Bits { get; private init; }
+    public bool Signed { get; private init; }
+    public int Id { get; private set; }
+    public bool HasParams { get; private init; }
+    private string _key = "";
+
+    private static readonly ConcurrentDictionary<string, Ty> s_all = new();
+    private static readonly ConcurrentDictionary<ISymbol, int> s_symbolIds = new(SymbolEqualityComparer.Default);
+    private static int s_next;
+
+    public static int SymbolId(ISymbol s) => s_symbolIds.GetOrAdd(s, static _ => Interlocked.Increment(ref s_next));
+
+    private static Ty Intern(string key, Func<Ty> make) => s_all.GetOrAdd(key, k =>
+    {
+        var t = make();
+        t._key = k;
+        t.Id = Interlocked.Increment(ref s_next);
+        return t;
+    });
+
+    private static Ty Prim(TyKind k, int bits = 0, bool signed = false) => Intern($"{k}{bits}{(signed ? "s" : "")}", () => new Ty { Kind = k, Bits = bits, Signed = signed });
+
+    public static readonly Ty Void = Prim(TyKind.Void), Bool = Prim(TyKind.Bool), Char = Prim(TyKind.Char, 32), String = Prim(TyKind.String), Error = Prim(TyKind.Error);
+    public static readonly Ty I32 = Prim(TyKind.Int, 32, true), I64 = Prim(TyKind.Int, 64, true), U8 = Prim(TyKind.Int, 8), U64 = Prim(TyKind.Int, 64);
+
+    public static Ty ArrayOf(Ty e) => Intern($"[{e.Id}]", () => new Ty { Kind = TyKind.Array, Elem = e, HasParams = e.HasParams });
+    public static Ty PointerTo(Ty e) => Intern($"*{e.Id}", () => new Ty { Kind = TyKind.Pointer, Elem = e, HasParams = e.HasParams });
+    public static Ty RefTo(Ty e, bool mut) => e.Kind == TyKind.Ref ? e : Intern($"&{(mut ? "m" : "")}{e.Id}", () => new Ty { Kind = TyKind.Ref, Elem = e, Mut = mut, HasParams = e.HasParams });
+    public static Ty ViewOf(Ty e, bool mut = false)
+        => e.Kind is TyKind.View or TyKind.Ref or TyKind.Bool or TyKind.Char or TyKind.Int or TyKind.Float or TyKind.Pointer or TyKind.Void or TyKind.Enum ? e
+            : Intern($"v{(mut ? "m" : "")}{e.Id}", () => new Ty { Kind = TyKind.View, Elem = e, Mut = mut, HasParams = e.HasParams });
+
+    public static Ty Named(TyKind kind, INamedTypeSymbol def, ImmutableArray<Ty> args)
+        => Intern($"{kind}#{SymbolId(def)}<{string.Join(",", args.Select(a => a.Id))}>", () => new Ty { Kind = kind, Def = def, Args = args, HasParams = args.Any(a => a.HasParams) });
+
+    public static Ty ParamOf(ITypeParameterSymbol p)
+    {
+        // Parâmetro de um método parcial/override: a definição original identifica.
+        p = p.OriginalDefinition;
+        return Intern($"T#{SymbolId(p)}", () => new Ty { Kind = TyKind.Param, Param = p, HasParams = true });
+    }
+
+    public static Ty Of(ITypeSymbol? type)
+    {
+        switch (type)
+        {
+            case null: return Void;
+            case IArrayTypeSymbol a: return ArrayOf(Of(a.ElementType));
+            case IPointerTypeSymbol p: return PointerTo(Of(p.PointedAtType));
+            case ITypeParameterSymbol tp: return ParamOf(tp);
+            case IErrorTypeSymbol: return Error;
+        }
+
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_Void: return Void;
+            case SpecialType.System_Boolean: return Bool;
+            case SpecialType.System_Char: return Char;
+            case SpecialType.System_String: return String;
+            case SpecialType.System_SByte: return Prim(TyKind.Int, 8, true);
+            case SpecialType.System_Byte: return U8;
+            case SpecialType.System_Int16: return Prim(TyKind.Int, 16, true);
+            case SpecialType.System_UInt16: return Prim(TyKind.Int, 16);
+            case SpecialType.System_Int32: return I32;
+            case SpecialType.System_UInt32: return Prim(TyKind.Int, 32);
+            case SpecialType.System_Int64: case SpecialType.System_IntPtr: return I64;
+            case SpecialType.System_UInt64: case SpecialType.System_UIntPtr: return U64;
+            case SpecialType.System_Single: return Prim(TyKind.Float, 32);
+            case SpecialType.System_Double: return Prim(TyKind.Float, 64);
+        }
+
+        if (type is not INamedTypeSymbol n) return Error;
+        if (n.IsTupleType && n.TupleUnderlyingType is { } u) n = u;
+        var def = n.OriginalDefinition;
+        var args = FlatArgs(n);
+        if (def.IsSystem("View", 1)) return ViewOf(args[0]);
+        var kind = n.TypeKind switch
+        {
+            TypeKind.Enum => TyKind.Enum,
+            TypeKind.Interface => TyKind.Interface,
+            TypeKind.Delegate => TyKind.Delegate,
+            TypeKind.Struct => n.IsUnion ? TyKind.Sum : TyKind.Struct,
+            TypeKind.Class => def.IsSumCase() ? TyKind.Case : TyKind.Class,
+            _ => TyKind.Error,
+        };
+        return kind == TyKind.Error ? Error : Named(kind, def, args);
+    }
+
+    public static ImmutableArray<Ty> FlatArgs(INamedTypeSymbol n)
+    {
+        var r = ImmutableArray.CreateBuilder<Ty>();
+        void Walk(INamedTypeSymbol t)
+        {
+            if (t.ContainingType != null) Walk(t.ContainingType);
+            foreach (var a in t.TypeArguments) r.Add(Of(a));
+        }
+        Walk(n);
+        return r.ToImmutable();
+    }
+
+    public static ImmutableArray<ITypeParameterSymbol> FlatParams(INamedTypeSymbol def)
+    {
+        var r = ImmutableArray.CreateBuilder<ITypeParameterSymbol>();
+        void Walk(INamedTypeSymbol t)
+        {
+            if (t.ContainingType != null) Walk(t.ContainingType);
+            r.AddRange(t.TypeParameters);
+        }
+        Walk(def.OriginalDefinition);
+        return r.ToImmutable();
+    }
+
+    /// <summary>Substitui parâmetros de tipo; o mapa vai do parâmetro (definição) para o tipo.</summary>
+    public Ty Subst(TyMap map)
+    {
+        if (!HasParams || map.IsEmpty) return this;
+        return Kind switch
+        {
+            TyKind.Param => map.Get(Param!) ?? this,
+            TyKind.Array => ArrayOf(Elem!.Subst(map)),
+            TyKind.Pointer => PointerTo(Elem!.Subst(map)),
+            TyKind.Ref => RefTo(Elem!.Subst(map), Mut),
+            TyKind.View => ViewOf(Elem!.Subst(map), Mut),
+            _ => Named(Kind, Def!, Args.Select(a => a.Subst(map)).ToImmutableArray()),
+        };
+    }
+
+    public TyMap Map => _map ??= Def is null ? TyMap.Empty : new TyMap(FlatParams(Def), Args);
+    private TyMap? _map;
+
+    /// <summary>O valor por trás de um empréstimo.</summary>
+    public Ty Bare => Kind is TyKind.View or TyKind.Ref ? Elem!.Bare : this;
+    public bool IsBorrow => Kind is TyKind.View or TyKind.Ref;
+    public bool IsObject => Kind is TyKind.Class or TyKind.Interface;
+    public bool IsNumeric => Kind is TyKind.Int or TyKind.Float or TyKind.Char or TyKind.Enum;
+
+    public Ty? BaseClass => Kind == TyKind.Class && Def!.BaseType is { } b ? Of(b).Subst(Map) : null;
+
+    private ImmutableArray<(string Name, Ty Type, IFieldSymbol? Symbol)> _fields;
+    /// <summary>Campos de instância declarados no próprio tipo, já substituídos.</summary>
+    public ImmutableArray<(string Name, Ty Type, IFieldSymbol? Symbol)> OwnFields
+    {
+        get
+        {
+            if (!_fields.IsDefault) return _fields;
+            var b = ImmutableArray.CreateBuilder<(string, Ty, IFieldSymbol?)>();
+            if (Def != null && Kind is TyKind.Struct or TyKind.Class or TyKind.Case)
+            {
+                foreach (var f in Def.GetMembers().OfType<IFieldSymbol>())
+                    if (!f.IsStatic && !f.IsConst) b.Add((FieldName(f), Of(f.Type).Subst(Map), f));
+                foreach (var p in CapturedPrimaryParameters(Def)) b.Add(("p_" + p.Name, Of(p.Type).Subst(Map), null));
+            }
+            return _fields = b.ToImmutable();
+        }
+    }
+
+    public static string FieldName(IFieldSymbol f)
+    {
+        int depth = 0;
+        for (var t = f.ContainingType.BaseType; t != null; t = t.BaseType) depth++;
+        var name = f.AssociatedSymbol is { } p ? "a_" + p.Name : "f_" + f.Name;
+        return Names.Safe(name) + (depth > 1 ? "_" + depth : "");
+    }
+
+    /// <summary>Parâmetros de construtor primário usados pelos métodos viram campos (records já têm propriedades).</summary>
+    public static IEnumerable<IParameterSymbol> CapturedPrimaryParameters(INamedTypeSymbol def)
+    {
+        if (def.IsRecord || def.TypeKind is not (TypeKind.Class or TypeKind.Struct)) return [];
+        foreach (var c in def.InstanceConstructors)
+            if (c.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax { ParameterList: not null } and not Microsoft.CodeAnalysis.CSharp.Syntax.UnionDeclarationSyntax)
+                return c.Parameters;
+        return [];
+    }
+
+    private ImmutableArray<Ty> _cases;
+    public ImmutableArray<Ty> Cases => !_cases.IsDefault ? _cases : _cases = Kind == TyKind.Sum
+        ? Def!.InstanceConstructors.Where(c => c.Parameters.Length == 1 && c.IsImplicitlyDeclared).Select(c => Of(c.Parameters[0].Type).Subst(Map)).ToImmutableArray() : [];
+
+    // ---- posse ----
+
+    private bool? _copy, _drop, _holds;
+
+    /// <summary>Copiar os bits duplica o valor com segurança.</summary>
+    public bool IsCopy => _copy ??= ComputeCopy();
+    private bool ComputeCopy()
+    {
+        switch (Kind)
+        {
+            case TyKind.Void or TyKind.Bool or TyKind.Char or TyKind.Int or TyKind.Float or TyKind.Enum or TyKind.Pointer or TyKind.Error: return true;
+            case TyKind.View: return !Mut;
+            case TyKind.Ref: return !Mut;
+            case TyKind.Struct or TyKind.Case: _copy = false; return !Def!.IsLinear() && OwnFields.All(f => f.Type.IsCopy);
+            case TyKind.Sum: _copy = false; return Cases.All(c => c.IsCopy);
+            default: return false;
+        }
+    }
+
+    public bool NeedsDrop => _drop ??= ComputeDrop();
+    private bool ComputeDrop()
+    {
+        switch (Kind)
+        {
+            case TyKind.String or TyKind.Array or TyKind.Class or TyKind.Interface or TyKind.Delegate or TyKind.Param: return true;
+            case TyKind.Struct or TyKind.Case: _drop = true; return OwnFields.Any(f => f.Type.NeedsDrop);
+            case TyKind.Sum: _drop = true; return Cases.Any(c => c.NeedsDrop) || IsRecursiveSum;
+            default: return false;
+        }
+    }
+
+    /// <summary>O valor pode guardar um empréstimo (view, closure com capturas, ponteiro cru).</summary>
+    public bool HoldsViews => _holds ??= ComputeHolds();
+    private bool ComputeHolds()
+    {
+        switch (Kind)
+        {
+            case TyKind.View or TyKind.Ref or TyKind.Param or TyKind.Pointer or TyKind.Delegate: return true;
+            case TyKind.Array: return Elem!.HoldsViews;
+            case TyKind.Interface: return Args.Any(a => a.HoldsViews);
+            case TyKind.Struct or TyKind.Class or TyKind.Case:
+                _holds = false;
+                // Ponteiro cru dentro de um tipo é detalhe de implementação: contam os argumentos de tipo e os campos seguros.
+                return Args.Any(a => a.HoldsViews) || OwnFields.Any(f => f.Type.Kind != TyKind.Pointer && f.Type.HoldsViews) || (BaseClass?.HoldsViews ?? false);
+            case TyKind.Sum: _holds = false; return Cases.Any(c => c.HoldsViews);
+            default: return false;
+        }
+    }
+
+    private bool? _recursive;
+    /// <summary>A soma contém a si mesma por valor: a carga dos casos vai para o heap.</summary>
+    public bool IsRecursiveSum => _recursive ??= Kind == TyKind.Sum && Cases.Any(c => ReachesByValue(c, this, []));
+    private static bool ReachesByValue(Ty t, Ty target, HashSet<Ty> seen)
+    {
+        if (t == target) return true;
+        if (!seen.Add(t)) return false;
+        return t.Kind switch
+        {
+            TyKind.Struct or TyKind.Case => t.OwnFields.Any(f => ReachesByValue(f.Type, target, seen)),
+            TyKind.Sum => t.Cases.Any(c => ReachesByValue(c, target, seen)),
+            _ => false,
+        };
+    }
+
+    public override string ToString() => Kind switch
+    {
+        TyKind.Void => "void", TyKind.Bool => "bool", TyKind.Char => "char", TyKind.String => "string", TyKind.Error => "?",
+        TyKind.Int => (Bits, Signed) switch { (8, false) => "byte", (8, true) => "sbyte", (16, true) => "short", (16, false) => "ushort", (32, true) => "int", (32, false) => "uint", (64, true) => "long", _ => "ulong" },
+        TyKind.Float => Bits == 32 ? "float" : "double",
+        TyKind.Array => Elem + "[]", TyKind.Pointer => Elem + "*", TyKind.View => "view " + Elem, TyKind.Ref => (Mut ? "mut " : "ref ") + Elem,
+        TyKind.Param => Param!.Name,
+        TyKind.Case => (Def!.ContainingType?.Name) + "." + Def.Name,
+        _ when Def!.IsTupleType || Def.Name == "ValueTuple" => "(" + string.Join(", ", Args) + ")",
+        _ when Def.Name == "Nullable" && Args.Length == 1 => Args[0] + "?",
+        _ => Def.Name + (Args.IsEmpty ? "" : "<" + string.Join(", ", Args) + ">"),
+    };
+}
+
+public sealed class TyMap
+{
+    public static readonly TyMap Empty = new([], []);
+    private readonly Dictionary<ITypeParameterSymbol, Ty> _map = new(SymbolEqualityComparer.Default);
+    public TyMap(ImmutableArray<ITypeParameterSymbol> ps, ImmutableArray<Ty> args)
+    {
+        for (int i = 0; i < ps.Length && i < args.Length; i++) _map[ps[i].OriginalDefinition] = args[i];
+    }
+    public bool IsEmpty => _map.Count == 0;
+    public Ty? Get(ITypeParameterSymbol p) => _map.GetValueOrDefault(p);
+}
+
+public static class SymbolFacts
+{
+    public static bool IsSystem(this INamedTypeSymbol t, string name, int arity) => t.Name == name && t.Arity == arity && t.ContainingType is null
+        && t.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
+
+    public static bool IsIn(this INamedTypeSymbol t, string ns, string name) => t.Name == name && t.ContainingNamespace?.ToDisplayString() == ns;
+
+    public static bool IsSumCase(this INamedTypeSymbol t) => t.IsRecord && t.ContainingType is { IsUnion: true } o
+        && Syntax(o) is Microsoft.CodeAnalysis.CSharp.Syntax.UnionDeclarationSyntax { Keyword.Text: "enum" }
+        && Syntax(t) is Microsoft.CodeAnalysis.CSharp.Syntax.RecordDeclarationSyntax { Keyword.Text: "" };
+
+    public static SyntaxNode? Syntax(ISymbol s) => s.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+
+    public static bool IsService(this ITypeSymbol? t) => t is INamedTypeSymbol { TypeKind: TypeKind.Interface } n
+        && Syntax(n) is Microsoft.CodeAnalysis.CSharp.Syntax.InterfaceDeclarationSyntax { Keyword.Text: "service" };
+
+    public static bool IsRefinement(this ITypeSymbol? t) => t is INamedTypeSymbol { TypeKind: TypeKind.Struct } n
+        && Syntax(n) is Microsoft.CodeAnalysis.CSharp.Syntax.StructDeclarationSyntax { Keyword.Text: "type" };
+
+    public static bool HasAttribute(this ISymbol s, string name) => s.GetAttributes().Any(a => a.AttributeClass?.Name == name);
+    public static bool IsLinear(this ITypeSymbol s) => s.HasAttribute("LinearAttribute");
+    public static bool IsMoveParam(this IParameterSymbol p) => p.HasAttribute("moveAttribute");
+}
+
+public static class Names
+{
+    public static string Safe(string s)
+    {
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (char c in s) sb.Append(char.IsAsciiLetterOrDigit(c) || c == '_' ? c : '_');
+        return sb.ToString();
+    }
+}

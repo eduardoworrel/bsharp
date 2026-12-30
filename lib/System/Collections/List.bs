@@ -1,0 +1,145 @@
+namespace System.Collections
+{
+    public interface IEnumerator { bool MoveNext(); object Current { get; } }
+    public interface IEnumerable { IEnumerator GetEnumerator(); }
+}
+
+namespace System.Collections.Generic
+{
+    using System.Runtime.CompilerServices;
+
+    public interface IEnumerable<T> { }
+    public interface IEnumerator<T> { }
+
+    public sealed unsafe class List<T>
+    {
+        private T* _items;
+        private int _count;
+        private int _capacity;
+
+        public List() { }
+        public List(int capacity) { if (capacity > 0) Grow(capacity); }
+
+        ~List()
+        {
+            Clear();
+            Raw.Free(_items);
+        }
+
+        public int Count => _count;
+        public int Capacity => _capacity;
+        public bool IsEmpty => _count == 0;
+
+        public ref T this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)_count) Bounds(index);
+                return ref _items[index];
+            }
+        }
+
+        private void Bounds(int index) => Rt.Panic($"índice {index} fora da lista de {_count} itens");
+
+        private mut void Grow(int min)
+        {
+            int cap = _capacity < 4 ? 4 : _capacity * 2;
+            if (cap < min) cap = min;
+            _items = Raw.Realloc(_items, cap);
+            _capacity = cap;
+        }
+
+        public mut void Reserve(int capacity) { if (capacity > _capacity) Grow(capacity); }
+
+        public mut void Add(move T item)
+        {
+            if (_count == _capacity) Grow(_count + 1);
+            Raw.Put(_items + _count, move item);
+            _count++;
+        }
+
+        public mut void Insert(int index, move T item)
+        {
+            if ((uint)index > (uint)_count) Bounds(index);
+            if (_count == _capacity) Grow(_count + 1);
+            Raw.Move(_items + index + 1, _items + index, _count - index);
+            Raw.Put(_items + index, move item);
+            _count++;
+        }
+
+        /// Tira e devolve o item, com a posse.
+        public mut T RemoveAt(int index)
+        {
+            if ((uint)index >= (uint)_count) Bounds(index);
+            T item = Raw.Take(_items + index);
+            _count--;
+            Raw.Move(_items + index, _items + index + 1, _count - index);
+            return item;
+        }
+
+        public mut Option<T> Pop()
+        {
+            if (_count == 0) return Option<T>.None;
+            _count--;
+            return Option<T>.Some(Raw.Take(_items + _count));
+        }
+
+        public mut void Clear()
+        {
+            if (Raw.NeedsDrop<T>())
+                for (int i = 0; i < _count; i++) Raw.Drop(_items + i);
+            _count = 0;
+        }
+
+        public mut void Reverse()
+        {
+            for (int i = 0, j = _count - 1; i < j; i++, j--) Swap(i, j);
+        }
+
+        public mut void Swap(int i, int j)
+        {
+            if ((uint)i >= (uint)_count) Bounds(i);
+            if ((uint)j >= (uint)_count) Bounds(j);
+            if (i == j) return;
+            T a = Raw.Take(_items + i);
+            Raw.Put(_items + i, Raw.Take(_items + j));
+            Raw.Put(_items + j, move a);
+        }
+
+        /// Ordenação estável por intercalação.
+        public mut void Sort(Func<T, T, int> compare)
+        {
+            if (_count < 2) return;
+            T* temp = Raw.Alloc<T>(_count);
+            for (int width = 1; width < _count; width *= 2)
+            {
+                for (int lo = 0; lo < _count; lo += 2 * width)
+                {
+                    int mid = Math.Min(lo + width, _count);
+                    int hi = Math.Min(lo + 2 * width, _count);
+                    int i = lo;
+                    int j = mid;
+                    for (int k = lo; k < hi; k++)
+                    {
+                        bool left = i < mid && (j >= hi || compare(_items[i], _items[j]) <= 0);
+                        Raw.Move(temp + k, _items + (left ? i : j), 1);
+                        if (left) i++; else j++;
+                    }
+                }
+                Raw.Move(_items, temp, _count);
+            }
+            Raw.Free(temp);
+        }
+
+        public ListEnumerator<T> GetEnumerator() => new ListEnumerator<T>(this);
+    }
+
+    public struct ListEnumerator<T>
+    {
+        private view List<T> _list;
+        private int _index;
+        public ListEnumerator(view List<T> list) { _list = list; _index = -1; }
+        public mut bool MoveNext() { _index++; return _index < _list.Count; }
+        public ref T Current => ref _list[_index];
+    }
+}

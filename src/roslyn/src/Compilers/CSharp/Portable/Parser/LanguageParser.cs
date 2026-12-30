@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -2250,6 +2250,24 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
         private TypeParameterConstraintClauseSyntax ParseTypeParameterConstraintClause()
         {
             var where = this.EatContextualToken(SyntaxKind.WhereKeyword);
+            if (where.Text is "needs" or "fails")
+            {
+                // B#: `needs S1, S2` / `fails E1, E2` reaproveitam a forma da cláusula de restrição.
+                var types = _pool.AllocateSeparated<TypeParameterConstraintSyntax>();
+                types.Add(_syntaxFactory.TypeConstraint(this.ParseType()));
+                while (this.CurrentToken.Kind == SyntaxKind.CommaToken)
+                {
+                    types.AddSeparator(this.EatToken());
+                    types.Add(_syntaxFactory.TypeConstraint(this.ParseType()));
+                }
+
+                return _syntaxFactory.TypeParameterConstraintClause(
+                    where,
+                    _syntaxFactory.IdentifierName(SyntaxToken.Identifier(SyntaxKind.IdentifierToken, null, "", where.Text, null)),
+                    SyntaxToken.WithValue(SyntaxKind.ColonToken, null, "", ":", null),
+                    _pool.ToListAndFree(types));
+            }
+
             var name = !IsTrueIdentifier()
                 ? this.AddError(this.CreateMissingIdentifierName(), ErrorCode.ERR_IdentifierExpected)
                 : this.ParseIdentifierName();

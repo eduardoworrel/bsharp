@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -163,10 +163,10 @@ namespace Microsoft.CodeAnalysis.CSharp.Symbols
                 // shall not specify any type-parameter-constraints-clauses, except for a struct, class, or default constraint.
                 // In these cases, the type parameters of the method inherit constraints from the method being overridden or 
                 // implemented.
-                if (syntax.ConstraintClauses.Count > 0)
+                if (syntax.ConstraintClauses.HasRealConstraint(out var realClause))
                 {
                     Binder.CheckFeatureAvailability(
-                        syntax.ConstraintClauses[0].WhereKeyword, MessageID.IDS_OverrideWithConstraints, diagnostics);
+                        realClause.WhereKeyword, MessageID.IDS_OverrideWithConstraints, diagnostics);
 
                     declaredConstraints = signatureBinder.WithAdditionalFlags(BinderFlags.GenericConstraintsClause | BinderFlags.SuppressConstraintChecks).
                                               BindTypeParameterConstraintClauses(this, TypeParameters, syntax.TypeParameterList, syntax.ConstraintClauses,

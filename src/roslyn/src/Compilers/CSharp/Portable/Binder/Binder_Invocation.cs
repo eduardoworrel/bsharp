@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -188,6 +188,11 @@ namespace Microsoft.CodeAnalysis.CSharp
             if (TryBindNameofOperator(node, diagnostics, out result))
             {
                 return result; // all of the binding is done by BindNameofOperator
+            }
+
+            if (TryBindSumTypeCase(node, diagnostics, out result))
+            {
+                return result;
             }
 
             // M(__arglist()) is legal, but M(__arglist(__arglist()) is not!

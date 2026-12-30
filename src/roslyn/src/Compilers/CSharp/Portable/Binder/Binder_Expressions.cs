@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -7952,7 +7952,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 return BadExpression(node, boundLeft);
             }
 
-            boundLeft = BindToNaturalType(boundLeft, diagnostics);
+            boundLeft = UnwrapView(BindToNaturalType(boundLeft, diagnostics), diagnostics);
             leftType = boundLeft.Type;
             var lookupResult = LookupResult.GetInstance();
             try
@@ -10149,7 +10149,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             }
             else
             {
-                if (instanceReceiver == false && !IsInsideNameof)
+                if (instanceReceiver == false && !IsInsideNameof && receiver?.Type.IsService() != true)
                 {
                     Error(diagnostics, ErrorCode.ERR_ObjectRequired, node, symbol);
                     resultKind = LookupResultKind.StaticInstanceMismatch;
@@ -10318,7 +10318,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 }
 
                 receiver = CheckValue(receiver, BindValueKind.RValue, diagnostics);
-                receiver = BindToNaturalType(receiver, diagnostics);
+                receiver = UnwrapView(BindToNaturalType(receiver, diagnostics), diagnostics);
 
                 return BindElementOrIndexerAccess(node, receiver, analyzedArguments, allowInlineArrayElementAccess, diagnostics);
             }

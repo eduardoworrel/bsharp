@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -535,7 +535,7 @@ namespace Microsoft.CodeAnalysis.CSharp
         {
             MessageID.IDS_FeaturePatternMatching.CheckFeatureAvailability(diagnostics, node.IsKeyword);
 
-            BoundExpression expression = BindRValueWithoutTargetType(node.Expression, diagnostics);
+            BoundExpression expression = UnwrapView(BindRValueWithoutTargetType(node.Expression, diagnostics), diagnostics);
             bool hasErrors = IsOperandErrors(node, ref expression, diagnostics);
             TypeSymbol? expressionType = expression.Type;
             if (expressionType is null || expressionType.IsVoidType())
@@ -701,6 +701,12 @@ namespace Microsoft.CodeAnalysis.CSharp
             bool underIsPattern = false)
         {
             hasUnionMatching = false;
+            if (inputType.IsSumType() && !(this is SumTypePatternBinder s && ReferenceEquals(s.SumType, inputType)))
+            {
+                // B#: dentro do padrão, os casos do enum são visíveis sem qualificação.
+                return new SumTypePatternBinder((NamedTypeSymbol)inputType, this).BindPattern(node, ref unionType, inputType, permitDesignations, hasErrors, diagnostics, out hasUnionMatching, underIsPattern);
+            }
+
             return node switch
             {
                 DiscardPatternSyntax p => BindDiscardPattern(p, inputType, diagnostics),

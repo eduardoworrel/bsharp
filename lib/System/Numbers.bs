@@ -1,0 +1,206 @@
+// Gerado por eng/primitives.py: números inteiros e de ponto flutuante.
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+public struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>
+{
+    private sbyte m_value;
+    public const sbyte MaxValue = 127;
+    public const sbyte MinValue = -128;
+    public override string ToString() => Rt.IntToString((long)m_value);
+    public bool Equals(sbyte other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(sbyte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static sbyte Parse(string text) fails FormatError
+    {
+        long v = 0;
+        if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "sbyte");
+        return (sbyte)v;
+    }
+}
+
+public struct Byte : IEquatable<byte>, IHashable, IComparable<byte>
+{
+    private byte m_value;
+    public const byte MaxValue = 255;
+    public const byte MinValue = 0;
+    public override string ToString() => Rt.UIntToString((ulong)m_value);
+    public bool Equals(byte other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(byte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static byte Parse(string text) fails FormatError
+    {
+        ulong v = 0;
+        if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "byte");
+        return (byte)v;
+    }
+}
+
+public struct Int16 : IEquatable<short>, IHashable, IComparable<short>
+{
+    private short m_value;
+    public const short MaxValue = 32767;
+    public const short MinValue = -32768;
+    public override string ToString() => Rt.IntToString((long)m_value);
+    public bool Equals(short other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(short other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static short Parse(string text) fails FormatError
+    {
+        long v = 0;
+        if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "short");
+        return (short)v;
+    }
+}
+
+public struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>
+{
+    private ushort m_value;
+    public const ushort MaxValue = 65535;
+    public const ushort MinValue = 0;
+    public override string ToString() => Rt.UIntToString((ulong)m_value);
+    public bool Equals(ushort other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(ushort other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static ushort Parse(string text) fails FormatError
+    {
+        ulong v = 0;
+        if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "ushort");
+        return (ushort)v;
+    }
+}
+
+public struct Int32 : IEquatable<int>, IHashable, IComparable<int>
+{
+    private int m_value;
+    public const int MaxValue = 2147483647;
+    public const int MinValue = -2147483648;
+    public override string ToString() => Rt.IntToString((long)m_value);
+    public bool Equals(int other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(int other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static int Parse(string text) fails FormatError
+    {
+        long v = 0;
+        if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "int");
+        return (int)v;
+    }
+}
+
+public struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>
+{
+    private uint m_value;
+    public const uint MaxValue = 4294967295;
+    public const uint MinValue = 0;
+    public override string ToString() => Rt.UIntToString((ulong)m_value);
+    public bool Equals(uint other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(uint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static uint Parse(string text) fails FormatError
+    {
+        ulong v = 0;
+        if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "uint");
+        return (uint)v;
+    }
+}
+
+public struct Int64 : IEquatable<long>, IHashable, IComparable<long>
+{
+    private long m_value;
+    public const long MaxValue = 9223372036854775807;
+    public const long MinValue = -9223372036854775808;
+    public override string ToString() => Rt.IntToString((long)m_value);
+    public bool Equals(long other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(long other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static long Parse(string text) fails FormatError
+    {
+        long v = 0;
+        if (!Rt.ParseInt(text, mut v) || v > (long)MaxValue || v < (long)MinValue) fail new FormatError(text.Clone(), "long");
+        return (long)v;
+    }
+}
+
+public struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>
+{
+    private ulong m_value;
+    public const ulong MaxValue = 18446744073709551615;
+    public const ulong MinValue = 0;
+    public override string ToString() => Rt.UIntToString((ulong)m_value);
+    public bool Equals(ulong other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(ulong other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    /// Converte texto decimal; falha se houver algo além do número ou se não couber.
+    public static ulong Parse(string text) fails FormatError
+    {
+        ulong v = 0;
+        if (!Rt.ParseUInt(text, mut v) || v > (ulong)MaxValue) fail new FormatError(text.Clone(), "ulong");
+        return (ulong)v;
+    }
+}
+
+public struct IntPtr : IEquatable<nint>, IHashable, IComparable<nint>
+{
+    private nint m_value;
+    public override string ToString() => Rt.IntToString((long)m_value);
+    public bool Equals(nint other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(nint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+}
+
+public struct UIntPtr : IEquatable<nuint>, IHashable, IComparable<nuint>
+{
+    private nuint m_value;
+    public override string ToString() => Rt.UIntToString((ulong)m_value);
+    public bool Equals(nuint other) => m_value == other;
+    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public int CompareTo(nuint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+}
+
+public struct Single : IEquatable<float>, IComparable<float>
+{
+    private float m_value;
+    public const float MaxValue = 3.40282347E+38F;
+    public const float MinValue = -3.40282347E+38F;
+    public const float NaN = (float)0.0 / (float)0.0;
+    public const float PositiveInfinity = (float)1.0 / (float)0.0;
+    public const float NegativeInfinity = (float)-1.0 / (float)0.0;
+    public override string ToString() => Rt.SingleToString(m_value);
+    public bool Equals(float other) => m_value == other;
+    public int CompareTo(float other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    public static bool IsNaN(float v) => v != v;
+    public static float Parse(string text) fails FormatError
+    {
+        double v = 0;
+        if (!Rt.ParseDouble(text, mut v)) fail new FormatError(text.Clone(), "float");
+        return (float)v;
+    }
+}
+
+public struct Double : IEquatable<double>, IComparable<double>
+{
+    private double m_value;
+    public const double MaxValue = 1.7976931348623157E+308;
+    public const double MinValue = -1.7976931348623157E+308;
+    public const double NaN = (double)0.0 / (double)0.0;
+    public const double PositiveInfinity = (double)1.0 / (double)0.0;
+    public const double NegativeInfinity = (double)-1.0 / (double)0.0;
+    public override string ToString() => Rt.DoubleToString(m_value);
+    public bool Equals(double other) => m_value == other;
+    public int CompareTo(double other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    public static bool IsNaN(double v) => v != v;
+    public static double Parse(string text) fails FormatError
+    {
+        double v = 0;
+        if (!Rt.ParseDouble(text, mut v)) fail new FormatError(text.Clone(), "double");
+        return (double)v;
+    }
+}

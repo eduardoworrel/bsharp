@@ -1,0 +1,124 @@
+namespace System;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+/// Texto UTF-8 imutável com um único dono. Índices e tamanhos contam bytes; `foreach` percorre caracteres.
+public sealed class String : IEquatable<string>, IHashable, IComparable<string>, ICloneable<string>
+{
+    public const string Empty = "";
+    public extern int Length { get; }
+    public extern byte this[int index] { get; }
+    public view string Slice(int start, int length) => StringOps.Slice(this, start, length);
+    public view string Substring(int start) => StringOps.Slice(this, start, Length - start);
+    public view string Substring(int start, int length) => StringOps.Slice(this, start, length);
+
+    public static bool IsNullOrEmpty(string? s) => s == null || s.Length == 0;
+    public override string ToString() => Clone();
+    public string Clone() => StringOps.Clone(this);
+    public bool Equals(string other) => StringOps.Equal(this, other);
+    public ulong Hash() => StringOps.Hash(this);
+    public int CompareTo(string other) => StringOps.Compare(this, other);
+    public static bool operator ==(string? a, string? b) => StringOps.Equal(a, b);
+    public static bool operator !=(string? a, string? b) => !StringOps.Equal(a, b);
+    public static extern string Format(string format, params object?[] args);
+    public static string Concat(string? a, string? b) => StringOps.Concat(a, b);
+
+    public int IndexOf(string value) => StringOps.IndexOf(this, value, 0);
+    public int IndexOf(string value, int start) => StringOps.IndexOf(this, value, start);
+    public bool Contains(string value) => StringOps.IndexOf(this, value, 0) >= 0;
+    public bool StartsWith(string value) => Length >= value.Length && StringOps.Equal(StringOps.Slice(this, 0, value.Length), value);
+    public bool EndsWith(string value) => Length >= value.Length && StringOps.Equal(StringOps.Slice(this, Length - value.Length, value.Length), value);
+
+    public view string Trim()
+    {
+        int a = 0;
+        int b = Length;
+        while (a < b && IsSpace(this[a])) a++;
+        while (b > a && IsSpace(this[b - 1])) b--;
+        return StringOps.Slice(this, a, b - a);
+    }
+    private static bool IsSpace(byte c) => c == 32 || c >= 9 && c <= 13;
+
+    /// Partes sem cópia: cada uma empresta deste texto.
+    public List<view string> Split(string separator)
+    {
+        var parts = new List<view string>();
+        int start = 0;
+        while (true)
+        {
+            int at = StringOps.IndexOf(this, separator, start);
+            if (at < 0 || separator.Length == 0) break;
+            parts.Add(StringOps.Slice(this, start, at - start));
+            start = at + separator.Length;
+        }
+        parts.Add(StringOps.Slice(this, start, Length - start));
+        return parts;
+    }
+
+    public string Replace(string old, string with)
+    {
+        if (old.Length == 0) return Clone();
+        var sb = new System.Text.StringBuilder();
+        int start = 0;
+        while (true)
+        {
+            int at = StringOps.IndexOf(this, old, start);
+            if (at < 0) break;
+            sb.Append(StringOps.Slice(this, start, at - start));
+            sb.Append(with);
+            start = at + old.Length;
+        }
+        sb.Append(StringOps.Slice(this, start, Length - start));
+        return sb.ToString();
+    }
+
+    public string ToUpper() => Map(true);
+    public string ToLower() => Map(false);
+    private string Map(bool upper)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in this) sb.Append(upper ? char.ToUpper(c) : char.ToLower(c));
+        return sb.ToString();
+    }
+
+    public static string Join(string separator, List<string> parts)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (i > 0) sb.Append(separator);
+            sb.Append(parts[i]);
+        }
+        return sb.ToString();
+    }
+
+    public CharEnumerator GetEnumerator() => new CharEnumerator(this);
+}
+
+public struct CharEnumerator
+{
+    private view string _text;
+    private int _next;
+    private char _current;
+    public CharEnumerator(view string text) { _text = text; _next = 0; _current = '\0'; }
+    public char Current => _current;
+    public mut bool MoveNext()
+    {
+        if (_next >= _text.Length) return false;
+        _next = StringOps.DecodeChar(_text, _next, mut _current);
+        return true;
+    }
+}
+
+internal static class StringOps
+{
+    [Native("bs_string_clone")] internal static extern string Clone(string s);
+    [Native("bs_string_equal")] internal static extern bool Equal(string? a, string? b);
+    [Native("bs_string_hash")] internal static extern ulong Hash(string s);
+    [Native("bs_string_compare")] internal static extern int Compare(string a, string b);
+    [Native("bs_string_concat")] internal static extern string Concat(string? a, string? b);
+    [Native("bs_string_slice")] internal static extern view string Slice(string s, int start, int length);
+    [Native("bs_string_index_of")] internal static extern int IndexOf(string s, string value, int start);
+    [Native("bs_string_decode")] internal static extern int DecodeChar(string s, int at, mut char value);
+}

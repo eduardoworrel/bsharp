@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -1509,11 +1509,12 @@ namespace Microsoft.CodeAnalysis.CSharp
         internal static void ReportErrorIfHasConstraints(
             SyntaxList<TypeParameterConstraintClauseSyntax> constraintClauses, DiagnosticBag diagnostics)
         {
-            if (constraintClauses.Count > 0)
+            constraintClauses.HasRealConstraint(out var realClause);
+            if (realClause != null)
             {
                 diagnostics.Add(
                     ErrorCode.ERR_ConstraintOnlyAllowedOnGenericDecl,
-                    constraintClauses[0].WhereKeyword.GetLocation());
+                    realClause.WhereKeyword.GetLocation());
             }
         }
 

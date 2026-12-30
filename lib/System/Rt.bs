@@ -1,0 +1,64 @@
+namespace System.Runtime.CompilerServices;
+
+using System.Diagnostics.CodeAnalysis;
+
+/// Ponte para o runtime em C (runtime/bsrt.c).
+public static class Rt
+{
+    [Native("bs_type_name")] public static extern string TypeName(object value);
+    [Native("bs_same_object")] public static extern bool SameObject(object a, object? b);
+    [Native("bs_object_hash")] public static extern int ObjectHash(object value);
+    [Native("bs_char_to_string")] public static extern string CharToString(char value);
+    [Native("bs_is_unicode_letter")] public static extern bool IsUnicodeLetter(char value);
+    [Native("bs_int_to_string")] public static extern string IntToString(long value);
+    [Native("bs_uint_to_string")] public static extern string UIntToString(ulong value);
+    [Native("bs_float_to_string")] public static extern string SingleToString(float value);
+    [Native("bs_double_to_string")] public static extern string DoubleToString(double value);
+    [Native("bs_parse_int")] public static extern bool ParseInt(string text, mut long value);
+    [Native("bs_parse_uint")] public static extern bool ParseUInt(string text, mut ulong value);
+    [Native("bs_parse_double")] public static extern bool ParseDouble(string text, mut double value);
+    [Native("bs_panic")] [DoesNotReturn] public static extern void Panic(string message);
+    [Native("bs_mix")] public static extern ulong Mix(ulong value);
+    [Native("bs_write")] public static extern void Write(int fd, string text);
+    [Native("bs_read_line")] public static extern bool ReadLine(mut string line);
+}
+
+/// Memória crua para implementar coleções. Só a biblioteca base deve usar.
+public static unsafe class Raw
+{
+    /// Aloca espaço não inicializado para `count` elementos.
+    public static extern T* Alloc<T>(long count);
+    public static extern T* Realloc<T>(T* p, long count);
+    public static extern void Free<T>(T* p);
+    /// Tira o valor da memória (a posição fica vazia).
+    public static extern T Take<T>(T* p);
+    /// Grava sem liberar o que havia antes.
+    public static extern void Put<T>(T* p, move T value);
+    /// Libera o valor no lugar.
+    public static extern void Drop<T>(T* p);
+    public static extern void Move<T>(T* to, T* from, long count);
+    public static extern bool NeedsDrop<T>();
+    public static extern T* AddressOf<T>(mut T place);
+    public static extern long SizeOf<T>();
+}
+
+/// Operações de posse que não cabem na linguagem segura.
+public static unsafe class Memory
+{
+    /// Troca o conteúdo do lugar e devolve o anterior.
+    public static T Replace<T>(mut T place, move T value)
+    {
+        T* p = Raw.AddressOf(mut place);
+        T old = Raw.Take(p);
+        Raw.Put(p, move value);
+        return old;
+    }
+    public static void Swap<T>(mut T a, mut T b)
+    {
+        T* p = Raw.AddressOf(mut a);
+        T* q = Raw.AddressOf(mut b);
+        T old = Raw.Take(p);
+        Raw.Put(p, Raw.Take(q));
+        Raw.Put(q, move old);
+    }
+}

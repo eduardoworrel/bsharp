@@ -1,0 +1,43 @@
+// Tipos fundamentais que o compilador conhece.
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+public class Object
+{
+    public Object() { }
+    public virtual string ToString() => Rt.TypeName(this);
+    public virtual bool Equals(object? other) => Rt.SameObject(this, other);
+    public virtual int GetHashCode() => Rt.ObjectHash(this);
+}
+
+public abstract class ValueType { }
+public abstract class Enum : ValueType { }
+public struct Void { }
+
+public struct Boolean : IEquatable<bool>, IHashable, IComparable<bool>
+{
+    private bool m_value;
+    public override string ToString() => m_value ? "true" : "false";
+    public bool Equals(bool other) => m_value == other;
+    public ulong Hash() => m_value ? 1UL : 0UL;
+    public int CompareTo(bool other) => m_value == other ? 0 : m_value ? 1 : -1;
+}
+
+/// Escalar Unicode de 32 bits (em C# são 16).
+public struct Char : IEquatable<char>, IHashable, IComparable<char>
+{
+    private char m_value;
+    public override string ToString() => Rt.CharToString(m_value);
+    public bool Equals(char other) => m_value == other;
+    public ulong Hash() => (ulong)m_value;
+    public int CompareTo(char other) => m_value < other ? -1 : m_value > other ? 1 : 0;
+    public static bool IsDigit(char c) => c >= '0' && c <= '9';
+    public static bool IsLetter(char c) => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c > '\u007f' && Rt.IsUnicodeLetter(c);
+    public static bool IsLetterOrDigit(char c) => IsDigit(c) || IsLetter(c);
+    public static bool IsWhiteSpace(char c) => c == ' ' || c >= '\t' && c <= '\r' || c == '\u00a0' || c == '\u3000';
+    public static bool IsUpper(char c) => c >= 'A' && c <= 'Z';
+    public static bool IsLower(char c) => c >= 'a' && c <= 'z';
+    public static char ToUpper(char c) => IsLower(c) ? (char)(c - 32) : c;
+    public static char ToLower(char c) => IsUpper(c) ? (char)(c + 32) : c;
+}

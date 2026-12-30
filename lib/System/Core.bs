@@ -1,0 +1,123 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+public interface IDisposable { mut void Dispose(); }
+public interface IEquatable<T> { bool Equals(T other); }
+public interface IComparable<T> { int CompareTo(T other); }
+public interface IHashable { ulong Hash(); }
+/// Duplicação explícita de um dono: não existe cópia escondida em B#.
+public interface ICloneable<T> { T Clone(); }
+
+public abstract class Delegate { }
+public abstract class MulticastDelegate : Delegate { }
+public delegate void Action();
+public delegate void Action<T>(T a);
+public delegate void Action<T1, T2>(T1 a, T2 b);
+public delegate void Action<T1, T2, T3>(T1 a, T2 b, T3 c);
+public delegate R Func<R>();
+public delegate R Func<T, R>(T a);
+public delegate R Func<T1, T2, R>(T1 a, T2 b);
+public delegate R Func<T1, T2, T3, R>(T1 a, T2 b, T3 c);
+
+public struct Nullable<T> where T : struct
+{
+    private readonly bool hasValue;
+    internal T value;
+    public Nullable(T value) { this.value = value; this.hasValue = true; }
+    public bool HasValue => hasValue;
+    public T Value { get { if (!hasValue) Rt.Panic("valor ausente em T?"); return value; } }
+    public T GetValueOrDefault() => value;
+    public T GetValueOrDefault(T other) => hasValue ? value : other;
+    public static implicit operator Nullable<T>(T value) => new Nullable<T>(value);
+    public static explicit operator T(Nullable<T> value) => value!.Value;
+}
+
+public abstract class Array
+{
+    public extern int Length { get; }
+}
+
+public abstract class Type { }
+public struct RuntimeTypeHandle { }
+public struct RuntimeMethodHandle { }
+public struct RuntimeFieldHandle { }
+public class Exception { public string Message => ""; }
+
+public readonly struct Index
+{
+    private readonly int _value;
+    public Index(int value, bool fromEnd = false) { _value = fromEnd ? ~value : value; }
+    public int GetOffset(int length) => _value < 0 ? length + _value + 1 : _value;
+    public static implicit operator Index(int value) => new Index(value);
+}
+
+public readonly struct Range
+{
+    public readonly Index Start;
+    public readonly Index End;
+    public Range(Index start, Index end) { Start = start; End = end; }
+    public static Range StartAt(Index start) => new Range(start, new Index(0, true));
+    public static Range EndAt(Index end) => new Range(new Index(0), end);
+    public static Range All => new Range(new Index(0), new Index(0, true));
+}
+
+public struct ValueTuple { }
+public struct ValueTuple<T1> { public T1 Item1; public ValueTuple(move T1 a) { Item1 = move a; } }
+public struct ValueTuple<T1, T2> { public T1 Item1; public T2 Item2; public ValueTuple(move T1 a, move T2 b) { Item1 = move a; Item2 = move b; } }
+public struct ValueTuple<T1, T2, T3> { public T1 Item1; public T2 Item2; public T3 Item3; public ValueTuple(move T1 a, move T2 b, move T3 c) { Item1 = move a; Item2 = move b; Item3 = move c; } }
+public struct ValueTuple<T1, T2, T3, T4> { public T1 Item1; public T2 Item2; public T3 Item3; public T4 Item4; public ValueTuple(move T1 a, move T2 b, move T3 c, move T4 d) { Item1 = move a; Item2 = move b; Item3 = move c; Item4 = move d; } }
+
+// ---- posse ----
+
+/// Empréstimo somente leitura de T, escrito `view T`. Tem a mesma representação de T e nunca libera nada.
+public readonly struct View<T>
+{
+    private readonly T value;
+    public static extern implicit operator View<T>(T value);
+    public static extern implicit operator T(View<T> value);
+}
+
+public struct Unit : IEquatable<Unit> { public bool Equals(Unit other) => true; }
+
+public enum Option<T>
+{
+    None,
+    Some(T Value);
+
+    public bool IsSome => this is Some;
+    public bool IsNone => this is None;
+    public extern T Propagate();
+}
+
+public static class Option
+{
+    public static Option<T> Some<T>(move T value) => Option<T>.Some(move value);
+    public static Option<T> None<T>() => Option<T>.None;
+}
+
+/// Resultado de uma função com `fails E`.
+public struct Result<T, E>
+{
+    internal T value;
+    internal E error;
+    internal bool failed;
+    public bool IsOk => !failed;
+    public bool IsError => failed;
+    public extern T Propagate();
+    public static extern implicit operator Result<T, E>(T value);
+    public ref T Value { get { if (failed) Rt.Panic("Value lido de um Result com erro"); return ref value; } }
+    public ref E Error { get { if (!failed) Rt.Panic("Error lido de um Result sem erro"); return ref error; } }
+}
+
+public union OneOf<A, B>(A, B);
+public union OneOf<A, B, C>(A, B, C);
+public union OneOf<A, B, C, D>(A, B, C, D);
+
+public sealed class FormatError
+{
+    public readonly string Text;
+    public readonly string Expected;
+    public FormatError(move string text, move string expected) { Text = move text; Expected = move expected; }
+    public override string ToString() => $"\"{Text}\" não é um valor válido de {Expected}";
+}

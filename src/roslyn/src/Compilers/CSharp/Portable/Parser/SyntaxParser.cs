@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -80,7 +80,22 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             //      Cancellations in a constructor make disposing complicated
             //
             // So, if we have a real cancellation token, do not do prelexing.
-            if (preLexIfNotIncremental && !this.IsIncremental && !cancellationToken.CanBeCanceled)
+            if (preLexIfNotIncremental && !this.IsIncremental && BSharpTokenRewriter.IsEnabled(lexer.Options))
+            {
+                // B#: o arquivo inteiro é tokenizado e passa pelo reescritor antes do parser.
+                var tokens = new List<SyntaxToken>();
+                SyntaxToken token;
+                do
+                {
+                    token = lexer.Lex(_mode);
+                    tokens.Add(token);
+                }
+                while (token.Kind != SyntaxKind.EndOfFileToken);
+
+                foreach (var t in BSharpTokenRewriter.Rewrite(tokens))
+                    this.AddLexedToken(t);
+            }
+            else if (preLexIfNotIncremental && !this.IsIncremental && !cancellationToken.CanBeCanceled)
             {
                 this.PreLex();
             }
@@ -1107,7 +1122,9 @@ namespace Microsoft.CodeAnalysis.CSharp.Syntax.InternalSyntax
             {
                 var kw = token.IsMissing
                         ? SyntaxFactory.MissingToken(token.LeadingTrivia.Node, token.ContextualKind, token.TrailingTrivia.Node)
-                        : SyntaxFactory.Token(token.LeadingTrivia.Node, token.ContextualKind, token.TrailingTrivia.Node);
+                        : token.Text == SyntaxFacts.GetText(token.ContextualKind)
+                            ? SyntaxFactory.Token(token.LeadingTrivia.Node, token.ContextualKind, token.TrailingTrivia.Node)
+                            : SyntaxToken.WithValue(token.ContextualKind, token.LeadingTrivia.Node, token.Text, SyntaxFacts.GetText(token.ContextualKind), token.TrailingTrivia.Node);
                 var d = token.GetDiagnostics();
                 if (d != null && d.Length > 0)
                 {
