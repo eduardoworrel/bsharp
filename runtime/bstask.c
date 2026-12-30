@@ -92,20 +92,25 @@ static int64_t s_clock;
 static uint64_t s_seed;
 static bs_trace* s_trace;
 
-static int choose(int n) {
-    if (n < 2) return 0;
-    if (s_trace) {
-        int d = s_trace->len;
-        if (d == BS_TRACE_MAX) return 0;
-        int c = d < s_trace->prefix ? s_trace->pick[d] : 0;
-        if (c >= n) c = n - 1;
-        s_trace->pick[d] = (uint8_t)c;
-        s_trace->options[d] = (uint8_t)(n > 255 ? 255 : n);
-        s_trace->len++;
-        return c;
-    }
+static int random_choice(int n) {
     s_seed += 0x9e3779b97f4a7c15ull;
     return (int)(bs_mix(s_seed) % (uint64_t)n);
+}
+/// One of `n` options. `fixed`: only option 0 is allowed, but the decision still takes its place in the trace.
+static int choose(int n, bool fixed) {
+    if (n < 2) return 0;
+    if (!s_trace) return fixed ? 0 : random_choice(n);
+    int d = s_trace->len, c = 0;
+    if (d < s_trace->prefix) c = s_trace->pick[d] < n ? s_trace->pick[d] : n - 1;
+    else if (s_trace->random) c = random_choice(n);
+    if (fixed) c = 0;
+    if (d < BS_TRACE_MAX) {
+        if (c > 255) c = 255;
+        s_trace->pick[d] = (uint8_t)c;
+        s_trace->options[d] = (uint8_t)(fixed ? 1 : n > 255 ? 255 : n);
+        s_trace->len++;
+    }
+    return c;
 }
 
 // Chooses who runs next. `me` can go on if it is runnable: option 0 of an exploration, so other choices are preemptions.
@@ -115,7 +120,7 @@ static void pick_next(thr* me) {
         bool mine = me && me->state == RUNNABLE;
         for (thr* t = s_all; t; t = t->next) n += t->state == RUNNABLE;
         if (n > 0) {
-            int c = mine && s_bound >= 0 && s_preemptions >= s_bound ? 0 : choose(n);
+            int c = choose(n, mine && s_bound >= 0 && s_preemptions >= s_bound);
             thr* to = 0;
             if (mine && c == 0) to = me;
             else {
@@ -148,9 +153,11 @@ static void det_remove(thr* t) {
     if (t->prev) t->prev->next = t->next; else s_all = t->next;
     if (t->next) t->next->prev = t->prev;
 }
+/// Starts a run whose order is fixed by the seed and the trace.
 void bs_deterministic(uint64_t seed, int bound, bs_trace* trace) {
     thr* me = self();
-    s_det = true; s_seed = bs_mix(seed); s_bound = bound; s_trace = trace; s_clock = 0; s_ids = 0;
+    s_det = true; s_seed = bs_mix(seed); s_bound = bound; s_trace = trace; s_clock = 0; s_ids = 0; s_preemptions = 0;
+    s_all = 0; // called again for each case of a property test, when no other task is left
     det_add(me);
     s_current = me;
 }

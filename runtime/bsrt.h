@@ -29,7 +29,8 @@ struct bs_type {
 // Closure header; the captures follow. drop == 0 means static or on the stack.
 typedef struct bs_fn { void* code; void (*drop)(struct bs_fn*); } bs_fn;
 
-typedef struct { const char* name; void (*run)(void); } bs_test;
+// A test with parameters is a property: `run` draws them (bstest.c).
+typedef struct { const char* name; void (*run)(void); bool property; int32_t trials, timeout_ms; const char* skip; const char* const* replays; } bs_test;
 
 // ---- failure ----
 
@@ -151,13 +152,36 @@ void bs_start(int argc, char** argv);
 bs_str* bs_args(void);
 int64_t bs_arg_count(void);
 int bs_finish(int code);
-int bs_run_tests(const bs_test* tests, int count);
+void bs_flush(void);
+int64_t bs_live(void);
+extern void (*bs_failure_hook)(const char* message, int len, bool runtime);
+
+// ---- tests (bstest.c) ----
+
+int bs_run_tests(const bs_test* tests, int count, int argc, char** argv);
+uint64_t bs_tape_next(uint64_t max);
+void bs_span_begin(int32_t kind); // negative: a sum type, whose nesting is limited
+void bs_span_end(int32_t kind);
+bool bs_draw_more(int32_t mean);
+bool bs_draw_bool(void);
+int32_t bs_draw_case(int32_t flat, int32_t all);
+int64_t bs_draw_int(int64_t lo, int64_t hi);
+uint64_t bs_draw_uint(uint64_t lo, uint64_t hi);
+double bs_draw_double(void);
+uint32_t bs_draw_char(void);
+bs_str bs_draw_string(void);
+void bs_test_reject(void);
+bool bs_test_showing(void);
+bool bs_test_outermost(void);
+void bs_test_show(bs_str name, bs_str value);
+void bs_test_reach(bs_str name, bool hit);
 
 // ---- tasks (bstask.c) ----
 
 // Scheduling decisions of a deterministic run: `prefix` of them are imposed, the rest are recorded.
-#define BS_TRACE_MAX 4096
-typedef struct { int len, prefix; uint8_t pick[BS_TRACE_MAX], options[BS_TRACE_MAX]; } bs_trace;
+// With `random`, the decisions after the prefix come from the seed; without it, the current task goes on.
+#define BS_TRACE_MAX 65536
+typedef struct { int len, prefix; bool random; uint8_t pick[BS_TRACE_MAX], options[BS_TRACE_MAX]; } bs_trace;
 void bs_deterministic(uint64_t seed, int bound, bs_trace* trace);
 void bs_yield(void);
 void bs_block_enter(void);

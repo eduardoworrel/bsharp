@@ -4,10 +4,6 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
-#ifndef __wasm__
-#include <sys/wait.h>
-#include <signal.h>
-#endif
 #include <unistd.h>
 
 static int s_argc;
@@ -16,20 +12,23 @@ static char** s_argv;
 // ---- failure ----
 
 static void flush_out(void);
+void bs_flush(void) { flush_out(); }
+void (*bs_failure_hook)(const char* message, int len, bool runtime);
 
-_Noreturn static void die(const char* kind, const char* p, int len) {
+_Noreturn static void die(const char* kind, const char* p, int len, bool runtime) {
     flush_out();
+    if (bs_failure_hook) bs_failure_hook(p, len, runtime);
     fprintf(stderr, "%s: %.*s\n", kind, len, p);
     fflush(stderr);
     if (getenv("BSHARP_ABORT")) abort();
     _Exit(101);
 }
-_Noreturn void bs_panic(bs_str m) { die("panic", m.p ? m.p : "", m.len); }
-_Noreturn void bs_fail(const char* m) { die("panic", m, (int)strlen(m)); }
+_Noreturn void bs_panic(bs_str m) { die("panic", m.p ? m.p : "", m.len, false); }
+_Noreturn void bs_fail(const char* m) { die("panic", m, (int)strlen(m), true); }
 _Noreturn void bs_overflow(void) { bs_fail("arithmetic overflow"); }
 _Noreturn void bs_div_zero(void) { bs_fail("division by zero"); }
 _Noreturn void bs_no_match(void) { bs_fail("no pattern matched the value"); }
-_Noreturn void bs_unhandled(bs_str e) { die("unhandled error", e.p ? e.p : "", e.len); }
+_Noreturn void bs_unhandled(bs_str e) { die("unhandled error", e.p ? e.p : "", e.len, false); }
 _Noreturn void bs_index_fail(int64_t i, int64_t n) {
     char b[96];
     snprintf(b, sizeof b, "index %" PRId64 " is out of range for length %" PRId64, i, n);
@@ -365,103 +364,18 @@ bs_str* bs_args(void) {
     for (int64_t i = 0; i < n; i++) a[i] = bs_string_new(s_argv[i + 1], (int64_t)strlen(s_argv[i + 1]));
     return a;
 }
+/// Blocks allocated and not freed (0 in release builds, which do not count).
+int64_t bs_live(void) {
+#ifdef BS_COUNT
+    return s_live;
+#else
+    return 0;
+#endif
+}
 int bs_finish(int code) {
     flush_out();
 #ifdef BS_COUNT
     if (s_live != 0) { fprintf(stderr, "memory leak: %" PRId64 " blocks were not freed\n", (int64_t)s_live); if (code == 0) code = 102; }
 #endif
     return code;
-}
-
-// Options: [name] [--seed N] [--seeds N] [--explore [BOUND]] [--threads]
-static int64_t option(const char* name, int64_t none, int64_t bare) {
-    for (int i = 1; i < s_argc; i++)
-        if (strcmp(s_argv[i], name) == 0) return i + 1 < s_argc && s_argv[i + 1][0] >= '0' && s_argv[i + 1][0] <= '9' ? atoll(s_argv[i + 1]) : bare;
-    return none;
-}
-
-#ifndef __wasm__
-#include <sys/mman.h>
-
-// One process per run: a panic or a leak fails only that test.
-static int run_one(const bs_test* t, bool threads, uint64_t seed, int bound, bs_trace* trace, bool quiet) {
-    flush_out();
-    fflush(stdout); fflush(stderr);
-    pid_t pid = fork();
-    if (pid == 0) {
-        if (quiet) { freopen("/dev/null", "w", stdout); freopen("/dev/null", "w", stderr); }
-#ifdef BS_COUNT
-        int64_t before = s_live;
-#endif
-        if (!threads) bs_deterministic(seed, bound, trace);
-        t->run();
-        flush_out();
-#ifdef BS_COUNT
-        if (s_live != before) { fprintf(stderr, "memory leak: %" PRId64 " blocks were not freed\n", (int64_t)(s_live - before)); _exit(102); }
-#endif
-        _exit(0);
-    }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    if (WIFSIGNALED(status) && !quiet) printf("  killed by signal %d\n", WTERMSIG(status));
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
-}
-
-// Visits every schedule with at most `bound` preemptions, depth first.
-static bool explore(const bs_test* t, int bound, int64_t* schedules) {
-    bs_trace* trace = mmap(0, sizeof *trace, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    trace->prefix = 0;
-    bool ok = true;
-    for (*schedules = 0; ok;) {
-        trace->len = 0;
-        ++*schedules;
-        if (run_one(t, false, 0, bound, trace, true) != 0) {
-            trace->prefix = trace->len; trace->len = 0;
-            run_one(t, false, 0, bound, trace, false); // again, with its output
-            ok = false;
-            break;
-        }
-        int d = trace->len - 1;
-        while (d >= 0 && trace->pick[d] + 1 >= trace->options[d]) d--;
-        if (d < 0) break;
-        trace->pick[d]++;
-        trace->prefix = d + 1;
-    }
-    munmap(trace, sizeof *trace);
-    return ok;
-}
-#endif
-
-int bs_run_tests(const bs_test* tests, int count) {
-    int failed = 0, ran = 0;
-    const char* only = s_argc > 1 && s_argv[1][0] != '-' ? s_argv[1] : 0;
-    int64_t seed = option("--seed", 0, 0), seeds = option("--seeds", 1, 100), bound = option("--explore", -1, 2);
-    bool threads = option("--threads", 0, 1) != 0;
-    for (int i = 0; i < count; i++) {
-        if (only && !strstr(tests[i].name, only)) continue;
-        ran++;
-        bool ok = true;
-        char note[64] = "";
-#ifndef __wasm__
-        if (bound >= 0) {
-            int64_t n;
-            ok = explore(&tests[i], (int)bound, &n);
-            snprintf(note, sizeof note, " (%" PRId64 " schedule%s)", n, n == 1 ? "" : "s");
-        } else
-            for (int64_t s = seed; ok && s < seed + seeds; s++) {
-                ok = run_one(&tests[i], threads, (uint64_t)s, -1, 0, false) == 0;
-                if (!ok && !threads && s != 0) snprintf(note, sizeof note, " (--seed %" PRId64 ")", s);
-            }
-#else
-        (void)seed; (void)seeds; (void)bound; (void)threads;
-        flush_out();
-        tests[i].run();
-        flush_out();
-#endif
-        printf("%s %s%s\n", ok ? "ok  " : "FAIL", tests[i].name, note);
-        failed += !ok;
-    }
-    printf("%d passed, %d failed\n", ran - failed, failed);
-    fflush(stdout);
-    return failed ? 1 : 0;
 }
