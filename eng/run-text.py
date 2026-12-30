@@ -22,13 +22,19 @@ WORDS = {
     'guru': ('NotoSansGurmukhi-Regular.ttf', 0, "ਪੰਜਾਬੀ|ਸ੍ਰੀ|ਕਿ|ਪ੍ਰਤਿਸ਼ਠਾ"),
     'orya': ('NotoSansOriya-Regular.ttf', 0, "ଓଡ଼ିଆ|କ୍ଷ|କର୍ମ|ସ୍ତ୍ରୀ|କୋ"),
     'sinh': ('NotoSansSinhala-Regular.ttf', 0, "සිංහල|ශ්\u200dරී|ක්\u200dෂ|කෝ|කර්\u200dම"),
+    'khmr': ('NotoSansKhmer-Regular.ttf', 0, "ភាសាខ្មែរ|ស្រុក|ក្រុម|ស្ត្រី|កើត|បៀ|កោះ|ពៅ|ញ៉ាំ|ប៉ុន្តែ|ម្ដាយ|មនុស្សទាំងអស់ កើតមកមានសេរីភាព|ធម៌|ខ្ញុំ|សន្តិភាព|្ក|ក្រ្យ"),
+    'khmr serif': ('NotoSerifKhmer-Regular.ttf', 0, "ភាសាខ្មែរ|ស្រុក|ស្ត្រី|កើត|បៀ|កោះ|ខ្ញុំ|ប៉ុន្តែ"),
+    'mymr': ('NotoSansMyanmar-Regular.ttf', 0, "မြန်မာ|ဗမာစာ|ကြောင်း|အင်္ဂလိပ်|ပန်းခြံ|ကျွန်ုပ်|လူတိုင်းသည် တူညီ လွတ်လပ်သော|မင်္ဂလာပါ|ဘုန်းကြီး|သတ္တဝါ|ဣန္ဒြေ|နွှေး|ရွှေ|ေက|ၸၢၼ်ႇ|ဉ်|ဦး"),
+    'mymr serif': ('NotoSerifMyanmar-Regular.ttf', 0, "မြန်မာ|ကြောင်း|အင်္ဂလိပ်|ကျွန်ုပ်|သတ္တဝါ|ရွှေ"),
+    'tibt': ('NotoSerifTibetan-Regular.ttf', 0, "བོད་སྐད།|བཀྲ་ཤིས་བདེ་ལེགས།|འགྲོ་བ་མིའི་རིགས་རྒྱུད|ཨོཾ་མ་ཎི་པདྨེ་ཧཱུྃ|སངས་རྒྱས|རྫོང་ཁ|ཀཱི|ཧྲཱིཿ"),
     'latn': ('NotoSans-Regular.ttf', 0, "résumé|affine|e\u0301\u0323|AVATAR|ffi|q\u0303"),
 }
-RANDOM = {"arab": (0x600, 0x6FF), "nastaliq": (0x600, 0x6FF), "hebr": (0x591, 0x5F4), "latn": (0x41, 0x17F)}  # any letters with any marks
+RANDOM = {"arab": (0x600, 0x6FF), "nastaliq": (0x600, 0x6FF), "hebr": (0x591, 0x5F4), "latn": (0x41, 0x17F), "khmr": (0x1780, 0x17DD), "mymr": (0x1000, 0x109F), "tibt": (0xF40, 0xFBC)}  # any letters with any marks
 
 def made_up(first, last, count):
     rng = random.Random(5)
-    chars = [chr(c) for c in range(first, last + 1)]
+    # HarfBuzz takes U+1026 apart only when no mark follows it, for the same picture.
+    chars = [chr(c) for c in range(first, last + 1) if c != 0x1026]
     letters = [c for c in chars if unicodedata.category(c) in ("Lo", "Ll", "Lu")]
     marks = [c for c in chars if unicodedata.category(c)[0] == "M"] or ["\u0301", "\u0323", "\u0308"]
     return ["".join(rng.choice(letters) + "".join(rng.choice(marks) for _ in range(rng.choice((0, 0, 1, 1, 2)))) for _ in range(rng.randint(1, 4))) for _ in range(count)]
@@ -76,7 +82,7 @@ def main():
         ours = os.path.join(work, "glyphs")
         subprocess.run(["clang", "-std=gnu17", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-I" + os.path.join(ROOT, "runtime"), os.path.join(ROOT, "tests/window/glyphs.c"), "-lm", "-lpthread", "-ldl", "-o", ours], check=True)
         for name, (font, right, words) in WORDS.items():
-            words = words.split("|") + (made_up(*RANDOM[name], 400) if name in RANDOM else [])
+            words = words.split("|") + (made_up(*RANDOM[name], 1500) if name in RANDOM else [])
             text = "\n".join(words) + "\n"
             a = subprocess.run([ours, FONTS + font, str(right)], input=text, capture_output=True, text=True)
             b = subprocess.run(["hb-shape", "--no-glyph-names", "--no-clusters", FONTS + font, "--text-file=/dev/stdin", "--direction=" + ("rtl" if right else "ltr")], input=text, capture_output=True, text=True, check=True)

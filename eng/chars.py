@@ -40,11 +40,11 @@ def main():
     records, index, ranges, last = [], {}, [], None
     for c in range(0x110000):
         cat = unicodedata.category(chr(c))
-        ignorable = c in (0xad, 0x34f, 0x61c, 0x3164) or 0x200b <= c <= 0x200f or 0x202a <= c <= 0x202e or 0x2060 <= c <= 0x206f or 0xfe00 <= c <= 0xfe0f or c == 0xfeff or 0xe0000 <= c <= 0xe0fff
+        ignorable = c in (0xad, 0x34f, 0x61c, 0x3164) or 0x200b <= c <= 0x200f or 0x202a <= c <= 0x202e or 0x2060 <= c <= 0x206f or c in (0x17b4, 0x17b5) or 0x180b <= c <= 0x180f or 0xfff0 <= c <= 0xfff8 or 0xfe00 <= c <= 0xfe0f or c == 0xfeff or 0xe0000 <= c <= 0xe0fff
         flags = (1 if cat[0] == 'M' else 0) | (2 if emoji[c] in ('Y', 'Yes') else 0) | (4 if ignorable else 0)
         kind = SYLLABIC.get(insc[c], 'X')
         if kind in ('SM', 'A') and cat[0] != 'M' and cat != 'Lm': kind = 'PLACE'  # a sign that stands by itself
-        r = (BIDI.index(short.get(bc[c], bc[c])), JOIN.index(names.get(jt[c], jt[c])), SYLS.index(kind), place(inpc[c]), SCRIPTS.get(script[c], OTHER), flags, order.get(unicodedata.combining(chr(c)), unicodedata.combining(chr(c))))
+        r = (BIDI.index(short.get(bc[c], bc[c])), JOIN.index(names.get(jt[c], jt[c])), SYLS.index(kind), place(inpc[c]), SCRIPTS.get(script[c], OTHER), flags, 127 if c == 0xf39 else order.get(unicodedata.combining(chr(c)), unicodedata.combining(chr(c))))
         if r != last:
             if r not in index: index[r] = len(records); records.append(r)
             ranges.append((c, index[r])); last = r
@@ -64,7 +64,7 @@ def main():
     lines = ['// Written by eng/chars.py. Do not edit.',
              'enum { ' + ', '.join('BC_' + b for b in BIDI) + ' };', 'enum { ' + ', '.join('JT_' + j for j in JOIN) + ' };', 'enum { ' + ', '.join('SY_' + s for s in SYLS) + ' };',
              'enum { ' + ', '.join('PLACE_' + p for p in PLACES) + ' };', 'enum { CH_MARK = 1, CH_EMOJI = 2, CH_HIDDEN = 4 };',
-             'enum { SC_COMMON, SC_LATN, SC_ARAB, SC_HEBR, SC_SYRC, SC_NKO, SC_THAA, SC_MONG, SC_DEVA, SC_BENG, SC_GURU, SC_GUJR, SC_ORYA, SC_TAML, SC_TELU, SC_KNDA, SC_MLYM, SC_SINH };',
+             'enum { SC_COMMON, SC_LATN, SC_ARAB, SC_HEBR, SC_SYRC, SC_NKO, SC_THAA, SC_MONG, SC_DEVA, SC_BENG, SC_GURU, SC_GUJR, SC_ORYA, SC_TAML, SC_TELU, SC_KNDA, SC_MLYM, SC_SINH, SC_TIBT = 20, SC_MYMR, SC_KHMR };',
              'static const uint32_t s_script_tags[] = {', rows([str(int.from_bytes(t.encode(), 'big')) + 'u' for t in TAGS + ['DFLT']]), '};',
              'typedef struct { uint8_t bidi, joining, syllabic, place, script, flags, order; } char_info;',
              'static const char_info s_char_infos[] = {', rows(['{%s}' % ','.join(map(str, r)) for r in records]), '};',

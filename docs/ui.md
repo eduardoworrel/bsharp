@@ -164,5 +164,5 @@ Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `e
 
 ## Not there yet
 
-- Windows: the letter rules of Khmer, Burmese and Tibetan.
+- Windows: the letter rules of the scripts that only some regions use, such as Javanese, Balinese and Tai Tham.
 - The macOS window has not been tried on a Mac. Its tests on Linux use GNUstep in the place of Cocoa, which checks how it opens and what it tells screen readers, not what it draws.
