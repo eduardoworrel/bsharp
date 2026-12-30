@@ -1,0 +1,24 @@
+// Services, errors, cases and refinements that were left out. See ownership.bs for how these files are checked.
+using System.IO;
+
+type Port = int where value > 0 && value < 65536;
+enum Light { Red, Yellow, Green }
+record Broken(string Why);
+
+static string ReadsWithoutSaying() => File.ReadAllText("secret.txt") ?? ""; //! BS2001
+
+static int Parse(string text) fails Broken => int.Parse(text) is { IsOk: true } n ? n.Value : fail new Broken(text.Clone());
+
+static int ForgetsTheError(string text) => Parse(text)?; //! BS3001
+
+static void IgnoresTheError(string text)
+{
+    Parse(text); //! BS3002
+}
+
+static bool ForgetsACase(Light light) => light switch { Light.Red => false, Light.Green => true }; //! BS5001
+
+static void OutOfRange()
+{
+    Port port = 70000; //! BS4001
+}

@@ -1,0 +1,151 @@
+namespace System.Text;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+public enum JsonKind { Null, Bool, Number, Text, Array, Object }
+
+/// Any JSON, for when its form is not known before. It can be a member of a type with `@derive(Json)`.
+/// Asking for something that is not there gives null, so a path such as `v["user"]["name"].AsText()` never fails.
+[Shape(ShapeKind.Record)]
+public sealed class JsonValue : IShaped<JsonValue>, IEquatable<JsonValue>, ICloneable<JsonValue>
+{
+    private static readonly JsonValue s_null = new();
+
+    public readonly JsonKind Kind;
+    private readonly bool _bool;
+    // A whole number is kept exactly: in `_int`, or in `_uint` when it does not fit there.
+    private readonly bool _whole;
+    private readonly long _int;
+    private readonly ulong _uint;
+    private readonly double _float;
+    private readonly string _text = "";
+    private List<JsonValue> _items = new();
+    private Dictionary<string, JsonValue> _members = new();
+
+    public JsonValue() { }
+    public JsonValue(bool value) { Kind = JsonKind.Bool; _bool = value; }
+    public JsonValue(long value) { Kind = JsonKind.Number; _whole = true; _int = value; _float = (double)value; }
+    public JsonValue(ulong value)
+    {
+        Kind = JsonKind.Number;
+        _whole = true;
+        if (value <= (ulong)long.MaxValue) _int = (long)value; else _uint = value;
+        _float = (double)value;
+    }
+    public JsonValue(double value) { Kind = JsonKind.Number; _float = value; }
+    public JsonValue(string value) { Kind = JsonKind.Text; _text = value.Clone(); }
+    public JsonValue(move List<JsonValue> items) { Kind = JsonKind.Array; _items = move items; }
+    public JsonValue(move Dictionary<string, JsonValue> members) { Kind = JsonKind.Object; _members = move members; }
+    public static JsonValue Array() => new JsonValue(new List<JsonValue>());
+    public static JsonValue Object() => new JsonValue(new Dictionary<string, JsonValue>());
+
+    public static implicit operator JsonValue(bool v) => new JsonValue(v);
+    public static implicit operator JsonValue(int v) => new JsonValue((long)v);
+    public static implicit operator JsonValue(long v) => new JsonValue(v);
+    public static implicit operator JsonValue(double v) => new JsonValue(v);
+    public static implicit operator JsonValue(string? v) => v == null ? new JsonValue() : new JsonValue(v);
+
+    public bool IsNull => Kind == JsonKind.Null;
+    public bool? AsBool() => Kind == JsonKind.Bool ? _bool : null;
+    /// A number without a fraction that fits.
+    public long? AsInt()
+    {
+        if (Kind != JsonKind.Number || _uint != 0) return null;
+        if (_whole) return _int;
+        return _float >= -9e15 && _float <= 9e15 && (double)(long)_float == _float ? (long)_float : null;
+    }
+    public double? AsFloat() => Kind == JsonKind.Number ? _float : null;
+    public view string? AsText() => Kind == JsonKind.Text ? _text : null;
+
+    /// Items of an array; empty for anything else.
+    public view List<JsonValue> Items => _items;
+    /// Members of an object in their order; empty for anything else.
+    public view Dictionary<string, JsonValue> Members => _members;
+    /// Number of items or members.
+    public int Count => Kind == JsonKind.Array ? _items.Count : _members.Count;
+
+    /// Member of an object, or a null value.
+    public view JsonValue this[string name] => _members.ContainsKey(name) ? _members[name] : s_null;
+    /// Item of an array, or a null value.
+    public view JsonValue this[int index] => index >= 0 && index < _items.Count ? _items[index] : s_null;
+
+    /// Adds an item to an array.
+    public mut void Add(move JsonValue item)
+    {
+        if (Kind != JsonKind.Array) Rt.Panic("only an array takes items");
+        _items.Add(move item);
+    }
+    /// Adds or replaces a member of an object.
+    public mut void Set(string name, move JsonValue value)
+    {
+        if (Kind != JsonKind.Object) Rt.Panic("only an object takes members");
+        _members[name.Clone()] = move value;
+    }
+
+    /// Reads it into a type, as `Json.Parse` does with text.
+    public T To<[Derives(typeof(Json))] T>() fails JsonError => Json.Parse<T>(Json.Write(this))?;
+    /// The value of a type as JSON.
+    public static JsonValue From<[Derives(typeof(Json))] T>(T value)
+    {
+        try { return Json.Parse<JsonValue>(Json.Write(value))?; }
+        catch (JsonError) { Rt.Panic("a written value did not read back"); return new JsonValue(); }
+    }
+
+    /// The JSON text.
+    public override string ToString() => Json.Write(this);
+
+    /// Order of members does not matter; `1` and `1.0` are the same number.
+    public bool Equals(JsonValue other)
+    {
+        if (Kind != other.Kind) return false;
+        return Kind switch
+        {
+            JsonKind.Null => true,
+            JsonKind.Bool => _bool == other._bool,
+            JsonKind.Number => _whole && other._whole ? _int == other._int && _uint == other._uint : _float == other._float,
+            JsonKind.Text => _text == other._text,
+            JsonKind.Array => _items.Equals(other._items),
+            _ => _members.Equals(other._members),
+        };
+    }
+
+    public JsonValue Clone() => Kind switch
+    {
+        JsonKind.Null => new JsonValue(),
+        JsonKind.Bool => new JsonValue(_bool),
+        JsonKind.Number => !_whole ? new JsonValue(_float) : _uint != 0 ? new JsonValue(_uint) : new JsonValue(_int),
+        JsonKind.Text => new JsonValue(_text),
+        JsonKind.Array => new JsonValue(_items.Clone()),
+        _ => new JsonValue(_members.Clone()),
+    };
+
+    void IShaped<JsonValue>.WriteShape<W>(mut W writer)
+    {
+        switch (Kind)
+        {
+            case JsonKind.Null: writer.Null(); break;
+            case JsonKind.Bool: writer.Bool(_bool); break;
+            case JsonKind.Number: if (!_whole) writer.Float(_float); else if (_uint != 0) writer.UInt(_uint); else writer.Int(_int); break;
+            case JsonKind.Text: writer.Text(_text); break;
+            case JsonKind.Array: Shape.Write(_items, mut writer); break;
+            default: Shape.Write(_members, mut writer); break;
+        }
+    }
+
+    static JsonValue IShaped<JsonValue>.ReadShape<R, E>(mut R reader) fails E
+    {
+        switch (reader.Peek())
+        {
+            case ShapeKind.Optional: _ = reader.ReadNull()?; return new JsonValue();
+            case ShapeKind.Bool: return new JsonValue(reader.ReadBool()?);
+            case ShapeKind.Int: return new JsonValue(reader.ReadInt(long.MinValue, long.MaxValue)?);
+            case ShapeKind.UInt: return new JsonValue(reader.ReadUInt(ulong.MaxValue)?);
+            case ShapeKind.Float: return new JsonValue(reader.ReadFloat()?);
+            case ShapeKind.Text: return new JsonValue(reader.ReadText()?);
+            case ShapeKind.Sequence: return new JsonValue(Shape.Read<List<JsonValue>, R, E>(mut reader)?);
+            case ShapeKind.Map: return new JsonValue(Shape.Read<Dictionary<string, JsonValue>, R, E>(mut reader)?);
+            default: fail reader.Invalid(Shape.Of<JsonValue>(), "any value cannot be read from here");
+        }
+    }
+}

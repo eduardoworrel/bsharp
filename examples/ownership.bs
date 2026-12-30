@@ -1,0 +1,52 @@
+// Ownership: every value has one owner, and is freed when that owner's scope ends. No garbage collector, no lifetime annotations.
+//   bsharp run examples/ownership.bs
+//   bsharp test examples/ownership.bs
+
+/// Frees nothing: it only says when it goes away, so that the output shows the order.
+class Door(string name)
+{
+    ~Door() { Console.WriteLine($"{name} closed"); }
+}
+
+// A plain parameter borrows the list to read it.
+static int Longest(List<string> words)
+{
+    int longest = 0;
+    foreach (var w in words) longest = Math.Max(longest, w.Length);
+    return longest;
+}
+
+// `mut` borrows it to change it, and the caller sees that in the call.
+static void AddAll(mut List<string> words, string line)
+{
+    foreach (var w in line.Words()) words.Add(w.Clone());
+}
+
+// `move` takes it over.
+static string Finish(move List<string> words) => string.Join(" ", words);
+
+// The result is a part of one of the arguments. Nothing is copied, and the compiler keeps both alive while it is in use.
+static view string Shorter(string a, string b) => a.Length <= b.Length ? a : b;
+
+var words = new List<string>();
+AddAll(mut words, "one owner");
+AddAll(mut words, "many readers");
+Console.WriteLine(Longest(words));
+Console.WriteLine(Shorter(words[0], words[1]));
+Console.WriteLine(Finish(move words));
+
+var front = new Door("front");
+{
+    var back = new Door("back");
+    Console.WriteLine("inside");
+}
+Console.WriteLine("outside");
+
+test "a borrowed list is still there after the call"
+{
+    var list = new List<string>();
+    AddAll(mut list, "a bcd ef");
+    Assert.Equal(3, Longest(list));
+    Assert.Equal(3, list.Count);
+    Assert.Equal("a bcd ef", Finish(move list));
+}

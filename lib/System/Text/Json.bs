@@ -268,8 +268,8 @@ public struct JsonReader : IShapeReader<JsonError>
     {
         while (_at < _text.Length && (_text[_at] == 32 || _text[_at] == 10 || _text[_at] == 13 || _text[_at] == 9)) _at++;
     }
-    private mut byte Peek() { Space(); return _at < _text.Length ? _text[_at] : (byte)0; }
-    private mut bool Try(byte c) { if (Peek() != c) return false; _at++; return true; }
+    private mut byte Look() { Space(); return _at < _text.Length ? _text[_at] : (byte)0; }
+    private mut bool Try(byte c) { if (Look() != c) return false; _at++; return true; }
     private mut bool Word(string w)
     {
         Space();
@@ -290,7 +290,7 @@ public struct JsonReader : IShapeReader<JsonError>
         return true;
     }
 
-    public mut void End() fails JsonError { if (Peek() != 0 || _at < _text.Length) fail Unexpected("the end"); }
+    public mut void End() fails JsonError { if (Look() != 0 || _at < _text.Length) fail Unexpected("the end"); }
 
     /// A number as it is written.
     private mut view string Number() fails JsonError
@@ -385,7 +385,7 @@ public struct JsonReader : IShapeReader<JsonError>
     /// Passes over any value.
     private mut void SkipValue() fails JsonError
     {
-        byte c = Peek();
+        byte c = Look();
         if (c == 34) { Quoted()?; return; }
         if (c == 123)
         {
@@ -406,6 +406,24 @@ public struct JsonReader : IShapeReader<JsonError>
     }
 
     // ---- values ----
+
+    public mut ShapeKind? Peek()
+    {
+        byte c = Look();
+        if (_key || c == 34) return ShapeKind.Text;
+        if (c == 123) return ShapeKind.Map;
+        if (c == 91) return ShapeKind.Sequence;
+        if (c == 116 || c == 102) return ShapeKind.Bool;
+        if (c == 110) return ShapeKind.Optional;
+        int end = _at;
+        while (end < _text.Length && (_text[end] >= 48 && _text[end] <= 57 || _text[end] == 45)) end++;
+        // Whole numbers too large for 64 bits are read as the nearest one with a fraction; what is no number fails when read.
+        if (end < _text.Length && _text[end] is 46 or 69 or 101) return ShapeKind.Float;
+        view string number = _text.Slice(_at, end - _at);
+        long i = 0;
+        ulong u = 0;
+        return Rt.ParseInt(number, mut i) ? ShapeKind.Int : Rt.ParseUInt(number, mut u) ? ShapeKind.UInt : ShapeKind.Float;
+    }
 
     public mut bool ReadNull() fails JsonError => !_key && Word("null");
 
@@ -472,7 +490,7 @@ public struct JsonReader : IShapeReader<JsonError>
     {
         Space();
         int at = _at;
-        if (Peek() != 34)
+        if (Look() != 34)
         {
             long value = ReadInt(long.MinValue, long.MaxValue)?;
             for (int i = 0; i < shape.Count; i++) if (shape.MemberValue(i) == value) return i;
@@ -545,7 +563,7 @@ public struct JsonReader : IShapeReader<JsonError>
             }
             fail Error($"`{tag}` is missing in `{sum.Name}`", at);
         }
-        if (Peek() == 34)
+        if (Look() == 34)
         {
             string name = Quoted()?;
             int found = Named(sum, name, at)?;

@@ -1,0 +1,25 @@
+/// Sorts numbers with the library's sort.
+namespace bench.sort
+
+fn next(x: u64) -> u64 { x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) }
+
+fn run(count: u64) -> str {
+    let numbers = Vec.with_capacity<i64>(count)
+    let x: u64 = 42
+    for _ in 0..count {
+        x = next(x)
+        numbers.push((x >> 20).to_i64())
+    }
+    numbers.sort()
+    let check: i64 = 0
+    let i: u64 = 0
+    while i < count {
+        check = check ^ numbers[i]
+        i += 1000
+    }
+    "$check\n"
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } { std.sys.Stdio.write_out(run(std.num.parse_u64(std.os.args()[0])?))? }
+}

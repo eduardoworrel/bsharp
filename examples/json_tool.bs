@@ -1,0 +1,74 @@
+// Code written by the compiler: `@derive` reads the command line and JSON for a type, and checks both.
+//   bsharp run examples/json_tool.bs -- total
+//   bsharp run examples/json_tool.bs -- --help
+using System.IO;
+using System.Text;
+
+@derive(Json, Eq, Show)
+record Line(string Item, int Count, [JsonName("unit_price")] double Price);
+
+@derive(Json)
+[JsonTag("kind")]
+enum Entry { Sale(string Customer, List<Line> Lines), Refund(string Customer, double Amount) }
+
+@derive(Args)
+/// Works on a ledger kept as JSON.
+enum Tool
+{
+    /// Adds everything up.
+    Total([Arg(Short = "c", Help = "Only this customer")] string? Customer = null),
+    /// Prints the ledger, indented.
+    Format,
+}
+
+static string Sample() => """
+    [
+      {"kind": "Sale", "Customer": "ann", "Lines": [{"Item": "nail", "Count": 100, "unit_price": 0.05}, {"Item": "saw", "Count": 1, "unit_price": 12.5}]},
+      {"kind": "Sale", "Customer": "bob", "Lines": [{"Item": "saw", "Count": 2, "unit_price": 12.5}]},
+      {"kind": "Refund", "Customer": "ann", "Amount": 2.5}
+    ]
+    """;
+
+static double Total(List<Entry> ledger, string? customer)
+{
+    double total = 0.0;
+    foreach (var entry in ledger)
+        total += entry switch
+        {
+            Sale(var who, var lines) when customer == null || who == customer => lines.Sum(l => (double)l.Count * l.Price),
+            Refund(var who, var amount) when customer == null || who == customer => -amount,
+            _ => 0.0,
+        };
+    return total;
+}
+
+static string Run(Tool tool, string text) fails JsonError
+{
+    var ledger = Json.Parse<List<Entry>>(text)?;
+    return tool switch
+    {
+        Total(var customer) => $"{Total(ledger, customer):F2}",
+        Format => Json.Write(ledger, new JsonOptions { Indented = true }),
+    };
+}
+
+provide (new HostEnvironment())
+{
+    var tool = Args.Parse<Tool>("json_tool", Environment.Arguments());
+    if (tool.IsError) Console.WriteLine(tool.Error);
+    else
+        try { Console.WriteLine(Run(tool.Value, Sample())?); }
+        catch (JsonError e) { Console.WriteLine($"the ledger is broken: {e}"); }
+}
+
+test "totals"
+{
+    Assert.Equal("40.00", Run(Tool.Total(null), Sample())?);
+    Assert.Equal("15.00", Run(Tool.Total("ann"), Sample())?);
+}
+
+test "a mistake in the file is found and located"
+{
+    var r = Run(Tool.Format, """[{"kind": "Refund", "Customer": "ann"}]""");
+    Assert.Equal("`Amount` is missing in `Refund` at line 1, column 39", r.IsError ? r.Error.ToString() : "");
+}
