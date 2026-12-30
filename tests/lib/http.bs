@@ -1,6 +1,8 @@
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -172,7 +174,7 @@ static void Talk(HttpClient http, string b) needs Clock fails IoError
         Assert.Equal("kept", Http.Post(b + "/again", "x/y", HttpBody.Of("kept"))?.ReadText()?);
         Assert.Equal("InvalidData", HttpKind(Http.Get(b + "/loop")));
 
-        var a = HttpRequest.Create("GET", b.Replace("http://", "http://u:p%20w@") + "/headers?q=a+b")?;
+        var a = HttpRequest.Create("GET", b.Replace("://", "://u:p%20w@") + "/headers?q=a+b")?;
         Assert.Equal($"Basic dTpwIHc= {b.Substring(7)} a b", Http.Send(move a)?.ReadText()?);
 
         // At the same time
@@ -210,6 +212,59 @@ test "client and server on the host"
         var app = Sample();
         var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0))?;
         scope { fork server.Run(r => app.Handle(move r)); Talk(new HttpClient(), $"http://127.0.0.1:{server.Local.Port}")?; server.Stop(); }
+    }
+}
+static HttpClient Trusting(MemoryNetwork net, Certificate root)
+{
+    var roots = new TrustStore();
+    roots.Add(root);
+    var o = new HttpClientOptions();
+    o.Tls = new TlsClientOptions(move roots);
+    return new HttpClient(net.Share(), move o);
+}
+test "client and server over TLS"
+{
+    var net = new MemoryNetwork();
+    net.AddHost("api.test", IpAddress.Loopback);
+    net.AddHost("other.test", IpAddress.Loopback);
+    provide (net, new HostClock(), new HostRandom())
+    {
+        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var wanted = CertificateRequest.For("CN=api.test", TimeSpan.FromHours(10.0));
+        wanted.AddDnsName("api.test");
+        var certificate = wanted.SignSelf(key)?;
+        var chain = new List<Certificate>();
+        chain.Add(move certificate);
+
+        var secure = new HttpServerOptions();
+        secure.Tls = new TlsServerOptions(TlsIdentity.Create(chain, key)?);
+        var app = Sample();
+        app.Get("/address", r => HttpResponse.Text(r.Url.ToString()));
+        var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 443), move secure)?;
+        var plain = HttpServer.Listen(80)?;
+        scope
+        {
+            fork server.Run(r => app.Handle(move r));
+            fork plain.Run(r => HttpResponse.Redirect($"https://api.test{r.Url.Target()}"));
+            var client = Trusting(net, chain[0]);
+            provide (client)
+            {
+                Assert.Equal("https://api.test/address?a=1", Http.Get("https://api.test/address?a=1")?.ReadText()?);
+                Assert.Equal("https://api.test/address", Http.Get("https://api.test/address")?.ReadText()?);
+                Assert.Equal(1, client.IdleConnections);
+                Assert.Equal("https://api.test/address", Http.Get("http://api.test/address")?.ReadText()?);
+                // Someone else's certificate, and a server that does not encrypt
+                Assert.Equal("Security", HttpKind(Http.Get("https://other.test/")));
+                Assert.True(Http.Get("https://api.test:80/").IsError);
+            }
+            // The operating system does not know this authority
+            provide (new HttpClient(net.Share())) { Assert.Equal("Security", HttpKind(Http.Get("https://api.test/"))); }
+            // Plain HTTP on the secure port gets no answer
+            Assert.True(!Raw(new EndPoint(IpAddress.Loopback, 443), "GET / HTTP/1.1\r\nHost: a\r\n\r\n").Contains("home"));
+            Talk(Trusting(net, chain[0]), "https://api.test")?;
+            server.Stop();
+            plain.Stop();
+        }
     }
 }
 
