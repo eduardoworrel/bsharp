@@ -34,6 +34,7 @@ public sealed class DotnetBindings
                 File.Copy(f, to, true);
             }
         else File.WriteAllText(Path.Combine(dir, DotnetReferences.BridgeName + ".runtimeconfig.json"), DotnetReferences.RuntimeConfig);
+        if (References.Published is { } copied && Path.GetFileName(copied).StartsWith("out-", StringComparison.Ordinal)) Directory.Delete(copied, true);
         File.WriteAllBytes(Path.Combine(dir, DotnetReferences.BridgeName + ".dll"), Assembly);
         var c = Path.Combine(dir, "stubs.c");
         File.WriteAllText(c, Stubs + $"const char* const bsdn_directory = \"{Path.GetFileName(dir).Replace("\\", "\\\\").Replace("\"", "\\\"")}\";\n");
@@ -78,7 +79,7 @@ internal sealed partial class DotnetBinder
     private DotnetBinder(Compilation net, HashSet<string> words, HashSet<string> bad) { _net = net; _words = words; _bad = bad; }
 
     /// <summary>Whether any file mentions .NET; other programs pay nothing.</summary>
-    internal static bool IsUsed(SyntaxTree t) => t.GetText().ToString() is var s && s.Contains("Dotnet", StringComparison.Ordinal) && t.GetRoot().DescendantTokens().Any(x => x.IsKind(SyntaxKind.IdentifierToken) && x.Text.StartsWith("Dotnet", StringComparison.Ordinal));
+    public static bool IsUsed(SyntaxTree t) => t.FilePath != "<usings>" && t.GetText().ToString() is var s && s.Contains("Dotnet", StringComparison.Ordinal) && t.GetRoot().DescendantTokens().Any(x => x.IsKind(SyntaxKind.IdentifierToken) && x.Text.StartsWith("Dotnet", StringComparison.Ordinal));
 
     public static DotnetBindings? Bind(IReadOnlyList<SyntaxTree> trees, List<Diag> diags)
     {

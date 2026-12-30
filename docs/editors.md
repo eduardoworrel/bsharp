@@ -62,7 +62,9 @@ It reports every error `bsharp check` does, ownership and effects included, whil
 - Quick fixes add `mut`, `move`, `.Clone()`, `needs`, `fails`, `?`, missing cases, missing members and `using`.
 - .NET libraries are completed from their metadata, with the names B# gives them.
 
-A file with top-level statements is a program together with the files of its folder that have none. A file that repeats a name of its neighbours stands alone.
+Files under `src`, `tests` and `benchmarks` of a package are compiled together, with the dependencies in its `bsharp.toml`, and unsaved changes of one package are seen by the others in the workspace. Mistakes in `bsharp.toml` and in dependencies appear in that file. The server never downloads packages: run `bsharp pkg lock` or any other command for that.
+
+Outside a package, a file with top-level statements is a program together with the files of its folder that have none. A file that repeats a name of its neighbours stands alone.
 
 Besides the protocol, it answers `bsharp/tests` (the tests of a document), `bsharp/workspaceTests` and `bsharp/files` (the files compiled together with a document).
 
@@ -72,7 +74,7 @@ The debugger builds the program and shows B#: functions, variables, `List` items
 
 | Launch option | |
 |---|---|
-| `program` | a `.bs` file, a folder, or a program built with `bsharp build` |
+| `program` | a `.bs` file, a folder, a package, or a program built with `bsharp build` |
 | `test` | debugs the test with this name |
 | `args`, `cwd`, `env` | as usual |
 | `stopOnEntry` | stops at the first line |

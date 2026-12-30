@@ -39,8 +39,12 @@ public sealed class Document(string path, SourceText text, int? version, bool op
 
 /// <summary>Files compiled together, bound on demand.</summary>
 /// <param name="older">What these files were before the last edit. Its view of .NET serves until the new one is ready.</param>
-public sealed class CodeProgram(ImmutableArray<Document> documents, CSharpCompilation? library = null, CodeProgram? older = null)
+public sealed class CodeProgram(ImmutableArray<Document> documents, CSharpCompilation? library = null, CodeProgram? older = null, PackageView? package = null, ImmutableArray<CSharpCompilation> references = default)
 {
+    /// <summary>The package these files are, when there is one.</summary>
+    public PackageView? Package { get; } = package;
+    /// <summary>Its dependencies, in the order of <see cref="Unit.Closure"/>.</summary>
+    public ImmutableArray<CSharpCompilation> References { get; } = references.IsDefault ? [] : references;
     public ImmutableArray<Document> Documents { get; } = documents;
     public bool IsLibrary => library != null;
 
@@ -89,20 +93,24 @@ public sealed class CodeProgram(ImmutableArray<Document> documents, CSharpCompil
         }
     }
 
-    private CSharpCompilation Create(DotnetBindings? net) => Frontend.Create("program", net is null ? Documents.Select(d => d.Tree) : Documents.Select(d => d.Tree).Append(net.Tree),
-        Documents.Any(d => d.HasStatements) ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary);
+    private CSharpCompilation Create(DotnetBindings? net) => Frontend.Create(Package?.Unit?.Name ?? "program", net is null ? Documents.Select(d => d.Tree) : Documents.Select(d => d.Tree).Append(net.Tree),
+        Documents.Any(d => d.HasStatements) || Package != null && Projects.IsProgram(Documents.Select(d => d.Tree)) ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary, References);
 
     public SemanticModel Model(SyntaxTree tree)
     {
         if (_models.TryGetValue(tree, out var m)) return m;
-        var owner = Compilation.ContainsSyntaxTree(tree) ? Compilation : Frontend.Core;
+        var owner = Compilation.ContainsSyntaxTree(tree) ? Compilation : References.FirstOrDefault(r => r.ContainsSyntaxTree(tree)) ?? Frontend.Core;
         return _models[tree] = owner.GetSemanticModel(tree);
     }
 
-    /// <summary>Trees of the program, then those of the base library.</summary>
-    public IEnumerable<SyntaxTree> AllTrees => IsLibrary ? Compilation.SyntaxTrees : Documents.Select(d => d.Tree).Concat(Frontend.Core.SyntaxTrees);
+    /// <summary>Trees of the program, then those of its dependencies and of the base library.</summary>
+    public IEnumerable<SyntaxTree> AllTrees => IsLibrary ? Compilation.SyntaxTrees : Documents.Select(d => d.Tree).Concat(References.SelectMany(r => r.SyntaxTrees).Where(t => t.FilePath != "<usings>")).Concat(Frontend.Core.SyntaxTrees);
 
-    public bool Matches(ImmutableArray<Document> other) => Documents.Length == other.Length && Documents.Zip(other).All(p => ReferenceEquals(p.First, p.Second));
+    /// <summary>Whether a file is part of the program or of a dependency.</summary>
+    public bool Contains(string path) => Documents.Any(d => Workspace.PathComparer.Equals(d.Path, path)) || References.Any(r => r.SyntaxTrees.Any(t => Workspace.PathComparer.Equals(t.FilePath, path)));
+
+    public bool Matches(ImmutableArray<Document> docs, PackageView? package, ImmutableArray<CSharpCompilation> references)
+        => ReferenceEquals(Package, package) && PackageFinder.Same(Documents, docs) && PackageFinder.Same(References, references);
 }
 
 /// <summary>The documents of the workspace and the programs they form.</summary>
@@ -111,6 +119,8 @@ public sealed class Workspace
     private readonly Dictionary<string, Document> _documents = new(PathComparer);
     private readonly Dictionary<string, CodeProgram> _programs = new(PathComparer);
     public List<string> Roots { get; } = [];
+    private readonly PackageFinder _packages;
+    public Workspace() => _packages = new(DocumentsUnder);
 
     public static StringComparer PathComparer => OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
     private static readonly string s_library = Path.Combine(Frontend.Root, "lib") + Path.DirectorySeparatorChar;
@@ -133,7 +143,7 @@ public sealed class Workspace
     public void Close(string path) => _documents.Remove(path);
 
     /// <summary>The file changed on disk.</summary>
-    public void Refresh(string path) { if (_documents.TryGetValue(path, out var d) && !d.IsOpen) _documents.Remove(path); }
+    public void Refresh(string path) { if (PackageFinder.IsManifest(path)) _packages.Clear(); else if (_documents.TryGetValue(path, out var d) && !d.IsOpen) _documents.Remove(path); }
 
     public Document? Get(string path)
     {
@@ -154,10 +164,20 @@ public sealed class Workspace
             else if (old is null) core = core.AddSyntaxTrees(doc.Tree);
             return new CodeProgram([doc], core);
         }
-        var docs = FilesOf(doc).Select(Get).OfType<Document>().ToImmutableArray();
-        var key = docs[0].Path + "|" + docs.Length;
-        if (_programs.TryGetValue(key, out var p) && p.Matches(docs)) return p;
-        return _programs[key] = new CodeProgram(docs, older: p);
+        var package = Positions.IsUnsaved(path) ? null : _packages.Of(path);
+        var docs = package?.Unit is { } unit ? _packages.Documents(unit) : [.. FilesOf(doc).Select(Get).OfType<Document>()];
+        var references = package?.Unit is { } user ? _packages.References(user, true) : [];
+        var key = package?.Unit is null ? docs[0].Path + "|" + docs.Length : package.ManifestPath;
+        if (_programs.TryGetValue(key, out var p) && p.Matches(docs, package, references)) return p;
+        return _programs[key] = new CodeProgram(docs, older: p, package: package, references: references);
+    }
+
+    /// <summary>The .bs files below a folder, those not saved yet included.</summary>
+    private IEnumerable<Document> DocumentsUnder(string folder)
+    {
+        IEnumerable<string> names = Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*.bs", SearchOption.AllDirectories) : [];
+        var open = _documents.Values.Where(d => d.IsOpen && d.Path.StartsWith(folder + Path.DirectorySeparatorChar, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)).Select(d => d.Path);
+        return names.Concat(open.ToList()).Distinct(PathComparer).Order(StringComparer.Ordinal).ToList().Select(Get).OfType<Document>();
     }
 
     /// <summary>

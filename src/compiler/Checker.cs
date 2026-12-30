@@ -30,7 +30,7 @@ public sealed class Checker
             try
             {
                 // Hides its borrows from the types on purpose (tasks, guards).
-                if (m.ContainingType.HasAttribute("HoldsBorrowsAttribute") || m.ReturnType.HasAttribute("HoldsBorrowsAttribute")) return ByTypes(args, ret);
+                if (m.IsIterator() || m.ContainingType.HasAttribute("HoldsBorrowsAttribute") || m.ReturnType.HasAttribute("HoldsBorrowsAttribute")) return ByTypes(args, ret);
                 var body = bodies(m);
                 s = body is null ? ByTypes(args, ret) : new Checker(body, this, null).Run();
                 // A result that depended on an unfinished caller is right but coarse: keep it only at the root.
@@ -224,7 +224,7 @@ public sealed class Checker
     private void Terminator(Term? t, HashSet<int> live)
     {
         if (t is TBranch { Cond.Place: { } p }) MarkUse(p, live);
-        if (t is TReturn) live.Add(0);
+        if (t is TReturn or TYield { First: false }) live.Add(0);
     }
 
     private static void MarkUse(Place p, HashSet<int> live)
@@ -287,7 +287,9 @@ public sealed class Checker
                 case SDead d: Dead(d.Local); break;
             }
         }
-        if (b.Term is TReturn) { _returnAt = b.Term.At; Return(); }
+        if (b.Term is TReturn && !_b.IsIterator || b.Term is TYield { First: false }) { _returnAt = b.Term.At; Return(); }
+        // The item belongs to whoever asked for it.
+        if (b.Term is TYield) _s.Held[0] = Held.None;
     }
 
     private static IEnumerable<int> LocalsOf(Rvalue v) => Operands(v).Where(o => o.Place is { Static: null }).Select(o => o.Place!.Local);
@@ -403,7 +405,7 @@ public sealed class Checker
             case RInvoke:
                 // A function never returns borrows of its own storage (checked where it is written), only of what it borrowed.
                 s = ByTypes(args, v.Ty);
-                s = s with { Returns = [.. s.Returns.Where(f => f.From != 0 || f.FromInner)] };
+                s = s with { Returns = [.. s.Returns.Where(f => f.From != 0 || f.FromInner || v.Ty.Def?.Name == "Seq")] }; // an iterator reads its captures later
                 break;
             case RCall { Method.Def: var def }:
                 s = ByTypes(args, v.Ty);
@@ -433,6 +435,8 @@ public sealed class Checker
             // A value passed by move has no outer borrow; what it holds is all there is.
             if (f.ToInner || !Points(v.Ty)) r2.Inner = r2.Inner.Union(x); else r2.Outer = r2.Outer.Union(x);
         }
+        // An iterator keeps its services until the last item.
+        if (v is RCall lazy && lazy.Method.Def.IsIterator()) for (int i = lazy.Args.Length; i < held.Length; i++) r2.Inner = r2.Inner.Union(held[i].All);
         return r2;
     }
 

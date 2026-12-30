@@ -80,7 +80,7 @@ internal sealed class DiagnosticsWorker
             {
                 if (programs.Contains(old)) continue;
                 _published.Remove(old);
-                foreach (var f in files.Where(f => !programs.Any(p => p.Documents.Any(d => d.Path == f)))) Publish(f, null, []);
+                foreach (var f in files.Where(f => !programs.Any(p => p.Package?.ManifestPath == f || p.Documents.Any(d => d.Path == f)))) Publish(f, null, []);
             }
             foreach (var p in programs)
             {
@@ -95,10 +95,14 @@ internal sealed class DiagnosticsWorker
     private void Analyse(CodeProgram p)
     {
         var r = AnalysisResult.Run(p);
+        var problems = p.Package?.Problems(p).ToList() ?? [];
         lock (_lock) foreach (var d in p.Documents) _results[d.Path] = r;
         var byFile = r.Diagnostics.Where(d => d.Location.IsInSource).ToLookup(d => d.Location.SourceTree!.FilePath);
         foreach (var d in p.Documents) Publish(d.Path, d.Version, byFile[d.Path]);
-        _published[p] = [.. p.Documents.Select(d => d.Path)];
+        if (p.Package is { } package)
+            foreach (var path in problems.Select(x => x.Path).Append(package.ManifestPath).Distinct(Workspace.PathComparer))
+                _notify("textDocument/publishDiagnostics", new JsonObject { ["uri"] = Positions.Uri(path), ["diagnostics"] = problems.Where(x => x.Path == path).Select(x => (JsonNode)Json(x)).ToJson() });
+        _published[p] = [.. p.Documents.Select(d => d.Path), .. p.Package is null ? [] : problems.Select(x => x.Path).Append(p.Package.ManifestPath)];
         _refresh();
     }
 
@@ -107,6 +111,13 @@ internal sealed class DiagnosticsWorker
         var o = new JsonObject { ["uri"] = Positions.Uri(path), ["diagnostics"] = diags.Select(d => (JsonNode)Json(d)).ToJson() };
         if (version is { } v) o["version"] = v;
         _notify("textDocument/publishDiagnostics", o);
+    }
+
+    private static JsonObject Json(ManifestProblem p)
+    {
+        int width = 1;
+        try { width = Math.Max(1, File.ReadLines(p.Path).ElementAtOrDefault(p.Line)?.Length ?? 1); } catch (IOException) { }
+        return new JsonObject { ["range"] = Positions.Json(new Microsoft.CodeAnalysis.Text.LinePositionSpan(new(p.Line, 0), new(p.Line, width))), ["severity"] = 1, ["code"] = p.Code, ["source"] = "bsharp", ["message"] = p.Message };
     }
 
     private static JsonObject Json(Diag d)

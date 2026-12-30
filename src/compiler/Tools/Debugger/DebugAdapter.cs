@@ -220,14 +220,16 @@ public sealed class DebugAdapter
 
     private string Build(string path, bool tests)
     {
-        List<string> files;
-        if (Directory.Exists(path)) files = [.. Directory.EnumerateFiles(path, "*.bs", SearchOption.AllDirectories).Order(StringComparer.Ordinal)];
-        else files = new Workspace().ProgramOf(path) is { IsLibrary: false } p ? [.. p.Documents.Select(d => d.Path)] : [path];
-        if (files.Count == 0) throw new DebugError($"there are no .bs files in `{path}`");
+        // A file outside a package is a program with its neighbours, as in the editor.
+        IReadOnlyList<string> files = !Directory.Exists(path) && new Workspace().ProgramOf(path) is { IsLibrary: false } p ? [.. p.Documents.Select(d => d.Path)] : [path];
         _temporary = Directory.CreateTempSubdirectory("bsharp-debug").FullName;
         var output = Path.Combine(_temporary, "program" + (OperatingSystem.IsWindows() ? ".exe" : ""));
         var log = new StringWriter();
-        if (Driver.Build(files, new BuildOptions(output, Tests: tests, DebugMap: true), false, log)) return output;
+        var error = Console.Error;
+        Console.SetError(log);
+        try { if (Cli.BuildForDebugger(files, output, tests)) return output; }
+        catch (CliError e) { throw new DebugError(e.Message); }
+        finally { Console.SetError(error); }
         Output("stderr", log.ToString());
         throw new DebugError("the program does not compile; the errors are in the debug console");
     }

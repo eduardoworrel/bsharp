@@ -151,6 +151,7 @@ internal static class Symbols
         }
         var own = ((Compilation)program.Compilation).Assembly.GlobalNamespace;
         var types = Walk(own);
+        foreach (var r in program.References) types = types.Concat(Walk(((Compilation)r).Assembly.GlobalNamespace));
         if (!program.IsLibrary) types = types.Concat(Walk(((Compilation)Frontend.Core).Assembly.GlobalNamespace));
         return types;
     }

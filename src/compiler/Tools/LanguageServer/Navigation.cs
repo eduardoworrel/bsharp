@@ -76,7 +76,7 @@ public sealed partial class LanguageServer
         foreach (var d in _workspace.AllDocuments().ToList())
         {
             if (!d.Text.ToString().Contains(name, StringComparison.Ordinal)) continue;
-            if (_workspace.ProgramOf(d.Path) is { } p && (library || p.Documents.Any(x => keys.Any(k => Workspace.PathComparer.Equals(k.Path, x.Path)))) && seen.Add(p)) yield return p;
+            if (_workspace.ProgramOf(d.Path) is { } p && (library || keys.Any(k => p.Contains(k.Path))) && seen.Add(p)) yield return p;
         }
     }
 
@@ -123,6 +123,7 @@ public sealed partial class LanguageServer
         if (s is INamespaceSymbol) throw new RequestError("namespaces cannot be renamed");
         if (Symbols.Declarations(s).FirstOrDefault() is not { } at) throw new RequestError($"`{s.Name}` has no declaration in the source");
         if (Workspace.IsLibraryFile(at.SourceTree!.FilePath) && !c.Program.IsLibrary) throw new RequestError($"`{s.Name}` belongs to the base library");
+        if (at.SourceTree.FilePath.StartsWith(PackageCache.Root + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw new RequestError($"`{s.Name}` belongs to a package that is not part of this workspace");
         if (NameOf(s) != c.Token.ValueText) throw new RequestError("place the cursor on a name");
     }
 

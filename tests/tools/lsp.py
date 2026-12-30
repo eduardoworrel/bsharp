@@ -553,6 +553,95 @@ def unsaved_files_and_the_files_of_a_program(s):
     assert [os.path.basename(f) for f in files] == ["main.bs", "two.bs"], files
 
 
+def package(s, name, files):
+    """Writes a workspace; returns a function that opens one of its files."""
+    for file, text in files.items():
+        os.makedirs(os.path.dirname(f"{s.dir}/{name}/{file}"), exist_ok=True)
+        open(f"{s.dir}/{name}/{file}", "w").write(text)
+    return lambda file, text=None: s.open(text or files[file], f"{name}/{file}")
+
+
+PACKAGES = {
+    "bsharp.toml": '[workspace]\nmembers = ["app", "geo"]\n',
+    "app/bsharp.toml": '[package]\nname = "app"\n\n[dependencies]\ngeo = { path = "../geo" }\n',
+    "geo/bsharp.toml": '[package]\nname = "geo"\n',
+    "geo/src/square.bs": "/// <summary>Four equal sides.</summary>\npublic class Square(int side)\n{\n    public int Area() => side * side + Zero();\n    internal static int Zero() => 0;\n}\n",
+    "geo/tests/square.bs": 'test "square" { Assert.Equal(4, new Square(2).Area()); }\n',
+    "app/src/main.bs": "Console.WriteLine(Double(new Square(3)));\n",
+    "app/src/deep/double.bs": "static int Double(view Square s) => s.Area() * 2;\n",
+    "app/tests/double.bs": 'test "double" { Assert.Equal(8, Double(new Square(2))); }\n',
+    "app/scratch.bs": "Console.WriteLine(1);\n",
+}
+
+
+@test
+def packages_compile_as_a_whole(s):
+    open_ = package(s, "whole", PACKAGES)
+    for file in ["app/src/main.bs", "app/src/deep/double.bs", "app/tests/double.bs", "geo/src/square.bs", "geo/tests/square.bs"]:
+        uri, _ = open_(file)
+        equal([], s.wait_diagnostics(uri))
+    files = lambda uri: [f[len(s.dir) + 7:] for f in s.request("bsharp/files", {"textDocument": {"uri": uri}})]
+    equal(["app/src/deep/double.bs", "app/src/main.bs", "app/tests/double.bs"], files(f"file://{s.dir}/whole/app/src/main.bs"))
+    equal(["app/scratch.bs"], files(open_("app/scratch.bs")[0]))
+
+
+@test
+def navigation_crosses_packages(s):
+    open_ = package(s, "cross", PACKAGES)
+    uri, pos = open_("app/src/deep/double.bs", "static int Double(view Square s) => s.Ar^ea() * 2;\n")
+    here = {"textDocument": {"uri": uri}, "position": pos}
+    short = lambda uri: uri.split("/cross/")[1]
+    d = s.request("textDocument/definition", here)
+    equal([("geo/src/square.bs", 3)], [(short(x["uri"]), x["range"]["start"]["line"]) for x in d])
+    r = s.request("textDocument/references", {**here, "context": {"includeDeclaration": True}})
+    equal(["app/src/deep/double.bs", "geo/src/square.bs", "geo/tests/square.bs"], sorted(short(x["uri"]) for x in r))
+    e = s.request("textDocument/rename", {**here, "newName": "Surface"})["changes"]
+    equal(["app/src/deep/double.bs", "geo/src/square.bs", "geo/tests/square.bs"], sorted(map(short, e)))
+    # From the other side, users of the package are found too.
+    uri, pos = open_("geo/src/square.bs", PACKAGES["geo/src/square.bs"].replace("class Square", "class Squ^are"))
+    r = s.request("textDocument/references", {"textDocument": {"uri": uri}, "position": pos, "context": {"includeDeclaration": False}})
+    equal(["app/src/deep/double.bs", "app/src/main.bs", "app/tests/double.bs", "geo/tests/square.bs"], sorted(short(x["uri"]) for x in r))
+    uri, pos = open_("app/src/main.bs", "var q = new Square(3);\nConsole.WriteLine(q.^);\n")
+    labels = [i["label"] for i in s.request("textDocument/completion", {"textDocument": {"uri": uri}, "position": pos})["items"]]
+    assert "Area" in labels and "Zero" not in labels, labels
+
+
+@test
+def dependencies_are_seen_with_unsaved_text(s):
+    open_ = package(s, "unsaved", PACKAGES)
+    main, _ = open_("app/src/main.bs")
+    equal([], s.wait_diagnostics(main))
+    square = f"file://{s.dir}/unsaved/geo/src/square.bs"
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": square, "languageId": "bsharp", "version": 1, "text": "public class Square { public int Area() => 1; }\n"}})
+    while not s.diagnostics[main]["diagnostics"]:
+        s.handle(s.stream.receive())
+    assert "Square" in s.diagnostics[main]["diagnostics"][0]["message"], s.diagnostics[main]
+
+
+@test
+def manifests_show_what_is_wrong(s):
+    open_ = package(s, "manifest", {**PACKAGES, "geo/src/clock.bs": "public static class Stamp { public static long Hour() { provide (new HostClock()) { return Clock.Now().Hour; } } }\n"})
+    manifest = f"{s.dir}/manifest/app/bsharp.toml"
+    main, _ = open_("app/src/main.bs")
+    def after(text):
+        open(manifest, "w").write(text)
+        s.diagnostics.pop("file://" + manifest, None)
+        s.notify("workspace/didChangeWatchedFiles", {"changes": [{"uri": "file://" + manifest, "type": 2}]})
+        while "file://" + manifest not in s.diagnostics:
+            s.handle(s.stream.receive())
+        return [(d["range"]["start"]["line"], d["message"]) for d in s.diagnostics["file://" + manifest]["diagnostics"]]
+    good = PACKAGES["app/bsharp.toml"]
+    [(line, message)] = after(good.replace("../geo", "../gone"))
+    assert "gone" in message, message
+    [(line, message)] = after(good + "wrong wrong\n")
+    equal(5, line)
+    [(line, message)] = after(good.replace('geo" }', 'geo", services = [] }'))
+    equal(4, line)
+    assert "does not grant" in message, message
+    equal([], after(good + "\n"))
+    equal([], s.diagnostics[main]["diagnostics"])
+
+
 @test
 def dotnet_libraries(s):
     head = "using Dotnet.System.IO;\nusing Dotnet.System.Linq;\nusing Net = Dotnet.System.Collections.Generic;\nstatic void F() needs DotnetRuntime fails DotnetException\n{\n    var xs = Net.List<int>.New()?;\n    "

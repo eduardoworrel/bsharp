@@ -196,7 +196,7 @@ internal sealed partial class Backend : IDisposable
             r.TryAdd(m.Groups[2].Value, ulong.Parse(m.Groups[1].ValueSpan, NumberStyles.HexNumber));
         return r;
     }
-    [GeneratedRegex(@"^0x([0-9a-fA-F]+): \(.*?\) (\w+) =", RegexOptions.Multiline)] private static partial Regex Location();
+    [GeneratedRegex(@"^0x([0-9a-fA-F]+): \(.*?\) ([\w>-]+) =", RegexOptions.Multiline)] private static partial Regex Location();
 
     public ulong AddressOf(string global)
     {

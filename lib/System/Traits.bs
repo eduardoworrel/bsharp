@@ -1,0 +1,13 @@
+/// Traits the compiler writes for `@derive(...)`. Only `@derive` looks here for a name.
+namespace System.Traits;
+
+/// `==` and `!=` compare contents.
+public abstract class Eq { }
+/// `<`, `<=`, `>` and `>=` compare members in order.
+public abstract class Ord { }
+/// Contents decide the hash, so the type can be a key.
+public abstract class Hash { }
+/// `ToString()` and `$"{x}"` write the contents.
+public abstract class Show { }
+/// `Clone()` duplicates the contents.
+public abstract class Clone { }

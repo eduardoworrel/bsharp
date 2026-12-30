@@ -220,6 +220,7 @@ internal sealed class PageRenderer
             case NodeKind.Item: a.Add(new Attribute("aria-current", n.Checked ? "true" : "false")); break;
             case NodeKind.Input or NodeKind.TextArea:
                 if (n.Kind == NodeKind.Input) a.Add(new Attribute("type", n.Secret ? "password" : "text"));
+                else a.Add(new Attribute("rows", $"{Math.Max(1, n.Rows)}"));
                 if (n.Extra.Length > 0) { a.Add(new Attribute("placeholder", n.Extra.Clone())); a.Add(new Attribute("aria-label", n.Extra.Clone())); }
                 else if (n.Key.Length > 0) a.Add(new Attribute("aria-label", n.Key.Clone()));
                 if (n.AutoFocus) a.Add(new Attribute("autofocus", ""));

@@ -1,0 +1,24 @@
+namespace System.UI;
+
+using System.Collections.Generic;
+using System.Tty;
+
+/// Runs an app wherever the program is: in a page, in a terminal or in a window.
+public static class UiApp
+{
+    /// In a browser the app takes the page. Elsewhere it takes the terminal, or opens a window when there is no
+    /// terminal, as when the program is started from the desktop. The arguments `--window` and `--terminal` choose one.
+    public static void Run<[Owned] M>(move App<M> app, string title, int width = 900, int height = 640)
+    {
+        if (WebApp.IsAvailable) { WebApp.Run(move app); return; }
+        bool window = !SystemTerminal.Native.IsTerminal();
+        var arguments = new HostEnvironment().Arguments();
+        foreach (var a in arguments)
+        {
+            if (a == "--window") window = true;
+            if (a == "--terminal") window = false;
+        }
+        if (!window) TerminalApp.Run(move app);
+        else if (!WindowApp.Run(move app, title, width, height)) Console.WriteLine("This program needs a terminal or a screen.");
+    }
+}

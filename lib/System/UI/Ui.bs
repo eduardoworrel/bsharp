@@ -215,9 +215,12 @@ public struct Ui<[Owned] M>
         Editor(NodeKind.Input, key, value, move change, placeholder, false, default);
         Tree.Nodes[Tree.Nodes.Count - 1].Secret = true;
     }
-    /// Several lines of text.
-    public mut void TextArea(string key, string value, move TextMessage<M> change, string placeholder = "", Style style = default)
-        => Editor(NodeKind.TextArea, key, value, move change, placeholder, false, style);
+    /// Several lines of text. `rows` is how many are visible, unless the style says a height.
+    public mut void TextArea(string key, string value, move TextMessage<M> change, string placeholder = "", Style style = default, int rows = 5)
+    {
+        Editor(NodeKind.TextArea, key, value, move change, placeholder, false, style);
+        Tree.Nodes[Tree.Nodes.Count - 1].Rows = rows;
+    }
     private mut void Editor(NodeKind kind, string key, string value, move TextMessage<M> change, string placeholder, bool focus, Style style)
     {
         int handler = Texts.Add(move change);

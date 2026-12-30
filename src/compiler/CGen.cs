@@ -17,6 +17,9 @@ public sealed partial class CGen
     private readonly Dictionary<ISymbol, Ty> _staticFields = new(SymbolEqualityComparer.Default);
     private int _next;
 
+    /// <summary>C name and B# name of every generated function.</summary>
+    public IEnumerable<(string C, string Name)> FunctionNames => _functions.Select(f => (f.Value, f.Key.Def.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat)));
+
     public CGen(Func<IMethodSymbol, MirBody?> bodies, List<Diag> diags, bool lines) { _bodies = bodies; _diags = diags; _lines = lines; }
 
     // ---- program ----
@@ -83,7 +86,8 @@ public sealed partial class CGen
         {
             var body = _bodies(m.Def);
             if (body is null) { Errors.Add($"`{m.Def.ToDisplayString()}` has no body"); _code.Append($"static {head} {{ __builtin_trap(); }}\n"); return; }
-            new Body(this, body, m.Map, name).Write(head);
+            if (body.IsIterator) new Body(this, body, m.Map, name).WriteIterator(head, ret);
+            else new Body(this, body, m.Map, name).Write(head);
         });
         return name;
     }
@@ -127,6 +131,7 @@ public sealed partial class CGen
         public void Write(string head)
         {
             g._emitted.Add((name, body, map));
+            Position(BodySyntax());
             _sb.Append("static ").Append(head).Append(" {\n");
             int declarations = _sb.Length;
             foreach (var l in body.Locals)
@@ -141,29 +146,89 @@ public sealed partial class CGen
                     continue;
                 }
                 if (l.Ty.Kind == TyKind.Void) continue;
-                _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? " // " + l.Name : "")}\n");
+                _sb.Append($"  {C(l.Ty)} l{l.Index} = {Zero(T(l.Ty))};{(l.Kind == LocalKind.Var ? $" /* {l.Name} */" : "")}\n");
             }
-            Position(declarations, BodySyntax(), false);
+            Blocks();
+            Position(BodySyntax(), true);
+            _sb.Append("}\n").Insert(declarations, _decls);
+            Finish();
+        }
+
+        /// <summary>
+        /// Adds the function to the program. The C compiler adds one to the line at every line break,
+        /// so what comes from one line of B# stays in one line of C.
+        /// </summary>
+        private void Finish()
+        {
+            if (!g._lines) { g._code.Append(_sb); return; }
+            bool open = false;
+            foreach (var l in _sb.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                bool directive = l[0] == '#';
+                if (directive && open) g._code.Append('\n');
+                g._code.Append(l).Append(directive ? '\n' : ' ');
+                open = !directive;
+            }
+            g._code.Append("\n#line 1 \"<generated>\"\n");
+        }
+
+        private readonly List<TYield> _yields = [];
+
+        /// <summary>
+        /// An iterator becomes an object that keeps its variables, and a function that runs from one `yield` to the next. Called without a slot,
+        /// that function leaves from where it stopped, freeing what is alive there.
+        /// </summary>
+        public void WriteIterator(string head, Ty seq)
+        {
+            g._emitted.Add((name + "_next", body, map));
+            var item = T(body.ReturnTy);
+            var (frame, next) = ("struct fr_" + name, name + "_next");
+            var locals = body.Locals.Where(l => l.Ty.Kind != TyKind.Void).ToList();
+            foreach (var l in locals) C(l.Ty);
+            g._protos.Append($"static bool {next}(bs_obj* self, {g.C(item)}* slot);\n");
+            Blocks();
+            Position(BodySyntax(), true);
+            var entry = string.Concat(_yields.Select((y, i) => $"    case {i}: if (slot) goto B{y.Resume.Id}; else goto B{y.Abandon.Id};\n"));
+            // Variables and closure frames live in the object, under the names the code already uses.
+            var kept = _decls.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(d => d.Trim().TrimEnd(';')).Select(d => (Type: d[..d.LastIndexOf(' ')], Name: d[(d.LastIndexOf(' ') + 1)..]))
+                .Concat(locals.Select(l => (Type: C(l.Ty), Name: "l" + l.Index))).ToList();
+            g._data.Append($"{frame} {{ {g.ObjectStruct(seq)} base; int32_t state; {string.Concat(kept.Select(k => $"{k.Type} {k.Name}_; "))}}};\n");
+            g._code.Append(string.Concat(kept.Select(k => $"#define {k.Name} (f->{k.Name}_)\n")))
+                .Append($"static bool {next}(bs_obj* self, {g.C(item)}* slot) {{\n  {frame}* f = (void*)self;\n  switch (f->state) {{\n{entry}    default: return false;\n  }}\n");
+            _sb.Append("}\n");
+            Finish();
+            g._code.Append(string.Concat(kept.Select(k => $"#undef {k.Name}\n")))
+                .Append($"static void {name}_drop(bs_obj* o) {{ {next}(o, 0); {g.ObjectDrop(seq)}(o); }}\n");
+            var slots = g.Slots(seq).Select(s => s.Impl is { } m ? "(void*)" + g.Function(m) : s.Root.Name == "Advance" ? "(void*)" + next : s.Root.Name == "ToString" ? "(void*)" + g.ObjectShow(seq) : "0");
+            g._data.Append($"static void {name}_drop(bs_obj* o);\nconst bs_type it_{name} = {{ {CStr(seq.ToString())}, sizeof({frame}), {name}_drop, {g.TypeInfo(seq)}, 0, 0, {{ {string.Join(", ", slots)} }} }};\n");
+            var init = locals.Where(l => l.Kind == LocalKind.Param).Select(l => l.Index <= body.ParamCount ? $" f->l{l.Index}_ = l{l.Index};"
+                : $" f->l{l.Index}_ = svc{body.Needs.IndexOf(body.Needs.First(n => SymbolEqualityComparer.Default.Equals(n.Def, l.Symbol)))};");
+            g._code.Append($"static {head} {{ {frame}* f = (void*)bs_new(&it_{name});{string.Concat(init)} return (bs_obj*)f; }}\n");
+        }
+
+        private void Blocks()
+        {
             foreach (var b in Reachable())
             {
                 _sb.Append($"B{b.Id}:;\n");
-                foreach (var s in b.Stmts) { int from = _sb.Length; Statement(s); Position(from, s.At, s is SDrop or SDead); }
-                int term = _sb.Length;
+                foreach (var s in b.Stmts) { Position(s.At, s is SDrop or SDead); Statement(s); }
+                Position(b.Term?.At, b.Term is TReturn);
                 _sb.Append("  ").Append(b.Term switch
                 {
                     TGoto t => $"goto B{t.To.Id};",
                     TBranch t => $"if ({Op(t.Cond)}) goto B{t.Then.Id}; else goto B{t.Else.Id};",
+                    TReturn when body.IsIterator => "f->state = -1; return false;",
+                    TYield y => Yield(y),
                     TReturn => body.ReturnTy.Kind == TyKind.Void ? "return;" : "return l0;",
                     _ => "__builtin_unreachable();",
                 }).Append('\n');
-                Position(term, b.Term?.At, b.Term is TReturn);
             }
-            int close = _sb.Length;
-            _sb.Append("}\n");
-            Position(close, BodySyntax(), true);
-            if (g._lines) _sb.Append("#line 1 \"<generated>\"\n");
-            _sb.Insert(declarations, _decls);
-            g._code.Append(_sb);
+        }
+
+        private string Yield(TYield y)
+        {
+            _yields.Add(y);
+            return y.First ? "__builtin_unreachable();" : $"*slot = {g.Take(T(body.ReturnTy), "l0")}; f->state = {_yields.Count - 1}; return true;";
         }
 
         private IEnumerable<Block> Reachable()
@@ -181,24 +246,21 @@ public sealed partial class CGen
         }
 
         private SyntaxNode? _last;
+        private string? _file;
         private SyntaxNode? BodySyntax() => body.Method is null ? null : SymbolFacts.Syntax(body.Method);
 
-        /// <summary>
-        /// Gives every C line written since <paramref name="from"/> the position of the code it came from: without a directive of its own,
-        /// each line would count one more than the previous. Cleanups belong to the closing brace of their block.
-        /// </summary>
-        private void Position(int from, SyntaxNode? at, bool end)
+        /// <summary>Gives the C written from here on the position of the code it comes from. Cleanups belong to the closing brace of their block.</summary>
+        private void Position(SyntaxNode? at, bool end = false)
         {
-            if (!g._lines || _sb.Length == from) return;
+            if (!g._lines) return;
             // A constructor nobody wrote has no syntax: what is not in an initializer belongs to the one before, or to the type.
             if (at is null) (at, end) = (_last ?? (body.Method?.ContainingType is { } t ? SymbolFacts.Syntax(t) : null), false);
             if (at is null) return;
             _last = at;
             var p = at.SyntaxTree.GetLineSpan(at.Span);
-            var line = $"#line {(end ? p.EndLinePosition.Line : p.StartLinePosition.Line) + 1} {CStr(p.Path)}\n";
-            var lines = _sb.ToString(from, _sb.Length - from).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            _sb.Length = from;
-            foreach (var l in lines) _sb.Append(line).Append(l).Append('\n');
+            int line = (end ? p.EndLinePosition.Line : p.StartLinePosition.Line) + 1;
+            _sb.Append(p.Path == _file ? $"#line {line}\n" : $"#line {line} {CStr(p.Path)}\n");
+            _file = p.Path;
         }
 
         public static string Zero(Ty t) => t.Kind switch
@@ -504,7 +566,7 @@ public sealed partial class CGen
                 case "$compareTo": return g.Compare(A(0), Lvalue(n.Args[0]), Lvalue(n.Args[1]));
             }
             if (n.Name[0] == '$') { g.Errors.Add($"extern method without an implementation: {n.Name[1..]}"); return ZeroValue(ty); }
-            if (!n.Name.StartsWith("bs_") && g._made.Add("native " + n.Name))
+            if ((!n.Name.StartsWith("bs_") || n.Name.StartsWith("bs_perf_")) && g._made.Add("native " + n.Name))
                 g._protos.Append($"extern {g.C(ty)} {n.Name}({string.Join(", ", n.Args.Select(a => C(a.Ty)).DefaultIfEmpty("void"))});\n");
             return $"{n.Name}({string.Join(", ", n.Args.Select(a => T(a.Ty) is { Kind: TyKind.Ref } ? Op(a) : Op(a)))})";
         }
@@ -554,12 +616,13 @@ public sealed partial class CGen
             {
                 _closures[c.Body] = fn = "closure_" + ++g._next;
                 var ps = c.Body.Locals.Skip(1).Take(c.Body.ParamCount).Select((l, i) => $"{C(l.Ty)} l{i + 1}");
-                var head = $"{C(c.Body.ReturnTy)} {fn}({string.Join(", ", ps)})";
+                var head = $"{C(c.Body.Sequence ?? c.Body.ReturnTy)} {fn}({string.Join(", ", ps)})";
                 foreach (var cap in c.Body.Captures) C(cap.Ty);
                 g._protos.Append($"static {head};\n");
                 // Emitted before the function that creates the closure, so the layout is known to both.
                 g._data.Append($"struct env_{fn} {{ bs_fn h; {string.Concat(c.Body.Captures.Select((x, i) => $"{C(x.Ty)} c{i}; "))}}};\n");
-                new Body(g, c.Body, map, fn).Write(head);
+                if (c.Body.IsIterator) new Body(g, c.Body, map, fn).WriteIterator(head, T(c.Body.Sequence!));
+                else new Body(g, c.Body, map, fn).Write(head);
                 if (c.OnHeap && c.Body.Captures.Count > 0)
                     g._code.Append($"static void drop_{fn}(bs_fn* f) {{ struct env_{fn}* e = (void*)f; (void)e; {string.Concat(c.Body.Captures.Select((x, i) => T(x.Ty).NeedsDrop ? g.Drop(T(x.Ty), "&e->c" + i) + "; " : ""))}}}\n");
             }

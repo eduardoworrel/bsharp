@@ -88,6 +88,13 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 - Generated C has a `#line` before every line. `CGen.DebugMap` writes what LLDB cannot know: B# names, types, field offsets, scopes and one-line properties. `CGen.LayoutChecks` makes the C compiler confirm the offsets.
 - `DebugAdapter` is a DAP server for the editor and a DAP client of `lldb-dap`. `Inspector` reads values from memory and `Evaluator` evaluates expressions; neither runs code of the program. A new collection needs a case in `Inspector.Sequence` or `ShowCore` to be shown by its contents.
 
+## System services, cryptography and TLS
+
+- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio*.c`.
+- `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
+- The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
+- TLS runs over memory. `lib/System/Net/Security/Tls.bs` moves the bytes between the engine and any `Connection`, so waits, timeouts and cancellation are those of the connection.
+
 ## Commands
 
 ```

@@ -70,10 +70,16 @@ public sealed partial class Lowering
 
     private void AddSignature()
     {
-        NewLocal("$ret", Signature.ReturnTy(_method), LocalKind.Return);
+        NewReturn(Signature.ReturnTy(_method));
         if (Signature.ThisTy(_method) is { } t) _this = NewLocal("this", t, LocalKind.Param);
         foreach (var p in _method.Parameters) _vars[p] = NewLocal(p.Name, Signature.ParamTy(p), LocalKind.Param, p);
         _body.ParamCount = _body.Locals.Count - 1;
+    }
+
+    private void NewReturn(Ty ty)
+    {
+        if (_method.IsIterator()) _body.Sequence = ty;
+        NewLocal("$ret", _body.Sequence?.Args[0] ?? ty, LocalKind.Return);
     }
 
     private bool LowerRoot()
@@ -85,6 +91,7 @@ public sealed partial class Lowering
 
         var syntax = SymbolFacts.Syntax(_method);
         _at = syntax;
+        if (_body.IsIterator) Suspend(first: true);
         if (_method.MethodKind == MethodKind.Constructor && !_method.IsStatic) LowerConstructor(syntax);
         else
         {
@@ -107,6 +114,16 @@ public sealed partial class Lowering
         _cur = _exit;
         Terminate(new TReturn());
         return true;
+    }
+
+    private void Suspend(bool first)
+    {
+        Block resume = NewBlock(), abandon = NewBlock();
+        Terminate(new TYield(resume, abandon, first));
+        _cur = abandon;
+        CleanupTo(0, false);
+        Goto(_exit);
+        _cur = resume;
     }
 
     private void LowerBody(IOperation op)

@@ -1,2 +1,1 @@
-using BSharp;
-return Driver.Main(args);
+return BSharp.Cli.Main(args);

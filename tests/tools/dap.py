@@ -11,18 +11,21 @@ DIR = os.path.realpath(tempfile.mkdtemp(prefix="bsharp-dap"))
 class Session:
     count = 0
 
-    def __init__(self, text, breaks=(), functions=(), filters=("panic",), **launch):
+    def __init__(self, text, breaks=(), functions=(), filters=("panic",), name="main.bs", others={}, **launch):
+        """`text` goes to a file called `name`; `others` are more files, by path."""
         Session.count += 1
-        os.makedirs(f"{DIR}/t{Session.count}")
-        self.path = f"{DIR}/t{Session.count}/main.bs"
-        open(self.path, "w").write(text)
+        self.dir = f"{DIR}/t{Session.count}"
+        self.path = f"{self.dir}/{name}"
+        for file, content in {**others, name: text}.items():
+            os.makedirs(os.path.dirname(f"{self.dir}/{file}"), exist_ok=True)
+            open(f"{self.dir}/{file}", "w").write(content)
         self.lines = {l.split("//@")[1].strip(): i + 1 for i, l in enumerate(text.split("\n")) if "//@" in l}
-        self.stream = Stream(["dap"])
+        self.stream = Stream(["dap"], cwd=self.dir)
         self.seq = 0
         self.output = ""
         self.events = []
         self.capabilities = self.request("initialize", {"adapterID": "bsharp"})
-        launched = self.send("launch", {"program": self.path, "cwd": DIR, **launch})
+        launched = self.send("launch", {"program": self.path, "cwd": self.dir, **launch})
         first = self.until(lambda m: m.get("event") == "initialized" or m.get("request_seq") == launched and not m["success"])
         self.error = first.get("message")
         if self.error:
@@ -43,7 +46,7 @@ class Session:
             if wanted(m):
                 return self.events.pop(i)
         while True:
-            m = self.stream.receive(15)
+            m = self.stream.receive()
             if TRACE:
                 print(json.dumps(m)[:600], file=sys.stderr)
             if m.get("event") == "output":
@@ -402,6 +405,67 @@ def debugs_one_test(_):
     equal("8", s.values()["r"])
     equal(0, s.go().end())
     assert "ok   doubles" in s.output and "other" not in s.output, s.output
+
+
+@test
+def steps_inside_an_iterator(_):
+    s = Session("""static Seq<int> Squares(int count)
+{
+    int total = 0;
+    for (int i = 1; i <= count; i++)
+    {
+        total += i * i; //@ a
+        yield return total; //@ b
+    }
+}
+int sum = 0;
+foreach (var n in Squares(3)) sum += n;
+Console.WriteLine(sum);
+""", ["a"])
+    equal("a", s.stop())
+    equal("Squares", s.stack[0]["name"])
+    equal({"count": "3", "total": "0", "i": "1"}, s.values())
+    equal("b", s.go("next").stop())
+    equal("1", s.eval("total"))
+    equal("a", s.go().stop())
+    equal(("1", "2"), (s.values()["total"], s.values()["i"]))
+    s.request("setBreakpoints", {"source": {"path": s.path}, "breakpoints": []})
+    equal(0, s.go().end())
+    assert "20\n" in s.output, s.output
+
+
+PACKAGES = {
+    "bsharp.toml": '[workspace]\nmembers = ["app", "geo"]\n',
+    "app/bsharp.toml": '[package]\nname = "app"\n\n[dependencies]\ngeo = { path = "../geo" }\n',
+    "geo/bsharp.toml": '[package]\nname = "geo"\n',
+    "app/src/main.bs": "Console.WriteLine(Area(3));\n",
+    "app/src/area.bs": "static int Area(int side) => new Square(side).Area();\n",
+    "app/tests/area.bs": 'test "area" { Assert.Equal(9, Area(3)); }\ntest "other" { Assert.Equal(1, 1); }\n',
+}
+SQUARE = "public class Square(int side)\n{\n    public int Area()\n    {\n        int area = side * side;\n        return area; //@ a\n    }\n}\n"
+
+
+@test
+def debugs_a_package_with_its_dependencies(_):
+    for program in ["app/src/area.bs", "app", "."]:
+        s = Session(SQUARE, ["a"], name="geo/src/square.bs", others=PACKAGES, program=f"{DIR}/t{Session.count + 1}/{program}")
+        assert not s.error, s.error + s.output
+        equal("a", s.stop())
+        equal(["Square.Area", "Area", "program"], [f["name"] for f in s.stack])
+        equal("9", s.values()["area"])
+        equal(0, s.go().end())
+        assert "9\n" in s.output, s.output
+
+
+@test
+def debugs_a_test_of_a_package(_):
+    s = Session(SQUARE, ["a"], name="geo/src/square.bs", others=PACKAGES, program=f"{DIR}/t{Session.count + 1}/app/tests/area.bs", test="area")
+    assert not s.error, s.error + s.output
+    s.stop()
+    equal('test "area"', s.stack[-1]["name"])
+    equal(0, s.go().end())
+    s = Session(SQUARE, name="geo/src/square.bs", others=PACKAGES)
+    assert "no program to debug" in s.error, s.error
 
 
 @test

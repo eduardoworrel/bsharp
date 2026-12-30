@@ -1,0 +1,64 @@
+namespace System.UI;
+
+using System.Runtime.CompilerServices;
+
+[Flags] public enum TextLook { None = 0, Bold = 1, Italic = 2, Mono = 4 }
+
+/// Pixels to draw on. Shapes have smooth edges; text uses the fonts that come with the library, and those of the system for other scripts.
+/// Colours must be RGB or palette entries: roles are for `View`.
+public sealed class Picture
+{
+    private long _handle;
+    public int Width { get; private set; }
+    public int Height { get; private set; }
+
+    public Picture(int width, int height)
+    {
+        Width = Math.Max(1, width);
+        Height = Math.Max(1, height);
+        _handle = Native.New(Width, Height);
+    }
+    private Picture(int width, int height, long handle) { Width = width; Height = height; _handle = handle; }
+    public Picture Clone() => new Picture(Width, Height, Native.Copy(_handle));
+    ~Picture() { Native.Free(_handle); }
+
+    internal long Handle => _handle;
+    private static int Bits(Color c, double opacity) => unchecked((int)((uint)(Math.Max(0.0, Math.Min(1.0, opacity)) * 255.0 + 0.5) << 24 | c.ToRgb()));
+
+    /// Limits drawing to an area; right and bottom are outside it.
+    public mut void Clip(int left, int top, int right, int bottom) => Native.Clip(_handle, left, top, right, bottom);
+    public mut void NoClip() => Native.Clip(_handle, 0, 0, Width, Height);
+    public mut void Fill(int x, int y, int width, int height, Color color, double opacity = 1.0) => Native.Rect(_handle, x, y, width, height, Bits(color, opacity));
+    /// A box with round corners.
+    public mut void Box(double x, double y, double width, double height, double radius, Color color, double opacity = 1.0)
+        => Native.Box(_handle, x, y, width, height, radius, 0.0, Bits(color, opacity));
+    /// The edge of a box, drawn on the inside.
+    public mut void Outline(double x, double y, double width, double height, double radius, double thickness, Color color, double opacity = 1.0)
+        => Native.Box(_handle, x, y, width, height, radius, Math.Max(0.1, thickness), Bits(color, opacity));
+    public mut void Circle(double x, double y, double radius, Color color, double opacity = 1.0) => Box(x - radius, y - radius, radius * 2.0, radius * 2.0, radius, color, opacity);
+    public mut void Line(double x1, double y1, double x2, double y2, double thickness, Color color, double opacity = 1.0)
+        => Native.Line(_handle, x1, y1, x2, y2, thickness, Bits(color, opacity));
+    /// `y` is the line the letters stand on.
+    public mut void Text(double x, double y, string text, double size, Color color, TextLook look = TextLook.None, double opacity = 1.0)
+        => Native.Text(_handle, x, y, text, size, (int)look, Bits(color, opacity));
+    public static double TextWidth(string text, double size, TextLook look = TextLook.None) => Native.TextWidth(text, size, (int)look);
+
+    public Color At(int x, int y) => Color.Hex((uint)Native.Pixel(_handle, x, y));
+    /// Writes a PNG file. False when it could not.
+    public bool Save(string path) => Native.Save(_handle, path);
+
+    private static class Native
+    {
+        [Native("bs_gfx_new")] internal static extern long New(int width, int height);
+        [Native("bs_gfx_copy")] internal static extern long Copy(long picture);
+        [Native("bs_gfx_free")] internal static extern void Free(long picture);
+        [Native("bs_gfx_clip")] internal static extern void Clip(long picture, int l, int t, int r, int b);
+        [Native("bs_gfx_rect")] internal static extern void Rect(long picture, int x, int y, int w, int h, int color);
+        [Native("bs_gfx_box")] internal static extern void Box(long picture, double x, double y, double w, double h, double radius, double stroke, int color);
+        [Native("bs_gfx_line")] internal static extern void Line(long picture, double x1, double y1, double x2, double y2, double thickness, int color);
+        [Native("bs_gfx_text")] internal static extern void Text(long picture, double x, double y, string text, double size, int style, int color);
+        [Native("bs_gfx_text_width")] internal static extern double TextWidth(string text, double size, int style);
+        [Native("bs_gfx_pixel")] internal static extern int Pixel(long picture, int x, int y);
+        [Native("bs_gfx_save")] internal static extern bool Save(long picture, string path);
+    }
+}

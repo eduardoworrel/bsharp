@@ -137,7 +137,7 @@ public sealed partial class CGen
             if (l.Kind is LocalKind.Return or LocalKind.Temp || l.Ty.Kind == TyKind.Void || body.IsClosure && l.Index == 1 && l.Symbol is null || !Written(l.Name)) continue;
             bool service = l.Index > body.ParamCount && l.Kind == LocalKind.Param;
             w.WriteStartObject();
-            w.WriteString("c", "l" + l.Index);
+            w.WriteString("c", body.IsIterator ? $"f->l{l.Index}_" : "l" + l.Index); // an iterator keeps its variables in an object
             w.WriteString("name", service ? l.Symbol!.Name : l.Name);
             w.WriteNumber("type", type(l.Ty.Subst(map)));
             w.WriteString("kind", service ? "service" : l.Name == "this" ? "this" : l.Kind == LocalKind.Param ? "parameter" : "local");

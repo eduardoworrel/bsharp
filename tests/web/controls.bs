@@ -1,4 +1,4 @@
-// Driven by eng/run-web.mjs in a real browser.
+// Driven by eng/run-web.mjs in a real browser; also runs in a terminal and in a window.
 using System.UI;
 
 enum Ev { Name(string Text), Note(string Text), Volume(double Value), Flip, Send, Tick, Shuffle, Pick(int Index), Load(string Address), Loaded(Response Response), Work, Worked(int Sum), Crash, Later, Key, Bye, Toggle, Focus }
@@ -80,4 +80,4 @@ class Controls : App<Ev>
     }
 }
 
-WebApp.Run(new Controls());
+UiApp.Run(new Controls(), "Controls", 560, 640);
