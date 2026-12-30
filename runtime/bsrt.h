@@ -79,18 +79,24 @@ void* bs_array(int64_t count, size_t size);
 
 static inline bs_obj* bs_new(const bs_type* t) { bs_obj* o = bs_alloc((int64_t)t->size); o->type = t; return o; }
 
-static inline void bs_str_drop(bs_str* s) { if (s->cap) bs_free(s->p); *s = (bs_str){0}; }
-static inline bs_str bs_str_take(bs_str* s) { bs_str v = *s; *s = (bs_str){0}; return v; }
-static inline bs_obj* bs_obj_take(bs_obj** o) { bs_obj* v = *o; *o = 0; return v; }
+// Inlined in optimised programs whatever the size of the caller.
+#ifdef __OPTIMIZE__
+#define BS_INLINE inline __attribute__((always_inline))
+#else
+#define BS_INLINE inline
+#endif
+static BS_INLINE void bs_str_drop(bs_str* s) { if (s->cap) bs_free(s->p); *s = (bs_str){0}; }
+static BS_INLINE bs_str bs_str_take(bs_str* s) { bs_str v = *s; *s = (bs_str){0}; return v; }
+static BS_INLINE bs_obj* bs_obj_take(bs_obj** o) { bs_obj* v = *o; *o = 0; return v; }
 static inline bs_fn* bs_fn_take(bs_fn** f) { bs_fn* v = *f; *f = 0; return v; }
-static inline void bs_obj_drop(bs_obj** p) {
+static BS_INLINE void bs_obj_drop(bs_obj** p) {
     bs_obj* o = *p;
     if (!o) return;
     *p = 0;
     if (o->type->drop) o->type->drop(o);
     bs_free(o);
 }
-static inline void bs_fn_drop(bs_fn** p) {
+static BS_INLINE void bs_fn_drop(bs_fn** p) {
     bs_fn* f = *p;
     *p = 0;
     if (f && f->drop) { f->drop(f); bs_free(f); }
