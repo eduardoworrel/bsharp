@@ -120,6 +120,7 @@ internal static class Support
             s.Append(named ? $"    public {name}(string name) : base($\"{message} (Parameter '{{name}}')\") {{ }}\n" : $"    public {name}(move string message) : base(move message) {{ }}\n");
             if (name == "ArgumentException") s.Append($"    public {name}(string message, string name) : base($\"{{message}} (Parameter '{{name}}')\") {{ }}\n");
             if (named) s.Append($"    public {name}(string name, string message) : base($\"{{message}} (Parameter '{{name}}')\") {{ }}\n");
+            if (name == "ArgumentOutOfRangeException") s.Append($"    public {name}(string name, string message, string value) : base($\"{{message}} (Parameter '{{name}}')\\nActual value was {{value}}.\") {{ }}\n");
             s.Append("}\n");
         }
         if (s_functions.Where(f => all.Contains(f.Key)).Select(f => f.Value.Text).ToList() is { Count: > 0 } functions)

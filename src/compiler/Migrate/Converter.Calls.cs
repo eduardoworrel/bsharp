@@ -24,16 +24,21 @@ internal sealed partial class Converter
     public override void Visit(SyntaxNode? n)
     {
         if (n is null) return;
+        // What is used as if it could not be null.
+        bool present = facts.Present.Contains(n), fails = facts.ErrorsOf(n).Count > 0;
+        if (present) Check("null", n, "this may be null: C# finds out with a `NullReferenceException`, and `!` ends the program");
+        if (present && !fails) Edits.After(n, "!");
         if (facts.Moved.Contains(n)) Edits.Before(n, "move ");
         if (facts.Lifted.TryGetValue(n, out var held)) { Edits.Replace(n, held); return; }
         if (facts.Cloned.Contains(n))
         {
-            bool loose = n is not (IdentifierNameSyntax or MemberAccessExpressionSyntax or InvocationExpressionSyntax or ElementAccessExpressionSyntax or ParenthesizedExpressionSyntax or LiteralExpressionSyntax or ThisExpressionSyntax);
+            bool loose = n is not (IdentifierNameSyntax or MemberAccessExpressionSyntax or MemberBindingExpressionSyntax or InvocationExpressionSyntax or ElementAccessExpressionSyntax or ParenthesizedExpressionSyntax or LiteralExpressionSyntax or ThisExpressionSyntax);
             if (loose) Edits.Before(n, "(");
-            Edits.After(n, loose ? ").Clone()" : ".Clone()");
+            Edits.After(n, (loose ? ")" : "") + (facts.Perhaps.Contains(n) ? "?.Clone()" : ".Clone()"));
         }
         if (facts.Iterated.Contains(n)) Edits.After(n, ".Iter()");
         if (n is ExpressionSyntax) Unwrap(n);
+        if (present && fails) Edits.After(n, "!");
         base.Visit(n);
     }
 
@@ -48,12 +53,25 @@ internal sealed partial class Converter
             Decide("errors", n, $"{Names(facts.ErrorsOf(n))} can leave this call, and the type of the function around it does not say so", "use a loop, or give back a `Result`");
             return;
         }
+        if (facts.Closed(n)) { Closed(n, facts.ErrorsOf(n)); return; }
         SyntaxNode outer = n.Parent is AwaitExpressionSyntax a ? a : n;
         while (outer.Parent is ParenthesizedExpressionSyntax) return_(ref outer);
-        bool tight = outer.Parent is MemberAccessExpressionSyntax or ElementAccessExpressionSyntax or ConditionalAccessExpressionSyntax || outer.Parent is ConditionalExpressionSyntax c && c.Condition == outer || _tight.Contains(outer) || _tight.Contains(n);
+        // `a?.F()?` asks for the error of the whole; in the middle of a chain there is no way to write it.
+        if (outer.AncestorsAndSelf().TakeWhile(x => x is ExpressionSyntax).OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault(c => c.WhenNotNull.Span.Contains(outer.Span) && c.WhenNotNull.Span.Start == outer.SpanStart) is { } chain && (chain.WhenNotNull != outer || chain.Parent is MemberAccessExpressionSyntax or ConditionalAccessExpressionSyntax))
+        {
+            Decide("errors", n, $"{Names(facts.ErrorsOf(n))} can leave this call, in the middle of a `?.` chain", "test for null first, and then call");
+            return;
+        }
+        bool tight = outer.Parent is MemberAccessExpressionSyntax or ElementAccessExpressionSyntax || outer.Parent is ConditionalAccessExpressionSyntax of && of.Expression == outer || outer.Parent is ConditionalExpressionSyntax c && c.WhenFalse != outer || _tight.Contains(outer) || _tight.Contains(n);
         if (tight) Edits.Before(n, "(");
         Edits.After(n, tight ? "?)" : "?");
         static void return_(ref SyntaxNode x) => x = x.Parent!;
+    }
+
+    /// <summary>An error that leaves a function whose form .NET settled, such as `ToString`.</summary>
+    private void Closed(SyntaxNode at, IEnumerable<INamedTypeSymbol> errors)
+    {
+        if (facts.Owner(at).Method is { } m && facts.Outside(m) is { } up) Decide("errors", at, $"{Names(errors)} can leave `{m.Name}`, and `{up.ContainingType.Name}.{up.Name}` does not let it fail", "give back something that says so, or check before the call");
     }
 
     public override void VisitObjectCreationExpression(ObjectCreationExpressionSyntax n) { Creation(n, n.Type); if (!_done.Remove(n)) base.VisitObjectCreationExpression(n); }
@@ -77,6 +95,7 @@ internal sealed partial class Converter
             else Decide("library", n, "a B# `StringBuilder` starts empty", "make it first, and then `Append` the text");
             return;
         }
+        if (t.Is("System.Text.StringBuilder") && m.Parameters is [{ Type.SpecialType: SpecialType.System_Int32 }] && model.GetConstantValue(n.ArgumentList!.Arguments[0].Expression) is var size && (size.HasValue || n.ArgumentList.Arguments[0].Expression.DescendantNodesAndSelf().All(x => x is not (InvocationExpressionSyntax or AssignmentExpressionSyntax or PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax)))) { DropArgument(n.ArgumentList.Arguments[0]); return; }
         if (Shapes.InSource(m) && facts.Fails(m).Count > 0)
         {
             if (MakerOf(m) is not { } maker) { if (facts.ErrorsOf(n).Count > 0) Decide("constructor", n, $"this constructor can fail with {Names(facts.Fails(m))}, and a constructor cannot give back an error", "call the function that takes its place"); }
@@ -90,11 +109,18 @@ internal sealed partial class Converter
         if (Support.IsException(full) || full == "System.Exception")
         {
             if (m.Parameters.Any(p => p.Type.Is("System.Exception"))) Decide("errors", n, "an error in B# has no inner exception", "put what matters of it in the message or in a member of your error type");
+            else if (t.Name == "ArgumentOutOfRangeException" && n.ArgumentList is { Arguments: [{ NameColon: null, Expression: var named }, { NameColon: null, Expression: var value }, { NameColon: null, Expression: var why }] } list)
+            {
+                Edits.Replace(list, "(", named.Span, ", ", why.Span, ", $\"{", value.Span, "}\")");
+                Shown(value);
+            }
             else if (full == "System.Exception" && m.Parameters.IsEmpty && n.ArgumentList is { } none) Edits.Replace(none, "(\"Exception of type 'System.Exception' was thrown.\")");
             return;
         }
         if (full.StartsWith("System.Collections.Generic.") && m.Parameters is [{ Type: var given }, ..] && n.ArgumentList is { Arguments: [{ Expression: var from }, ..] })
         {
+            // Text is compared by its characters in B#, as `Ordinal` does.
+            if (m.Parameters is [{ Type.Name: "IEqualityComparer" or "IComparer" }] && Symbol(from)?.Name is "Ordinal" && Symbol(from)!.ContainingType.Is("System.StringComparer")) { DropArgument((ArgumentSyntax)from.Parent!); return; }
             if (m.Parameters.Any(p => p.Type.Name is "IEqualityComparer" or "IComparer")) { Decide("library", n, $"a B# `{t.Name}` compares by the key's own rules, without a comparer", "use a key type of yours that implements `IEquatable` and `IHashable`, or `IComparable` for order"); return; }
             if (given.SpecialType == SpecialType.System_Int32) return;
             if (t.Name is "List" or "HashSet" && type != null && n.Initializer is null && Copies(t.TypeArguments[0], from, n))
@@ -234,7 +260,7 @@ internal sealed partial class Converter
         Pass(n, m);
         if (Shapes.InSource(m) || m.MethodKind == MethodKind.DelegateInvoke)
         {
-            if (m.IsAsync && !Waited(n)) Decide("async", n, "this task runs while the caller goes on", "`var task = fork F(x);` and later `(move task).Join()`");
+            if ((m.IsAsync || m.MethodKind == MethodKind.DelegateInvoke && IsTask(m.ReturnType)) && !Waited(n)) Decide("async", n, "this task runs while the caller goes on", "`var task = fork F(x);` and later `(move task).Join()`");
         }
         else if (!Known(n, m)) Listed(n, m);
         base.VisitInvocationExpression(n);
@@ -244,7 +270,8 @@ internal sealed partial class Converter
     {
         var p = n.Parent;
         while (p is ParenthesizedExpressionSyntax || p is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } || p is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } }) p = p.Parent;
-        return p is AwaitExpressionSyntax;
+        // Who gets the task waits for it.
+        return p is AwaitExpressionSyntax or ReturnStatementSyntax or ArrowExpressionClauseSyntax { Parent: MethodDeclarationSyntax } or LambdaExpressionSyntax;
     }
 
     /// <summary>.NET methods with another form in B#. False when the call stays as it is and only has to be looked at.</summary>
@@ -286,6 +313,7 @@ internal sealed partial class Converter
                 foreach (var a in args) Shown(a.Expression);
                 return true;
             case "System.String.Format" or "System.String.Concat" or "System.String.Join":
+                if (m.Name == "Concat" && args is [{ Expression: var parts0 }] && Type(parts0) is { SpecialType: not SpecialType.System_String } and not IArrayTypeSymbol) { Edits.Replace(name.Identifier, "Join"); Edits.Before(args[0], "\"\", "); }
                 if (m.Name == "Join" && m.Parameters[0].Type.SpecialType == SpecialType.System_Char) Edits.After(args[0], ".ToString()");
                 foreach (var a in args) if (!_dropped.Contains(a))
                     if (Type(a.Expression)?.SpecialType == SpecialType.System_String || Items(Type(a.Expression)) is not { } each) Shown(a.Expression);
@@ -432,6 +460,7 @@ internal sealed partial class Converter
     /// </summary>
     public override void VisitIfStatement(IfStatementSyntax n)
     {
+        if (Guard(n)) return;
         bool not = n.Condition is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression };
         if ((not ? Shapes.Bare(((PrefixUnaryExpressionSyntax)n.Condition).Operand) : Shapes.Bare(n.Condition)) is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var map } } call
             && call.ArgumentList.Arguments is [{ Expression: var key }, { Expression: DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax v } } result] && facts.Lookup(v) == call
@@ -582,7 +611,7 @@ internal sealed partial class Converter
         if (work is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } c } configured) { Edits.Replace(TextSpan.FromBounds(c.Expression.Span.End, configured.Span.End), ""); work = c.Expression; }
         Edits.Remove(n.AwaitKeyword);
         if (Shapes.Bare(work) is not InvocationExpressionSyntax call || Symbol(call) is not IMethodSymbol m) Decide("async", n, "this waits for a task that started before", "`var task = fork F(x);` starts it and `(move task).Join()` waits for it");
-        else if (!Shapes.InSource(m) && !m.ContainingType.Is("System.Threading.Tasks.Task")) Decide("async", n, $"`{m.ContainingType.Name}.{m.Name}` is not in B#", Library.Advice(m) ?? "a call in B# waits for its result: look for the same method without `Async`");
+        else if (!Shapes.InSource(m) && m.MethodKind != MethodKind.DelegateInvoke && !m.ContainingType.Is("System.Threading.Tasks.Task")) Decide("async", n, $"`{m.ContainingType.Name}.{m.Name}` is not in B#", Library.Advice(m) ?? "a call in B# waits for its result: look for the same method without `Async`");
         Visit(work);
     }
 
@@ -605,6 +634,7 @@ internal sealed partial class Converter
         else if (e is IdentifierNameSyntax && Symbol(e) is ILocalSymbol && !facts.Moved.Contains(e)) Edits.Before(e, "move ");
         if (at.Ancestors().TakeWhile(x => x is not MemberDeclarationSyntax and not LocalFunctionStatementSyntax).OfType<AnonymousFunctionExpressionSyntax>().Any())
             Decide("errors", at, "the type of this function does not say that it can fail", "give back a `Result`, or do it in a loop");
+        else if (facts.Closed(at)) Closed(at, facts.Thrown(at));
     }
     public override void VisitThrowStatement(ThrowStatementSyntax n) { Throw(n.ThrowKeyword, n.Expression, n); if (n.Expression is null || !_dropped.Contains(n.Expression)) base.VisitThrowStatement(n); }
     public override void VisitThrowExpression(ThrowExpressionSyntax n) { Throw(n.ThrowKeyword, n.Expression, n); base.VisitThrowExpression(n); }
@@ -638,6 +668,7 @@ internal sealed partial class Converter
     public override void VisitVariableDeclaration(VariableDeclarationSyntax n)
     {
         if (n.Parent is LocalDeclarationStatementSyntax && Type(n.Type) is INamedTypeSymbol { Name: "IEnumerable" or "IOrderedEnumerable" } && n.Variables is [{ Initializer: not null }] && !n.Type.IsVar) { Edits.Replace(n.Type, "var"); _dropped.Add(n.Type); }
+        foreach (var v in n.Variables) if (model.GetDeclaredSymbol(v) is ILocalSymbol x && facts.IsNullable(x) && !n.Type.IsVar && n.Type is not NullableTypeSyntax) { Edits.After(n.Type, "?"); break; }
         if (n.Variables is [var only] && model.GetDeclaredSymbol(only) is ILocalSymbol l && facts.MutLocal.Contains(l) && only.Initializer is { } from)
         {
             Edits.Before(n.Type, "mut ");
@@ -654,11 +685,24 @@ internal sealed partial class Converter
     public override void VisitReturnStatement(ReturnStatementSyntax n)
     {
         if (n.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "CompletedTask" } done && Type(done) is { } t && IsTask(t)) { Edits.Replace(TextSpan.FromBounds(n.ReturnKeyword.Span.End, done.Span.End), ""); return; }
+        // The function gives nothing back in B#, so the call stands alone.
+        if (n.Expression is InvocationExpressionSyntax call && facts.Owner(n) is ({ IsAsync: false, ReturnType: INamedTypeSymbol { Arity: 0 } own }, false) && IsTask(own) && n.Parent is BlockSyntax block)
+        {
+            Edits.Replace(TextSpan.FromBounds(n.ReturnKeyword.SpanStart, call.SpanStart), "");
+            if (block.Statements[^1] != n || block.Parent is not MethodDeclarationSyntax) Edits.After(n, " return;");
+        }
         base.VisitReturnStatement(n);
+    }
+
+    public override void VisitBinaryExpression(BinaryExpressionSyntax n)
+    {
+        if (facts.Guards.Contains(n.Right)) { Edits.Replace(TextSpan.FromBounds(n.Left.Span.End, n.Span.End), ""); Visit(n.Left); return; }
+        Binary(n);
     }
 
     public override void VisitExpressionStatement(ExpressionStatementSyntax n)
     {
+        if (Guard(n)) return;
         foreach (var (place, held) in facts.Lifted)
             if (n.Span.Contains(place.Span) && place.SyntaxTree == tree)
             {
@@ -690,5 +734,10 @@ internal sealed partial class Converter
 
     public override void VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax n) { Async(n); base.VisitSimpleLambdaExpression(n); }
     public override void VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax n) { Async(n); base.VisitParenthesizedLambdaExpression(n); }
-    private void Async(LambdaExpressionSyntax n) { if (n.AsyncKeyword.RawKind != 0) Decide("async", n, "a function that waits is an ordinary function in B#, and `Task` is not its result", "take `async` out, and start it with `fork` where it should run apart"); }
+    private void Async(LambdaExpressionSyntax n)
+    {
+        if (n.AsyncKeyword.RawKind == 0) return;
+        if (model.GetTypeInfo(n).ConvertedType.Is("System.Func")) Edits.Remove(n.AsyncKeyword);
+        else Decide("async", n, "a function that waits is an ordinary function in B#, and `Task` is not its result", "take `async` out, and start it with `fork` where it should run apart");
+    }
 }
