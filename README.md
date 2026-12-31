@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/eduardoworrel/bsharp/main/install.s
 irm https://raw.githubusercontent.com/eduardoworrel/bsharp/main/install.ps1 | iex          # Windows, in PowerShell
 ```
 
-The [notes of each version](https://github.com/eduardoworrel/bsharp/releases) say on which systems it was tested. [Start](docs/guide/start.md) also says how to build it from this repository.
+No version has been published yet, so these commands find nothing for now. Build it from this repository: [start](docs/guide/start.md) says how.
 
 ## Read
 
