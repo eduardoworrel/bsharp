@@ -18,7 +18,7 @@ internal static class HashCommands
     private static bool Make(mut Shard shard, Call c, mut Reply o)
     {
         bool wrong = false;
-        if (!Has(mut shard, c, mut wrong, mut o) && !wrong) shard.Items.Set(Bytes.Clone(c[1]), new Item(new Dictionary<byte[], byte[]>()));
+        if (!Has(mut shard, c, mut wrong, mut o) && !wrong) shard.Items.Set(Bytes.Clone(c[1]), new Item(new TextTable()));
         return !wrong;
     }
 
@@ -30,11 +30,7 @@ internal static class HashCommands
         ref var item = ref g.Value.Items[c[1]];
         if (item.Hash == null) return;
         int before = item.Hash.Count;
-        for (int i = 2; i < c.Count; i += 2)
-        {
-            ref var value = ref item.Hash.GetOrAddClone(c[i], new byte[0]);
-            if (value.Length == c[i + 1].Length) Bytes.Copy(c[i + 1], 0, mut value, 0, value.Length); else value = Bytes.Clone(c[i + 1]);
-        }
+        for (int i = 2; i < c.Count; i += 2) item.Hash.Set(c[i], c[i + 1], 0L);
         if (ok) o.Ok(); else o.Integer((long)(item.Hash.Count - before));
     }
 
@@ -43,7 +39,16 @@ internal static class HashCommands
         var g = c.Store.Lock(c[1]);
         if (!Make(mut g.Value, c, mut o)) return;
         ref var item = ref g.Value.Items[c[1]];
-        if (item.Hash != null) o.Flag(item.Hash.TryAdd(Bytes.Clone(c[2]), Bytes.Clone(c[3])));
+        if (item.Hash == null) return;
+        bool isNew = !item.Hash.Contains(c[2]);
+        if (isNew) item.Hash.Set(c[2], c[3], 0L);
+        o.Flag(isNew);
+    }
+
+    private static void SendField(TextTable hash, byte[] field, mut Reply o)
+    {
+        int at = hash.Find(field);
+        if (at >= 0) o.Bulk(hash.TextAt(at)); else o.Null();
     }
 
     public static void Get(Call c, mut Reply o)
@@ -52,7 +57,7 @@ internal static class HashCommands
         bool wrong = false;
         if (!Has(mut g.Value, c, mut wrong, mut o)) { if (!wrong) o.Null(); return; }
         var hash = g.Value.Items[c[1]].Hash;
-        if (hash != null && hash.Get(c[2]) is Some(var value)) o.Bulk(value); else o.Null();
+        if (hash != null) SendField(hash, c[2], mut o);
     }
 
     public static void MGet(Call c, mut Reply o)
@@ -65,7 +70,7 @@ internal static class HashCommands
         if (!there) { for (int i = 2; i < c.Count; i++) o.Null(); return; }
         var hash = g.Value.Items[c[1]].Hash;
         if (hash == null) return;
-        for (int i = 2; i < c.Count; i++) if (hash.Get(c[i]) is Some(var value)) o.Bulk(value); else o.Null();
+        for (int i = 2; i < c.Count; i++) SendField(hash, c[i], mut o);
     }
 
     public static void All(Call c, bool keys, bool values, mut Reply o)
@@ -78,7 +83,7 @@ internal static class HashCommands
         var hash = g.Value.Items[c[1]].Hash;
         if (hash == null) return;
         if (keys && values) o.Map(hash.Count); else o.Array(hash.Count);
-        foreach (var (field, value) in hash) { if (keys) o.Bulk(field); if (values) o.Bulk(value); }
+        for (int i = 0; i < hash.Size; i++) if (hash.IsUsed(i)) { if (keys) o.Bulk(hash.KeyAt(i)); if (values) o.Bulk(hash.TextAt(i)); }
     }
 
     public static void Remove(Call c, mut Reply o)
@@ -109,7 +114,7 @@ internal static class HashCommands
         var hash = g.Value.Items[c[1]].Hash;
         if (hash == null) return;
         if (!ofField) o.Integer((long)hash.Count);
-        else o.Integer(hash.Get(c[2]) is Some(var value) ? (long)value.Length : 0L);
+        else { int at = hash.Find(c[2]); o.Integer(at >= 0 ? (long)hash.TextAt(at).Length : 0L); }
     }
 
     public static void Exists(Call c, mut Reply o)
@@ -117,7 +122,14 @@ internal static class HashCommands
         var g = c.Store.Lock(c[1]);
         bool wrong = false;
         bool there = Has(mut g.Value, c, mut wrong, mut o);
-        if (!wrong) o.Flag(there && (g.Value.Items[c[1]].Hash?.ContainsKey(c[2]) ?? false));
+        if (!wrong) o.Flag(there && (g.Value.Items[c[1]].Hash?.Contains(c[2]) ?? false));
+    }
+
+    /// A copy of a field's text, or of `other` when it is not there.
+    private static byte[] FieldOr(TextTable? hash, byte[] field, byte[] other)
+    {
+        if (hash != null) { int at = hash.Find(field); if (at >= 0) return Bytes.Clone(hash.TextAt(at)); }
+        return Bytes.Clone(other);
     }
 
     public static void Increment(Call c, mut Reply o)
@@ -128,12 +140,13 @@ internal static class HashCommands
         bool wrong = false;
         bool there = Has(mut g.Value, c, mut wrong, mut o);
         if (wrong) return;
-        if (there && g.Value.Items[c[1]].Hash?.Get(c[2]) is Some(var old) && !Decimals.Read(old, mut value)) { o.Error("ERR hash value is not an integer"); return; }
+        byte[] old = there ? FieldOr(g.Value.Items[c[1]].Hash, c[2], "0"u8) : Bytes.Clone("0"u8);
+        if (!Decimals.Read(old, mut value)) { o.Error("ERR hash value is not an integer"); return; }
         if (!TextCommands.Add(value, by, mut value)) { o.Error(Say.Overflow); return; }
         if (!Make(mut g.Value, c, mut o)) return;
         ref var item = ref g.Value.Items[c[1]];
         if (item.Hash == null) return;
-        item.Hash.Set(Bytes.Clone(c[2]), Decimals.ToBytes(value));
+        item.Hash.Set(c[2], Decimals.ToBytes(value), 0L);
         o.Integer(value);
     }
 
@@ -144,15 +157,14 @@ internal static class HashCommands
         bool wrong = false;
         bool there = Has(mut g.Value, c, mut wrong, mut o);
         if (wrong) return;
-        byte[] old = Utf8.GetBytes("0");
-        if (there && g.Value.Items[c[1]].Hash?.Get(c[2]) is Some(var now)) old = Bytes.Clone(now);
+        byte[] old = there ? FieldOr(g.Value.Items[c[1]].Hash, c[2], "0"u8) : Bytes.Clone("0"u8);
         if (!TextCommands.IsFloat(old)) { o.Error("ERR hash value is not a float"); return; }
         if (TextCommands.AddFloat(old, c[3]) is not Some(var sum)) { o.Error("ERR increment would produce NaN or Infinity"); return; }
         if (!Make(mut g.Value, c, mut o)) return;
         ref var item = ref g.Value.Items[c[1]];
         if (item.Hash == null) return;
         o.Bulk(sum);
-        item.Hash.Set(Bytes.Clone(c[2]), Utf8.GetBytes(sum));
+        item.Hash.Set(c[2], Utf8.GetBytes(sum), 0L);
     }
 
     /// Answers every field at once, so the cursor is always 0.
@@ -185,8 +197,8 @@ internal static class HashCommands
         var hash = g.Value.Items[c[1]].Hash;
         if (hash == null) return;
         int n = 0;
-        foreach (var (field, value) in hash) if (Glob.Matches(pattern, field)) n++;
+        for (int i = 0; i < hash.Size; i++) if (hash.IsUsed(i) && Glob.Matches(pattern, hash.KeyAt(i))) n++;
         o.Array(values ? n * 2 : n);
-        foreach (var (field, value) in hash) if (Glob.Matches(pattern, field)) { o.Bulk(field); if (values) o.Bulk(value); }
+        for (int i = 0; i < hash.Size; i++) if (hash.IsUsed(i) && Glob.Matches(pattern, hash.KeyAt(i))) { o.Bulk(hash.KeyAt(i)); if (values) o.Bulk(hash.TextAt(i)); }
     }
 }

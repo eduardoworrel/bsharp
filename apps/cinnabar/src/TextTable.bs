@@ -1,6 +1,6 @@
 namespace Cinnabar;
 
-/// Keys and their texts. Key, text and end time are one block of bytes, as in the records of Garnet's store, and a place in the
+/// Keys and their texts: those of a shard, or the fields of a hash. Key, text and end time are one block of bytes, as in the records of Garnet's store, and a place in the
 /// table holds that block next to part of the key's hash. So finding a key and reading its text touches two places in memory.
 ///
 /// A record is: how many bytes the key has, in one byte or in four after `LongKey`; 8 bytes with the end time if `Timed`; key; text.

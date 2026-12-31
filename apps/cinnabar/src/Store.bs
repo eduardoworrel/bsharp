@@ -6,10 +6,10 @@ using System.Threading;
 public struct Item
 {
     public Queue<byte[]>? List;
-    public Dictionary<byte[], byte[]>? Hash;
+    public TextTable? Hash;
     public long Expires;
     public Item(move Queue<byte[]> list) { List = move list; }
-    public Item(move Dictionary<byte[], byte[]> hash) { Hash = move hash; }
+    public Item(move TextTable hash) { Hash = move hash; }
 }
 
 public enum Kind { None, Text, List, Hash }
