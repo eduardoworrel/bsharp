@@ -1,6 +1,6 @@
 # Handoff
 
-State of B# on 2026-12-31, 02:37 UTC, for someone who has never seen it. Main was at `2a6cdf4`. The 0.1.0 package is pinned to `7e196ec`, so it does not have what came later: faster JSON, strings and hash tables, and five C# gaps closed (`InterpolatedStringHandlerArgument`, tuples from `(view T, int)` to `(view T?, int)`, `yield` inside `scope` and `provide`, the `Memory.Replace` hint of BS1003, and the linear search of interface tables). Work may have gone on, so compare with `git log origin/main` before trusting a line here.
+State of B# on 2026-12-31, 03:46 UTC, for someone who has never seen it. Main was at `601c997`, which differs from the tested `2a6cdf4` only in documents. 0.1.0 is ready and, by choice of the owner, not published. The 0.1.0 package is pinned to `7e196ec`, so it does not have what came later: faster JSON, strings and hash tables, and five C# gaps closed (`InterpolatedStringHandlerArgument`, tuples from `(view T, int)` to `(view T?, int)`, `yield` inside `scope` and `provide`, the `Memory.Replace` hint of BS1003, and the linear search of interface tables). Work may have gone on, so compare with `git log origin/main` before trusting a line here.
 
 B# is C# with what sets the [Blood](https://github.com/anomalyco/blood) language apart. The code comes from Roslyn, and programs become C, then native code or WebAssembly, without a garbage collector. Read in this order: [README](README.md), [differences from C#](docs/differences.md), [architecture](docs/architecture.md), [guide](docs/guide/README.md).
 
@@ -16,7 +16,7 @@ Every item of the scope exists and has tests: the language, the compiler and run
 | Invalid ownership, undeclared services and broken refinements do not compile | Yes. The audit has no open case at cf5b782: none of its 324 programs misuses memory or crashes the compiler |
 | Memory tests show no leak and no use after free | Yes: suites `sanitize` and `sanitize-library` |
 | Each benefit of Blood has an example | Yes: `examples/README.md` |
-| Performance measured against C# and Blood | Yes: `bench/README.md`, measured at 566cda5. B# got faster since, and the tables do not show it |
+| Performance measured against C# and Blood | Yes: `bench/README.md`, measured at 5c215c2 |
 
 What ran where:
 
@@ -37,16 +37,27 @@ On that Mac:
 
 | Branch | What | Next step |
 |---|---|---|
-| `claude/project-thread-v5kjs5` (`12c65d1`) | The audit programs in `tests/audit`, with a runner and the results on cf5b782 | Decide whether it joins main |
+| `claude/project-thread-v5kjs5` (`0295ac6`) | The audit programs in `tests/audit`, with a runner and the results on cf5b782 | Decide whether it joins main |
+| `claude/project-thread-bprvtq` (`006d122`) | `eng/compare-letters.py`, which looks for differences between B# and HarfBuzz in the letter rules. It starts from an older main; the full suite was not run with it | Bring the file to main if the letter rules change again |
+| `claude/compiler-tools` (`8c7936d`) | Attack programs, benchmarks by phase and scratch tools of the compiler, in `eng/scratch/compiler` | Keep as a toolbox; not meant for main |
 
-Every other `claude/` branch is in main, except the one with this file.
+Every other `claude/` branch is in main, except the one with this file. On 2026-12-31 the authors of the compiler, tools, audit, interface, HTTP and guide work checked their machines and reported nothing useful left outside GitHub.
 
 ## What to do next
 
-1. Publish 0.1.0. It is built and tested at 7e196ec, and its [notes](docs/releases/0.1.0.md) are written, but there is no tag or release yet, so `install.sh`, `install.ps1` and `bsharp update` find nothing. A person has to publish it, with `gh` signed in: GitHub does not let Claude's cloud sessions create releases. Whoever has the prepared files runs their `publish.sh`; otherwise check out 7e196ec, run `eng/release.py` and create the release with the files of `out/release` and those notes.
-2. After publishing, install 0.1.0 from scratch with the commands of the README.
-3. Run the macOS package on a real Mac and the Windows package on real Windows. The commands are in [releasing.md](docs/releasing.md).
-4. Measure again on a quiet machine. The figures of `bench/README.md` put B# and Blood about level, in ms: words 71.6 and 73.2, JSON 94.4 and 87.7, trees 341 and 347. But the spreads were wide (51%, 62% and 33%).
+1. Publish 0.1.0, only when the owner asks for it. It is built and tested at 7e196ec, and its [notes](docs/releases/0.1.0.md) are written, but there is no tag or release, so `install.sh`, `install.ps1` and `bsharp update` find nothing. A person has to publish it, with `gh` signed in: GitHub does not let Claude's cloud sessions create releases. With the prepared `bsharp-0.1.0-release.tar`, this finds the file in the usual folders, checks it and publishes:
+
+   ```sh
+   p=$(find ~/Downloads ~/Desktop ~/Documents -maxdepth 3 -name 'bsharp-0.1.0-release*' 2>/dev/null | head -1)
+   if [ -z "$p" ]; then echo "File not found: download it again"
+   elif [ -d "$p" ]; then sh "$p/publish.sh"
+   else tar -xf "$p" -C ~/Downloads && sh ~/Downloads/bsharp-0.1.0-release/publish.sh; fi
+   ```
+
+   Without that file, check out 7e196ec, run `eng/release.py` and create the release with the files of `out/release` and those notes. To release the current main instead, make it a new version and run every suite: several have not run since 7e196ec, as the table above says.
+2. After publishing, install 0.1.0 from scratch with the commands of the README, and remove the README line that says no version is published.
+3. Test what never ran: the macOS package on a Mac, the Windows package on real Windows, and the Linux arm64 package on real arm64. So far there are only Wine, qemu and one build from source on a Mac. The commands are in [releasing.md](docs/releasing.md).
+4. Measure again on a quiet machine. Blood comes from a clone of its repository: `sh tools/install/install.sh --version 0.0.28 --root DIR`. The figures of `bench/README.md` put B# and Blood about level, in ms: words 71.6 and 73.2, JSON 94.4 and 87.7, trees 341 and 347. But the spreads were wide (51%, 62% and 33%).
 5. Add to `examples/rejected` a case of undeclared `needs` through an interface, of a borrow that leaves `provide`, and of the default value of a refined type. The compiler refuses all three now.
 6. Decide whether `tests/audit`, above, joins main, and publish the VS Code extension: it is not in the Marketplace.
 
