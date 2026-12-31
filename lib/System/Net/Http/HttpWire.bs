@@ -23,7 +23,15 @@ internal sealed class HttpWire
     private long _limit;
     private long _total;
     private bool _between;
+    // Most connections only bring short requests, and a server has many of them: the buffer grows with what comes at once.
+    private int _room = 2048;
 
+    private mut int Fill() fails IoError
+    {
+        int n = _in.Fill(mut Link, _room)?;
+        if (n >= _room && _room < 16384) _room *= 2;
+        return n;
+    }
     public HttpWire(move Connection link) { Link = move link; }
 
     /// Waits for at least one byte; false when the other side closed.
@@ -31,14 +39,14 @@ internal sealed class HttpWire
     {
         if (_in.Length > 0) return true;
         Link.ReadTimeout = limit;
-        return _in.Fill(mut Link)? > 0;
+        return Fill()? > 0;
     }
     /// Whether an idle connection still works: nothing should have arrived on it, not even its end.
     public mut bool IsQuiet()
     {
         if (_in.Length > 0) return false;
         Link.ReadTimeout = TimeSpan.Zero;
-        var r = _in.Fill(mut Link);
+        var r = Fill();
         return r.IsError && r.Error.Kind == IoErrorKind.TimedOut;
     }
 
@@ -61,7 +69,7 @@ internal sealed class HttpWire
                 }
             if (_in.Length > limit) fail TooLong();
             Link.ReadTimeout = Left(start, time);
-            if (_in.Fill(mut Link)? == 0)
+            if (Fill()? == 0)
             {
                 if (_in.Length == 0) return null;
                 fail new IoError(IoErrorKind.UnexpectedEnd, "read headers from", Link.Remote.ToString());
@@ -82,7 +90,7 @@ internal sealed class HttpWire
         {
             // Large reads skip the buffer.
             if (count >= 4096) return Link.Read(mut buffer, offset, count)?;
-            if (_in.Fill(mut Link)? == 0) return 0;
+            if (Fill()? == 0) return 0;
         }
         int n = Math.Min(count, _in.Length);
         Bytes.Copy(_in.Data, 0, mut buffer, offset, n);
@@ -103,7 +111,7 @@ internal sealed class HttpWire
                     return line;
                 }
             if (_in.Length > 8192) fail Broken("a chunk header is too long");
-            if (_in.Fill(mut Link)? == 0) fail new IoError(IoErrorKind.UnexpectedEnd, "read from", Link.Remote.ToString());
+            if (Fill()? == 0) fail new IoError(IoErrorKind.UnexpectedEnd, "read from", Link.Remote.ToString());
         }
     }
 

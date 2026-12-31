@@ -219,6 +219,7 @@ public sealed class HttpServer
     private static bool SkipBody(Shared<Mutex<HttpWire>> wire)
     {
         var g = wire.Value.Lock();
+        if (g.Value.BodyDone) return true;
         var buffer = new byte[8192];
         for (int total = 0; total < 262144; )
         {
