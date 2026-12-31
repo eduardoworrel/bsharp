@@ -54,3 +54,8 @@ body { background: var(--surface); color: var(--text); font: 15px/1.4 system-ui,
 #app .bs-link { color: var(--accent); }
 #app .bs-canvas { min-width: 160px; min-height: 64px; }
 #app .bs:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#app [data-drag] { cursor: grab; }
+#app [data-drag] > .bs-text { user-select: none; -webkit-user-select: none; }
+#app .bs-lifted { opacity: .35; }
+#app .bs-carried { position: fixed; z-index: 20; margin: 0; pointer-events: none; rotate: 1.5deg; box-shadow: 0 8px 24px rgb(0 0 0 / .3); }
+#app .bs-over { outline: 2px solid var(--accent); outline-offset: -1px; }

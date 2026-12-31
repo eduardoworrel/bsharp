@@ -1,0 +1,37 @@
+// What the page calls. Build with: bsharp build particles.bs world.bs --web --release -o site
+using System.UI;
+
+sealed class Particles : PageModule
+{
+    private World _world = new World(6, 1f, 0u);
+
+    public float[] Numbers => _world.Points;
+
+    public mut double Call(string name, double[] a)
+    {
+        switch (name)
+        {
+            case "start": _world = new World((int)a[0], (float)a[1], (uint)a[2]); break;
+            case "rules": _world.NewRules((uint)a[0]); break;
+            case "advance": _world.Advance((float)a[0], (float)a[1], (float)a[2]); break;
+            case "columns": return (double)_world.Columns;
+            case "rows": return (double)_world.Rows;
+        }
+        return 0.0;
+    }
+}
+
+test "the same seed gives the same world, and nobody leaves it"
+{
+    var a = new World(600, 1.5f, 7u);
+    var b = new World(600, 1.5f, 7u);
+    for (int i = 0; i < 50; i++) { a.Advance(3f, 3f, 20f); b.Advance(3f, 3f, 20f); }
+    Assert.True(a.Points == b.Points);
+    for (int i = 0; i < 600; i++)
+    {
+        Assert.True(a.Points[i * 3] >= 0f && a.Points[i * 3] <= (float)a.Columns);
+        Assert.True(a.Points[i * 3 + 1] >= 0f && a.Points[i * 3 + 1] <= (float)a.Rows);
+    }
+}
+
+PageModule.Run(new Particles());

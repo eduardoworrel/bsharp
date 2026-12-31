@@ -360,11 +360,10 @@ bs_str bs_string_clone(bs_str s) { return s.p ? bs_string_new(s.p, s.len) : s; }
 static inline uint64_t read8(const char* p) { uint64_t w; memcpy(&w, p, 8); return w; }
 static inline uint64_t read4(const char* p) { uint32_t w; memcpy(&w, p, 4); return w; }
 static inline uint64_t fold(uint64_t a, uint64_t b) { __uint128_t r = (__uint128_t)a * b; return (uint64_t)r ^ (uint64_t)(r >> 64); }
-uint64_t bs_string_hash(bs_str s) {
+uint64_t bs_bytes_hash(const void* bytes, int64_t n) {
     const uint64_t k1 = 0x9fb21c651e98df25ull, k2 = 0xa0761d6478bd642full;
-    uint64_t a = 0, b = 0, h = k2 ^ (uint64_t)s.len;
-    const char* p = s.p;
-    int32_t n = s.len;
+    uint64_t a = 0, b = 0, h = k2 ^ (uint64_t)n;
+    const char* p = bytes;
     for (; n > 16; n -= 16, p += 16) h = fold(read8(p) ^ k1, read8(p + 8) ^ h);
     // The last 1 to 16 bytes are read in two halves, which may overlap, so that few lengths take different paths.
     if (n >= 8) { a = read8(p); b = read8(p + n - 8); }
@@ -372,6 +371,7 @@ uint64_t bs_string_hash(bs_str s) {
     else if (n > 0) a = (uint64_t)(uint8_t)p[0] << 16 | (uint64_t)(uint8_t)p[n / 2] << 8 | (uint8_t)p[n - 1];
     return fold(fold(a ^ k1, b ^ h), k2);
 }
+uint64_t bs_string_hash(bs_str s) { return bs_bytes_hash(s.p, s.len); }
 // The high bit of the bytes under 32, and of each `"` and `\\`; maybe also of some after the first of them.
 static inline uint64_t escapes(uint64_t w) {
     const uint64_t ones = 0x0101010101010101ull;

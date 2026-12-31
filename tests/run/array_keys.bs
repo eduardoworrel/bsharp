@@ -1,0 +1,31 @@
+// Arrays as keys: the ones of whole numbers are hashed and compared as a block of bytes.
+enum Color { Red, Green, Blue }
+
+static byte[] Bytes(int n, int change) { var b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte)(i * 7 & 255); if (change >= 0) b[change] ^= 128; return b; }
+
+// Every length up to 70, and every single byte changed in each.
+int wrong = 0;
+for (int n = 0; n <= 70; n++)
+{
+    var map = new Dictionary<byte[], int>();
+    map.Set(Bytes(n, -1), -1);
+    for (int i = 0; i < n; i++) map.Set(Bytes(n, i), i);
+    if (map.Count != n + 1) wrong++;
+    for (int i = -1; i < n; i++) if ((map.Get(Bytes(n, i)) ?? -2) != i) wrong++;
+    if (map.ContainsKey(Bytes(n + 1, -1))) wrong++;
+}
+Console.WriteLine($"wrong {wrong}");
+
+var numbers = new Dictionary<long[], string>();
+numbers.Set([1L, -1L], "a"); numbers.Set([1L], "b"); numbers.Set([], "c"); numbers.Set([1L, -1L], "d");
+Console.WriteLine($"{numbers.Count} {numbers.Get([1L, -1L])} {numbers.Get([])} {numbers.ContainsKey([-1L, 1L])}");
+var colors = new HashSet<Color[]>();
+colors.Add([Color.Red, Color.Blue]); colors.Add([Color.Red, Color.Blue]); colors.Add([Color.Blue]);
+Console.WriteLine($"{colors.Count} {colors.Contains([Color.Blue])} {colors.Contains([Color.Green])}");
+var flags = new Dictionary<(int, bool[]), int>();
+flags.Set((1, [true, false]), 5);
+Console.WriteLine($"{flags.ContainsKey((1, [true, false]))} {flags.ContainsKey((1, [true, true]))} {flags.ContainsKey((2, [true, false]))}");
+// Zero and minus zero are the same number with other bytes.
+var reals = new Dictionary<double[], int>();
+reals.Set([0.0, 1.5], 1);
+Console.WriteLine($"{reals.ContainsKey([-0.0, 1.5])} {reals.ContainsKey([1.5, 0.0])}");

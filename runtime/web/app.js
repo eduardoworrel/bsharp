@@ -1,14 +1,13 @@
+import { Exit, Running, prepare } from './wasi.js';
+
 // Runs a B# app in a page: a small WASI host, the elements the app describes, and the events that go back to it.
-const EVENT = { click: 1, input: 2, slide: 3, key: 4, scroll: 5, resize: 6, tick: 7, wait: 8, fetched: 9, focus: 10 };
+const EVENT = { click: 1, input: 2, slide: 3, key: 4, scroll: 5, resize: 6, tick: 7, wait: 8, fetched: 9, focus: 10, drag: 11, drop: 12 };
 const KEYS = ['Enter', 'Tab', 'Backspace', 'Delete', 'Insert', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
-class Exit extends Error { constructor(code) { super(`exit ${code}`); this.code = code; } }
-class Running extends Error {}
 
 /** Loads `url` and shows the app inside `host`. Resolves once it is running, or with its exit code if it already ended. */
 export async function start(url, host) {
   const decoder = new TextDecoder(), encoder = new TextEncoder();
   let wasm, timer, stopped = false;
-  const view = () => new DataView(wasm.memory.buffer);
   const text = (p, n) => decoder.decode(new Uint8Array(wasm.memory.buffer, p, n));
 
   // ---- elements: 0 is nothing, 1 the main content, 2 the layer for dialogs ----
@@ -75,36 +74,7 @@ export async function start(url, host) {
     size(height) { return height ? host.clientHeight || innerHeight : host.clientWidth || innerWidth; },
   };
 
-  // ---- WASI: only what the runtime of a page needs ----
-  const pending = ['', '', ''];
-  const print = (fd, s) => {
-    const lines = (pending[fd] + s).split('\n');
-    pending[fd] = lines.pop();
-    for (const l of lines) (fd === 2 ? console.error : console.log)(l);
-  };
-  const known = {
-    args_get: () => 0, environ_get: () => 0,
-    args_sizes_get: (c, b) => { view().setUint32(c, 0, true); view().setUint32(b, 0, true); return 0; },
-    environ_sizes_get: (c, b) => { view().setUint32(c, 0, true); view().setUint32(b, 0, true); return 0; },
-    clock_time_get: (id, _, out) => { view().setBigUint64(out, BigInt(Math.round((id === 0 ? Date.now() : performance.now()) * 1e6)), true); return 0; },
-    clock_res_get: (_, out) => { view().setBigUint64(out, 1000n, true); return 0; },
-    random_get: (p, n) => { for (let i = 0; i < n; i += 65536) crypto.getRandomValues(new Uint8Array(wasm.memory.buffer, p + i, Math.min(65536, n - i))); return 0; },
-    fd_write: (fd, iov, n, out) => {
-      if (fd !== 1 && fd !== 2) return 8;
-      let total = 0, s = '';
-      for (let i = 0; i < n; i++) { const p = view().getUint32(iov + 8 * i, true), len = view().getUint32(iov + 8 * i + 4, true); s += text(p, len); total += len; }
-      print(fd, s);
-      view().setUint32(out, total, true);
-      return 0;
-    },
-    fd_fdstat_get: (fd, out) => { if (fd > 2) return 8; new Uint8Array(wasm.memory.buffer, out, 24).fill(0); view().setUint8(out, 2); return 0; },
-    proc_exit: code => { throw new Exit(code); },
-  };
-  // Files, sockets and waiting do not exist in a page: ENOSYS.
-  const wasi = new Proxy(known, { get: (t, name) => t[name] ?? (name === 'fd_prestat_get' ? () => 8 : () => 52) });
-  const module = await WebAssembly.compileStreaming(fetch(url)).catch(async () => WebAssembly.compile(await (await fetch(url)).arrayBuffer()));
-  const imports = { bsharp, wasi_snapshot_preview1: {} };
-  for (const i of WebAssembly.Module.imports(module)) if (i.module === 'wasi_snapshot_preview1') imports.wasi_snapshot_preview1[i.name] = wasi[i.name];
+  const { module, imports } = await prepare(url, () => wasm.memory, { bsharp });
 
   // ---- events ----
   function fail(error) {
@@ -114,6 +84,7 @@ export async function start(url, host) {
     const box = document.createElement('pre');
     box.setAttribute('role', 'alert');
     box.textContent = 'The app stopped because of an error. Details are in the console.';
+    letGo();
     host.replaceChildren(box);
     if (!(error instanceof Exit)) console.error(error);
   }
@@ -142,6 +113,61 @@ export async function start(url, host) {
   });
   host.addEventListener('compositionend', e => send(EVENT.input, idOf(e.target), e.target.value));
   host.addEventListener('scroll', e => { if (e.target.dataset?.watch) send(EVENT.scroll, idOf(e.target), String(e.target.clientHeight), e.target.scrollTop); }, true);
+
+  // ---- picking up what has `data-drag` and leaving it on what has `data-drop` ----
+  let held = null; // { element, x, y, pointer, copy, over, timer }
+  const receiver = (x, y) => document.elementsFromPoint(x, y).find(e => host.contains(e) && !held.element.contains(e))?.closest('[data-drop]') ?? null;
+  const mark = over => { if (over !== held.over) { held.over?.classList.remove('bs-over'); over?.classList.add('bs-over'); held.over = over; } };
+  const lift = () => {
+    getSelection()?.removeAllRanges();
+    // A copy follows the pointer, so that what scrolls does not cut it.
+    const box = held.element.getBoundingClientRect(), copy = held.element.cloneNode(true);
+    copy.removeAttribute('data-key'); copy.setAttribute('aria-hidden', 'true'); copy.inert = true;
+    copy.classList.add('bs-carried');
+    Object.assign(copy.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px` });
+    host.append(copy);
+    held.copy = copy;
+    held.element.classList.add('bs-lifted');
+    send(EVENT.drag, idOf(held.element));
+  };
+  const letGo = () => {
+    if (!held) return;
+    clearTimeout(held.timer);
+    held.over?.classList.remove('bs-over');
+    held.element.classList.remove('bs-lifted');
+    held.copy?.remove();
+    held = null;
+  };
+  host.addEventListener('pointerdown', e => {
+    const element = e.target.closest?.('[data-drag]');
+    if (held || !element || e.button || e.target.closest('input, textarea, a')) return;
+    held = { element, x: e.clientX, y: e.clientY, pointer: e.pointerId, copy: null, over: null, timer: 0 };
+    // A finger scrolls; it picks up after resting for a moment.
+    if (e.pointerType === 'touch') held.timer = setTimeout(() => { if (held) { held.timer = 0; lift(); } }, 300);
+  });
+  addEventListener('pointermove', e => {
+    if (e.pointerId !== held?.pointer) return;
+    const x = e.clientX - held.x, y = e.clientY - held.y;
+    if (!held.copy) {
+      if (Math.hypot(x, y) < 8) return;
+      if (e.pointerType === 'touch') return letGo();
+      lift();
+    }
+    if (!held || stopped) return;
+    held.copy.style.translate = `${x}px ${y}px`;
+    mark(receiver(e.clientX, e.clientY));
+  });
+  addEventListener('pointerup', e => {
+    if (e.pointerId !== held?.pointer) return;
+    const lifted = !!held.copy, over = lifted ? receiver(e.clientX, e.clientY) : null;
+    letGo();
+    if (!lifted) return;
+    addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); }, { capture: true, once: true, signal: AbortSignal.timeout(50) });
+    if (over) send(EVENT.drop, idOf(over));
+  });
+  addEventListener('pointercancel', letGo);
+  host.addEventListener('touchmove', e => { if (held?.copy) e.preventDefault(); }, { passive: false });
+  host.addEventListener('contextmenu', e => { if (held?.copy) e.preventDefault(); });
   const onKey = e => {
     if (stopped) return document.removeEventListener('keydown', onKey);
     if (e.isComposing) return;

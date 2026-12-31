@@ -1144,6 +1144,55 @@ static class Math
 }
 ```
 
+## MathF
+
+The functions of `Math` for `float`, without going through `double`.
+
+```csharp
+static class MathF
+{
+    const float PI = 3.14159265f;
+    const float E = 2.71828183f;
+    const float Tau = 6.28318531f;
+    static float Min(float a, float b);
+    static float Max(float a, float b);
+    static float Abs(float v);
+    /// Ends the program if the number is NaN.
+    static int Sign(float v);
+    static float CopySign(float size, float sign);
+    static float Floor(float v);
+    static float Ceiling(float v);
+    static float Truncate(float v);
+    /// The nearest whole number. Halves go to the even one, unless another way is given.
+    static float Round(float v, MidpointRounding mode = MidpointRounding.ToEven);
+    static float Sqrt(float v);
+    static float Cbrt(float v);
+    static float Exp(float v);
+    static float Log(float v);
+    static float Log2(float v);
+    static float Log10(float v);
+    static float Log(float v, float newBase);
+    static float Pow(float a, float b);
+    /// a * b + c, rounded once.
+    static float FusedMultiplyAdd(float a, float b, float c);
+    static float Sin(float v);
+    static float Cos(float v);
+    static float Tan(float v);
+    static float Asin(float v);
+    static float Acos(float v);
+    static float Atan(float v);
+    static float Sinh(float v);
+    static float Cosh(float v);
+    static float Tanh(float v);
+    static float Asinh(float v);
+    static float Acosh(float v);
+    static float Atanh(float v);
+    /// Angle of the point (x, y), from -PI to PI.
+    static float Atan2(float y, float x);
+    static (float Sin, float Cos) SinCos(float v);
+}
+```
+
 ## MemoryEnvironment
 
 An environment described by the test. Variables, arguments and directories hold only what was set.
