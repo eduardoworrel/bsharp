@@ -46,7 +46,7 @@ struct bs_shape {
     const bs_shape_attr* attrs;
     bs_str doc;
 };
-bs_str bs_shape_attribute(const bs_shape* s, int32_t member, bs_str name, bs_str argument); // null when absent; member < 0 is the type
+bs_str bs_shape_find_attribute(const bs_shape* s, int32_t member, bs_str name, bs_str argument); // null when absent; member < 0 is the type
 int32_t bs_shape_find(const bs_shape* s, bs_str name);
 static inline int32_t bs_shape_kind(void* s) { return ((const bs_shape*)s)->kind; }
 static inline int32_t bs_shape_bits(void* s) { return ((const bs_shape*)s)->bits; }
@@ -104,6 +104,10 @@ static BS_INLINE void bs_fn_drop(bs_fn** p) {
 static inline void bs_fn_plain(bs_fn* f) { (void)f; }
 
 const bs_shape_member* bs_shape_at(void* s, int32_t i);
+// Most members have no attributes.
+static inline bs_str bs_shape_attribute(const bs_shape* s, int32_t member, bs_str name, bs_str argument) {
+    return member >= 0 && !bs_shape_at((void*)s, member)->attr_count ? (bs_str){0} : bs_shape_find_attribute(s, member, name, argument);
+}
 static inline bs_str bs_shape_member_name(void* s, int32_t i) { return bs_shape_at(s, i)->name; }
 static inline bs_str bs_shape_member_doc(void* s, int32_t i) { return bs_shape_at(s, i)->doc; }
 static inline void* bs_shape_member_shape(void* s, int32_t i) { return (void*)bs_shape_at(s, i)->shape; }

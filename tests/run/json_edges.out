@@ -1,0 +1,33 @@
+0
+N { V = 0, S = s, D = 0.5 }
+N { V = 0, S = s, D = 0.5 }
+N { V = 7, S = s, D = 0.5 }
+N { V = -7, S = s, D = 0.5 }
+a number cannot start with 0 at line 1, column 6
+expected a number, found `-` at line 1, column 6
+expected a number, found `-` at line 1, column 6
+N { V = 999999999999999999, S = s, D = 0.5 }
+N { V = -999999999999999999, S = s, D = 0.5 }
+N { V = 1000000000000000000, S = s, D = 0.5 }
+N { V = 9223372036854775807, S = s, D = 0.5 }
+N { V = -9223372036854775808, S = s, D = 0.5 }
+9223372036854775808 is not a whole number from -9223372036854775808 to 9223372036854775807 at line 1, column 6
+1.0 is not a whole number from -9223372036854775808 to 9223372036854775807 at line 1, column 6
+1e2 is not a whole number from -9223372036854775808 to 9223372036854775807 at line 1, column 6
+expected `,` or `}`, found `x` at line 1, column 8
+{"V":1,"S":"s","D":0}
+{"V":1,"S":"s","D":-0}
+{"V":1,"S":"s","D":0.1}
+{"V":1,"S":"s","D":-2.5}
+{"V":1,"S":"s","D":10000000000000000}
+{"V":1,"S":"s","D":1E+17}
+{"V":1,"S":"s","D":1E+18}
+{"V":1,"S":"s","D":0.001}
+{"V":1,"S":"s","D":1E-05}
+{"V":1,"S":"s","D":123456789.125}
+{"V":1,"S":"s","D":1.7976931348623157E+308}
+{"V":1,"S":"s","D":5E-324}
+2147483647
+-2147483648
+256 is not a whole number from 0 to 255 at line 1, column 1
+-2147483649 is not a whole number from -2147483648 to 2147483647 at line 1, column 1

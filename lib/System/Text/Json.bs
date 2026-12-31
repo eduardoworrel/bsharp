@@ -461,6 +461,21 @@ public struct JsonReader : IShapeReader<JsonError>
     {
         Space();
         int at = _at;
+        // The usual number: up to 18 digits, which always fit. Anything else, and what is wrong, goes the long way.
+        if (!_key)
+        {
+            bool negative = At(45);
+            int first = negative ? at + 1 : at;
+            int end = first;
+            long quick = 0;
+            while (end < _text.Length && end - first < 19 && _text[end] >= 48 && _text[end] <= 57) { quick = unchecked(quick * 10 + (_text[end] - 48)); end++; }
+            int digits = end - first;
+            if (digits > 0 && digits < 19 && (digits == 1 || _text[first] != 48) && !(end < _text.Length && _text[end] is 46 or 69 or 101))
+            {
+                if (negative) quick = -quick;
+                if (quick >= min && quick <= max) { _at = end; return quick; }
+            }
+        }
         view string text = Number()?;
         long value = 0;
         if (!Rt.ParseInt(text, mut value) || value < min || value > max) fail Error($"{text} is not a whole number from {min} to {max}", at);
