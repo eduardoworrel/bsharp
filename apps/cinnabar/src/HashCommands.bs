@@ -1,0 +1,204 @@
+namespace Cinnabar;
+
+using System.Text;
+
+/// Commands about hashes: fields with a text each. A hash without fields does not exist.
+internal static class HashCommands
+{
+    /// True if the key holds a hash. Otherwise sends the error, if it holds something else, and says so in `wrong`.
+    private static bool Has(mut Shard shard, Call c, mut bool wrong, mut Reply o)
+    {
+        shard.Refresh(c[1], c.Now);
+        var kind = shard.KindOf(c[1]);
+        wrong = kind != Kind.Hash && kind != Kind.None;
+        if (wrong) o.Error(Say.WrongType);
+        return kind == Kind.Hash;
+    }
+    /// Makes a hash if there is nothing. False, with the error sent, if the key holds something else.
+    private static bool Make(mut Shard shard, Call c, mut Reply o)
+    {
+        bool wrong = false;
+        if (!Has(mut shard, c, mut wrong, mut o) && !wrong) shard.Items.Set(Bytes.Clone(c[1]), new Item(new TextTable()));
+        return !wrong;
+    }
+
+    public static void Set(Call c, bool ok, mut Reply o)
+    {
+        if (c.Count % 2 != 0) { o.Error($"ERR wrong number of arguments for '{(ok ? "hmset" : "hset")}' command"); return; }
+        var g = c.Store.Lock(c[1]);
+        if (!Make(mut g.Value, c, mut o)) return;
+        ref var item = ref g.Value.Items[c[1]];
+        if (item.Hash == null) return;
+        int before = item.Hash.Count;
+        for (int i = 2; i < c.Count; i += 2) item.Hash.Set(c[i], c[i + 1], 0L);
+        if (ok) o.Ok(); else o.Integer((long)(item.Hash.Count - before));
+    }
+
+    public static void SetNx(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        if (!Make(mut g.Value, c, mut o)) return;
+        ref var item = ref g.Value.Items[c[1]];
+        if (item.Hash == null) return;
+        bool isNew = !item.Hash.Contains(c[2]);
+        if (isNew) item.Hash.Set(c[2], c[3], 0L);
+        o.Flag(isNew);
+    }
+
+    private static void SendField(TextTable hash, byte[] field, mut Reply o)
+    {
+        int at = hash.Find(field);
+        if (at >= 0) o.Bulk(hash.TextAt(at)); else o.Null();
+    }
+
+    public static void Get(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c, mut wrong, mut o)) { if (!wrong) o.Null(); return; }
+        var hash = g.Value.Items[c[1]].Hash;
+        if (hash != null) SendField(hash, c[2], mut o);
+    }
+
+    public static void MGet(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (wrong) return;
+        o.Array(c.Count - 2);
+        if (!there) { for (int i = 2; i < c.Count; i++) o.Null(); return; }
+        var hash = g.Value.Items[c[1]].Hash;
+        if (hash == null) return;
+        for (int i = 2; i < c.Count; i++) SendField(hash, c[i], mut o);
+    }
+
+    public static void All(Call c, bool keys, bool values, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (wrong) return;
+        if (!there) { if (keys && values) o.Map(0); else o.Array(0); return; }
+        var hash = g.Value.Items[c[1]].Hash;
+        if (hash == null) return;
+        if (keys && values) o.Map(hash.Count); else o.Array(hash.Count);
+        for (int i = 0; i < hash.Size; i++) if (hash.IsUsed(i)) { if (keys) o.Bulk(hash.KeyAt(i)); if (values) o.Bulk(hash.TextAt(i)); }
+    }
+
+    public static void Remove(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c, mut wrong, mut o)) { if (!wrong) o.Integer(0L); return; }
+        bool empty = false;
+        {
+            ref var item = ref g.Value.Items[c[1]];
+            if (item.Hash == null) return;
+            long n = 0L;
+            for (int i = 2; i < c.Count; i++) if (item.Hash.Remove(c[i])) n++;
+            o.Integer(n);
+            empty = item.Hash.Count == 0;
+        }
+        if (empty) g.Value.Items.Remove(c[1]);
+    }
+
+    /// The number of fields, or the length of one: 0 when it is not there.
+    public static void Length(Call c, bool ofField, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (wrong) return;
+        if (!there) { o.Integer(0L); return; }
+        var hash = g.Value.Items[c[1]].Hash;
+        if (hash == null) return;
+        if (!ofField) o.Integer((long)hash.Count);
+        else { int at = hash.Find(c[2]); o.Integer(at >= 0 ? (long)hash.TextAt(at).Length : 0L); }
+    }
+
+    public static void Exists(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (!wrong) o.Flag(there && (g.Value.Items[c[1]].Hash?.Contains(c[2]) ?? false));
+    }
+
+    /// A copy of a field's text, or of `other` when it is not there.
+    private static byte[] FieldOr(TextTable? hash, byte[] field, byte[] other)
+    {
+        if (hash != null) { int at = hash.Find(field); if (at >= 0) return Bytes.Clone(hash.TextAt(at)); }
+        return Bytes.Clone(other);
+    }
+
+    public static void Increment(Call c, mut Reply o)
+    {
+        long by = 0L, value = 0L;
+        if (!c.Integer(3, mut by)) { o.Error(Say.NotInteger); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (wrong) return;
+        byte[] old = there ? FieldOr(g.Value.Items[c[1]].Hash, c[2], "0"u8) : Bytes.Clone("0"u8);
+        if (!Decimals.Read(old, mut value)) { o.Error("ERR hash value is not an integer"); return; }
+        if (!TextCommands.Add(value, by, mut value)) { o.Error(Say.Overflow); return; }
+        if (!Make(mut g.Value, c, mut o)) return;
+        ref var item = ref g.Value.Items[c[1]];
+        if (item.Hash == null) return;
+        item.Hash.Set(c[2], Decimals.ToBytes(value), 0L);
+        o.Integer(value);
+    }
+
+    public static void IncrementByFloat(Call c, mut Reply o)
+    {
+        if (!TextCommands.IsFloat(c[3])) { o.Error(Say.NotFloat); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (wrong) return;
+        byte[] old = there ? FieldOr(g.Value.Items[c[1]].Hash, c[2], "0"u8) : Bytes.Clone("0"u8);
+        if (!TextCommands.IsFloat(old)) { o.Error("ERR hash value is not a float"); return; }
+        if (TextCommands.AddFloat(old, c[3]) is not Some(var sum)) { o.Error("ERR increment would produce NaN or Infinity"); return; }
+        if (!Make(mut g.Value, c, mut o)) return;
+        ref var item = ref g.Value.Items[c[1]];
+        if (item.Hash == null) return;
+        o.Bulk(sum);
+        item.Hash.Set(c[2], Utf8.GetBytes(sum), 0L);
+    }
+
+    /// Answers every field at once, so the cursor is always 0.
+    public static void Scan(Call c, mut Reply o)
+    {
+        long cursor = 0L, count = 0L;
+        if (!c.Integer(2, mut cursor) || cursor < 0L) { o.Error("ERR invalid cursor"); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (wrong) return;
+        if (!there) { o.Array(2); o.Bulk("0"u8); o.Array(0); return; }
+        view byte[] pattern = "*"u8;
+        bool values = true;
+        for (int i = 3; i < c.Count; i++)
+        {
+            if (c.Is(i, "NOVALUES")) { values = false; continue; }
+            if (i + 1 == c.Count) { o.Error(Say.Syntax); return; }
+            if (c.Is(i, "MATCH")) pattern = c[i + 1];
+            else if (c.Is(i, "COUNT"))
+            {
+                if (!c.Integer(i + 1, mut count)) { o.Error(Say.NotInteger); return; }
+                if (count < 1L) { o.Error(Say.Syntax); return; }
+            }
+            else { o.Error(Say.Syntax); return; }
+            i++;
+        }
+        o.Array(2);
+        o.Bulk("0"u8);
+        var hash = g.Value.Items[c[1]].Hash;
+        if (hash == null) return;
+        int n = 0;
+        for (int i = 0; i < hash.Size; i++) if (hash.IsUsed(i) && Glob.Matches(pattern, hash.KeyAt(i))) n++;
+        o.Array(values ? n * 2 : n);
+        for (int i = 0; i < hash.Size; i++) if (hash.IsUsed(i) && Glob.Matches(pattern, hash.KeyAt(i))) { o.Bulk(hash.KeyAt(i)); if (values) o.Bulk(hash.TextAt(i)); }
+    }
+}

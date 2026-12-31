@@ -1,0 +1,51 @@
+namespace Cinnabar;
+
+/// Patterns of KEYS, SCAN and PSUBSCRIBE: `*`, `?`, `[a-c]`, `[^x]` and `\` before a character taken as it is.
+public static class Glob
+{
+    public static bool Matches(byte[] pattern, byte[] text)
+    {
+        int p = 0, t = 0;
+        // Where to go back to when what follows the last star does not fit.
+        int star = -1, from = 0;
+        while (t < text.Length)
+        {
+            if (p < pattern.Length && pattern[p] == 42) { star = p; p++; from = t; continue; }
+            int next = p < pattern.Length ? One(pattern, p, text[t]) : -1;
+            if (next >= 0) { p = next; t++; continue; }
+            if (star < 0) return false;
+            from++;
+            t = from;
+            p = star + 1;
+        }
+        while (p < pattern.Length && pattern[p] == 42) p++;
+        return p == pattern.Length;
+    }
+
+    /// Where the pattern goes on if the piece at `p` accepts this byte, or -1.
+    private static int One(byte[] pattern, int p, byte c)
+    {
+        byte kind = pattern[p];
+        if (kind == 63) return p + 1;
+        if (kind == 92 && p + 1 < pattern.Length) return pattern[p + 1] == c ? p + 2 : -1;
+        if (kind != 91) return kind == c ? p + 1 : -1;
+        p++;
+        bool not = p < pattern.Length && pattern[p] == 94;
+        if (not) p++;
+        bool found = false;
+        while (p < pattern.Length && pattern[p] != 93)
+        {
+            if (pattern[p] == 92 && p + 1 < pattern.Length) { p++; if (pattern[p] == c) found = true; p++; }
+            else if (p + 2 < pattern.Length && pattern[p + 1] == 45)
+            {
+                byte low = Math.Min(pattern[p], pattern[p + 2]), high = Math.Max(pattern[p], pattern[p + 2]);
+                if (c >= low && c <= high) found = true;
+                p += 3;
+            }
+            else { if (pattern[p] == c) found = true; p++; }
+        }
+        // A class that never closes ends with the pattern.
+        if (p < pattern.Length) p++;
+        return found != not ? p : -1;
+    }
+}
