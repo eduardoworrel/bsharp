@@ -30,6 +30,7 @@ public sealed class RegexError
 }
 
 /// Characters that one step may match: ranges and Unicode categories, perhaps negated, minus another set.
+@derive(Clone)
 internal sealed class CharSet
 {
     internal List<(int Low, int High)> Ranges = new();

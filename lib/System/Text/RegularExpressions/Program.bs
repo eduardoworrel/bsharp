@@ -47,6 +47,21 @@ internal sealed class Program
     /// Shortest and longest text of each look-behind, in characters, by the step that starts it.
     internal Dictionary<int, (int Min, int Max)> Widths = new();
     private int _marks;
+    // Writes sequences from the last item to the first, for the automaton that goes back from the end of a match.
+    private readonly bool _backwards;
+    /// The same pattern backwards, when automata can run it.
+    internal Program? Reverse;
+    private readonly Spare _any = new();
+    private readonly Spare _ends = new();
+    private readonly Spare _starts = new();
+
+    private Program(Node tree, PatternParser parser, List<CharSet> sets)
+    {
+        Sets = sets.Clone();
+        _backwards = true;
+        Write(tree, parser);
+        Emit(Op.Match, 0, 0);
+    }
 
     internal Program(Node tree, mut PatternParser parser)
     {
@@ -60,9 +75,45 @@ internal sealed class Program
         Slots = _marks;
         FindPrefix();
         if (Prefix.Length == 0) FindFirst();
+        // `\G` depends on where the search began, which the states do not know.
+        if (!Backtracks && !TooLarge && !Steps.Iter().Any(static s => s.Op == Op.At && s.A == (int)Edge.SearchStart)) Reverse = new Program(tree, parser, Sets);
     }
 
     internal bool TooLarge => Steps.Count > MaxSteps;
+
+    // ---- searching without groups ----
+
+    /// First position from `at` where a match could start, or -1.
+    internal int Candidate(string text, int at)
+    {
+        if (Prefix.Length > 0) return StringOps.IndexOf(text, Prefix, at);
+        if (First is { } first) { int p = at; while (p < text.Length && !first[(int)text[p]]) p++; return p < text.Length ? p : -1; }
+        return at;
+    }
+
+    /// Where a search for any match stopped, `Automaton.None`, or `Automaton.Unknown` when only a matcher can tell.
+    internal unsafe int FindAny(string text)
+    {
+        if (Reverse == null) return Automaton.Unknown;
+        Automaton* machine = _any.Take(Search.Any);
+        int end = (*machine).Forward(this, text, 0);
+        _any.Return(machine);
+        return end;
+    }
+
+    /// Start and end of the first match from a position on. The start is `None` when there is none and `Unknown` when only a matcher can tell.
+    internal unsafe (int Start, int End) FindSpan(string text, int from)
+    {
+        if (Reverse is not { } reverse) return (Automaton.Unknown, 0);
+        Automaton* machine = _ends.Take(Search.End);
+        int end = (*machine).Forward(this, text, from);
+        _ends.Return(machine);
+        if (end < 0) return (end, 0);
+        machine = _starts.Take(Search.Start);
+        int start = (*machine).Backward(reverse, text, from, end);
+        _starts.Return(machine);
+        return (start, end);
+    }
 
     private static bool NeedsBacktracking(Node node) => node switch
     {
@@ -91,7 +142,9 @@ internal sealed class Program
             case Node.Set(var set): Emit(Op.Set, set, 0); break;
             case Node.At(var edge): Emit(Op.At, (int)edge, 0); break;
             case Node.Again(var reference, var fold): Emit(Op.Again, parser.ReferencedGroup(reference), fold ? 1 : 0); break;
-            case Node.Cat(var items): foreach (var item in items) Write(item, parser); break;
+            case Node.Cat(var items):
+                for (int i = 0; i < items.Count; i++) Write(items[_backwards ? items.Count - 1 - i : i], parser);
+                break;
             case Node.Alt(var items):
                 var ends = new List<int>();
                 for (int i = 0; i < items.Count; i++)
@@ -114,6 +167,7 @@ internal sealed class Program
                     Emit(Op.Close, index, began);
                     break;
                 }
+                if (_backwards) { Write(inner, parser); break; }
                 Emit(Op.Save, index * 2, 0);
                 Write(inner, parser);
                 Emit(Op.Save, index * 2 + 1, 0);
