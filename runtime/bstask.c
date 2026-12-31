@@ -594,7 +594,11 @@ void bs_scope_cancel(int64_t h) {
     cancel((bs_node*)(intptr_t)h);
     UNLOCK(tree);
 }
+#ifdef THREADS
 static bool run_here(bs_task* t, bs_node* scope);
+#else
+static bool run_here(bs_task* t, bs_node* scope) { (void)t; (void)scope; return false; }
+#endif
 static void wait_live(bs_node* n, int max) {
     thr* me = self();
     if (max == 0) while (run_here(0, n)) { }
@@ -1024,7 +1028,7 @@ static void launch(bs_task* t) {
     else if (!(w = calloc(1, sizeof *w))) bs_fail("out of memory");
     else w->sp = fiber_memory(w);
     w->started = false; w->token = false; w->job = t;
-    t->on = t->node.owner = w;
+    t->node.owner = w;
     det_add(w);
     if (s_det) bs_yield(); else if (!bs_in_page) bs_task_yield(); // a page shows what the event did first
 }
