@@ -49,7 +49,7 @@ test "objects"
     Assert.True(o["sdf"] == null);
     Assert.Equal(1, (int)o["PropertyNameValue"]!);
     Assert.True(o.GetValue("NAME") == null);
-    Assert.Equal("James", (string?)(JToken?)o.GetValue("NAME", StringComparison.OrdinalIgnoreCase));
+    Assert.Equal("James", (string?)o.GetValue("NAME", StringComparison.OrdinalIgnoreCase));
     o["name"] = null;
     Assert.Equal(JTokenType.Null, o["name"]!.Type);
     Assert.False(o.Remove("sdf"));

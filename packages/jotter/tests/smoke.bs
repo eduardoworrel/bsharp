@@ -17,7 +17,7 @@ test "first steps"
     Assert.Equal(o, JsonConvert.Slowly<Order>(text, new JsonSerializerSettings())?);
     var t = JObject.Parse(text)?;
     Assert.Equal(3, (int)t["Lines"]![0]!["Count"]!);
-    Assert.Equal("nail", (string?)(JToken?)t.SelectToken("$.Lines[?(@.Count > 2)].Item")?);
+    Assert.Equal("nail", (string?)t.SelectToken("$.Lines[?(@.Count > 2)].Item")?);
     Assert.Equal(text, t.ToString(Formatting.None));
     t["Note"] = "x";
     t.Edit("Lines").Edit(0)["Count"] = 7;
