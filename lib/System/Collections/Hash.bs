@@ -2,18 +2,23 @@ namespace System.Collections.Generic;
 
 using System.Runtime.CompilerServices;
 
-/// Hash table that keeps insertion order. Keys and values sit in two dense arrays; a separate index finds them.
+/// A key beside its value, since who finds one mostly wants the other.
+internal struct Pair<K, V> { internal K Key; internal V Value; }
+
+/// Hash table that keeps insertion order. The pairs sit in a dense array; a separate index finds them.
 [Shape(ShapeKind.Map)]
 public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<Dictionary<K, V>>, IHashable, ICloneable<Dictionary<K, V>>, IShaped<Dictionary<K, V>>
 {
-    private K* _keys;
-    private V* _values;
+    private Pair<K, V>* _pairs;
     // One hash per entry; zero marks a removed entry.
     private ulong* _hashes;
-    // Open addressing with linear probing: entry number plus one in the low bits, part of the hash in the others, zero for empty.
+    // Open addressing with linear probing, from the slot that the high bits of the hash name.
+    // A slot has the entry number plus one in the low bits, part of the hash in the others, and is zero when empty.
     // The number of slots is a power of two larger than any entry number, so the low bits are the ones of the mask.
     private uint* _index;
     private int _slots;
+    // 64 minus the number of bits that name a slot.
+    private int _shift;
     private int _used;
     private int _count;
     private int _capacity;
@@ -24,21 +29,25 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     ~Dictionary()
     {
         DropEntries();
-        Raw.Free(_keys);
-        Raw.Free(_values);
+        Raw.Free(_pairs);
         Raw.Free(_hashes);
         Raw.Free(_index);
     }
+
+    private K* KeyOf(int entry) => Raw.AddressOf(mut _pairs[entry].Key);
+    private V* ValueOf(int entry) => Raw.AddressOf(mut _pairs[entry].Value);
 
     public int Count => _count;
     public bool IsEmpty => _count == 0;
 
     // ---- lookup ----
 
-    private static ulong HashOf(K key) { ulong h = Structural.Hash(key); return h == 0UL ? 1UL : h; }
+    /// The product with the golden ratio spreads numbers that follow each other, and any others, over the high bits.
+    private static ulong HashOf(K key) { ulong h = unchecked(Structural.Hash(key) * 0x9e3779b97f4a7c15UL); return h == 0UL ? 1UL : h; }
+    private int Home(ulong hash) => unchecked((int)(hash >> _shift));
 
     private static uint Slot(int entry, ulong hash, int mask) => TagOf(hash, mask) | unchecked((uint)(entry + 1));
-    private static uint TagOf(ulong hash, int mask) => unchecked((uint)(hash >> 32) & ~(uint)mask);
+    private static uint TagOf(ulong hash, int mask) => unchecked((uint)hash & ~(uint)mask);
     private static int EntryOf(uint slot, int mask) => unchecked((int)(slot & (uint)mask) - 1);
 
     /// Entry of a key, or -1.
@@ -47,12 +56,12 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         if (_slots == 0) return -1;
         int mask = _slots - 1;
         uint tag = TagOf(hash, mask);
-        for (int i = unchecked((int)(hash & (ulong)mask)); ; i = unchecked(i + 1) & mask)
+        for (int i = Home(hash); ; i = unchecked(i + 1) & mask)
         {
             uint slot = _index[i];
             if (slot == 0U) return -1;
             // Part of the hash is in the slot, so that other keys are passed over without reading their entries.
-            if ((slot & ~unchecked((uint)mask)) == tag) { int e = EntryOf(slot, mask); if (Structural.Same(_keys[e], key)) return e; }
+            if ((slot & ~unchecked((uint)mask)) == tag) { int e = EntryOf(slot, mask); if (Structural.Same(_pairs[e].Key, key)) return e; }
         }
     }
 
@@ -62,7 +71,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     public bool ContainsKey(K key) => Find(key, HashOf(key)) >= 0;
     public bool ContainsValue(V value)
     {
-        for (int e = 0; e < _used; e++) if (_hashes[e] != 0UL && Structural.Same(_values[e], value)) return true;
+        for (int e = 0; e < _used; e++) if (_hashes[e] != 0UL && Structural.Same(_pairs[e].Value, value)) return true;
         return false;
     }
 
@@ -74,14 +83,14 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         {
             int e = Find(key, HashOf(key));
             if (e < 0) Missing(key);
-            return ref _values[e];
+            return ref _pairs[e].Value;
         }
         set
         {
             ulong hash = HashOf(key);
             int e = Find(key, hash);
             if (e < 0) Insert(Structural.Clone(key), hash, move value);
-            else { Raw.Drop(_values + e); Raw.Put(_values + e, move value); }
+            else { Raw.Drop(ValueOf(e)); Raw.Put(ValueOf(e), move value); }
         }
     }
 
@@ -89,7 +98,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         int e = Find(key, HashOf(key));
         if (e < 0) return Option<view V>.None;
-        return Option<view V>.Some(_values[e]);
+        return Option<view V>.Some(_pairs[e].Value);
     }
 
     // ---- changes ----
@@ -117,7 +126,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         ulong hash = HashOf(key);
         int e = Find(key, hash);
         if (e < 0) Insert(move key, hash, move value);
-        else { Raw.Drop(_values + e); Raw.Put(_values + e, move value); }
+        else { Raw.Drop(ValueOf(e)); Raw.Put(ValueOf(e), move value); }
     }
 
     /// The value of a key, after adding it with `initial` if it was missing: `counts.GetOrAdd(word, 0)++`.
@@ -126,7 +135,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         ulong hash = HashOf(key);
         int e = Find(key, hash);
         if (e < 0) { e = _capacity == _used ? _count : _used; Insert(move key, hash, move initial); }
-        return ref _values[e];
+        return ref _pairs[e].Value;
     }
 
     /// As `GetOrAdd`, with a key that is only borrowed: it is cloned the first time it appears.
@@ -135,7 +144,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         ulong hash = HashOf(key);
         int e = Find(key, hash);
         if (e < 0) { e = _capacity == _used ? _count : _used; Insert(key.Clone(), hash, move initial); }
-        return ref _values[e];
+        return ref _pairs[e].Value;
     }
 
     public mut bool Remove(K key) => Take(key).IsSome;
@@ -147,10 +156,10 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         int e = Find(key, hash);
         if (e < 0) return Option<V>.None;
         Unlink(e, hash);
-        Raw.Drop(_keys + e);
+        Raw.Drop(KeyOf(e));
         _hashes[e] = 0UL;
         _count--;
-        V value = Raw.Take(_values + e);
+        V value = Raw.Take(ValueOf(e));
         if (_count == 0) _used = 0;
         return Option<V>.Some(move value);
     }
@@ -160,10 +169,10 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         for (int e = 0; e < _used; e++)
         {
-            if (_hashes[e] == 0UL || !test(_keys[e], _values[e])) continue;
+            if (_hashes[e] == 0UL || !test(_pairs[e].Key, _pairs[e].Value)) continue;
             Unlink(e, _hashes[e]);
-            Raw.Drop(_keys + e);
-            Raw.Drop(_values + e);
+            Raw.Drop(KeyOf(e));
+            Raw.Drop(ValueOf(e));
             _hashes[e] = 0UL;
             _count--;
         }
@@ -185,15 +194,15 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         if (!Raw.NeedsDrop<K>() && !Raw.NeedsDrop<V>()) return;
         for (int e = 0; e < _used; e++)
-            if (_hashes[e] != 0UL) { Raw.Drop(_keys + e); Raw.Drop(_values + e); }
+            if (_hashes[e] != 0UL) { Raw.Drop(KeyOf(e)); Raw.Drop(ValueOf(e)); }
     }
 
     private mut void Insert(move K key, ulong hash, move V value)
     {
         // Full: grow, or only squeeze out removed entries when they are many.
         if (_used == _capacity) Resize(_count > _capacity / 2 ? _capacity * 2 : Math.Max(_capacity, 4));
-        Raw.Put(_keys + _used, move key);
-        Raw.Put(_values + _used, move value);
+        Raw.Put(KeyOf(_used), move key);
+        Raw.Put(ValueOf(_used), move value);
         _hashes[_used] = hash;
         Link(_used, hash);
         _used++;
@@ -203,7 +212,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     private mut void Link(int entry, ulong hash)
     {
         int mask = _slots - 1;
-        int i = unchecked((int)(hash & (ulong)mask));
+        int i = Home(hash);
         while (_index[i] != 0U) i = unchecked(i + 1) & mask;
         _index[i] = Slot(entry, hash, mask);
     }
@@ -212,11 +221,11 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     private mut void Unlink(int entry, ulong hash)
     {
         int mask = _slots - 1;
-        int hole = unchecked((int)(hash & (ulong)mask));
+        int hole = Home(hash);
         while (EntryOf(_index[hole], mask) != entry) hole = (hole + 1) & mask;
         for (int i = (hole + 1) & mask; _index[i] != 0U; i = unchecked(i + 1) & mask)
         {
-            int home = (int)(_hashes[EntryOf(_index[i], mask)] & (ulong)mask);
+            int home = Home(_hashes[EntryOf(_index[i], mask)]);
             // The entry may move back only if its home is not between the hole and its slot.
             if (((i - home) & mask) < ((i - hole) & mask)) continue;
             _index[hole] = _index[i];
@@ -233,8 +242,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
             if (_hashes[e] == 0UL) continue;
             if (n != e)
             {
-                Raw.Move(_keys + n, _keys + e, 1);
-                Raw.Move(_values + n, _values + e, 1);
+                Raw.Move(_pairs + n, _pairs + e, 1);
                 _hashes[n] = _hashes[e];
             }
             n++;
@@ -242,14 +250,15 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         _used = n;
         if (capacity != _capacity)
         {
-            _keys = Raw.Realloc(_keys, capacity);
-            _values = Raw.Realloc(_values, capacity);
+            _pairs = Raw.Realloc(_pairs, capacity);
             _hashes = Raw.Realloc(_hashes, capacity);
             _capacity = capacity;
             // At most two thirds full.
             int slots = 8;
-            while ((long)slots * 2L < (long)capacity * 3L) slots = slots * 2;
+            int shift = 61;
+            while ((long)slots * 2L < (long)capacity * 3L) { slots = slots * 2; shift--; }
             _slots = slots;
+            _shift = shift;
             _index = Raw.Realloc(_index, slots);
         }
         for (int i = 0; i < _slots; i++) _index[i] = 0U;
@@ -265,8 +274,8 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         return from;
     }
     internal int Used => _used;
-    internal view K KeyAt(int entry) => _keys[entry];
-    internal view V ValueAt(int entry) => _values[entry];
+    internal view K KeyAt(int entry) => _pairs[entry].Key;
+    internal view V ValueAt(int entry) => _pairs[entry].Value;
 
     public Seq<(view K Key, view V Value)> Iter() => new DictionarySeq<K, V>(this);
     public DictionaryEnumerator<K, V> GetEnumerator() => new DictionaryEnumerator<K, V>(this);
@@ -278,7 +287,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         var pairs = new List<(K Key, V Value)>(_count);
         for (int e = 0; e < _used; e++)
-            if (_hashes[e] != 0UL) pairs.Add((Raw.Take(_keys + e), Raw.Take(_values + e)));
+            if (_hashes[e] != 0UL) pairs.Add((Raw.Take(KeyOf(e)), Raw.Take(ValueOf(e))));
         _used = 0;
         _count = 0;
         return (move pairs).Drain();
@@ -288,7 +297,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         var keys = new List<K>(_count);
         for (int e = 0; e < _used; e++)
-            if (_hashes[e] != 0UL) { keys.Add(Raw.Take(_keys + e)); Raw.Drop(_values + e); }
+            if (_hashes[e] != 0UL) { keys.Add(Raw.Take(KeyOf(e))); Raw.Drop(ValueOf(e)); }
         _used = 0;
         _count = 0;
         return (move keys).Drain();
@@ -302,8 +311,8 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         for (int e = NextEntry(0); e < _used; e = NextEntry(e + 1))
         {
             writer.Entry();
-            Shape.Write(_keys[e], mut writer);
-            Shape.Write(_values[e], mut writer);
+            Shape.Write(_pairs[e].Key, mut writer);
+            Shape.Write(_pairs[e].Value, mut writer);
         }
         writer.EndMap();
     }
@@ -325,7 +334,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         var copy = new Dictionary<K, V>(_count);
         for (int e = 0; e < _used; e++)
-            if (_hashes[e] != 0UL) copy.Insert(Structural.Copy(_keys + e), _hashes[e], Structural.Copy(_values + e));
+            if (_hashes[e] != 0UL) copy.Insert(Structural.Copy(KeyOf(e)), _hashes[e], Structural.Copy(ValueOf(e)));
         return copy;
     }
 
@@ -336,8 +345,8 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         for (int e = 0; e < _used; e++)
         {
             if (_hashes[e] == 0UL) continue;
-            int o = other.Find(_keys[e], _hashes[e]);
-            if (o < 0 || !Structural.Same(_values[e], other._values[o])) return false;
+            int o = other.Find(_pairs[e].Key, _hashes[e]);
+            if (o < 0 || !Structural.Same(_pairs[e].Value, other._pairs[o].Value)) return false;
         }
         return true;
     }
@@ -346,7 +355,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     {
         ulong sum = (ulong)_count;
         for (int e = 0; e < _used; e++)
-            if (_hashes[e] != 0UL) sum = unchecked(sum + Rt.Mix(_hashes[e] ^ Structural.Hash(_values[e])));
+            if (_hashes[e] != 0UL) sum = unchecked(sum + Rt.Mix(_hashes[e] ^ Structural.Hash(_pairs[e].Value)));
         return sum;
     }
 

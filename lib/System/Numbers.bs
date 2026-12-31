@@ -37,7 +37,7 @@ public struct SByte : IEquatable<sbyte>, IHashable, IComparable<sbyte>, INumber<
     public override string ToString() => Rt.IntToString((long)m_value);
     public string ToString(string format) => NumberFormat.Int((long)m_value, 8, format);
     public bool Equals(sbyte other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(sbyte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public sbyte Plus(sbyte other) => (sbyte)(m_value + other);
     public double ToDouble() => (double)m_value;
@@ -85,7 +85,7 @@ public struct Byte : IEquatable<byte>, IHashable, IComparable<byte>, INumber<byt
     public override string ToString() => Rt.UIntToString((ulong)m_value);
     public string ToString(string format) => NumberFormat.UInt((ulong)m_value, format);
     public bool Equals(byte other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(byte other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public byte Plus(byte other) => (byte)(m_value + other);
     public double ToDouble() => (double)m_value;
@@ -133,7 +133,7 @@ public struct Int16 : IEquatable<short>, IHashable, IComparable<short>, INumber<
     public override string ToString() => Rt.IntToString((long)m_value);
     public string ToString(string format) => NumberFormat.Int((long)m_value, 16, format);
     public bool Equals(short other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(short other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public short Plus(short other) => (short)(m_value + other);
     public double ToDouble() => (double)m_value;
@@ -181,7 +181,7 @@ public struct UInt16 : IEquatable<ushort>, IHashable, IComparable<ushort>, INumb
     public override string ToString() => Rt.UIntToString((ulong)m_value);
     public string ToString(string format) => NumberFormat.UInt((ulong)m_value, format);
     public bool Equals(ushort other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(ushort other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public ushort Plus(ushort other) => (ushort)(m_value + other);
     public double ToDouble() => (double)m_value;
@@ -229,7 +229,7 @@ public struct Int32 : IEquatable<int>, IHashable, IComparable<int>, INumber<int>
     public override string ToString() => Rt.IntToString((long)m_value);
     public string ToString(string format) => NumberFormat.Int((long)m_value, 32, format);
     public bool Equals(int other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(int other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public int Plus(int other) => m_value + other;
     public double ToDouble() => (double)m_value;
@@ -277,7 +277,7 @@ public struct UInt32 : IEquatable<uint>, IHashable, IComparable<uint>, INumber<u
     public override string ToString() => Rt.UIntToString((ulong)m_value);
     public string ToString(string format) => NumberFormat.UInt((ulong)m_value, format);
     public bool Equals(uint other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(uint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public uint Plus(uint other) => m_value + other;
     public double ToDouble() => (double)m_value;
@@ -325,7 +325,7 @@ public struct Int64 : IEquatable<long>, IHashable, IComparable<long>, INumber<lo
     public override string ToString() => Rt.IntToString((long)m_value);
     public string ToString(string format) => NumberFormat.Int((long)m_value, 64, format);
     public bool Equals(long other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(long other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public long Plus(long other) => m_value + other;
     public double ToDouble() => (double)m_value;
@@ -373,7 +373,7 @@ public struct UInt64 : IEquatable<ulong>, IHashable, IComparable<ulong>, INumber
     public override string ToString() => Rt.UIntToString((ulong)m_value);
     public string ToString(string format) => NumberFormat.UInt((ulong)m_value, format);
     public bool Equals(ulong other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(ulong other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public ulong Plus(ulong other) => m_value + other;
     public double ToDouble() => (double)m_value;
@@ -419,7 +419,7 @@ public struct IntPtr : IEquatable<nint>, IHashable, IComparable<nint>, INumber<n
     public override string ToString() => Rt.IntToString((long)m_value);
     public string ToString(string format) => NumberFormat.Int((long)m_value, 64, format);
     public bool Equals(nint other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(nint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public nint Plus(nint other) => m_value + other;
     public double ToDouble() => (double)m_value;
@@ -448,7 +448,7 @@ public struct UIntPtr : IEquatable<nuint>, IHashable, IComparable<nuint>, INumbe
     public override string ToString() => Rt.UIntToString((ulong)m_value);
     public string ToString(string format) => NumberFormat.UInt((ulong)m_value, format);
     public bool Equals(nuint other) => m_value == other;
-    public ulong Hash() => Rt.Mix(unchecked((ulong)m_value));
+    public ulong Hash() => unchecked((ulong)m_value);
     public int CompareTo(nuint other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public nuint Plus(nuint other) => m_value + other;
     public double ToDouble() => (double)m_value;
@@ -471,7 +471,7 @@ public struct UIntPtr : IEquatable<nuint>, IHashable, IComparable<nuint>, INumbe
     static bool INumber<nuint>.operator >=(nuint a, nuint b) => a >= b;
 }
 
-public struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IFormattable
+public struct Single : IEquatable<float>, IHashable, IComparable<float>, INumber<float>, IFormattable
 {
     private float m_value;
     public const float MaxValue = 3.40282347E+38F;
@@ -482,6 +482,8 @@ public struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IF
     public override string ToString() => Rt.SingleToString(m_value);
     public string ToString(string format) => NumberFormat.Real((double)m_value, true, format);
     public bool Equals(float other) => m_value == other;
+    /// Zeros of both signs are equal, so they have the same hash.
+    public unsafe ulong Hash() { float v = m_value == 0.0f ? 0.0f : m_value; return (ulong)*(uint*)Raw.AddressOf(mut v); }
     public int CompareTo(float other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public float Plus(float other) => m_value + other;
     public double ToDouble() => (double)m_value;
@@ -513,7 +515,7 @@ public struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IF
     }
 }
 
-public struct Double : IEquatable<double>, IComparable<double>, INumber<double>, IFormattable
+public struct Double : IEquatable<double>, IHashable, IComparable<double>, INumber<double>, IFormattable
 {
     private double m_value;
     public const double MaxValue = 1.7976931348623157E+308;
@@ -524,6 +526,8 @@ public struct Double : IEquatable<double>, IComparable<double>, INumber<double>,
     public override string ToString() => Rt.DoubleToString(m_value);
     public string ToString(string format) => NumberFormat.Real(m_value, false, format);
     public bool Equals(double other) => m_value == other;
+    /// Zeros of both signs are equal, so they have the same hash.
+    public unsafe ulong Hash() { double v = m_value == 0.0 ? 0.0 : m_value; return (ulong)*(ulong*)Raw.AddressOf(mut v); }
     public int CompareTo(double other) => m_value < other ? -1 : m_value > other ? 1 : 0;
     public double Plus(double other) => m_value + other;
     public double ToDouble() => m_value;
