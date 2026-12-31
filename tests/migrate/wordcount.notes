@@ -1,0 +1,4 @@
+wordcount.cs:31: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+check: 1 operation on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+6 of 6 functions ready, 0 decisions to make, 1 place to check. The result compiles.

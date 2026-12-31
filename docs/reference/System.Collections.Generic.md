@@ -72,13 +72,14 @@ delegate A Folder<A, T>(move A total, move T item);
 Items of one group.
 
 ```csharp
-class Grouping<K, T> : IEnumerable<view T>
+class Grouping<K, T> : IEnumerable<view T>, ICloneable<Grouping<K, T>>
 {
     readonly K Key;
     readonly List<T> Items;
     Grouping(move K key, move List<T> items);
     Seq<view T> Iter();
     ListEnumerator<T> GetEnumerator();
+    Grouping<K, T> Clone();
     string ToString();
 }
 ```

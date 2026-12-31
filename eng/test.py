@@ -62,6 +62,7 @@ suites = {
     "programs": ([python, "eng/run-tests.py"], None),
     "errors": ([python, "eng/run-errors.py"], None),
     "guide": ([python, "eng/run-guide.py"], None),
+    "migrate": ([python, "eng/run-migrate.py"], lambda: dotnet()),
     "library": (["BSHARP", "test", "tests/lib", "--all"], None),
     "sanitize": ([python, "eng/run-tests.py", "-s"], lambda: "the sanitizers need a Unix system" if windows else None),
     "sanitize-library": (["BSHARP", "test", "tests/lib", "--sanitize", "--all"], lambda: "the sanitizers need a Unix system" if windows else None),

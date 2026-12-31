@@ -10,6 +10,8 @@ internal abstract class Matcher
     protected view string _text;
     /// Where the search began, for `\G`.
     protected int _origin;
+    // Where the text that every match contains was last seen.
+    private int _within = -1;
     /// Slots of the last match: start and end of each group, -1 for a group that did not take part.
     internal int[] Found;
 
@@ -28,6 +30,13 @@ internal abstract class Matcher
 
     /// Finds the first match that starts at `start` or later.
     internal abstract mut bool Find(int start);
+
+    /// False when the text that every match contains does not come from `start` on.
+    protected mut bool Possible(int start)
+    {
+        if (_within < start) _within = _program.FindWithin(_text, start);
+        return _within >= 0;
+    }
 
     /// First position from `at` where a match could start, or -1.
     protected int Candidate(int at)
@@ -96,6 +105,7 @@ internal sealed class Simulation : Matcher
 
     internal override mut bool Find(int start)
     {
+        if (!Possible(start)) return false;
         _origin = start;
         int width = _program.Slots;
         bool found = false;
@@ -193,6 +203,7 @@ internal sealed class Backtracker : Matcher
 
     internal override mut bool Find(int start)
     {
+        if (!Possible(start)) return false;
         _origin = start;
         int at = start;
         while (true)

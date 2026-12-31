@@ -14,6 +14,7 @@ B# is C# with the parts that set [Blood](https://github.com/anomalyco/blood) apa
 | [Tests](testing.md) | `test` blocks, virtual time, other task orders, leaks. |
 | [Cryptography and TLS](security.md) | Passwords, encryption, signatures, certificates, HTTPS. |
 | [Packages](packages.md) | Projects, dependencies, permissions, versions of B#, rewriting code. |
+| [From C#](migrating.md) | `bsharp migrate`: what it converts, and what it leaves to you. |
 | [Targets and speed](building.md) | Native programs, WebAssembly, sanitizers, what is fast. |
 | [Diagnostics](diagnostics.md) | Every error code and how to fix it. |
 

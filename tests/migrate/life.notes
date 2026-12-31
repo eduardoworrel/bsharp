@@ -1,0 +1,3 @@
+check: 12 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+6 of 6 functions ready, 0 decisions to make, 0 places to check. The result compiles.

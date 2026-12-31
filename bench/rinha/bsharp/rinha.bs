@@ -1,0 +1,150 @@
+// An entry for the Rinha de Backend 2025 with the design of the C# entry of Ruan Pablo: https://github.com/RuanPabloCR/Rinha-backend
+// Requests go to a queue in memory, eight tasks send them to a payment processor, and Redis keeps what was paid and the health of the processors.
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+const string DefaultUrl = "http://payment-processor-default:8080";
+const string FallbackUrl = "http://payment-processor-fallback:8080";
+
+@derive(Json)
+record Payment(Guid CorrelationId, decimal Amount);
+@derive(Json)
+record ProcessorPayment(Guid CorrelationId, decimal Amount, DateTime RequestedAt);
+@derive(Json)
+record PaymentLog(Guid CorrelationId, decimal Amount, DateTime RequestedAt, string Source);
+@derive(Json)
+record ServiceHealth(bool Failing, double MinResponseTime);
+@derive(Json)
+record Health(bool IsHealthy, DateTime LastCheck, double ResponseTimeMs);
+@derive(Json)
+record struct Total(int TotalRequests, decimal TotalAmount)
+{
+    public mut void Add(decimal amount) { TotalRequests++; TotalAmount += amount; }
+}
+@derive(Json)
+record struct Summary(Total Default, Total Fallback);
+
+static string Encode<[Derives(typeof(Json))] T>(T value) => Json.Write(value, new JsonOptions { Names = JsonNames.Camel });
+static T Decode<[Derives(typeof(Json))] T>(string text) fails JsonError => Json.Parse<T>(text, new JsonOptions { Names = JsonNames.Camel })?;
+
+// ---- health: one instance asks the processors every five seconds and the others read it from Redis ----
+
+static void WatchHealth() needs Redis, Http, Clock
+{
+    while (true)
+    {
+        var start = Stopwatch.StartNew();
+        foreach (var url in new[] { DefaultUrl, FallbackUrl })
+        {
+            var asked = Stopwatch.StartNew();
+            var answer = AskHealth(url);
+            double took = asked.Elapsed().TotalMilliseconds;
+            var health = new Health(answer.IsOk, Clock.Now(), Math.Max(took, answer ?? 0.0));
+            _ = Redis.Set($"health:{url}", Encode(health), 20);
+        }
+        if (!Task.Sleep(TimeSpan.FromSeconds(5.0) - start.Elapsed())) return;
+    }
+}
+static double AskHealth(string url) needs Http fails IoError, HttpStatusError, JsonError
+    => Decode<ServiceHealth>(Http.Get($"{url}/payments/service-health")?.EnsureSuccess()?.ReadText()?)?.MinResponseTime;
+
+/// The time a processor takes, or null when it is not known to be well.
+static double? HealthOf(string url) needs Redis, Clock
+{
+    try
+    {
+        if (Redis.Get($"health:{url}")? is not string text) return null;
+        var health = Decode<Health>(text)?;
+        return health.IsHealthy && Clock.Now() - health.LastCheck < TimeSpan.FromSeconds(15.0) ? health.ResponseTimeMs : null;
+    }
+    catch (IoError) { return null; }
+    catch (JsonError) { return null; }
+}
+
+// ---- paying ----
+
+static bool Pay(Payment payment) needs Redis, Http, Clock
+{
+    var main = HealthOf(DefaultUrl);
+    var other = HealthOf(FallbackUrl);
+    if (main == null && other == null) return false;
+    bool useMain = other is not double slow || main is double fast && fast - slow <= 300.0;
+    return Send(payment, useMain) || HealthOf(useMain ? FallbackUrl : DefaultUrl) != null && Send(payment, !useMain);
+}
+static bool Send(Payment payment, bool main) needs Redis, Http, Clock
+{
+    var now = Clock.Now();
+    // The processors keep milliseconds, so the log has to say the same moment.
+    var at = DateTime.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds());
+    var body = Encode(new ProcessorPayment(payment.CorrelationId, payment.Amount, at));
+    var answer = Http.Post($"{(main ? DefaultUrl : FallbackUrl)}/payments", "application/json", HttpBody.Of(move body));
+    if (answer is not { IsOk: true } ok || ok.Value.Status / 100 != 2) return false;
+    var log = new PaymentLog(payment.CorrelationId, payment.Amount, at, main ? "default" : "fallback");
+    _ = Redis.AddSorted("payments:logs", at.ToUnixTimeMilliseconds(), Encode(log));
+    return true;
+}
+static void Work(Channel<Payment> queue) needs Redis, Http, Clock
+{
+    while (queue.Receive() is Some(var payment))
+        if (!Pay(payment)) Console.WriteLine($"failed to process payment {payment.CorrelationId}");
+}
+
+// ---- the API ----
+
+static HttpResponse Accept(mut HttpRequest request, Channel<Payment> queue)
+{
+    try
+    {
+        // As in the original, what does not fit in the queue is dropped.
+        _ = queue.TrySend(Decode<Payment>(request.Body.ReadTextToEnd(65536)?)?);
+        return new HttpResponse(200);
+    }
+    catch (JsonError) { return HttpResponse.Error(400); }
+    catch (IoError) { return HttpResponse.Error(400); }
+}
+static HttpResponse Summarize(HttpRequest request) needs Redis
+{
+    try
+    {
+        long from = request.GetQuery("from") is string a ? DateTime.Parse(a)?.ToUnixTimeMilliseconds() : 0L;
+        long to = request.GetQuery("to") is string b ? DateTime.Parse(b)?.ToUnixTimeMilliseconds() : long.MaxValue;
+        var sum = new Summary();
+        foreach (var text in Redis.RangeByScore("payments:logs", from, to)?)
+        {
+            var log = Decode<PaymentLog>(text)?;
+            if (log.Source == "default") sum.Default.Add(log.Amount); else sum.Fallback.Add(log.Amount);
+        }
+        return HttpResponse.Text(Encode(sum));
+    }
+    catch (FormatError) { return HttpResponse.Error(400); }
+    catch (IoError) { return HttpResponse.Error(500); }
+    catch (JsonError) { return HttpResponse.Error(500); }
+}
+
+try
+{
+    provide (new HostEnvironment(), new HostNetwork(), new HostClock())
+    {
+        var options = new HttpClientOptions { ConnectTimeout = TimeSpan.FromSeconds(3.0), ReadTimeout = TimeSpan.FromSeconds(3.0) };
+        provide (new RedisClient("redis", 6379), new HttpClient(move options))
+        {
+            var queue = new Channel<Payment>(8000);
+            var server = HttpServer.Listen(9999)?;
+            scope
+            {
+                if (Environment.GetVariable("IS_HEALTH_CHECK_MASTER") == "true") fork WatchHealth();
+                for (int i = 0; i < 8; i++) fork Work(queue);
+                var app = new HttpRouter();
+                app.Post("/payments", r => Accept(mut r, queue));
+                app.Get("/payments-summary", r => Summarize(r));
+                server.Run(r => app.Handle(move r));
+            }
+        }
+    }
+}
+catch (IoError e) { Console.WriteLine(e); }

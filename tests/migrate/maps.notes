@@ -1,0 +1,6 @@
+maps.cs:10: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+maps.cs:10: check: text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language
+maps.cs:41: check: items of the same priority may come out in another order
+check: 2 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+4 of 4 functions ready, 0 decisions to make, 3 places to check. The result compiles.

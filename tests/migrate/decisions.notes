@@ -1,0 +1,21 @@
+decisions.cs:11: decide: `this` would have two owners
+  help: decide who keeps it: `move` it here, lend it with `view`, copy it with `.Clone()`, or share it with `Shared<T>`
+decisions.cs:17: decide: B# has no events
+  help: keep a `List<Action<T>>` and call each one
+decisions.cs:18: decide: `count` is static and can change, so any task could change it
+  help: use `static readonly Atomic<T>` or `Mutex<T>`, or keep it in an object that is passed along
+decisions.cs:20: decide: B# has no `lock`: the data itself belongs to a lock
+  help: keep what it protects in a `Mutex<T>`, and `var data = _mutex.Lock();`
+decisions.cs:20: decide: `Said` is still to be decided about, where it is declared
+decisions.cs:32: decide: B# has no events
+  help: keep a `List<Action<T>>` and call each one
+decisions.cs:34: decide: B# has no `dynamic`: every type is known when the program is compiled
+  help: use a sum type, `enum Value { Number(double N), Text(string T) }`, or an interface
+decisions.cs:36: decide: B# has no `Object.GetType`
+  help: there is no reflection: use a `switch` on the value, or a virtual property with the name
+decisions.cs:37: decide: B# has no `Random.new`
+  help: `Random` is a service: say `needs Random` and call `Random.Next(1, 7)`; `new SeededRandom(1)` repeats, with other numbers than .NET gives for the same seed
+decisions.cs:38: check: `Random.Next` exists in B#, but its behaviour was not compared with .NET
+check: 1 operation on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+2 of 5 functions ready, 9 decisions to make, 1 place to check. The result does not compile until the decisions are made.

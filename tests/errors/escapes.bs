@@ -52,3 +52,5 @@ static void KeepsPlain()
     Console.WriteLine(k.Count);
 }
 Console.WriteLine("x");
+@derive(Clone) class Kept<K> { public readonly K Key; public Kept(move K key) { Key = move key; } }
+static Kept<view string> CloneOfLent() { var s = "q".Clone(); var b = new Kept<view string>(s); return b.Clone(); } //! BS1006

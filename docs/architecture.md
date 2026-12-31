@@ -97,6 +97,17 @@ its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `
 - A class that no other extends is freed, and its virtual methods called, without its type table (`IsExact`).
 - `runtime/pow10.h`, written by `eng/pow10.py`, has the powers of ten that writing and reading floating-point numbers need.
 
+## Converting C#
+
+`src/compiler/Migrate`, behind `bsharp migrate`.
+
+- `CSharpInput` binds the C# with the same Roslyn, without the `bsharp` feature, against the .NET libraries that MSBuild names.
+- `Facts` works out what C# leaves unsaid: which methods change what, which errors leave each function, which services it uses. Versions of one virtual or interface member are a family and share their facts.
+- `Converter` walks the C# and makes small `Edits`. `Rendered` remembers where each part of the result came from.
+- `Migration` checks the result with `Analysis`, takes each diagnostic back to the C# behind it, learns a fact from it (this parameter is moved, this value is copied) and converts again from the C#. It stops when there is nothing more to learn. The errors left become decisions.
+- A repair may only say who owns something, or copy a value whose copy nobody can tell from it (`Shapes.Immutable`). Anything else that could change what a program does needs a `Decide` or a `Check`.
+- `Library` lists the .NET members that were compared with those of B#. To add one, put a call in a program of `tests/migrate` first.
+
 ## Reusing earlier work
 
 Everything is in the cache folder (`BSHARP_CACHE`), and every key includes the compiler, the library and the options, so nothing has to be cleaned by hand.
@@ -159,6 +170,7 @@ eng/run-testing.py [-w|-W]  tests/testing: what `bsharp test` prints, and which 
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols
 eng/run-errors.py        tests/errors and examples/rejected: programs that must not compile
+eng/run-migrate.py       tests/migrate: C# programs, converted; both versions run and must print the same, or say where not
 eng/run-guide.py         examples/, and the code in docs/guide: it must compile and print what the page says
 bench/run.py             the benchmarks against C# and Blood
 apps/cinnabar            a rewrite of part of Microsoft's Garnet, with its own tests and benchmark
