@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures Jotter against Newtonsoft.Json, System.Text.Json and the JSON of the B# library.
 
-    python3 packages/jotter/bench/run.py [--rounds 5] [--seconds 2] [--files people,compat,countries] [--write]
+    python3 packages/jotter/bench/run.py [--rounds 9] [--seconds 2] [--files people,compat,countries] [--write]
 
 Needs the .NET 10 SDK and a C compiler, and the network the first time: the documents are downloaded and checked, not kept in the repository.
 Rounds are interleaved, so that a slow moment of the machine reaches every library. In each process the first half of the repetitions warms up,
@@ -86,7 +86,7 @@ def spread(xs, f): return f'{f(statistics.median(xs))} ({f(min(xs))} to {f(max(x
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--rounds', type=int, default=5)
+    p.add_argument('--rounds', type=int, default=9)
     p.add_argument('--seconds', type=float, default=2)
     p.add_argument('--files', default='people,compat,countries')
     p.add_argument('--starts', type=int, default=30)
