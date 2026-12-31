@@ -128,6 +128,99 @@ static bool HasNetwork() needs Network
 }
 test "network contract on the host" { provide (new HostNetwork()) { if (HasNetwork()) Contract()?; } }
 
+/// Answers every client from one task: each piece that arrives goes back twice, through `ReadNow` and `WriteNow`.
+static int EchoAll(Listener listener, int clients, Channel<Shared<Waker>> wakers) needs Network fails IoError
+{
+    var selector = Network.Select()?;
+    _ = wakers.Send(new Shared<Waker>(selector.Waker()));
+    var all = new List<Connection>();
+    for (int i = 0; i < clients; i++) { all.Add(listener.Accept()?); selector.Add(all[i], i)?; }
+    var ready = new List<Ready>();
+    var buffer = new byte[100];
+    int open = clients, wakes = 0;
+    while (open > 0)
+    {
+        selector.Wait(mut ready)?;
+        if (ready.Count == 0) wakes++;
+        foreach (var r in ready)
+        {
+            int at = (int)r.Key;
+            int n = all[at].ReadNow(mut buffer, 0, buffer.Length)?;
+            if (n < 0) continue;
+            if (n == 0) { selector.Remove(all[at])?; open--; continue; }
+            for (int k = 0; k < 2; k++) Assert.Equal(n, all[at].WriteNow(buffer, 0, n)?);
+        }
+    }
+    selector.Wait(mut ready, TimeSpan.FromMilliseconds(5))?;
+    Assert.Equal(0, ready.Count);
+    return wakes;
+}
+
+static void WaitForNothing() needs Network fails IoError
+{
+    var selector = Network.Select()?;
+    var ready = new List<Ready>();
+    selector.Wait(mut ready)?;
+}
+
+static void SelectorContract() needs Network fails IoError
+{
+    var listener = Network.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+    var wakers = new Channel<Shared<Waker>>();
+    {
+        var server = fork EchoAll(listener, 3, wakers);
+        var clients = new List<Connection>();
+        for (int i = 0; i < 3; i++) clients.Add(Network.Connect("127.0.0.1", listener.Local.Port, TimeSpan.FromSeconds(5.0))?);
+        for (int round = 0; round < 3; round++)
+            for (int i = 2; i >= 0; i--)
+            {
+                clients[i].Write($"<{i}{round}>")?;
+                var got = new byte[8];
+                clients[i].ReadExactly(mut got, 0, 8)?;
+                Assert.Equal($"<{i}{round}><{i}{round}>", Utf8.GetString(got));
+            }
+        if (wakers.Receive() is Some(var waker)) waker.Value.Wake();
+        Task.Sleep(20);
+        for (int i = 0; i < clients.Count; i++) clients[i].CloseWrite()?;
+        Assert.True((move server).Join()? >= 1);
+    }
+
+    // A reader that does not read: writes stop fitting, and start again when it does.
+    {
+        var sender = Network.Connect("127.0.0.1", listener.Local.Port, TimeSpan.FromSeconds(5.0))?;
+        var slow = listener.Accept()?;
+        var selector = Network.Select()?;
+        var ready = new List<Ready>();
+        var block = new byte[65536];
+        selector.Add(sender, 7L)?;
+        Assert.Equal(-1, sender.ReadNow(mut block, 0, 4)?);
+        long sent = 0;
+        while (true) { int n = sender.WriteNow(block, 0, block.Length)?; if (n == 0) break; sent += n; }
+        selector.WatchWrites(sender, 7L, true)?;
+        selector.Wait(mut ready, TimeSpan.FromMilliseconds(5))?;
+        Assert.Equal(0, ready.Count);
+        long got = 0;
+        while (got < sent) got += slow.Read(mut block, 0, block.Length)?;
+        Assert.Equal(sent, got);
+        selector.Wait(mut ready, TimeSpan.FromSeconds(5.0))?;
+        Assert.True(ready.Count == 1 && ready[0].Key == 7L && ready[0].CanWrite && !ready[0].CanRead);
+        selector.WatchWrites(sender, 7L, false)?;
+        selector.Wait(mut ready, TimeSpan.FromMilliseconds(5))?;
+        Assert.Equal(0, ready.Count);
+    }
+
+    // Cancelling ends the wait.
+    {
+        var waiting = fork WaitForNothing();
+        Task.Sleep(5);
+        waiting.Cancel();
+        Assert.Equal("Cancelled", NetKind((move waiting).Join()));
+    }
+}
+
+test "a selector serves many connections, in memory" { provide (new MemoryNetwork()) { SelectorContract()?; } }
+test "a selector serves many connections, on the host" { provide (new HostNetwork()) { if (HasNetwork()) SelectorContract()?; } }
+
 test "names on the host"
 {
     provide (new HostNetwork())

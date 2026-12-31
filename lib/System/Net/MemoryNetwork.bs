@@ -90,6 +90,8 @@ public layer MemoryNetwork : Network
         s.Value.Boxes.Add(new Box(local, inbox.Share()));
         return new MemoryUdpSocket(local, move inbox, _state.Share());
     }
+
+    public Selector Select() fails IoError => new MemorySelector();
 }
 
 internal sealed class NetState
@@ -234,6 +236,101 @@ internal sealed class MemoryConnection : Connection
     }
     private TimeSpan Latency() { var s = _socket.Value.Net.Value.Lock(); return s.Value.Latency; }
     public override mut void CloseWrite() fails IoError { _socket.Value.Out.Value.Ended.Store(true); _socket.Value.Out.Value.Chunks.Close(); }
+
+    public override mut int ReadNow(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        if (count == 0) return 0;
+        var pipe = _socket.Value.In;
+        TimeSpan due = TimeSpan.Zero;
+        int n = Take(pipe.Value.Rest, mut buffer, offset, count, mut due);
+        if (n != 0) return n;
+        if (pipe.Value.Chunks.TryReceive() is Some(var chunk))
+        {
+            var r = pipe.Value.Rest.Lock();
+            r.Value.Data.Add(chunk.Data);
+            r.Value.Due = chunk.Due;
+        }
+        else return pipe.Value.Chunks.IsClosed ? 0 : -1;
+        return Take(pipe.Value.Rest, mut buffer, offset, count, mut due);
+    }
+    public override mut int WriteNow(byte[] data, int offset, int count) fails IoError
+    {
+        if (count == 0) return 0;
+        var pipe = _socket.Value.Out;
+        if (pipe.Value.Ended.Load()) fail new IoError(IoErrorKind.BrokenPipe, "write to", _remote.ToString());
+        if (pipe.Value.Abandoned.Load()) fail new IoError(IoErrorKind.ConnectionReset, "write to", _remote.ToString());
+        return pipe.Value.Chunks.TrySend(new Chunk(Bytes.Slice(data, offset, count), Task.Elapsed + Latency())) is Some(_) ? 0 : count;
+    }
+    internal Watched Watch(long key) => new Watched(key, _socket.Value.In.Share(), _socket.Value.Out.Share());
+}
+
+internal sealed class Watched
+{
+    public readonly long Key;
+    public readonly Shared<Pipe> In;
+    public readonly Shared<Pipe> Out;
+    public bool Writes;
+    public Watched(long key, move Shared<Pipe> incoming, move Shared<Pipe> outgoing) { Key = key; In = move incoming; Out = move outgoing; }
+
+    public bool IsGone => In.Value.Abandoned.Load();
+    public bool CanRead()
+    {
+        {
+            var r = In.Value.Rest.Lock();
+            if (r.Value.Data.Length > 0) return r.Value.Due <= Task.Elapsed;
+        }
+        return In.Value.Chunks.Count > 0 || In.Value.Chunks.IsClosed;
+    }
+    public bool CanWrite() => Out.Value.Abandoned.Load() || Out.Value.Chunks.Count < 64;
+}
+
+/// Looks at every connection once per millisecond, which costs nothing when time is virtual.
+internal sealed class MemorySelector : Selector
+{
+    private readonly List<Watched> _all = new();
+    private readonly Shared<Atomic<bool>> _woken = new(new Atomic<bool>(false));
+    internal MemorySelector() { }
+
+    public override mut void Add(Connection connection, long key) fails IoError
+    {
+        if (connection is MemoryConnection c) _all.Add(c.Watch(key));
+        else fail new IoError(IoErrorKind.Unsupported, "watch", connection.Remote.ToString());
+    }
+    public override mut void WatchWrites(Connection connection, long key, bool on) fails IoError
+    {
+        for (int i = 0; i < _all.Count; i++) if (_all[i].Key == key) _all[i].Writes = on;
+    }
+    public override mut void Remove(Connection connection) fails IoError
+    {
+        if (connection is not MemoryConnection c) return;
+        var it = c.Watch(0L);
+        _all.RemoveAll(w => Rt.SameObject(w.In.Value, it.In.Value));
+    }
+    public override mut void Wait(mut List<Ready> ready, TimeSpan? timeout = null) fails IoError
+    {
+        ready.Clear();
+        var limit = timeout is TimeSpan t ? Task.Elapsed + t : TimeSpan.MaxValue;
+        while (true)
+        {
+            _all.RemoveAll(w => w.IsGone);
+            foreach (var w in _all)
+            {
+                bool read = w.CanRead(), write = w.Writes && w.CanWrite();
+                if (read || write) ready.Add(new Ready(w.Key, read, write));
+            }
+            if (ready.Count > 0 || _woken.Value.Exchange(false) || Task.Elapsed >= limit) return;
+            if (!Task.Sleep(1)) fail new IoError(IoErrorKind.Cancelled, "wait for connections", "");
+        }
+    }
+    public override Waker Waker() => new MemoryWaker(_woken.Share());
+}
+
+[Shareable]
+internal sealed class MemoryWaker : Waker
+{
+    private readonly Shared<Atomic<bool>> _woken;
+    internal MemoryWaker(move Shared<Atomic<bool>> woken) { _woken = move woken; }
+    public override void Wake() => _woken.Value.Store(true);
 }
 
 [Shareable]

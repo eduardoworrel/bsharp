@@ -258,4 +258,175 @@ int64_t bsio_recv_from(int64_t fd, bsio_bytes* b, bsio_addr* a, int32_t* port, i
         if (w) return w;
     }
 }
+// Without waiting: how many bytes moved, or -1 when none can now. Reading 0 bytes is the end; failures are lower than -1.
+int64_t bsio_recv_now(int64_t fd, bsio_bytes* b, int64_t off, int64_t n) {
+    SLICE(*b, off, n);
+    for (;;) {
+        int64_t r = recv(FD(fd), (void*)(b->p + off), COUNT(n), 0);
+        if (r >= 0) return r;
+        if (!INTERRUPTED(LAST)) return WOULD_BLOCK(LAST) ? -1 : last();
+    }
+}
+int64_t bsio_send_now(int64_t fd, bsio_bytes b, int64_t off, int64_t n) {
+    SLICE(b, off, n);
+    for (;;) {
+        int64_t r = send(FD(fd), (void*)(b.p + off), COUNT(n), MSG_NOSIGNAL);
+        if (r >= 0) return r;
+        if (!INTERRUPTED(LAST)) return WOULD_BLOCK(LAST) ? -1 : last();
+    }
+}
+
+// ---- waiting for many sockets ----
+// Each one has a key. `bsio_selector_wait` fills an array with key * 4 + what is possible (WAIT_READ, WAIT_WRITE).
+
+typedef struct { int64_t* p; int64_t len; } bsio_longs;
+#define WAKE_KEY (-1)
+
+#ifdef _WIN32
+// A list for WSAPoll. The first entry is a socket connected to itself, which ends the wait.
+typedef struct { WSAPOLLFD* fds; int64_t* keys; ULONG count, room; SOCKET wake; } selector;
+int64_t bsio_selector_new(void) {
+    bs_net_start();
+    SOCKET s = WSASocketW(AF_INET, SOCK_DGRAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (s == INVALID_SOCKET) return last();
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int n = sizeof a;
+    u_long on = 1;
+    if (bind(s, (struct sockaddr*)&a, n) || getsockname(s, (struct sockaddr*)&a, &n) || connect(s, (struct sockaddr*)&a, n) || ioctlsocket(s, FIONBIO, &on)) return closing((int64_t)s, last());
+    selector* q = bs_alloc(sizeof *q);
+    q->wake = s;
+    q->room = 16;
+    q->fds = bs_alloc_raw((int64_t)(q->room * sizeof *q->fds));
+    q->keys = bs_alloc_raw((int64_t)(q->room * sizeof *q->keys));
+    q->fds[0] = (WSAPOLLFD){ s, POLLRDNORM, 0 };
+    q->keys[0] = WAKE_KEY;
+    q->count = 1;
+    return (int64_t)(intptr_t)q;
+}
+void bsio_selector_free(int64_t h) { selector* q = (selector*)(intptr_t)h; closesocket(q->wake); bs_free(q->fds); bs_free(q->keys); bs_free(q); }
+void bsio_selector_wake(int64_t h) { char b = 0; send(((selector*)(intptr_t)h)->wake, &b, 1, 0); }
+// `events` 0 stops watching.
+int64_t bsio_selector_watch(int64_t h, int64_t fd, int64_t key, int32_t events) {
+    selector* q = (selector*)(intptr_t)h;
+    ULONG i = 1;
+    while (i < q->count && q->fds[i].fd != FD(fd)) i++;
+    if (!events) {
+        if (i < q->count) { q->count--; q->fds[i] = q->fds[q->count]; q->keys[i] = q->keys[q->count]; }
+        return 0;
+    }
+    if (i == q->room) {
+        WSAPOLLFD* fds = bs_alloc_raw((int64_t)(q->room * 2 * sizeof *fds));
+        int64_t* keys = bs_alloc_raw((int64_t)(q->room * 2 * sizeof *keys));
+        memcpy(fds, q->fds, q->count * sizeof *fds);
+        memcpy(keys, q->keys, q->count * sizeof *keys);
+        bs_free(q->fds); bs_free(q->keys);
+        q->fds = fds; q->keys = keys; q->room *= 2;
+    }
+    q->fds[i] = (WSAPOLLFD){ FD(fd), (SHORT)((events & WAIT_READ ? POLLRDNORM : 0) | (events & WAIT_WRITE ? POLLWRNORM : 0)), 0 };
+    q->keys[i] = key;
+    if (i == q->count) q->count++;
+    return 0;
+}
+int64_t bsio_selector_wait(int64_t h, bsio_longs* found, int64_t deadline) {
+    selector* q = (selector*)(intptr_t)h;
+    for (;;) {
+        if (bs_cancelled()) return IO_FAIL(IO_CANCELLED, 0);
+        // In turns, to notice when the task is cancelled.
+        int64_t left = deadline == INT64_MAX ? INT64_MAX : deadline - bs_now();
+        int ms = left <= 0 ? 0 : left > 50000000 ? 50 : (int)((left + 999999) / 1000000);
+        bs_block_enter();
+        int got = WSAPoll(q->fds, q->count, ms);
+        bs_block_exit();
+        if (got == SOCKET_ERROR) return last();
+        if (!got) { if (left <= 0) return 0; continue; }
+        int64_t n = 0;
+        for (ULONG i = 1; i < q->count && n < found->len; i++) {
+            SHORT r = q->fds[i].revents;
+            int can = (r & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL) ? WAIT_READ : 0) | (r & POLLWRNORM ? WAIT_WRITE : 0);
+            if (can) found->p[n++] = q->keys[i] * 4 + can;
+        }
+        char b[64];
+        if (q->fds[0].revents) while (recv(q->wake, b, sizeof b, 0) > 0) { }
+        return n;
+    }
+}
+#else
+// A queue of the system, which is itself something to wait for: `bs_wait_fd` on it gives cancellation and time limits.
+#ifdef __linux__
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+typedef struct { int queue, wake; } selector;
+typedef struct epoll_event found_event;
+static int watch(selector* q, int fd, int64_t key, int32_t events) {
+    struct epoll_event e = { .events = (events & WAIT_READ ? EPOLLIN : 0) | (events & WAIT_WRITE ? EPOLLOUT : 0), .data.u64 = (uint64_t)key };
+    if (!events) return epoll_ctl(q->queue, EPOLL_CTL_DEL, fd, &e);
+    int r = epoll_ctl(q->queue, EPOLL_CTL_MOD, fd, &e);
+    return r && errno == ENOENT ? epoll_ctl(q->queue, EPOLL_CTL_ADD, fd, &e) : r;
+}
+static int start(selector* q) { q->queue = epoll_create1(EPOLL_CLOEXEC); q->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); return q->queue < 0 || q->wake < 0 ? -1 : watch(q, q->wake, WAKE_KEY, WAIT_READ); }
+static int take(selector* q, found_event* e, int n) { return epoll_wait(q->queue, e, n, 0); }
+static int64_t key_of(found_event* e) { return (int64_t)e->data.u64; }
+static int can(found_event* e) { return (e->events & (EPOLLIN | EPOLLHUP | EPOLLERR) ? WAIT_READ : 0) | (e->events & EPOLLOUT ? WAIT_WRITE : 0); }
+static void woken(selector* q) { uint64_t v; if (read(q->wake, &v, 8) < 0) { } }
+void bsio_selector_wake(int64_t h) { uint64_t v = 1; if (write(((selector*)(intptr_t)h)->wake, &v, 8) < 0) { } }
+#else
+#include <sys/event.h>
+typedef struct { int queue, wake; } selector;
+typedef struct kevent found_event;
+static int watch(selector* q, int fd, int64_t key, int32_t events) {
+    struct kevent e;
+    int r = 0;
+    // Each direction is an entry of its own, and removing one that is not there is no failure.
+    EV_SET(&e, fd, EVFILT_READ, events & WAIT_READ ? EV_ADD : EV_DELETE, 0, 0, (void*)(intptr_t)key);
+    if (kevent(q->queue, &e, 1, 0, 0, 0) < 0 && errno != ENOENT) r = -1;
+    EV_SET(&e, fd, EVFILT_WRITE, events & WAIT_WRITE ? EV_ADD : EV_DELETE, 0, 0, (void*)(intptr_t)key);
+    if (kevent(q->queue, &e, 1, 0, 0, 0) < 0 && errno != ENOENT) r = -1;
+    return r;
+}
+static int start(selector* q) {
+    struct kevent e;
+    EV_SET(&e, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, (void*)(intptr_t)WAKE_KEY);
+    q->wake = -1;
+    q->queue = kqueue();
+    return q->queue < 0 || fcntl(q->queue, F_SETFD, FD_CLOEXEC) ? -1 : kevent(q->queue, &e, 1, 0, 0, 0);
+}
+static int take(selector* q, found_event* e, int n) { struct timespec now = {0}; return kevent(q->queue, 0, 0, e, n, &now); }
+static int64_t key_of(found_event* e) { return (int64_t)(intptr_t)e->udata; }
+static int can(found_event* e) { return e->filter == EVFILT_WRITE ? WAIT_WRITE : WAIT_READ; }
+static void woken(selector* q) { (void)q; }
+void bsio_selector_wake(int64_t h) { struct kevent e; EV_SET(&e, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0); kevent(((selector*)(intptr_t)h)->queue, &e, 1, 0, 0, 0); }
+#endif
+int64_t bsio_selector_new(void) {
+    selector* q = bs_alloc(sizeof *q);
+    if (start(q)) {
+        int64_t r = last();
+        if (q->queue >= 0) close(q->queue);
+        if (q->wake >= 0) close(q->wake);
+        bs_free(q);
+        return r;
+    }
+    return (int64_t)(intptr_t)q;
+}
+void bsio_selector_free(int64_t h) { selector* q = (selector*)(intptr_t)h; close(q->queue); if (q->wake >= 0) close(q->wake); bs_free(q); }
+// `events` 0 stops watching.
+int64_t bsio_selector_watch(int64_t h, int64_t fd, int64_t key, int32_t events) { return watch((selector*)(intptr_t)h, FD(fd), key, events) ? last() : 0; }
+int64_t bsio_selector_wait(int64_t h, bsio_longs* found, int64_t deadline) {
+    selector* q = (selector*)(intptr_t)h;
+    found_event e[256];
+    int room = found->len < 256 ? (int)found->len : 256;
+    // A server that is never idle would otherwise never see that it was asked to stop.
+    if (bs_cancelled()) return IO_FAIL(IO_CANCELLED, ECANCELED);
+    for (;;) {
+        int got = take(q, e, room);
+        if (got < 0 && !INTERRUPTED(errno)) return last();
+        if (got > 0) {
+            int64_t n = 0;
+            for (int i = 0; i < got; i++) if (key_of(&e[i]) == WAKE_KEY) woken(q); else found->p[n++] = key_of(&e[i]) * 4 + can(&e[i]);
+            return n;
+        }
+        int64_t w = bsio_wait(q->queue, WAIT_READ, deadline);
+        if (w) return w >> 32 == IO_FAIL(IO_TIMEOUT, ETIMEDOUT) >> 32 ? 0 : w;
+    }
+}
+#endif
 #endif
