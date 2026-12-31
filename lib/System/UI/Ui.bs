@@ -247,6 +247,11 @@ public struct Ui<[Owned] M>
         Tree.Nodes[Tree.Nodes.Count - 1].Submit = m;
     }
 
+    /// Lets the pointer pick up the container that is being described, and tells the app when that begins.
+    public mut void OnDrag(move M message) { int m = Say(move message); Tree.Nodes[_open[_open.Count - 1]].Drag = m; }
+    /// Lets what was picked up be left on the container that is being described. The app knows what it was from `OnDrag`.
+    public mut void OnDrop(move M message) { int m = Say(move message); Tree.Nodes[_open[_open.Count - 1]].Drop = m; }
+
     public mut void Slider(string key, double value, double min, double max, move NumberMessage<M> change, double step = 0.0, Style style = default)
     {
         int handler = Numbers.Add(move change);

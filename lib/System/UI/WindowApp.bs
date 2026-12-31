@@ -159,7 +159,7 @@ internal sealed class WindowPainter
             Use(clip);
             double radius = s.Border == BorderKind.Rounded ? 10.0 : 0.0;
             if (!s.Bg.IsDefault) _p.Box((double)n.X, (double)n.Y, (double)n.W, (double)n.H, Radius(radius), Resolve(s.Bg, fg));
-            if (s.Border != BorderKind.None) Border(n);
+            if (s.Border != BorderKind.None) Border(n, i == scene.Lifted || i == scene.DropTarget);
             int edge = s.Border == BorderKind.None ? 0 : _m.BorderSize;
             if (n.Kind != NodeKind.Overlay && n.Extra.Length > 0)
                 Line((double)(n.X + edge + s.Padding.Left * _m.UnitX), n.Y + edge + Math.Max(s.Padding.Top, edge > 0 ? 1 : 0) * _m.UnitY, n.Extra, new Style { Bold = true }, fg);
@@ -182,7 +182,7 @@ internal sealed class WindowPainter
         Use(clip);
         bool plain = n.Kind == NodeKind.Text || n.Kind == NodeKind.Link || n.Kind == NodeKind.Canvas || n.Kind == NodeKind.Spacer;
         if (plain && !s.Bg.IsDefault) _p.Box((double)n.X, (double)n.Y, (double)n.W, (double)n.H, Radius(s.Border == BorderKind.Rounded ? 10.0 : 0.0), Resolve(s.Bg, fg), _opacity);
-        if (plain && s.Border != BorderKind.None) Border(n);
+        if (plain && s.Border != BorderKind.None) Border(n, false);
         var (x, y, w, h) = Inside(_m, n);
         int line = _m.LineHeight(s);
         int middle = y + (h - line) / 2;
@@ -273,10 +273,10 @@ internal sealed class WindowPainter
         return $"{text.Slice(0, low)}…";
     }
 
-    private mut void Border(Node n)
+    private mut void Border(Node n, bool marked)
     {
         var s = n.Style;
-        var color = Resolve(s.BorderColor, Theme(Role.Border));
+        var color = marked ? Theme(Role.Accent) : Resolve(s.BorderColor, Theme(Role.Border));
         double one = (double)_m.BorderSize;
         double x = (double)n.X;
         double y = (double)n.Y;

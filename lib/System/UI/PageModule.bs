@@ -1,0 +1,42 @@
+namespace System.UI;
+
+using System.Runtime.CompilerServices;
+
+/// A program without an interface of its own, for a page that draws by itself: its scripts call the program and read what
+/// it holds. Build it with `--web`; the page loads it with `load` of `module.js`, also inside a worker.
+public unsafe interface PageModule
+{
+    /// What a script asked for with `call(name, ...numbers)`. The script gets the result.
+    mut double Call(string name, double[] numbers);
+    /// What `numbers()` gives to the script, without a copy.
+    float[] Numbers { get; }
+
+    /// Keeps the program ready for the scripts. It does not return.
+    static void Run(move PageModule module)
+    {
+        Share(module);
+        PageCalls.Wait((name, first, count) =>
+        {
+            double result = module.Call(name, PageCalls.Copy(first, count));
+            Share(module);
+            return result;
+        });
+    }
+
+    private static void Share(PageModule module) => PageCalls.Share(module.Numbers);
+}
+
+internal unsafe delegate double PageCall(string name, double* numbers, int count);
+
+internal static unsafe class PageCalls
+{
+    [Native("bsmodule_wait")] internal static extern void Wait(PageCall handler);
+    [Native("bsmodule_numbers")] internal static extern void Share(float[] numbers);
+
+    internal static double[] Copy(double* first, int count)
+    {
+        var numbers = new double[count];
+        for (int i = 0; i < count; i++) numbers[i] = first[i];
+        return numbers;
+    }
+}

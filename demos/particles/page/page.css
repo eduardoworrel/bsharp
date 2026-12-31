@@ -1,0 +1,33 @@
+:root { color-scheme: light dark; --text: #1c2024; --muted: #5c636c; --line: #d9dde3; --page: #fbfbfc; --button: #eceef2; --main: #2f6fde; --on-main: #fff; }
+@media (prefers-color-scheme: dark) { :root { --text: #e8eaed; --muted: #a0a7b1; --line: #333944; --page: #111318; --button: #272c35; --main: #6ba1ff; --on-main: #0c1626; } }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 1240px; padding: 24px 20px 48px; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1 { margin: 0; font-size: 28px; line-height: 1.2; }
+header p { max-width: 70ch; margin: 8px 0 20px; color: var(--muted); }
+h2 { margin: 0 0 8px; font-size: 18px; }
+h2 small { color: var(--muted); font-weight: 400; font-size: 14px; }
+.sides { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: end; }
+.sides section { min-width: 0; }
+canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; background: #08090f; cursor: crosshair; touch-action: pan-y; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0; }
+.controls label { display: flex; align-items: center; gap: 10px; flex: 1 1 300px; }
+.controls input { flex: 1; min-width: 80px; accent-color: var(--main); }
+output, td { font-variant-numeric: tabular-nums; }
+output { min-width: 4em; font-weight: 600; }
+button { border: 0; border-radius: 6px; padding: 8px 16px; background: var(--button); color: inherit; font: inherit; cursor: pointer; }
+button:hover:not(:disabled) { filter: brightness(.94); }
+button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--main); color: var(--on-main); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+#status { color: var(--muted); }
+table { width: 100%; border-collapse: collapse; }
+caption { text-align: start; font-weight: 600; font-size: 18px; padding-bottom: 4px; }
+th, td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); text-align: end; }
+th[scope=row] { text-align: start; font-weight: 400; }
+tbody td:empty::before { content: '–'; color: var(--muted); }
+tbody td { width: 24%; font-size: 18px; font-weight: 600; }
+.notes { margin-top: 32px; }
+.notes ul { padding-inline-start: 20px; }
+.notes li, .notes p { max-width: 80ch; margin-bottom: 6px; }
+a { color: var(--main); }
+@media (max-width: 560px) { .sides { gap: 8px; } h2 small { display: block; } tbody td { font-size: 16px; } }

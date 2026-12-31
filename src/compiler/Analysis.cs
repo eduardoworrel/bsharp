@@ -120,6 +120,8 @@ public sealed class Analysis
         a.Diagnostics.AddRange(sorted);
         Driver.Step("borrows and refinements");
         a.Main = ((Compilation)compilation).GetEntryPoint(default);
+        if (a.Main is { } main)
+            foreach (var n in Signature.ClauseTypes(main, "needs")) a.Diagnostics.Add(Diag.Create("BS2004", main.Locations[0], main.Name, n));
         foreach (var m in Methods(compilation))
             if (m.GetAttributes().FirstOrDefault(x => x.AttributeClass?.Name == "testAttribute") is { } t) a.Tests.Add(((string)t.ConstructorArguments[0].Value!, m));
         return a;
