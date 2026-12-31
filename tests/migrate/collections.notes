@@ -1,0 +1,4 @@
+collections.cs:53: check: after a `Remove`, a new item goes to the end of a B# `Dictionary`, and in .NET to the freed place: a walk gives them in another order
+check: 10 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+2 of 2 functions ready, 0 decisions to make, 1 place to check. The result compiles.

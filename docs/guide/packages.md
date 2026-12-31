@@ -132,4 +132,6 @@ bsharp rewrite rules.toml            # --apply writes
 bsharp rewrite --pass from-csharp    # turns C# into B# where there is a direct form, and lists the rest
 ```
 
+To convert a whole C# program, use [`bsharp migrate`](migrating.md): the pass above only changes words, and `migrate` works out who owns what.
+
 `$x` is any expression, the same one wherever it is repeated. `$..args` is any number of arguments.

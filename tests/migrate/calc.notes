@@ -1,0 +1,7 @@
+calc.cs:29: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+calc.cs:31: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+calc.cs:36: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+calc.cs:37: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+check: 5 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+13 of 13 functions ready, 0 decisions to make, 4 places to check. The result compiles.
