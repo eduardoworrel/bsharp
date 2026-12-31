@@ -101,6 +101,12 @@ public sealed class ByteBuffer
         _length += n;
         return n;
     }
+    /// Counts as data the `count` bytes that the caller wrote in `Data`, after the first `Length`.
+    public mut void Advance(int count)
+    {
+        if (count < 0 || count > _data.Length - _length) Rt.Panic("advance past the end of the buffer");
+        _length += count;
+    }
     public mut void Add(byte value) { Reserve(1); _data[_length] = value; _length++; }
     public mut void Add(byte[] data) => Add(data, 0, data.Length);
     public mut void Add(byte[] data, int offset, int count) { Reserve(count); Bytes.Copy(data, offset, mut _data, _length, count); _length += count; }

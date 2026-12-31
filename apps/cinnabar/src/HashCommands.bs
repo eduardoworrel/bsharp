@@ -160,6 +160,11 @@ internal static class HashCommands
     {
         long cursor = 0L, count = 0L;
         if (!c.Integer(2, mut cursor) || cursor < 0L) { o.Error("ERR invalid cursor"); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        bool there = Has(mut g.Value, c, mut wrong, mut o);
+        if (wrong) return;
+        if (!there) { o.Array(2); o.Bulk("0"u8); o.Array(0); return; }
         view byte[] pattern = "*"u8;
         bool values = true;
         for (int i = 3; i < c.Count; i++)
@@ -175,13 +180,8 @@ internal static class HashCommands
             else { o.Error(Say.Syntax); return; }
             i++;
         }
-        var g = c.Store.Lock(c[1]);
-        bool wrong = false;
-        bool there = Has(mut g.Value, c, mut wrong, mut o);
-        if (wrong) return;
         o.Array(2);
         o.Bulk("0"u8);
-        if (!there) { o.Array(0); return; }
         var hash = g.Value.Items[c[1]].Hash;
         if (hash == null) return;
         int n = 0;

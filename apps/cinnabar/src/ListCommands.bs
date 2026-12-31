@@ -83,10 +83,10 @@ internal static class ListCommands
     public static void Index(Call c, mut Reply o)
     {
         long at = 0L;
-        if (!c.Integer(2, mut at)) { o.Error(Say.NotInteger); return; }
         var g = c.Store.Lock(c[1]);
         bool wrong = false;
         if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Null(); return; }
+        if (!c.Integer(2, mut at)) { o.Error(Say.NotInteger); return; }
         var list = g.Value.Items[c[1]].List;
         if (list == null) return;
         if (at < 0L) at += (long)list.Count;

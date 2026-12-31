@@ -110,10 +110,12 @@ internal static class TextCommands
     {
         long at = 0L;
         bool persist = c.Count == 3 && c.Is(2, "PERSIST");
-        if (c.Count == 4 && IsTime(c, 2)) { if (!Time(c, 2, "getex", mut at, mut o)) return; }
-        else if (c.Count > 2 && !persist) { o.Error(Say.Syntax); return; }
+        bool timed = c.Count == 4 && IsTime(c, 2);
+        if (c.Count > 2 && !persist && !timed) { o.Error(Say.Syntax); return; }
         var g = c.Store.Lock(c[1]);
         g.Value.Refresh(c[1], c.Now);
+        // The time is looked at only if there is something to give it to.
+        if (timed && g.Value.Texts.ContainsKey(c[1]) && !Time(c, 2, "getex", mut at, mut o)) return;
         if (!Old(g.Value, c, mut o) || !g.Value.Texts.ContainsKey(c[1])) return;
         if (persist) g.Value.SetExpires(c[1], 0L);
         else if (at > 0L) { if (at <= c.Now) g.Value.Remove(c[1]); else g.Value.SetExpires(c[1], at); }
@@ -252,21 +254,33 @@ internal static class TextCommands
     /// Adds numbers with a point. Decimal, where 0.1 + 0.2 is 0.3, if both fit in it, and binary otherwise.
     internal static Option<string> AddFloat(byte[] a, byte[] b)
     {
+        if (IsInfinite(a) || IsInfinite(b)) return Option.None<string>();
         string x = Utf8.GetString(a), y = Utf8.GetString(b);
         if (Plain(a) && Plain(b) && decimal.Parse(x) is { IsOk: true } p && decimal.Parse(y) is { IsOk: true } q) return Option.Some($"{decimal.Normalize(p.Value + q.Value)}");
         double sum = (double.Parse(x) ?? 0.0) + (double.Parse(y) ?? 0.0);
         if (double.IsNaN(sum) || double.IsInfinity(sum)) return Option.None<string>();
-        return Option.Some($"{sum}");
+        string text = $"{sum}";
+        if (!text.Contains("E")) return Option.Some(move text);
+        // Written out in full, as Redis does.
+        text = sum.ToString("F17");
+        return Option.Some(text.TrimEnd('0').TrimEnd('.').Clone());
     }
     /// Few enough digits for the sum to fit in a decimal, and no exponent.
     private static bool Plain(byte[] text)
     {
-        if (text.Length > 18) return false;
+        if (text.Length > 27) return false;
         for (int i = 0; i < text.Length; i++) if (text[i] != 46 && text[i] != 45 && (text[i] < 48 || text[i] > 57)) return false;
         return true;
     }
+    private static bool IsInfinite(byte[] text)
+    {
+        if (text.Length > 9) return false;
+        string word = Utf8.GetString(text).ToLower();
+        return word is "inf" or "+inf" or "-inf" or "infinity" or "+infinity" or "-infinity";
+    }
     internal static bool IsFloat(byte[] text)
     {
+        if (IsInfinite(text)) return true;
         if (text.Length == 0 || text[0] <= 32 || text[text.Length - 1] <= 32 || !Utf8.IsValid(text)) return false;
         return double.Parse(Utf8.GetString(text)) is { IsOk: true } v && !double.IsNaN(v.Value);
     }

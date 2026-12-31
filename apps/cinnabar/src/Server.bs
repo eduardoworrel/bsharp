@@ -136,7 +136,7 @@ internal sealed class Worker
             int had = me.Input.Length;
             int n = me.Connection.ReadNow(mut me.Input.Data, had, room)?;
             if (n <= 0) return n < 0;
-            me.Input.Resize(had + n);
+            me.Input.Advance(n);
             if (me.Input.Length < me.Need) return true;
             WorkOnInput(id);
         }
@@ -227,6 +227,8 @@ internal sealed class Worker
                     string error = "";
                     var reading = Resp.Read(data, mut at, end, mut words, mut need, mut error);
                     if (reading == Reading.Broken) { o.Error($"ERR {error}"); me.Closing = true; }
+                    // What is before this command is about to go away.
+                    if (need > 0) need -= at;
                     if (reading != Reading.Command) break;
                     if (words.Count == 0) continue;
                     var call = new Call(data, words, server.Store, now);

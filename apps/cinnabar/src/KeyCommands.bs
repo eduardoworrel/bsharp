@@ -56,7 +56,6 @@ internal static class KeyCommands
     {
         bool nx = false, xx = false, gt = false, lt = false;
         long amount = 0L, at = 0L;
-        if (!c.Integer(2, mut amount)) { o.Error(Say.NotInteger); return; }
         for (int i = 3; i < c.Count; i++)
         {
             if (c.Is(i, "NX")) nx = true;
@@ -67,6 +66,7 @@ internal static class KeyCommands
         }
         if (nx && (xx || gt || lt)) { o.Error("ERR NX and XX, GT or LT options at the same time are not compatible"); return; }
         if (gt && lt) { o.Error("ERR GT and LT options at the same time are not compatible"); return; }
+        if (!c.Integer(2, mut amount)) { o.Error(Say.NotInteger); return; }
         if (!Moment(amount, seconds, absolute, c.Now, mut at)) { o.Error($"ERR invalid expire time in '{name}' command"); return; }
 
         var g = c.Store.Lock(c[1]);
@@ -86,7 +86,7 @@ internal static class KeyCommands
         long at = g.Value.Expires(c[1]);
         if (at <= 0L) { o.Integer(at < 0L ? -2L : -1L); return; }
         long left = absolute ? at : at - c.Now;
-        o.Integer(!seconds ? left : absolute ? left / 1000L : (left + 500L) / 1000L);
+        o.Integer(seconds ? left / 1000L + (left % 1000L >= 500L ? 1L : 0L) : left);
     }
 
     public static void Persist(Call c, mut Reply o)
