@@ -1,0 +1,320 @@
+namespace Cinnabar;
+
+using System.IO;
+using System.Text;
+using System.Threading;
+
+/// A command kept until EXEC, with bytes of its own.
+public sealed class Queued
+{
+    public readonly byte[] Data;
+    public readonly List<Word> Words;
+    public Queued(Call c)
+    {
+        int size = 0;
+        for (int i = 0; i < c.Count; i++) size += c[i].Length;
+        var data = new byte[size];
+        var words = new List<Word>(c.Count);
+        int at = 0;
+        for (int i = 0; i < c.Count; i++)
+        {
+            Bytes.Copy(c[i], 0, mut data, at, c[i].Length);
+            words.Add(new Word(at, c[i].Length));
+            at += c[i].Length;
+        }
+        Data = move data;
+        Words = move words;
+    }
+}
+
+/// What one client told the server about itself.
+public sealed class Session
+{
+    public readonly long Id;
+    public readonly Shared<Mailbox> Mail;
+    public int Version = 2;
+    public string Name = "";
+    public string Library = "";
+    public string LibraryVersion = "";
+    public HashSet<byte[]> Channels = new();
+    public HashSet<byte[]> Patterns = new();
+    /// Between MULTI and EXEC, and whether some command in between was wrong.
+    public bool InMulti;
+    public bool Spoiled;
+    public List<Queued> Queue = new();
+    /// The client goes away once its answers are sent.
+    public bool Closing;
+    public Session(long id, move Shared<Mailbox> mail) { Id = id; Mail = move mail; }
+
+    public int Listening => Channels.Count + Patterns.Count;
+
+    public mut void SetVersion(int version, mut Reply o) { Version = version; o.Version = version; Mail.Value.SetVersion(version); }
+    public mut void LeaveMulti() { InMulti = false; Spoiled = false; Queue.Clear(); }
+    public mut void LeaveChannels(Broker broker)
+    {
+        foreach (var name in Channels) broker.Unsubscribe(name, false, Id);
+        foreach (var name in Patterns) broker.Unsubscribe(name, true, Id);
+        Channels.Clear();
+        Patterns.Clear();
+    }
+}
+
+/// Runs commands for a client.
+internal static class Dispatch
+{
+    /// Checks a command, then runs it or keeps it for EXEC.
+    public static void Run(Call c, Spec spec, Server server, mut Session me, mut CommandTable table, mut Reply o) needs Clock, FileSystem
+    {
+        if (spec.Op == Op.Unknown || !spec.Accepts(c.Count))
+        {
+            if (me.InMulti) me.Spoiled = true;
+            o.Error(spec.Op == Op.Unknown ? UnknownText(c) : $"ERR wrong number of arguments for '{c.Text(0).ToLower()}' command");
+            return;
+        }
+        if (me.Version == 2 && me.Listening > 0 && spec.Op is not (Op.Subscribe or Op.Unsubscribe or Op.PSubscribe or Op.PUnsubscribe or Op.Ping or Op.Quit or Op.Reset))
+        {
+            o.Error($"ERR Can't execute '{c.Text(0).ToLower()}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context");
+            return;
+        }
+        if (me.InMulti && spec.Op is not (Op.Exec or Op.Discard or Op.Multi or Op.Quit or Op.Reset))
+        {
+            me.Queue.Add(new Queued(c));
+            o.Raw("+QUEUED\r\n"u8);
+            return;
+        }
+        if (spec.Op == Op.Exec) Exec(c, server, mut me, mut table, mut o);
+        else Execute(c, spec.Op, server, mut me, table.Count, mut o);
+    }
+
+    private static string UnknownText(Call c)
+    {
+        var text = new StringBuilder();
+        text.Append($"ERR unknown command '{Short(c, 0)}', with args beginning with: ");
+        for (int i = 1; i < c.Count && text.Length < 128; i++) text.Append($"'{Short(c, i)}' ");
+        return text.ToString();
+    }
+    private static string Short(Call c, int i) => Utf8.GetString(c[i], 0, Math.Min(c[i].Length, 128));
+
+    private static void Exec(Call c, Server server, mut Session me, mut CommandTable table, mut Reply o) needs Clock, FileSystem
+    {
+        if (!me.InMulti) { o.Error("ERR EXEC without MULTI"); return; }
+        bool spoiled = me.Spoiled;
+        var queue = System.Runtime.CompilerServices.Memory.Replace(mut me.Queue, new List<Queued>());
+        me.LeaveMulti();
+        if (spoiled) { o.Error("EXECABORT Transaction discarded because of previous errors."); return; }
+        o.Array(queue.Count);
+        foreach (var q in queue)
+        {
+            var call = new Call(q.Data, q.Words, c.Store, c.Now);
+            Execute(call, table.Find(call[0]).Op, server, mut me, table.Count, mut o);
+        }
+    }
+
+    private static void Execute(Call c, Op op, Server server, mut Session me, int known, mut Reply o) needs Clock, FileSystem
+    {
+        switch (op)
+        {
+            case Op.Get: TextCommands.Get(c, mut o); break;
+            case Op.Set: TextCommands.Set(c, mut o); break;
+            case Op.Incr: TextCommands.Increment(c, 1L, mut o); break;
+            case Op.Decr: TextCommands.Increment(c, -1L, mut o); break;
+            case Op.IncrBy: TextCommands.IncrementBy(c, false, mut o); break;
+            case Op.DecrBy: TextCommands.IncrementBy(c, true, mut o); break;
+            case Op.IncrByFloat: TextCommands.IncrementByFloat(c, mut o); break;
+            case Op.SetNx: TextCommands.SetNx(c, mut o); break;
+            case Op.SetEx: TextCommands.SetEx(c, "setex", true, mut o); break;
+            case Op.PSetEx: TextCommands.SetEx(c, "psetex", false, mut o); break;
+            case Op.GetSet: TextCommands.GetSet(c, mut o); break;
+            case Op.GetDel: TextCommands.GetDel(c, mut o); break;
+            case Op.GetEx: TextCommands.GetEx(c, mut o); break;
+            case Op.MGet: TextCommands.MGet(c, mut o); break;
+            case Op.MSet: TextCommands.MSet(c, false, mut o); break;
+            case Op.MSetNx: TextCommands.MSet(c, true, mut o); break;
+            case Op.Append: TextCommands.Append(c, mut o); break;
+            case Op.StrLen: TextCommands.StrLen(c, mut o); break;
+            case Op.GetRange: TextCommands.GetRange(c, mut o); break;
+            case Op.SetRange: TextCommands.SetRange(c, mut o); break;
+
+            case Op.Del: KeyCommands.Count(c, true, mut o); break;
+            case Op.Exists: case Op.Touch: KeyCommands.Count(c, false, mut o); break;
+            case Op.Type: KeyCommands.Type(c, mut o); break;
+            case Op.Expire: KeyCommands.Expire(c, "expire", true, false, mut o); break;
+            case Op.PExpire: KeyCommands.Expire(c, "pexpire", false, false, mut o); break;
+            case Op.ExpireAt: KeyCommands.Expire(c, "expireat", true, true, mut o); break;
+            case Op.PExpireAt: KeyCommands.Expire(c, "pexpireat", false, true, mut o); break;
+            case Op.Ttl: KeyCommands.Ttl(c, true, false, mut o); break;
+            case Op.PTtl: KeyCommands.Ttl(c, false, false, mut o); break;
+            case Op.ExpireTime: KeyCommands.Ttl(c, true, true, mut o); break;
+            case Op.PExpireTime: KeyCommands.Ttl(c, false, true, mut o); break;
+            case Op.Persist: KeyCommands.Persist(c, mut o); break;
+            case Op.Keys: KeyCommands.Keys(c, mut o); break;
+            case Op.Scan: KeyCommands.Scan(c, mut o); break;
+            case Op.Rename: KeyCommands.Rename(c, false, mut o); break;
+            case Op.RenameNx: KeyCommands.Rename(c, true, mut o); break;
+
+            case Op.LPush: ListCommands.Push(c, true, false, mut o); break;
+            case Op.RPush: ListCommands.Push(c, false, false, mut o); break;
+            case Op.LPushX: ListCommands.Push(c, true, true, mut o); break;
+            case Op.RPushX: ListCommands.Push(c, false, true, mut o); break;
+            case Op.LPop: ListCommands.Pop(c, true, mut o); break;
+            case Op.RPop: ListCommands.Pop(c, false, mut o); break;
+            case Op.LLen: ListCommands.Length(c, mut o); break;
+            case Op.LRange: ListCommands.Range(c, mut o); break;
+            case Op.LIndex: ListCommands.Index(c, mut o); break;
+            case Op.LSet: ListCommands.Set(c, mut o); break;
+            case Op.LInsert: ListCommands.Insert(c, mut o); break;
+            case Op.LRem: ListCommands.Remove(c, mut o); break;
+            case Op.LTrim: ListCommands.Trim(c, mut o); break;
+            case Op.LMove: case Op.RPopLPush: ListCommands.Move(c, mut o); break;
+
+            case Op.HSet: HashCommands.Set(c, false, mut o); break;
+            case Op.HMSet: HashCommands.Set(c, true, mut o); break;
+            case Op.HSetNx: HashCommands.SetNx(c, mut o); break;
+            case Op.HGet: HashCommands.Get(c, mut o); break;
+            case Op.HMGet: HashCommands.MGet(c, mut o); break;
+            case Op.HGetAll: HashCommands.All(c, true, true, mut o); break;
+            case Op.HKeys: HashCommands.All(c, true, false, mut o); break;
+            case Op.HVals: HashCommands.All(c, false, true, mut o); break;
+            case Op.HDel: HashCommands.Remove(c, mut o); break;
+            case Op.HLen: HashCommands.Length(c, false, mut o); break;
+            case Op.HStrLen: HashCommands.Length(c, true, mut o); break;
+            case Op.HExists: HashCommands.Exists(c, mut o); break;
+            case Op.HIncrBy: HashCommands.Increment(c, mut o); break;
+            case Op.HIncrByFloat: HashCommands.IncrementByFloat(c, mut o); break;
+            case Op.HScan: HashCommands.Scan(c, mut o); break;
+
+            case Op.Subscribe: Listen(c, false, server.Broker, mut me, mut o); break;
+            case Op.PSubscribe: Listen(c, true, server.Broker, mut me, mut o); break;
+            case Op.Unsubscribe: Unlisten(c, false, server.Broker, mut me, mut o); break;
+            case Op.PUnsubscribe: Unlisten(c, true, server.Broker, mut me, mut o); break;
+            case Op.Publish: o.Integer(server.Broker.Publish(c[1], c[2])); break;
+            case Op.PubSub: PubSub(c, server.Broker, mut o); break;
+
+            case Op.Multi: if (me.InMulti) o.Error("ERR MULTI calls can not be nested"); else { me.InMulti = true; o.Ok(); } break;
+            case Op.Discard: if (!me.InMulti) o.Error("ERR DISCARD without MULTI"); else { me.LeaveMulti(); o.Ok(); } break;
+
+            case Op.Ping: Ping(c, me, mut o); break;
+            case Op.Echo: o.Bulk(c[1]); break;
+            case Op.Hello: Hello(c, mut me, mut o); break;
+            case Op.Auth: o.Error("ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"); break;
+            case Op.Quit: o.Ok(); me.Closing = true; break;
+            case Op.Reset: me.LeaveMulti(); me.LeaveChannels(server.Broker); me.Name = ""; me.SetVersion(2, mut o); o.Simple("RESET"); break;
+            case Op.Select: Select(c, mut o); break;
+            case Op.Client: ServerCommands.Client(c, mut me, mut o); break;
+            case Op.Command: ServerCommands.Command(c, known, mut o); break;
+            case Op.Config: ServerCommands.Config(c, mut o); break;
+            case Op.Info: ServerCommands.Info(c, server, mut o); break;
+            case Op.DbSize: o.Integer(c.Store.Count()); break;
+            case Op.FlushAll: case Op.FlushDb:
+                if (c.Count > 2 || c.Count == 2 && !c.Is(1, "SYNC") && !c.Is(1, "ASYNC")) { o.Error(Say.Syntax); break; }
+                c.Store.Clear();
+                o.Ok();
+                break;
+            case Op.Time:
+                long micros = Clock.Now().ToUnixTimeMilliseconds() * 1000L;
+                o.Array(2);
+                o.Bulk(Decimals.ToBytes(micros / 1000000L));
+                o.Bulk(Decimals.ToBytes(micros % 1000000L));
+                break;
+            case Op.Exec: case Op.Unknown: break;
+        }
+    }
+
+    private static void Ping(Call c, Session me, mut Reply o)
+    {
+        if (c.Count > 2) { o.Error("ERR wrong number of arguments for 'ping' command"); return; }
+        if (me.Version == 2 && me.Listening > 0) { o.Array(2); o.Bulk("pong"u8); if (c.Count == 2) o.Bulk(c[1]); else o.Bulk(""u8); }
+        else if (c.Count == 2) o.Bulk(c[1]);
+        else o.Raw("+PONG\r\n"u8);
+    }
+
+    private static void Select(Call c, mut Reply o)
+    {
+        long db = 0L;
+        if (!c.Integer(1, mut db)) o.Error(Say.NotInteger);
+        else if (db != 0L) o.Error("ERR DB index is out of range");
+        else o.Ok();
+    }
+
+    private static void Hello(Call c, mut Session me, mut Reply o)
+    {
+        long version = (long)me.Version;
+        if (c.Count > 1)
+        {
+            if (!c.Integer(1, mut version)) { o.Error("ERR Protocol version is not an integer or out of range"); return; }
+            if (version < 2L || version > 3L) { o.Error("NOPROTO unsupported protocol version"); return; }
+        }
+        Option<string> name = Option.None<string>();
+        for (int i = 2; i < c.Count; i++)
+        {
+            if (c.Is(i, "AUTH") && i + 2 < c.Count)
+            {
+                if (c.Text(i + 1) != "default") { o.Error("WRONGPASS invalid username-password pair or user is disabled."); return; }
+                i += 2;
+            }
+            else if (c.Is(i, "SETNAME") && i + 1 < c.Count)
+            {
+                i++;
+                if (!ServerCommands.IsName(c[i])) { o.Error(ServerCommands.BadName); return; }
+                name = Option.Some(c.Text(i));
+            }
+            else { o.Error($"ERR Syntax error in HELLO option '{c.Text(i)}'"); return; }
+        }
+        if (move name is Some(var n)) me.Name = move n;
+        me.SetVersion((int)version, mut o);
+        o.Map(7);
+        o.Bulk("server"u8); o.Bulk("cinnabar"u8);
+        o.Bulk("version"u8); o.Bulk(ServerCommands.RedisVersion);
+        o.Bulk("proto"u8); o.Integer(version);
+        o.Bulk("id"u8); o.Integer(me.Id);
+        o.Bulk("mode"u8); o.Bulk("standalone"u8);
+        o.Bulk("role"u8); o.Bulk("master"u8);
+        o.Bulk("modules"u8); o.Array(0);
+    }
+
+    private static void Listen(Call c, bool pattern, Broker broker, mut Session me, mut Reply o)
+    {
+        for (int i = 1; i < c.Count; i++)
+        {
+            if (pattern ? me.Patterns.Add(Bytes.Clone(c[i])) : me.Channels.Add(Bytes.Clone(c[i]))) broker.Subscribe(c[i], pattern, me.Mail);
+            o.Push(3);
+            o.Bulk(pattern ? "psubscribe"u8 : "subscribe"u8);
+            o.Bulk(c[i]);
+            o.Integer((long)me.Listening);
+        }
+    }
+
+    private static void Unlisten(Call c, bool pattern, Broker broker, mut Session me, mut Reply o)
+    {
+        var names = new List<byte[]>();
+        for (int i = 1; i < c.Count; i++) names.Add(Bytes.Clone(c[i]));
+        if (c.Count == 1) foreach (var name in pattern ? me.Patterns : me.Channels) names.Add(Bytes.Clone(name));
+        view byte[] word = pattern ? "punsubscribe"u8 : "unsubscribe"u8;
+        foreach (var name in names)
+        {
+            if (pattern ? me.Patterns.Remove(name) : me.Channels.Remove(name)) broker.Unsubscribe(name, pattern, me.Id);
+            o.Push(3);
+            o.Bulk(word);
+            o.Bulk(name);
+            o.Integer((long)me.Listening);
+        }
+        if (names.Count == 0) { o.Push(3); o.Bulk(word); o.Null(); o.Integer((long)me.Listening); }
+    }
+
+    private static void PubSub(Call c, Broker broker, mut Reply o)
+    {
+        if (c.Is(1, "CHANNELS") && c.Count <= 3)
+        {
+            var names = broker.Channels(c.Count == 3 ? Option<view byte[]>.Some(c[2]) : Option<view byte[]>.None);
+            o.Array(names.Count);
+            foreach (var name in names) o.Bulk(name);
+        }
+        else if (c.Is(1, "NUMSUB"))
+        {
+            o.Array((c.Count - 2) * 2);
+            for (int i = 2; i < c.Count; i++) { o.Bulk(c[i]); o.Integer((long)broker.Listeners(c[i])); }
+        }
+        else if (c.Is(1, "NUMPAT") && c.Count == 2) o.Integer((long)broker.Patterns);
+        else o.Error($"ERR unknown subcommand or wrong number of arguments for '{c.Text(1)}'. Try PUBSUB HELP.");
+    }
+}

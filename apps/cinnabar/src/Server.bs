@@ -1,0 +1,287 @@
+namespace Cinnabar;
+
+using System.IO;
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// What all workers share.
+[Shareable]
+public sealed class Server
+{
+    public readonly Store Store = new();
+    public readonly Broker Broker = new();
+    public readonly Atomic<long> Clients = new(0L);
+    public readonly Atomic<long> Received = new(0L);
+    public readonly long Started;
+    public readonly int Workers;
+    /// Held by a worker while it runs the commands of one client. Holding all of them is running alone.
+    private readonly Mutex<Unit>[] _turns;
+
+    public Server(int workers, long now)
+    {
+        Workers = workers;
+        Started = now;
+        _turns = Enumerable.Range(0, workers).Select(i => new Mutex<Unit>(new Unit())).ToArray();
+    }
+
+    public MutexGuard<Unit> Turn(int worker) => _turns[worker].Lock();
+    /// Waits for every worker to finish what it is doing. In order, so that two that want this do not wait for each other.
+    public List<MutexGuard<Unit>> Alone()
+    {
+        var all = new List<MutexGuard<Unit>>(Workers);
+        for (int i = 0; i < Workers; i++) all.Add(_turns[i].Lock());
+        return all;
+    }
+}
+
+/// A connection, what arrived on it and is not a whole command yet, and what could not be sent yet.
+internal sealed class Client
+{
+    public Connection Connection;
+    public Session Session;
+    public ByteBuffer Input = new();
+    /// Input is not read again until there is this much of it.
+    public int Need;
+    public ByteBuffer Unsent = new();
+    /// There are commands in the input that wait for room in the output.
+    public bool Stalled;
+    public Client(move Connection connection, move Session session) { Connection = move connection; Session = move session; }
+    public bool Waits => Unsent.Length > 0;
+}
+
+/// Serves many clients from one task: waits for any of them, runs all the commands that arrived and answers them together.
+internal sealed class Worker
+{
+    private const int Piece = 65536;
+    private const int Large = 1 << 20;
+
+    private readonly int _index;
+    private readonly Shared<Server> _server;
+    private readonly Shared<Post> _post;
+    private Selector _selector;
+    private Dictionary<long, Client> _clients = new();
+    // Shared by all clients of the worker: most commands arrive whole, and most answers leave at once.
+    private byte[] _input = new byte[Piece];
+    private Reply _output = new();
+    private Reply _mail = new();
+    private List<Word> _words = new();
+    private CommandTable _table = new();
+    private long _now;
+
+    public Worker(int index, move Shared<Server> server, move Shared<Post> post, move Selector selector)
+    {
+        _index = index;
+        _server = move server;
+        _post = move post;
+        _selector = move selector;
+    }
+
+    /// Runs until cancelled.
+    public mut void Run() needs Clock, FileSystem
+    {
+        var ready = new List<Ready>();
+        var arrivals = new List<Connection>();
+        var mail = new List<long>();
+        while (_selector.Wait(mut ready).IsOk)
+        {
+            _now = Clock.Now().ToUnixTimeMilliseconds();
+            foreach (var r in ready)
+            {
+                bool lives = true;
+                if (r.CanWrite) lives = Drain(r.Key) ?? false;
+                if (lives && r.CanRead) lives = Receive(r.Key) ?? false;
+                if (!lives) Close(r.Key);
+            }
+            _post.Value.Take(mut arrivals, mut mail);
+            foreach (long id in mail) if (!(Deliver(id) ?? false)) Close(id);
+            mail.Clear();
+            while (arrivals.Pop() is Some(var connection)) Welcome(move connection);
+        }
+    }
+
+    private mut void Welcome(move Connection connection)
+    {
+        long id = _server.Value.Received.Add(1L) + 1L;
+        if (_selector.Add(connection, id).IsError) return;
+        _server.Value.Clients.Add(1L);
+        var mailbox = new Shared<Mailbox>(new Mailbox(id, _post.Share()));
+        _clients.Add(id, new Client(move connection, new Session(id, move mailbox)));
+    }
+
+    private mut void Close(long id)
+    {
+        if (_clients.Take(id) is not Some(var client)) return;
+        client.Session.LeaveChannels(_server.Value.Broker);
+        _ = _selector.Remove(client.Connection);
+        _server.Value.Clients.Add(-1L);
+    }
+
+    /// Reads what arrived and answers it. False when the client is gone or has to go.
+    private mut bool Receive(long id) fails IoError needs Clock, FileSystem
+    {
+        if (!_clients.ContainsKey(id)) return true;
+        ref var me = ref _clients[id];
+        if (me.Input.Length == 0)
+        {
+            int n = me.Connection.ReadNow(mut _input, 0, Piece)?;
+            if (n <= 0) return n < 0;
+            int used = Work(_input, n, _server.Value, _index, _now, mut me.Session, mut me.Need, mut me.Stalled, mut _words, mut _table, mut _output);
+            if (used < n) me.Input.Add(_input, used, n - used);
+        }
+        else
+        {
+            int room = me.Input.Reserve(Math.Max(Piece, me.Need - me.Input.Length));
+            int had = me.Input.Length;
+            int n = me.Connection.ReadNow(mut me.Input.Data, had, room)?;
+            if (n <= 0) return n < 0;
+            me.Input.Advance(n);
+            if (me.Input.Length < me.Need) return true;
+            WorkOnInput(id);
+        }
+        return Answer(id)?;
+    }
+
+    private mut void WorkOnInput(long id) needs Clock, FileSystem
+    {
+        ref var me = ref _clients[id];
+        int used = Work(me.Input.Data, me.Input.Length, _server.Value, _index, _now, mut me.Session, mut me.Need, mut me.Stalled, mut _words, mut _table, mut _output);
+        me.Input.Consume(used);
+        // A long command is over, so its memory goes back.
+        if (me.Input.Length == 0) me.Input = new ByteBuffer();
+    }
+
+    /// Sends the output, and goes on with input that waited for room. What does not fit waits for the client to read.
+    private mut bool Answer(long id) fails IoError needs Clock, FileSystem
+    {
+        while (true)
+        {
+            ref var me = ref _clients[id];
+            if (_output.Overflowed) { _output.Clear(); return false; }
+            int length = _output.Length;
+            int sent = length == 0 ? 0 : me.Connection.WriteNow(_output.Data, 0, length)?;
+            if (sent < length)
+            {
+                me.Unsent.Add(_output.Data, sent, length - sent);
+                _output.Clear();
+                _selector.Watch(me.Connection, id, false, true)?;
+                return true;
+            }
+            _output.Clear();
+            if (me.Session.Closing) return false;
+            if (!me.Stalled) return true;
+            WorkOnInput(id);
+        }
+    }
+
+    /// The client reads again: sends what waited, then answers what it asked for meanwhile.
+    private mut bool Drain(long id) fails IoError needs Clock, FileSystem
+    {
+        if (!_clients.ContainsKey(id)) return true;
+        {
+            ref var me = ref _clients[id];
+            if (!me.Waits) return true;
+            int n = me.Connection.WriteNow(me.Unsent.Data, 0, me.Unsent.Length)?;
+            me.Unsent.Consume(n);
+            if (me.Waits) return true;
+            me.Unsent = new ByteBuffer();
+            if (me.Session.Closing) return false;
+            _selector.Watch(me.Connection, id, true, false)?;
+        }
+        if (_clients[id].Stalled) WorkOnInput(id);
+        return Answer(id)? && Deliver(id)?;
+    }
+
+    /// Sends the messages of the channels a client listens to.
+    private mut bool Deliver(long id) fails IoError
+    {
+        if (!_clients.ContainsKey(id)) return true;
+        ref var me = ref _clients[id];
+        // The rest waits in the mailbox, which has a limit.
+        if (me.Waits) return true;
+        me.Session.Mail.Value.Take(mut _mail);
+        if (_mail.Overflowed) { _mail.Clear(); return false; }
+        int length = _mail.Length;
+        int sent = length == 0 ? 0 : me.Connection.WriteNow(_mail.Data, 0, length)?;
+        if (sent < length) { me.Unsent.Add(_mail.Data, sent, length - sent); _selector.Watch(me.Connection, id, false, true)?; }
+        _mail.Clear();
+        return true;
+    }
+
+    /// Runs the commands in `data` and returns how many bytes they took. Stops when the output is large, and sets `stalled`.
+    private static int Work(byte[] data, int end, Server server, int index, long now, mut Session me, mut int need, mut bool stalled, mut List<Word> words, mut CommandTable table, mut Reply o) needs Clock, FileSystem
+    {
+        int at = 0;
+        stalled = false;
+        o.Version = me.Version;
+        while (true)
+        {
+            bool alone = false;
+            var spec = new Spec(Op.Unknown, 0, false);
+            {
+                var turn = server.Turn(index);
+                while (!me.Closing)
+                {
+                    if (o.Length > Large) { stalled = true; return at; }
+                    string error = "";
+                    var reading = Resp.Read(data, mut at, end, mut words, mut need, mut error);
+                    if (reading == Reading.Broken) { o.Error($"ERR {error}"); me.Closing = true; }
+                    // What is before this command is about to go away.
+                    if (need > 0) need -= at;
+                    if (reading != Reading.Command) break;
+                    if (words.Count == 0) continue;
+                    var call = new Call(data, words, server.Store, now);
+                    spec = table.Find(call[0]);
+                    alone = spec.Alone && spec.Accepts(call.Count) && (!me.InMulti || spec.Op == Op.Exec);
+                    if (alone) break;
+                    Dispatch.Run(call, spec, server, mut me, mut table, mut o);
+                }
+            }
+            if (!alone) return at;
+            var everyone = server.Alone();
+            Dispatch.Run(new Call(data, words, server.Store, now), spec, server, mut me, mut table, mut o);
+        }
+    }
+}
+
+public static class Host
+{
+    /// Serves until cancelled. `started` gets the address once clients can connect.
+    public static void Serve(EndPoint at, int workers, Action<EndPoint> started) fails IoError needs Network, Clock, FileSystem
+    {
+        var listener = Network.Listen(at)?;
+        var server = new Shared<Server>(new Server(workers, Clock.Now().ToUnixTimeMilliseconds()));
+        var posts = new List<Shared<Post>>();
+        scope
+        {
+            for (int i = 0; i < workers; i++)
+            {
+                var selector = Network.Select()?;
+                posts.Add(new Shared<Post>(new Post(selector.Waker())));
+                var worker = new Worker(i, server.Share(), posts[i].Share(), move selector);
+                fork Work(move worker);
+            }
+            fork Sweep(server.Value.Store);
+            started(listener.Local);
+            for (int next = 0; ; next = (next + 1) % workers)
+            {
+                try { posts[next].Value.Arrive(listener.Accept()?); }
+                // Out of files, most likely: connections that end will make room.
+                catch (IoError e) { if (!Task.Sleep(100)) return; }
+            }
+        }
+    }
+
+    private static void Work(move Worker worker) needs Clock, FileSystem => worker.Run();
+
+    /// Frees keys whose time has passed even if nobody asks for them. Goes round all the parts about once per second.
+    private static void Sweep(Store store) needs Clock
+    {
+        for (int part = 0; Task.Sleep(100); )
+        {
+            long now = Clock.Now().ToUnixTimeMilliseconds();
+            for (int i = 0; i < Store.Parts / 10; i++) { store.Sweep(part, now); part = (part + 1) % Store.Parts; }
+        }
+    }
+}
