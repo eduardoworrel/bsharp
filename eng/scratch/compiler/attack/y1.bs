@@ -1,0 +1,5 @@
+service Log { view string N(); }
+layer Con : Log { private string _n = "nm" + 1; public view string N() => _n; }
+static void A() { view string v = ""; provide (new Con()) { void Z() { v = Log.N(); } Z(); } Console.WriteLine(v); }
+static void B() { view string v = ""; provide (new Con()) { Action f = () => { Action g = () => { v = Log.N(); }; g(); }; f(); } Console.WriteLine(v); }
+static void C() { Func<view string> h; provide (new Con()) { h = () => Log.N(); } Console.WriteLine(h()); }

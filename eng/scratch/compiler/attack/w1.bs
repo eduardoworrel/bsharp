@@ -1,0 +1,7 @@
+class Node { public int V; public Node? Next; }
+static int A(Node? h) { view Node? n = h; return n.V; }
+static int B(Node h) { view Node? n = h; n = h.Next; return n.V; }
+static int C(Node h) { view Node? n = h.Next; if (n == null) return n.V; return 0; }
+static view Node D(Node? h) { view Node? n = h; return n; }
+static int E(Node h) { view Node? n = h; while (n != null) { n = n.Next; h.V.ToString(); Console.WriteLine(n.V); } return 0; }
+static int F(view Node? n) => n.V;

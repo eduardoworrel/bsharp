@@ -1,0 +1,1 @@
+List<string> l = ["b".Clone(),"a".Clone()]; var m = l.OrderBy(x => x); l.Clear(); foreach (var x in m) Console.WriteLine(x);

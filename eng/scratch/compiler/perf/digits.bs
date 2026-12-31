@@ -1,0 +1,15 @@
+using System.Text;
+ulong x = 7UL; int bad = 0;
+for (int i = 0; i < 3000000; i++)
+{
+    x = unchecked(x * 6364136223846793005UL + 1442695040888963407UL);
+    ulong v = x >> (i % 64);
+    // The slow way, digit by digit.
+    var sb = new StringBuilder(); ulong left = v; var digits = new List<char>();
+    do { digits.Add((char)('0' + (int)(left % 10UL))); left /= 10UL; } while (left != 0UL);
+    digits.Reverse(); foreach (var c in digits) sb.Append(c);
+    if ($"{v}" != sb.ToString()) { bad++; Console.WriteLine($"{v} {sb.ToString()}"); }
+    long s = unchecked((long)v); if ((long.Parse($"{s}") ?? 1L) != s) bad++;
+}
+for (long p = 1L; p > 0L && p < 1000000000000000000L; p *= 10L) { Console.Write($"{p - 1L} {p} {-p} "); }
+Console.WriteLine($"{long.MinValue} {long.MaxValue} {ulong.MaxValue} bad {bad}");

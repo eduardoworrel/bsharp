@@ -1,0 +1,23 @@
+using System.Text;
+static ulong Next(ulong x) => unchecked(x * 6364136223846793005UL + 1442695040888963407UL);
+static string Text(int words)
+{
+    var sb = new StringBuilder();
+    ulong x = 42UL;
+    for (int i = 0; i < words; i++)
+    {
+        x = Next(x); ulong a = (x >> 33) % 300UL; x = Next(x); ulong b = (x >> 33) % 300UL;
+        if (i > 0) sb.Append(' ');
+        sb.Append("word"); sb.Append((long)(a * b));
+    }
+    return sb.ToString();
+}
+provide (new HostEnvironment()) {
+    int mode = int.Parse(Environment.Arguments()[1]) ?? 0;
+    var text = Text(int.Parse(Environment.Arguments()[0]) ?? 0);
+    int n = 0;
+    if (mode == 1) foreach (var w in text.Split(" ")) n += w.Length;
+    var counts = new Dictionary<string, int>();
+    if (mode == 2) foreach (var w in text.Split(" ")) counts.GetOrAddClone(w, 0)++;
+    Console.WriteLine($"{n} {counts.Count}");
+}

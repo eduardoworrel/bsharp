@@ -1,0 +1,1 @@
+record struct V(view string S); static V F() { var s = "a".Clone(); return new V(s); } Console.WriteLine(F().S);

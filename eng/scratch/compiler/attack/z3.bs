@@ -1,0 +1,5 @@
+class C { public int V = 1; }
+static void A(List<C?> l) { (l.Where(y => true).First() ?? new C()).V.ToString(); }
+static void B(List<C?> l) { var q = l.Where(y => true); foreach (var x in q) Console.WriteLine(x.V); }
+static void D(List<C?> l) { foreach (var x in l.Take(2)) Console.WriteLine(x.V); }
+static void E(List<C?> l) { foreach (var x in l.Iter().Where(y => true)) Console.WriteLine(x.V); }

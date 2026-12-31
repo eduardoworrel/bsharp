@@ -1,0 +1,1 @@
+string s = "a".Clone(); List<string> l = []; var f = () => { l.Add(move s); }; f(); f(); Console.WriteLine(l.Count);

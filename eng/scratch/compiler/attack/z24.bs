@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+static void R<T>(mut T[] a) => Array.Resize(mut a, 3); Pos[] a = [1]; R(mut a); Console.WriteLine((int)a[2]);

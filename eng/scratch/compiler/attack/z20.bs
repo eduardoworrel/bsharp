@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+static IEnumerable<T> It<T>() { yield return default!; } foreach (var x in It<Pos>()) Console.WriteLine((int)x);

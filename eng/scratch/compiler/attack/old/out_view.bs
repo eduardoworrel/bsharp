@@ -1,0 +1,1 @@
+static void Get(List<string> l, out view string s) { s = l[0]; } List<string> l = ["a".Clone()]; Get(l, out var s); l.Clear(); Console.WriteLine(s);

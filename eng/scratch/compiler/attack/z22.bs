@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+class G<T> { public T V = default!; } Console.WriteLine((int)new G<Pos>().V);

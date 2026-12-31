@@ -1,0 +1,1 @@
+static view string F(string s) => s; static view string G() { var t = "a".Clone(); return F(t); } Console.WriteLine(G());

@@ -1,0 +1,1 @@
+List<view string> l = []; { var s = "a".Clone(); l.Add(s); } Console.WriteLine(l[0]);

@@ -1,0 +1,1 @@
+class A { } class B : A { public string N = "b".Clone(); } A a = new B(); var b = a as B; a = new A(); Console.WriteLine(b!.N);

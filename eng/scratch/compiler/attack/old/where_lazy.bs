@@ -1,0 +1,1 @@
+List<string> l=["a".Clone(),"b".Clone()]; var q = l.Where(x => x != "q"); l.Clear(); l.Add("zzzz".Clone()); foreach (var z in q) Console.WriteLine(z);

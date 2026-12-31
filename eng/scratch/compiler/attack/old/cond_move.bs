@@ -1,0 +1,1 @@
+string s = "a".Clone(); List<string> l = []; if (l.Count == 0) l.Add(move s); Console.WriteLine(s);

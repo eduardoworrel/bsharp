@@ -1,0 +1,1 @@
+List<string> l = ["a".Clone(), "bb".Clone()]; view string best = ""; void Pick(int i) { best = l[i]; } Pick(1); Console.WriteLine(best); l.Clear(); Console.WriteLine(best);

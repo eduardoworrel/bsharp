@@ -1,0 +1,1 @@
+static Seq<string> Up(List<string> xs) { foreach (var x in xs) yield return x + "!"; } List<string> l=["a".Clone()]; var q = Up(l); l.Clear(); foreach (var z in q) Console.WriteLine(z);

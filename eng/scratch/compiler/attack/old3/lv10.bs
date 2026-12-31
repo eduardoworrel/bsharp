@@ -1,0 +1,2 @@
+static void Each(List<string> l, Action<view string> f) { foreach (var x in l) f(x); }
+List<view string> k = []; { List<string> l = ["a".Clone()]; Each(l, x => k.Add(x)); } Console.WriteLine(k[0]);

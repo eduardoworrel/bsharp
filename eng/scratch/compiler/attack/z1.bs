@@ -1,0 +1,17 @@
+class C { public int V = 1; }
+static view T Id<T>(T x) => x;
+static void A(C? s) { Console.WriteLine(Id(s).V); }
+static void B(Dictionary<string, C?> d) { if (d.Get("a") is Some(var v)) Console.WriteLine(v.V); }
+static void D(List<C?> l) { if (l.First() is Some(var v)) Console.WriteLine(v.V); }
+static void E(List<C?> l) { foreach (var x in l.Where(y => true)) Console.WriteLine(x.V); }
+static void F(List<C?> l) { foreach (var x in l.Iter()) Console.WriteLine(x.V); }
+static void G(List<C?> l) { l.ForEach(x => Console.WriteLine(x.V)); }
+static void H(List<C?> l) { foreach (var x in l) Console.WriteLine(x.V); }
+static void I(List<C?> l) { var n = l.Where(x => x.V > 0).Count(); }
+static void J(List<C?> l) { var n = l.Iter().Select(x => x.V).Count(); }
+static void K(Dictionary<string, C?> d) { foreach (var (k, v) in d) Console.WriteLine(v.V); }
+static void L(Dictionary<string, C?> d) { foreach (var v in d.Values) Console.WriteLine(v.V); }
+static void M(List<C?> l) { (l.First() ?? new C()).V.ToString(); }
+static void N(List<C?> l) { view C c = l[0]; }
+static void O(List<C?> l) { switch (l.First()) { case Some(var v): Console.WriteLine(v.V); break; case None: break; } }
+static void P(C? s) { var t = (Id(s), 1); Console.WriteLine(t.Item1.V); }

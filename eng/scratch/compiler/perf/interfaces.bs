@@ -1,0 +1,9 @@
+interface A { int F(int x); } interface B { int G(int x); } interface I1 { int X1(); } interface I2 { int X2(); } interface I3 { int X3(); } interface I4 { int X4(); } interface I5 { int X5(); }
+class One : A { public int F(int x) => x + 1; }
+class Base : I1, I2, A { public int X1() => 1; public int X2() => 2; public virtual int F(int x) => x + 2; }
+class Mid : Base, I3, I4 { public int X3() => 3; public int X4() => 4; }
+class Deep : Mid, I5, B { public int X5() => 5; public int G(int x) => x + 3; }
+static int Loop(A a, int n) { int s = 0; for (int i = 0; i < n; i++) s = a.F(s) & 1023; return s; }
+A one = new One(), deep = new Deep();
+var t0 = Task.Elapsed; int r = Loop(one, 200000000); var t1 = Task.Elapsed; r += Loop(deep, 200000000); var t2 = Task.Elapsed;
+Console.WriteLine($"{r} first {t1 - t0} deep {t2 - t1}");

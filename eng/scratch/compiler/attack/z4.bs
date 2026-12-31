@@ -1,0 +1,6 @@
+class C { public int V = 1; }
+static void B(List<C?> l) { var q = l.Where(y => true); List<List<C>> z = q; }
+static void D(List<C?> l) { var q = l.Where(y => true); foreach (var x in q) { (view C, int) t = (x, 1); C c = x; } }
+static void E(List<C?> l) { var q = l.Where(y => true); foreach (view C x in q) { } view C w = q.First() ?? new C(); }
+static void Take(view C c) {}
+static void F(List<C?> l) { var q = l.Where(y => true); foreach (var x in q) { Take(x);  } }

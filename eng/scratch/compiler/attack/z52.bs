@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+class B { public B() { } } class D : B { public Pos P; Pos? Q; public D(int x) { if (x > 0) P = x; else P = 1; } public D() : this(4) { } } Console.WriteLine((int)new D(-1).P + (int)new D().P); 

@@ -1,0 +1,1 @@
+List<string> l = ["a".Clone(),"b".Clone()]; var m = l.Select(x => x).ToList(); l.Clear(); Console.WriteLine(m[0]);

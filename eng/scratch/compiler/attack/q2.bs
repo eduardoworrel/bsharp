@@ -1,0 +1,2 @@
+static Seq<view string> Flat(List<string> a) { foreach (var x in a) yield return x; }
+List<string> l = ["a", "b"]; foreach (var s in Flat(l)) { l.Clear(); Console.WriteLine(s); }

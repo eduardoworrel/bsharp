@@ -1,0 +1,1 @@
+List<string> l = ["a".Clone()]; List<view string> k = []; Action f = () => { k.Add(l[0]); }; f(); l.Clear(); Console.WriteLine(k[0]);

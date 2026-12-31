@@ -1,0 +1,5 @@
+static void T(List<string> l) {}
+static void A(List<string?> l) { T(l); }
+static List<string> B(List<string?> l) { return move l; }
+static (string, int) C((string?, int) l) { return l; }
+static Option<string> D(Option<string?> l) { return l; }

@@ -1,0 +1,1 @@
+class A { public List<string> L = ["x".Clone()]; public mut void Drop(string s) { L.Clear(); Console.WriteLine(s); } } var a = new A(); a.Drop(a.L[0]);

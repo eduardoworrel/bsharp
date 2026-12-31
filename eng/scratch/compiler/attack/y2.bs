@@ -1,0 +1,4 @@
+class K { public int V = 7; }
+static class G { public static readonly int A = H.B.V; }
+static class H { public static readonly K B = new K(); public static readonly int C = G.A; }
+Console.WriteLine(G.A + H.C);

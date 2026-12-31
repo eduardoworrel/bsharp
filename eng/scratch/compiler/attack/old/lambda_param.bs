@@ -1,0 +1,1 @@
+string keep = ""; List<string> l = ["a".Clone()]; view string k = "x"; l.ForEach(x => { k = x; }); l.Clear(); Console.WriteLine(k);

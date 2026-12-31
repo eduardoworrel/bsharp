@@ -1,0 +1,1 @@
+class A { string n = "n".Clone(); public ref string N() => ref n; } static ref string F() { var a = new A(); return ref a.N(); } Console.WriteLine(F());

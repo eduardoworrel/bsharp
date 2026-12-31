@@ -1,0 +1,1 @@
+class T1 { public Task<int>? T; } static void F(mut T1 t) { var s = "a".Clone(); t.T = fork s.Length; } var t = new T1(); F(mut t);

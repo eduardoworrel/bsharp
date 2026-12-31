@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+static void Wr<T>() { var f = () => default(T)!; Console.WriteLine(f() is Pos); } Wr<Pos>();

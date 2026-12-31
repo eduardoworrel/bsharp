@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+class B { public B() { Show(); } public virtual void Show() { } } class D : B { Pos P; public D() { P = 3; } public override void Show() => Console.WriteLine((int)P); } new D();

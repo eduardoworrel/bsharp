@@ -1,0 +1,32 @@
+/// Writes and reads a list of records as JSON, with the code that the compiler derives for the type.
+namespace bench.json
+
+@derive(std.Json)
+struct Item { id: i64, name: str, price: f64, tags: Vec<str>, active: bool }
+
+fn items(count: u64) -> Vec<Item> {
+    let list = Vec.new<Item>()
+    for i in 0..count {
+        list.push(Item { id: i.to_i64(), name: "item $i", price: i.to_f64() * 0.25, tags: ["red", "tag${i % 10}"], active: i % 3 == 0 })
+    }
+    list
+}
+
+fn run(count: u64, mode: u64) -> str fails { std.json.Bad } {
+    let list = items(count)
+    let total = 0.0
+    let active: u64 = 0
+    for _ in 0..5u64 {
+        let text = std.json.encode(list)
+        if mode == 2 { list = std.json.decode<Vec<Item>>(text)? }
+        for item in list {
+            total += item.price + item.tags[1].len().to_f64()
+            if item.active { active += 1 }
+        }
+    }
+    "${total.to_i64()} $active\n"
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
+    provide { std.sys.Host } { std.sys.Stdio.write_out(run(std.num.parse_u64(std.os.args()[0])?, std.num.parse_u64(std.os.args()[1])?)?)? }
+}

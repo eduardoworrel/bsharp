@@ -1,0 +1,2 @@
+interface IEach { void Each(List<string> l, Action<view string> f); } class E1 : IEach { public void Each(List<string> l, Action<view string> f) { foreach (var x in l) f(x); } }
+IEach e = new E1(); view string k = ""; { List<string> l = ["a".Clone()]; e.Each(l, x => { k = x; }); Console.WriteLine(k); } Console.WriteLine(k);

@@ -1,0 +1,2 @@
+static Seq<string> Made(List<string> a) { foreach (var x in a) yield return x + "!"; }
+List<string> l = ["a", "b"]; view string v = ""; foreach (var s in Made(l)) { v = s; } Console.WriteLine(v);

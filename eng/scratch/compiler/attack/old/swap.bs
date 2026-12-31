@@ -1,0 +1,1 @@
+class A { public string N; public A(string n) { N = move n; } } var a = new A("a".Clone()); view string v = a.N; (a.N, var q) = ("z".Clone(), 1); Console.WriteLine(v);

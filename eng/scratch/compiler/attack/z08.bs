@@ -1,0 +1,2 @@
+type Pos = int where value > 0;
+static T Zero<T>() => default!; Console.WriteLine((int)Zero<Pos>());

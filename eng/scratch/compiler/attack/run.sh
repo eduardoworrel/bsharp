@@ -1,0 +1,2 @@
+cd /home/claude/bsharp; export BSHARP_HOME=$PWD
+for f in /tmp/snd/${1:-*}.bs; do n=$(basename $f .bs); o=$(timeout 100 ./bsharp run --sanitize $f 2>&1); r=$?; echo "$n: rc=$r $(echo "$o" | grep -o 'BS[0-9]*\|CS[0-9]*[^^]*\|AddressSan[^:]*: [a-z-]*\|LeakSan.*' | head -2 | tr '\n' ' ' | cut -c1-150) $([ $r = 0 ] && echo "OUT: $(echo "$o"|head -3|tr '\n' '~')") $(echo "$o" | grep -m1 'panic\|not impl\|has no\|Unhandled')"; done

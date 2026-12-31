@@ -1,0 +1,1 @@
+static class G { public static readonly int A = 1; public static readonly int B = A + 1; public static readonly int C; static G() { C = A + B; } } static class F { public static readonly int D = E * 2; public static readonly int E = G.C; } Console.WriteLine(F.D);

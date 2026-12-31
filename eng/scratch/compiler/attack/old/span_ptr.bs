@@ -1,0 +1,1 @@
+string s = "a".Clone(); var t = s.AsSpan(); s = "b".Clone(); Console.WriteLine(1);

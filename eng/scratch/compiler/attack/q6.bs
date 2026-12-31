@@ -1,0 +1,2 @@
+static Seq<view string> Own() { List<string> l = ["x".Clone()]; foreach (var x in l) yield return x; }
+foreach (var s in Own()) Console.WriteLine(s);

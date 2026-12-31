@@ -1,0 +1,13 @@
+ulong x = 9UL;
+for (int i = 0; i < 400000; i++)
+{
+    x = unchecked(x * 6364136223846793005UL + 1442695040888963407UL);
+    long n = (long)(x >> 33) >> (i % 31);
+    double v = i % 4 == 0 ? (double)n / 1000.0 : i % 4 == 1 ? (double)n / 100.0 : i % 4 == 2 ? (double)n / 1e5 : (double)n * 0.1;
+    if (i % 7 == 0) v = -v;
+    if (i % 11 == 0) v = v * 1234.5;
+    if (i % 13 == 0) v = v * 1e-4;
+    Console.WriteLine($"{v}");
+}
+ulong y = 3UL; string prev = "";
+for (int i = 0; i < 100000; i++) { y = unchecked(y * 6364136223846793005UL + 1442695040888963407UL); Console.Write($"{unchecked((long)y) >> (i % 64)} "); prev = $"{prev.Slice(0, Math.Min(prev.Length, 40))}{y}"; }

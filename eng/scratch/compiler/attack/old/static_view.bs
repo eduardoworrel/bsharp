@@ -1,0 +1,1 @@
+class G { public static view string V = ""; } Console.WriteLine(1);

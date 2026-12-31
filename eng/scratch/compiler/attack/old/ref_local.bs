@@ -1,0 +1,1 @@
+List<string> l = ["a".Clone()]; ref string r = ref l[0]; l.Clear(); Console.WriteLine(r);

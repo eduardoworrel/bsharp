@@ -1,0 +1,1 @@
+type Pos = int where value > 0; static class G { public static readonly Pos A = A; } Console.WriteLine((int)G.A);

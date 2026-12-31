@@ -1,0 +1,1 @@
+class A { public List<int[]> L = [[1]]; public mut void Go() { foreach (var x in L) { Grow(); Console.WriteLine(x[0]); } } mut void Grow() { L.Clear(); } } new A().Go();
