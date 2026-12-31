@@ -126,16 +126,20 @@ public sealed class Reply
     private int _length;
     /// 2 or 3, as the client chose with HELLO.
     public int Version = 2;
-    public Reply() { }
+    /// An answer longer than `limit` is thrown away, and the client that asked for it has to be disconnected.
+    public bool Overflowed;
+    private readonly int _limit;
+    public Reply(int limit = 1 << 30) { _limit = limit; }
 
     public int Length => _length;
     public ref byte[] Data => ref _data;
     /// Empties it, and gives back the memory of an unusually long answer.
-    public mut void Clear() { _length = 0; if (_data.Length > 1048576) _data = new byte[16384]; }
+    public mut void Clear() { _length = 0; Overflowed = false; if (_data.Length > 1048576) _data = new byte[16384]; }
 
     private mut void Reserve(int count)
     {
         if (_data.Length - _length >= count) return;
+        if ((long)_length + (long)count > (long)_limit) { Overflowed = true; _length = 0; if (_data.Length >= count) return; }
         long size = Math.Min(Math.Max((long)_data.Length * 2L, (long)_length + (long)count), (long)int.MaxValue - 64L);
         var bigger = new byte[(int)size];
         Bytes.Copy(_data, 0, mut bigger, 0, _length);

@@ -19,7 +19,7 @@ public enum Op
     // Transactions
     Discard, Exec, Multi,
     // Connection and server
-    Client, Command, Config, DbSize, Echo, FlushAll, FlushDb, Hello, Info, Ping, Quit, Reset, Select, Time,
+    Auth, Client, Command, Config, DbSize, Echo, FlushAll, FlushDb, Hello, Info, Ping, Quit, Reset, Select, Time,
 }
 
 /// The name of a command in upper case, packed in two numbers so that finding it needs no text. Garnet does the same.
@@ -84,7 +84,7 @@ public sealed class CommandTable
 
         Add("MULTI", Op.Multi, 1); Add("EXEC", Op.Exec, 1, true); Add("DISCARD", Op.Discard, 1);
 
-        Add("PING", Op.Ping, -1); Add("ECHO", Op.Echo, 2); Add("HELLO", Op.Hello, -1); Add("QUIT", Op.Quit, -1); Add("RESET", Op.Reset, 1); Add("SELECT", Op.Select, 2);
+        Add("AUTH", Op.Auth, -2); Add("PING", Op.Ping, -1); Add("ECHO", Op.Echo, 2); Add("HELLO", Op.Hello, -1); Add("QUIT", Op.Quit, -1); Add("RESET", Op.Reset, 1); Add("SELECT", Op.Select, 2);
         Add("CLIENT", Op.Client, -2); Add("COMMAND", Op.Command, -1); Add("CONFIG", Op.Config, -2); Add("INFO", Op.Info, -1); Add("TIME", Op.Time, 1);
         Add("DBSIZE", Op.DbSize, 1); Add("FLUSHALL", Op.FlushAll, -1, true); Add("FLUSHDB", Op.FlushDb, -1, true);
     }
