@@ -12,6 +12,8 @@ Change `<Version>` in `src/compiler/BSharp.Compiler.csproj`, write the notes in 
 
 `eng/test.py --require` names the tools that are missing. The package lists of Ubuntu are in `.github/workflows/ci.yml`.
 
+After the first version is out, change the line in `README.md` that says that none was published.
+
 ## What an emulator does not show
 
 Two things need the real system before a version that promises them. Copy `out/release` there, together with a clone of this repository at the same commit.
