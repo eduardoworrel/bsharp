@@ -782,7 +782,7 @@ namespace Microsoft.CodeAnalysis.CSharp
         private Conversion GetImplicitUserDefinedOrUnionConversion(BoundExpression sourceExpression, TypeSymbol source, TypeSymbol destination, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
         {
             var conversionResult = AnalyzeImplicitUserDefinedConversions(sourceExpression, source, destination, ref useSiteInfo);
-            if (conversionResult.Kind == UserDefinedConversionResultKind.NoApplicableOperators && source.IsView())
+            if (conversionResult.Kind == UserDefinedConversionResultKind.NoApplicableOperators && source.IsView() && !destination.IsView())
             {
                 // B#: what is lent converts through the operators of its own type.
                 conversionResult = AnalyzeImplicitUserDefinedConversions(sourceExpression: null, LentType(source), destination, ref useSiteInfo);
@@ -891,7 +891,7 @@ namespace Microsoft.CodeAnalysis.CSharp
         private Conversion GetExplicitUserDefinedConversion(BoundExpression sourceExpression, TypeSymbol source, TypeSymbol destination, bool isChecked, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
         {
             UserDefinedConversionResult conversionResult = AnalyzeExplicitUserDefinedConversions(sourceExpression, source, destination, isChecked: isChecked, ref useSiteInfo);
-            if (conversionResult.Kind == UserDefinedConversionResultKind.NoApplicableOperators && source.IsView())
+            if (conversionResult.Kind == UserDefinedConversionResultKind.NoApplicableOperators && source.IsView() && !destination.IsView())
             {
                 conversionResult = AnalyzeExplicitUserDefinedConversions(sourceExpression: null, LentType(source), destination, isChecked: isChecked, ref useSiteInfo);
             }
