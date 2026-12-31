@@ -681,13 +681,17 @@ static void run_task(bs_task* t, thr* me) {
     bs_fn_drop(&t->body);
     LOCK(tree);
     unlink_node(&t->node);
-    thr* wake = 0;
-    if (t->scope) { t->scope->live--; wake = t->scope->waiter; }
-    else { wake = t->joiner; }
-    bool mine = t->scope != 0;
-    t->done = 1;
-    UNLOCK(tree); // from here on the joiner may free `t`
-    if (mine) bs_free(t);
+    thr* wake;
+    if (t->scope) {
+        bs_node* scope = t->scope;
+        bs_free(t); // first, because the program may end as soon as the scope does, and then counts what was not freed
+        scope->live--;
+        wake = scope->waiter;
+    } else {
+        wake = t->joiner;
+        t->done = 1; // from here on, once `tree` is unlocked, the joiner may free `t`
+    }
+    UNLOCK(tree);
     unpark(wake);
 }
 
