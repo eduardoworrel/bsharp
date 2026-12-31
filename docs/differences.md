@@ -21,6 +21,7 @@ Keep(move list);     // using `list` after this does not compile
 - A getter that changes the object is `mut get`.
 - A method that changes `this` is marked `mut`; one that consumes it is marked `move`.
 - `~T()` runs at a known point: the end of scope, in reverse order of declaration.
+- A new value inside the condition of an `if`, `while`, `for`, `?:` or `switch` ends when the condition is decided, so `if (m.Lock().Value > 1) { … }` does not hold the lock in the body. It stays when a variable of the condition borrows from it, as in `if (m.TryLock() is Some(var guard))`.
 - Numbers, `bool`, `char`, enums, views and structs made only of these are copied.
 
 ## Errors
@@ -32,6 +33,8 @@ static int Port(string text) fails FormatError => int.Parse(text)?;
 int p = Port("80") ?? 8080;
 try { Use(Port(s)?); } catch (FormatError e) { … }
 ```
+
+`catch` takes the errors of a class and of the classes derived from it, `when` can refuse one, and `throw;` sends it on as the type it was raised with, so the function lists that type in `fails`.
 
 Ignoring a result that may be an error does not compile. Out-of-range indexes, overflow and division by zero end the program.
 

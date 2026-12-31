@@ -170,7 +170,8 @@ public sealed partial class Lowering
 
         if (IsPlace(op) && op is IInvocationOperation or IPropertyReferenceOperation && IsPlace(op))
         {
-            var rv = CallValue(op)!;
+            Rvalue rv = null!;
+            if (hoist) HoistTemps(() => rv = CallValue(op)!); else rv = CallValue(op)!;
             var t = Temp(rv.Ty, hoist);
             Emit(t, rv);
             return t; // Ref: the user removes it with Strip
@@ -440,6 +441,18 @@ public sealed partial class Lowering
 
     private Rvalue IsNull(Place v) => new RNative("$isnull", [Borrow(v)], Ty.Bool);
 
+    /// <summary>The condition of a statement. Its temporaries, such as the guard of a lock, are gone when the statement goes on, unless a variable of the condition borrows them.</summary>
+    private void Decide(IOperation op, Block t, Block f, bool negate = false)
+    {
+        if (op.DescendantsAndSelf().Any(x => x is IDeclarationExpressionOperation or ISimpleAssignmentOperation && x.Type != null && Ty.Of(x.Type) is { } ty && (ty.IsBorrow || ty.HoldsViews))) { Condition(op, t, f, negate); return; }
+        PushScope(temp: true);
+        Block yes = NewBlock(), no = NewBlock();
+        Condition(op, yes, no, negate);
+        _cur = yes; RunCleanup(Top, false); Goto(t);
+        _cur = no; PopScope(); Goto(f);
+        _cur = NewBlock();
+    }
+
     private void Condition(IOperation op, Block t, Block f, bool negate = false)
     {
         if (negate) (t, f) = (f, t);
@@ -475,10 +488,27 @@ public sealed partial class Lowering
     /// <summary>Place examined by a pattern. Owned: the pattern variables may take ownership of the parts.</summary>
     private (Place, bool) Scrutinee(IOperation op)
     {
-        if (IsPlace(op) && !IsMoved(op)) return (Strip(PlaceOf(op, hoist: true)), false);
-        if (op is IConversionOperation c && PassThrough(c) && !IsMoved(op)) return Scrutinee(c.Operand);
         var ty = Ty.Of(op.Type);
+        // What does not borrow is taken out, and the temporaries it came from end here: a lock is open again.
+        bool alone = !ty.IsBorrow && !ty.HoldsViews;
+        if (IsPlace(op) && !IsMoved(op))
+        {
+            if (!alone || !ty.IsCopy) return (Strip(PlaceOf(op, hoist: true)), false);
+            PushScope(temp: true);
+            var at = Strip(PlaceOf(op));
+            if (Top.Items.Count > 0) at = Hold(new RUse(Operand.Of(Use.Copy, at)), block: true);
+            PopScope();
+            return (at, false);
+        }
+        if (op is IConversionOperation c && PassThrough(c) && !IsMoved(op)) return Scrutinee(c.Operand);
         Place p = null!;
+        if (alone && (ty.IsCopy || IsMoved(op) || Category(op) != Cat.Place))
+        {
+            PushScope(temp: true);
+            p = Hold(new RUse(Eval(op, ty)), block: true);
+            PopScope();
+            return (p, true);
+        }
         HoistTemps(() => p = Category(op) == Cat.Place && !IsMoved(op) ? Hold(new RUse(Borrowed(op, ty))) : Hold(new RUse(Eval(op, ty))));
         return (Strip(p), p.Ty.Kind != TyKind.View);
     }
@@ -588,16 +618,19 @@ public sealed partial class Lowering
                         subs.Add((at.Field(f.Name, f.Type), r.DeconstructionSubpatterns[i]));
                     }
                 }
+                foreach (var (sp, pat) in subs) Then(sp, pat);
                 foreach (var s in r.PropertySubpatterns)
                 {
+                    // A property is read only when what comes before it fits.
                     _implicitReceivers.Push(at);
-                    subs.Add((Strip(PlaceOf(s.Member)), s.Pattern));
+                    var member = Strip(PlaceOf(s.Member));
                     _implicitReceivers.Pop();
+                    Then(member, s.Pattern);
                 }
-                foreach (var (sp, pat) in subs)
+                void Then(Place part, IPatternOperation pattern)
                 {
                     var next = NewBlock();
-                    Test(sp, pat, next, no, binds);
+                    Test(part, pattern, next, no, binds);
                     _cur = next;
                 }
                 Goto(yes);

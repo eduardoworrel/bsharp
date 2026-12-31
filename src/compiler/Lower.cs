@@ -30,16 +30,29 @@ public sealed partial class Lowering
     private IOperation? _root;
     private SyntaxNode? _at;
     private int _this = -1;
+    /// <summary>The handlers around the current statement, with the place of their error.</summary>
+    private readonly Stack<(Catching Catch, Place? Error)> _handling = new();
 
     private sealed class Scope
     {
         public bool Temp;
         public readonly List<Cleanup> Items = [];
         public ITryOperation? Try;
-        public List<(ICatchClauseOperation Clause, Block Block, int Var, Ty Ty)>? Catches;
+        public List<Catching>? Catches;
         public List<(INamedTypeSymbol Service, int Local)>? Provided;
         /// <summary>`scope { }`: local with the runtime handle.</summary>
         public int TaskScope = -1;
+    }
+
+    /// <summary>One `catch`: where it starts, the local that gets the error (-1 for a plain `catch`) and what may land there.</summary>
+    private sealed record Catching(ICatchClauseOperation Clause, Block Block, int Var, Ty Ty, Scope Home)
+    {
+        /// <summary>The error may go on from here, through `throw;` or a `when` that says no.</summary>
+        public bool GoesOn;
+        /// <summary>Which of `Arrived` came, for a clause whose error may go on.</summary>
+        public int Which = -1;
+        /// <summary>The types that were raised here, and the local that keeps each one when the clause has no variable.</summary>
+        public readonly List<(Ty Ty, int Kept)> Arrived = [];
     }
 
     private abstract record Cleanup;

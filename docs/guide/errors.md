@@ -33,6 +33,9 @@ no b
 | `call()?` | Continues with the value, or returns the error to the caller. |
 | `call() ?? other` | Continues with the value, or with `other`. |
 | `try { … } catch (A e) { … }` | Handles the errors that `?` meets inside the block. |
+| `catch (Base e) { … }` | Takes the errors of `Base` and of the classes derived from it. |
+| `catch (A e) when (test) { … }` | Takes the error only when the test holds. |
+| `throw;` | Inside a `catch`, sends the error on as the type it was raised with. |
 
 Forgetting an error does not compile, whether you ignore it or fail to declare it:
 
