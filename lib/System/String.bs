@@ -366,15 +366,49 @@ internal struct Parts
     private int _start;
     private int _end;
     private bool _last;
+    // A separator of one byte: where it still is in the 64 bytes from `_block` on, and where the text not yet searched begins.
+    private ulong _marks;
+    private int _block;
+    private int _next;
 
     public Parts(view string text, move string separator) { _text = text; _separator = move separator; _end = -1; }
 
     public mut bool MoveNext()
     {
         if (_last) return false;
+        if (_separator.Length == 1)
+        {
+            if (_marks != 0UL || Mark())
+            {
+                _start = _end + 1;
+                _end = _block + System.Numerics.BitOperations.TrailingZeroCount(_marks);
+                _marks &= unchecked(_marks - 1UL);
+                return true;
+            }
+            _start = _end + 1;
+            _end = _text.Length;
+            return _last = true;
+        }
         _start = _end < 0 ? 0 : _end + _separator.Length;
         _end = _separator.Length == 0 ? -1 : StringOps.IndexOf(_text, _separator, _start);
         if (_end < 0) { _end = _text.Length; _last = true; }
+        return true;
+    }
+    /// Finds the next separators, all of the ones in 64 bytes.
+    private mut bool Mark()
+    {
+        if (_next >= _text.Length) return false;
+        _marks = StringOps.Marks(_text, _next, _separator);
+        if (_marks == 0UL)
+        {
+            // Parts are long here: a search says where to go on.
+            int at = StringOps.IndexOf(_text, _separator, _next);
+            if (at < 0) return false;
+            _next = at;
+            _marks = StringOps.Marks(_text, at, _separator);
+        }
+        _block = _next;
+        _next += Math.Min(64, _text.Length - _next);
         return true;
     }
     public view string Current => StringOps.Slice(_text, _start, _end - _start);
@@ -453,6 +487,7 @@ internal static unsafe class StringOps
     [Native("bs_string_concat")] internal static extern string Concat(string? a, string? b);
     [Native("bs_string_slice")] internal static extern view string Slice(string s, int start, int length);
     [Native("bs_string_index_of")] internal static extern int IndexOf(string s, string value, int start);
+    [Native("bs_string_marks")] internal static extern ulong Marks(string s, int start, string value);
     [Native("bs_text_cluster")] internal static extern int Grapheme(string s, int at, mut int width);
     [Native("bs_normalize_text")] internal static extern string Normalize(string s, int form);
     [Native("bs_string_decode")] internal static extern int DecodeChar(string s, int at, mut char value);

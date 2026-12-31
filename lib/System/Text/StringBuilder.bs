@@ -25,6 +25,8 @@ public sealed unsafe class StringBuilder
     public mut void Append(double value) => Ops.AppendDouble(this, value);
     /// Adds the text between quotes and returns true, or changes nothing when a part of it needs an escape in JSON.
     internal mut bool AppendQuoted(string text) => Ops.AppendQuoted(this, text);
+    /// The key with its colon, after a comma when it is not the first.
+    internal mut bool AppendKey(string text, bool comma) => Ops.AppendKey(this, text, comma);
     public mut void Append(bool value) => Append(value ? "true" : "false");
     public mut void AppendLine() => Append('\n');
     public mut void AppendLine(string text) { Append(text); Append('\n'); }
@@ -57,6 +59,8 @@ public sealed unsafe class StringBuilder
         Append(text);
     }
     public mut void Clear() { _length = 0; }
+    /// The text, leaving the builder empty. A long one is not copied.
+    internal mut string Take() => Ops.Take(this);
     public override string ToString() => Ops.ToText(_data, _length);
 
     private static class Ops
@@ -66,6 +70,8 @@ public sealed unsafe class StringBuilder
         [Native("bs_sb_append_int")] internal static extern void AppendInt(StringBuilder sb, long value);
         [Native("bs_sb_splice")] internal static extern void Splice(StringBuilder sb, int at, int remove, string text);
         [Native("bs_sb_append_double")] internal static extern void AppendDouble(StringBuilder sb, double value);
+        [Native("bs_sb_take")] internal static extern string Take(StringBuilder sb);
+        [Native("bs_sb_append_key")] internal static extern bool AppendKey(StringBuilder sb, string text, bool comma);
         [Native("bs_sb_append_quoted")] internal static extern bool AppendQuoted(StringBuilder sb, string text);
         [Native("bs_sb_append_byte")] internal static extern void AppendByte(StringBuilder sb, byte value);
         [Native("bs_sb_to_string")] internal static extern string ToText(byte* data, int length);

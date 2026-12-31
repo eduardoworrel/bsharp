@@ -1,0 +1,6 @@
+@derive(Json) record P(int A, double B, string Name);
+// Numbers, keys and texts at the limits of the quick ways of reading and writing.
+static void Try(string t) { try { var p = Json.Parse<P>(t)?; Console.WriteLine($"{p.A} {p.B} {p.Name} | {Json.Write(p)}"); } catch (JsonError e) { Console.WriteLine($"{t} -> {e}"); } }
+foreach (var b in new List<string> { "1.5", "-0.25", "01", "1.", "-", ".5", "1.5.2", "1e3", "1E-2", "0", "-0", "0.1", "00.1", "123456789012345678901234567890", "1.7976931348623157e309", "99999999999999999999.5", "+1", "0.30000000000000004", "1.5x", "NaN", "9007199254740993" }) Try($"{{\"A\":1,\"B\":{b},\"Name\":\"n\"}}");
+Try("{ \"Name\" : \"x\\ny\" , \"B\" : 2 ,\"A\" :3 }"); Try("{\"\\u0041\":1,\"B\":2,\"Name\":\"abcdefg\\\"\"}"); Try("{\"A\":1,\"B\":2,\"Name\":\"é日本 a\\\\b\u007f\"}"); Try("{,\"A\":1}"); Try("{\"A\":1 \"B\":2}"); Try("{\"A\" 1}"); Try("{\"A\":1,}"); Try("{\"A\":1,\"B\":2,\"Name\":\"tab\there\"}"); Try("{\"A\":1,\"B\":2"); Try("{\"A\":1,\"B\":2,\"Name"); Try("{\"A\":1,\"A\":2,\"B\":2,\"Name\":\"\"}"); Try("");
+foreach (var s in new List<string> { "", "a", "ab\"", "abc", "abcd", "ab\\d", "abc\nefg", "abcdefgh", "abcdefg\"", "\"bcdefghi", "abcdefghijklmnop\u0001", "abcdefghijklmnopq", "é" }) Console.WriteLine($"{s.Length} {Json.Write(s)} {Json.Write(new Dictionary<string, int> { [s] = 1 })}");

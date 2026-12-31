@@ -1,0 +1,47 @@
+1 1.5 n | {"A":1,"B":1.5,"Name":"n"}
+1 -0.25 n | {"A":1,"B":-0.25,"Name":"n"}
+{"A":1,"B":01,"Name":"n"} -> a number cannot start with 0 at line 1, column 12
+{"A":1,"B":1.,"Name":"n"} -> expected a digit, found `,` at line 1, column 14
+{"A":1,"B":-,"Name":"n"} -> expected a number, found `-` at line 1, column 12
+{"A":1,"B":.5,"Name":"n"} -> expected a number, found `.` at line 1, column 12
+{"A":1,"B":1.5.2,"Name":"n"} -> expected `,` or `}`, found `.` at line 1, column 15
+1 1000 n | {"A":1,"B":1000,"Name":"n"}
+1 0.01 n | {"A":1,"B":0.01,"Name":"n"}
+1 0 n | {"A":1,"B":0,"Name":"n"}
+1 -0 n | {"A":1,"B":-0,"Name":"n"}
+1 0.1 n | {"A":1,"B":0.1,"Name":"n"}
+{"A":1,"B":00.1,"Name":"n"} -> a number cannot start with 0 at line 1, column 12
+1 1.2345678901234568E+29 n | {"A":1,"B":1.2345678901234568E+29,"Name":"n"}
+{"A":1,"B":1.7976931348623157e309,"Name":"n"} -> 1.7976931348623157e309 is out of range at line 1, column 12
+1 1E+20 n | {"A":1,"B":1E+20,"Name":"n"}
+{"A":1,"B":+1,"Name":"n"} -> expected a number, found `+` at line 1, column 12
+1 0.30000000000000004 n | {"A":1,"B":0.30000000000000004,"Name":"n"}
+{"A":1,"B":1.5x,"Name":"n"} -> expected `,` or `}`, found `x` at line 1, column 15
+{"A":1,"B":NaN,"Name":"n"} -> expected a number, found `N` at line 1, column 12
+1 9007199254740992 n | {"A":1,"B":9007199254740992,"Name":"n"}
+3 2 x
+y | {"A":3,"B":2,"Name":"x\ny"}
+1 2 abcdefg" | {"A":1,"B":2,"Name":"abcdefg\""}
+1 2 é日本 a\b | {"A":1,"B":2,"Name":"é日本 a\\b"}
+{,"A":1} -> expected text, found `,` at line 1, column 2
+{"A":1 "B":2} -> expected `,` or `}`, found `"` at line 1, column 8
+{"A" 1} -> expected `:`, found `1` at line 1, column 6
+{"A":1,} -> expected text, found `}` at line 1, column 8
+{"A":1,"B":2,"Name":"tab	here"} -> a control character has to be escaped at line 1, column 25
+{"A":1,"B":2 -> expected `,` or `}`, but the text ends at line 1, column 13
+{"A":1,"B":2,"Name -> expected the end of the text, but the text ends at line 1, column 19
+2 2  | {"A":2,"B":2,"Name":""}
+ -> expected `{`, but the text ends at line 1, column 1
+0 "" {"":1}
+1 "a" {"a":1}
+3 "ab\"" {"ab\"":1}
+3 "abc" {"abc":1}
+4 "abcd" {"abcd":1}
+4 "ab\\d" {"ab\\d":1}
+7 "abc\nefg" {"abc\nefg":1}
+8 "abcdefgh" {"abcdefgh":1}
+8 "abcdefg\"" {"abcdefg\"":1}
+9 "\"bcdefghi" {"\"bcdefghi":1}
+17 "abcdefghijklmnop\u0001" {"abcdefghijklmnop\u0001":1}
+17 "abcdefghijklmnopq" {"abcdefghijklmnopq":1}
+2 "é" {"é":1}

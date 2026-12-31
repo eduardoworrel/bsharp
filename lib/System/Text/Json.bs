@@ -99,7 +99,7 @@ public struct JsonWriter : IShapeWriter
 
     public JsonWriter(view JsonOptions options) { _out = new StringBuilder(); _options = options; _first = true; _pending = -1; _case = ""; _owner = Shape.Of<int>(); }
 
-    public mut string Finish() => _out.ToString();
+    public mut string Finish() => _out.Take();
 
     private mut void Separate()
     {
@@ -117,6 +117,7 @@ public struct JsonWriter : IShapeWriter
 
     private mut void Name(string name)
     {
+        if (!_options.Indented && _out.AppendKey(name, !_first)) { _first = false; return; }
         Separate();
         Quote(mut _out, name);
         _out.Append(_options.Indented ? ": " : ":");
@@ -284,7 +285,9 @@ public struct JsonReader : IShapeReader<JsonError>
 
     // ---- tokens ----
 
-    private mut void Space()
+    // Between the parts of a text there is mostly nothing.
+    private mut void Space() { if (_at >= _text.Length || _text[_at] <= 32) Blanks(); }
+    private mut void Blanks()
     {
         while (_at < _text.Length && (_text[_at] == 32 || _text[_at] == 10 || _text[_at] == 13 || _text[_at] == 9)) _at++;
     }
@@ -293,19 +296,26 @@ public struct JsonReader : IShapeReader<JsonError>
     private mut bool Word(string w)
     {
         Space();
-        if (_text.Length - _at < w.Length || _text.Slice(_at, w.Length) != w) return false;
+        if (_text.Length - _at < w.Length || _text[_at] != w[0] || _text.Slice(_at, w.Length) != w) return false;
         _at += w.Length;
         return true;
     }
-    private mut void Colon() fails JsonError { if (!Try(58)) fail Unexpected("`:`"); }
+    private mut void Colon() fails JsonError
+    {
+        if (At(58)) { _at++; return; }
+        if (!Try(58)) fail Unexpected("`:`");
+    }
     private mut void Enter() fails JsonError { if (++_depth > 512) fail Error("more than 512 levels deep", _at); _first = true; }
     private mut void Leave() { _depth--; _first = false; }
 
     /// Steps to the next element of an array or object.
     private mut bool Next(byte close) fails JsonError
     {
-        if (Try(close)) { Leave(); return false; }
-        if (!_first && !Try(44)) fail Unexpected(close == 93 ? "`,` or `]`" : "`,` or `}`");
+        byte c = Look();
+        if (c == close) { _at++; Leave(); return false; }
+        if (_first) { }
+        else if (c == 44) _at++;
+        else fail Unexpected(close == 93 ? "`,` or `]`" : "`,` or `}`");
         _first = false;
         return true;
     }
@@ -496,8 +506,13 @@ public struct JsonReader : IShapeReader<JsonError>
     {
         Space();
         int at = _at;
-        view string text = Number()?;
         double value = 0;
+        if (!_key)
+        {
+            int end = Rt.ReadDouble(_text, at, mut value);
+            if (end >= 0) { _at = end; return value; }
+        }
+        view string text = Number()?;
         if (!Rt.ParseDouble(text, mut value) || value - value != 0.0) fail Error($"{text} is out of range", at);
         return value;
     }
@@ -565,6 +580,7 @@ public struct JsonReader : IShapeReader<JsonError>
         if (_bare) return;
         if (!Try(123)) fail Unexpected("`{`");
         Enter()?;
+        _expected = 0;
     }
 
     public mut int NextMember(Shape shape) fails JsonError
@@ -574,6 +590,12 @@ public struct JsonReader : IShapeReader<JsonError>
         {
             Space();
             _keyAt = _at;
+            // Members usually come in order.
+            if (_expected < shape.Count && _options.Names == JsonNames.Declared)
+            {
+                int end = Rt.QuotedEnd(_text, _at, Json.DeclaredKey(shape, _expected));
+                if (end >= 0) { _at = end; Colon()?; return _expected++; }
+            }
             int found = Plainly(shape);
             if (found >= 0) { Colon()?; _expected = found + 1; return found; }
             string key = Quoted()?;
