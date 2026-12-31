@@ -46,7 +46,7 @@ static const uint8_t bs_font_regular[1], bs_font_bold[1], bs_font_mono[1];
 #define SYM(n) n
 #define BACK ".text\n"
 #endif
-// The compiler finds the files through its -I option for the runtime directory.
+// The compiler finds the files through its -I option for the runtime directory, which the linker does not have: this file is built without -flto.
 #define EMBED(name, file) __asm__(SECTION ".globl " SYM("bs_font_" #name) "\n.globl " SYM("bs_font_" #name "_end") "\n.balign 8\n" SYM("bs_font_" #name) ":\n.incbin \"" file "\"\n" SYM("bs_font_" #name "_end") ":\n.byte 0\n" BACK); \
     extern const uint8_t bs_font_##name[], bs_font_##name##_end[];
 EMBED(regular, "fonts/regular.ttf")

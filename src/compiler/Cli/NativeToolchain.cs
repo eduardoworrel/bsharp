@@ -144,7 +144,9 @@ public static class NativeToolchain
             var temp = objects[i] + "." + Guid.NewGuid().ToString("N")[..8];
             if (text != null) File.WriteAllText(source = temp + ".c", text);
             var cocoa = OperatingSystem.IsMacOS() && !flags.Any(f => f.StartsWith("--target=")) && Path.GetFileName(source) == "win.c";
-            var (code, _, err) = Processes.Capture(Compiler, [.. flags, "-ffunction-sections", .. cocoa ? ["-x", "objective-c"] : Array.Empty<string>(), "-c", source, "-o", temp]);
+            // The fonts come in through assembly, which only finds its files in this step, and not when the linker optimises.
+            var now = Path.GetFileName(source) == "gfx.c" && flags.Contains("-flto") ? ["-fno-lto"] : Array.Empty<string>();
+            var (code, _, err) = Processes.Capture(Compiler, [.. flags, .. now, "-ffunction-sections", .. cocoa ? ["-x", "objective-c"] : Array.Empty<string>(), "-c", source, "-o", temp]);
             if (text != null) File.Delete(source);
             if (code != 0) { errors[i] = err; return; }
             File.Move(temp, objects[i], true);
