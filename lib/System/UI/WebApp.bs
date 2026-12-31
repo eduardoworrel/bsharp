@@ -242,6 +242,8 @@ internal sealed class PageRenderer
             case NodeKind.Overlay: a.Add(new Attribute("role", "dialog")); a.Add(new Attribute("aria-modal", "true")); break;
             default: break;
         }
+        if (n.Drag >= 0) a.Add(new Attribute("data-drag", ""));
+        if (n.Drop >= 0) a.Add(new Attribute("data-drop", ""));
         if (n.Key.Length > 0) a.Add(new Attribute("data-key", n.Key.Clone()));
         if (n.IsContainer && n.Kind != NodeKind.Overlay && n.Extra.Length > 0)
         {
@@ -377,6 +379,8 @@ internal sealed class WebSession<[Owned] M>
     private const int Tick = 7;
     private const int Wait = 8;
     private const int Fetched = 9;
+    private const int Dragged = 11;
+    private const int Dropped = 12;
     private const int LineUnits = 4;
 
     private Host<M> _host;
@@ -446,6 +450,8 @@ internal sealed class WebSession<[Owned] M>
             case Press: used = OnKey(node, text, (int)number, mods); break;
             case Scrolled: used = node > 0 && Remember(_tree.Nodes[node].Key.Hash(), (int)number / 8, (int.Parse(text) ?? 0) / 8); break;
             case Fetched: used = _host.Answer(element, new Response { Status = (int)number, Body = text.Clone() }, Now); break;
+            case Dragged: used = node > 0 && _tree.Nodes[node].Drag >= 0 && _host.Do(UiAction.Press(_tree.Nodes[node].Drag), Now); break;
+            case Dropped: used = node > 0 && _tree.Nodes[node].Drop >= 0 && _host.Do(UiAction.Press(_tree.Nodes[node].Drop), Now); break;
             case Resized or Tick: used = true; break;
             default: break;
         }
