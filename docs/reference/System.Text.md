@@ -141,6 +141,28 @@ class JsonTagAttribute : Attribute
 }
 ```
 
+## JsonText
+
+The fast steps of `Json`, for other readers and writers of JSON. Positions count bytes, and one outside the text ends the program.
+
+```csharp
+static class JsonText
+{
+    /// First byte from `start` on that JSON does not write as it is (a quote, a backslash or a control character), or the length of the text.
+    static int PlainEnd(string text, int start);
+    /// The position after `wanted` between quotes, if that is what the text has at `start`; otherwise -1. Also -1 when `wanted` needs an escape.
+    static int QuotedEnd(string text, int start, string wanted);
+    /// Reads a number without an exponent, of up to 19 digits, and gives the position after it; -1 for what has to be read in another way.
+    static int ReadDouble(string text, int start, mut double value);
+    /// Adds the text between quotes and returns true, or changes nothing when a part of it needs an escape.
+    static bool AppendQuoted(mut StringBuilder to, string text);
+    /// As `AppendQuoted`, with a colon after the text and, if `comma`, a comma before it.
+    static bool AppendKey(mut StringBuilder to, string text, bool comma);
+    /// The text of the builder, leaving it empty. A long text is not copied.
+    static string Take(mut StringBuilder from);
+}
+```
+
 ## JsonValue
 
 Any JSON, for when its form is not known before. It can be a member of a type with `@derive(Json)`.

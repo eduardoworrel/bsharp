@@ -1,0 +1,259 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter;
+
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+internal static class Escaping
+{
+    /// Adds the text with the escapes of the original, without quotes around it.
+    internal static void Append(mut StringBuilder sb, string text, char quote, StringEscapeHandling handling)
+    {
+        // Only quotes, backslashes and control characters have to be looked for.
+        bool usual = quote == '"' && handling == StringEscapeHandling.Default && !HasLineEnd(text);
+        int from = 0;
+        int i = 0;
+        while (i < text.Length)
+        {
+            if (usual)
+            {
+                i = JsonText.PlainEnd(text, i);
+                if (i >= text.Length) break;
+            }
+            byte b = text[i];
+            if (b >= 32 && b < 0x80 && b != 92 && b != 34 && b != 39 && handling != StringEscapeHandling.EscapeHtml) { i++; continue; }
+            char c = b < 0x80 ? (char)b : Lexer.CharAt(text, i);
+            int next = b < 0x80 ? i + 1 : Lexer.After(text, i);
+            bool plain = c >= ' ' && c != '\\' && c != quote && c != '\u0085' && c != '\u2028' && c != '\u2029'
+                && (handling != StringEscapeHandling.EscapeNonAscii || b < 0x80)
+                && (handling != StringEscapeHandling.EscapeHtml || c is not ('<' or '>' or '&' or '\'' or '"'));
+            if (plain) { i = next; continue; }
+            sb.Append(text.Slice(from, i - from));
+            from = i = next;
+            switch (c)
+            {
+                case '\t': sb.Append("\\t"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '"' or '\'':
+                    if (handling == StringEscapeHandling.EscapeHtml) Unit(mut sb, (int)c); else { sb.Append('\\'); sb.Append(c); }
+                    break;
+                default:
+                    int v = (int)c;
+                    if (v < 0x10000) Unit(mut sb, v);
+                    else { v -= 0x10000; Unit(mut sb, 0xD800 + (v >> 10)); Unit(mut sb, 0xDC00 + (v & 1023)); }
+                    break;
+            }
+        }
+        sb.Append(text.Slice(from, text.Length - from));
+    }
+
+    private static void Unit(mut StringBuilder sb, int unit)
+    {
+        sb.Append("\\u");
+        for (int shift = 12; shift >= 0; shift -= 4) { int d = unit >> shift & 15; sb.Append((char)(d < 10 ? 48 + d : 87 + d)); }
+    }
+
+    /// Nothing in the text needs the look of a whole character: it is ASCII.
+    internal static bool IsAscii(string text)
+    {
+        int all = 0;
+        for (int i = 0; i < text.Length; i++) all |= text[i];
+        return all < 0x80;
+    }
+    /// The text may hold one of the line ends that the original escapes: U+0085, U+2028 and U+2029.
+    internal static bool HasLineEnd(string text) => !IsAscii(text) && (text.Contains("\u2028") || text.Contains("\u2029") || text.Contains("\u0085"));
+}
+
+/// Writes JSON token by token into a text of its own, which `ToString()` gives.
+///
+/// Writing something where it cannot be, such as a value without a name in an object, is a bug in the program and ends it.
+public sealed class JsonTextWriter
+{
+    private enum State { Start, Property, ObjectStart, Object, ArrayStart, Array, Closed }
+
+    private StringBuilder _out = new();
+    private State _state;
+    private List<bool> _arrays = new(); // one for each open object or array
+
+    public Formatting Formatting { get; set; }
+    /// How many `IndentChar`s each level has.
+    public int Indentation { get; set; } = 2;
+    public char IndentChar { get; set; } = ' ';
+    public char QuoteChar { get; set; } = '"';
+    /// Puts names between quotes.
+    public bool QuoteName { get; set; } = true;
+    public StringEscapeHandling StringEscapeHandling { get; set; }
+    public FloatFormatHandling FloatFormatHandling { get; set; }
+
+    public JsonTextWriter() { }
+
+    /// Objects and arrays that are open.
+    public int Top => _arrays.Count;
+    public bool IsClosed => _state == State.Closed;
+    /// The text written so far.
+    public override string ToString() => _out.ToString();
+    /// The text, leaving the writer without it. A long one is not copied.
+    public mut string Finish() => JsonText.Take(mut _out);
+    /// Hands over what was written since the last time, so that a long document does not stay in memory.
+    public mut void Flush<[Owned] S>(mut S to) fails IoError where S : Stream { string text = Finish(); to.Write(text)?; }
+
+    // ---- structure ----
+
+    private mut void Wrong(string token) => Bug($"Token {token} in state {_state} would result in an invalid JSON object.");
+    private static void Bug(string message) { Assert.Fail(message); }
+
+    /// What goes before a value or the start of one.
+    private mut void BeforeValue(string token)
+    {
+        switch (_state)
+        {
+            case State.Property: if (Formatting == Formatting.Indented) _out.Append(' '); break;
+            case State.Array: _out.Append(','); if (Formatting == Formatting.Indented) Indent(); break;
+            case State.ArrayStart: if (Formatting == Formatting.Indented) Indent(); break;
+            case State.Start: break;
+            default: Wrong(token); break;
+        }
+    }
+    private mut void AfterValue()
+    {
+        int n = _arrays.Count;
+        _state = n == 0 ? State.Start : _arrays[n - 1] ? State.Array : State.Object;
+    }
+
+    private mut void Indent()
+    {
+        _out.Append('\n');
+        int n = _arrays.Count * Indentation;
+        char c = IndentChar;
+        for (int i = 0; i < n; i++) _out.Append(c);
+    }
+
+    public mut void WriteStartObject() { BeforeValue("StartObject"); _out.Append('{'); _arrays.Add(false); _state = State.ObjectStart; }
+    public mut void WriteStartArray() { BeforeValue("StartArray"); _out.Append('['); _arrays.Add(true); _state = State.ArrayStart; }
+    public mut void WriteEndObject() { if (_arrays.Count == 0 || _arrays[_arrays.Count - 1]) Bug("No token to close."); WriteEnd(); }
+    public mut void WriteEndArray() { if (_arrays.Count == 0 || !_arrays[_arrays.Count - 1]) Bug("No token to close."); WriteEnd(); }
+    /// Closes the innermost object or array. A name without a value gets `null`.
+    public mut void WriteEnd()
+    {
+        if (_state == State.Property) WriteNull();
+        bool empty = _state is State.ObjectStart or State.ArrayStart;
+        if (_arrays.Pop() is Some(var array))
+        {
+            if (!empty && Formatting == Formatting.Indented) Indent();
+            _out.Append(array ? ']' : '}');
+            AfterValue();
+        }
+        else Bug("No token to close.");
+    }
+    /// Closes everything that is open.
+    public mut void Close() { while (_arrays.Count > 0) WriteEnd(); _state = State.Closed; }
+
+    public mut void WritePropertyName(string name)
+    {
+        bool first = _state == State.ObjectStart;
+        if (!first && _state != State.Object) Wrong("PropertyName");
+        _state = State.Property;
+        if (Formatting == Formatting.None && QuoteName && QuoteChar == '"' && StringEscapeHandling == StringEscapeHandling.Default && Escaping.IsAscii(name)
+            && JsonText.AppendKey(mut _out, name, !first)) return;
+        if (!first) _out.Append(',');
+        if (Formatting == Formatting.Indented) Indent();
+        if (QuoteName) Quoted(name); else Escaping.Append(mut _out, name, QuoteChar, StringEscapeHandling);
+        _out.Append(':');
+    }
+
+    private mut void Quoted(string text)
+    {
+        if (QuoteChar == '"' && StringEscapeHandling == StringEscapeHandling.Default && !Escaping.HasLineEnd(text) && JsonText.AppendQuoted(mut _out, text)) return;
+        _out.Append(QuoteChar);
+        Escaping.Append(mut _out, text, QuoteChar, StringEscapeHandling);
+        _out.Append(QuoteChar);
+    }
+
+    // ---- values ----
+
+    private mut void Plain(string token, string text) { BeforeValue(token); _out.Append(text); AfterValue(); }
+
+    public mut void WriteNull() => Plain("Null", "null");
+    public mut void WriteUndefined() => Plain("Undefined", "undefined");
+    public mut void WriteValue(string? value) { if (value == null) { WriteNull(); return; } BeforeValue("String"); Quoted(value); AfterValue(); }
+    public mut void WriteValue(bool value) => Plain("Boolean", value ? "true" : "false");
+    public mut void WriteValue(int value) => WriteValue((long)value);
+    public mut void WriteValue(long value) { BeforeValue("Integer"); _out.Append(value); AfterValue(); }
+    public mut void WriteValue(ulong value) => Plain("Integer", value.ToString());
+    public mut void WriteValue(char value) => WriteValue(value.ToString());
+    public mut void WriteValue(double value)
+    {
+        if (value - value != 0.0) { NotFinite(value, false); return; }
+        BeforeValue("Float");
+        int start = _out.Length;
+        _out.Append(value);
+        for (int i = start; i < _out.Length; i++) if (_out[i] is 46 or 69) { AfterValue(); return; }
+        _out.Append(".0");
+        AfterValue();
+    }
+    internal mut void NotFinite(double value, bool nullable)
+    {
+        if (FloatFormatHandling == FloatFormatHandling.DefaultValue) { Plain("Float", nullable ? "null" : "0.0"); return; }
+        string text = value != value ? "NaN" : value > 0.0 ? "Infinity" : "-Infinity";
+        if (FloatFormatHandling == FloatFormatHandling.Symbol) Plain("Float", text); else WriteValue(text);
+    }
+    public mut void WriteValue(decimal value) { string text = value.ToString(); Plain("Float", text.Contains(".") ? text : text + ".0"); }
+    public mut void WriteValue(DateTime value) => WriteValue(value.ToString());
+    public mut void WriteValue(TimeSpan value) => WriteValue(value.ToString("c"));
+    public mut void WriteValue(Guid value) => WriteValue(value.ToString());
+    /// Base64.
+    public mut void WriteValue(byte[] value) => WriteValue(Base64.Encode(value));
+    public mut void WriteValue(int? value) { if (value is int v) WriteValue((long)v); else WriteNull(); }
+    public mut void WriteValue(long? value) { if (value is long v) WriteValue(v); else WriteNull(); }
+    public mut void WriteValue(bool? value) { if (value is bool v) WriteValue(v); else WriteNull(); }
+    public mut void WriteValue(double? value)
+    {
+        if (value is not double v) WriteNull();
+        else if (v - v != 0.0) NotFinite(v, true);
+        else WriteValue(v);
+    }
+    /// JSON that is already text, in the place of a value. It is not checked.
+    public mut void WriteRawValue(string json) => Plain("Raw", json);
+    /// Text that goes out as it is, and does not count as a value.
+    public mut void WriteRaw(string json) { _out.Append(json); }
+    /// `/*text*/`
+    public mut void WriteComment(string text)
+    {
+        // It takes the place of a value where the lines are, and does not change what may follow.
+        if (Formatting == Formatting.Indented && _state is State.Array or State.ArrayStart or State.Property) { if (_state == State.Property) _out.Append(' '); else Indent(); }
+        _out.Append("/*"); _out.Append(text); _out.Append("*/");
+    }
+
+    /// Copies the current token of a reader, with everything inside it.
+    public mut void WriteToken(mut JsonTextReader reader) fails JsonException
+    {
+        int depth = reader.TokenType == JsonToken.None ? -1 : reader.TokenType is JsonToken.StartObject or JsonToken.StartArray ? reader.Depth : reader.Depth + 1;
+        if (depth < 0 && !reader.Read()?) return;
+        int open = 0;
+        do
+        {
+            switch (reader.TokenType)
+            {
+                case JsonToken.StartObject: WriteStartObject(); open++; break;
+                case JsonToken.StartArray: WriteStartArray(); open++; break;
+                case JsonToken.EndObject: WriteEndObject(); open--; break;
+                case JsonToken.EndArray: WriteEndArray(); open--; break;
+                case JsonToken.PropertyName: WritePropertyName(reader.Text); if (open == 0) { reader.Read()?; WriteToken(mut reader)?; return; } break;
+                case JsonToken.Comment: WriteComment(reader.Text); break;
+                case JsonToken.None: break;
+                case JsonToken.Integer: if (reader.IsBig) WriteRawValue(reader.Text); else WriteValue(reader.Integer); break;
+                case JsonToken.Float: WriteValue(reader.Real); break;
+                case JsonToken.Boolean: WriteValue(reader.Integer != 0); break;
+                case JsonToken.Null: WriteNull(); break;
+                case JsonToken.Undefined: WriteUndefined(); break;
+                default: WriteValue(reader.Text); break;
+            }
+        } while (open > 0 && reader.Read()?);
+        if (open > 0) fail reader.Error("Unexpected end when reading token.");
+    }
+}

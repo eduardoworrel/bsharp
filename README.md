@@ -36,6 +36,7 @@ No version has been published yet, so these commands find nothing for now. Build
 - [Examples](examples/README.md): one program for each thing that B# takes from Blood.
 - [Reference](docs/reference/README.md) of the base library.
 - [Benchmarks](bench/README.md) against C# and Blood.
+- [Jotter](packages/jotter/README.md): Newtonsoft.Json rewritten in B#, measured against the original and System.Text.Json.
 - [Cinnabar](apps/cinnabar/README.md): a cache server for Redis clients, rewritten from part of Microsoft's Garnet and measured against it.
 - [Differences from C#](docs/differences.md) on one page.
 

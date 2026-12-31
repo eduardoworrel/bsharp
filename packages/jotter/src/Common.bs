@@ -1,0 +1,202 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter;
+
+using System.Collections.Generic;
+
+/// Kind of token that `JsonTextReader` found.
+public enum JsonToken { None, StartObject, StartArray, PropertyName, Comment, Raw, Integer, Float, String, Boolean, Null, Undefined, EndObject, EndArray, Date, Bytes }
+
+public enum Formatting { None, Indented }
+/// `Ignore` leaves members without a value out when writing, and passes over a `null` when reading.
+public enum NullValueHandling { Include, Ignore }
+/// `Ignore` leaves out members that hold zero, false, null or their `[DefaultValue]`.
+public enum DefaultValueHandling { Include, Ignore }
+/// What to do with a key that matches no member.
+public enum MissingMemberHandling { Ignore, Error }
+/// How infinities and NaN are written: `"NaN"`, `NaN`, or `0.0` (`null` for an optional member).
+public enum FloatFormatHandling { String, Symbol, DefaultValue }
+/// `Decimal` keeps every digit of a number with a fraction.
+public enum FloatParseHandling { Double, Decimal }
+/// `DateTime` turns text that looks like an ISO date into a date while reading a tree. Newtonsoft.Json does so by default; here it has to be asked for.
+public enum DateParseHandling { None, DateTime }
+public enum StringEscapeHandling { Default, EscapeNonAscii, EscapeHtml }
+public enum MergeArrayHandling { Concat, Union, Replace, Merge }
+public enum MergeNullValueHandling { Ignore, Merge }
+public enum DuplicatePropertyNameHandling { Replace, Ignore, Error }
+public enum StringComparison { Ordinal, OrdinalIgnoreCase }
+
+/// Any failure of this package. What it really is, a `JsonReaderException` for text that is not JSON or a `JsonSerializationException` for JSON
+/// that does not fit the type, can be asked with `is`.
+public class JsonException
+{
+    public string Message { get; }
+    /// Where in the document, as in `orders[2].price`.
+    public string Path { get; }
+    /// From 1; 0 when there is no text.
+    public int LineNumber { get; }
+    public int LinePosition { get; }
+
+    public JsonException(move string message, move string path, int lineNumber, int linePosition)
+    {
+        Message = move message; Path = move path; LineNumber = lineNumber; LinePosition = linePosition;
+    }
+    public JsonException(move string message) { Message = move message; Path = ""; }
+    public override string ToString() => Message.Clone();
+
+    /// The message with the place, in the words of the original.
+    internal static string Format(string message, string path, int line, int position)
+    {
+        view string text = message.Trim();
+        string end = text.EndsWith(".") ? "" : ".";
+        return line >= 0 ? $"{text}{end} Path '{path}', line {line}, position {position}." : $"{text}{end} Path '{path}'.";
+    }
+}
+
+/// The text is not JSON.
+public sealed class JsonReaderException : JsonException
+{
+    public JsonReaderException(move string message, move string path, int lineNumber, int linePosition) : base(move message, move path, lineNumber, linePosition) { }
+    internal static JsonException Create(string message, move string path, int line, int position)
+        => new JsonReaderException(JsonException.Format(message, path, line, position), move path, line, position);
+}
+
+/// The JSON does not fit the type.
+public sealed class JsonSerializationException : JsonException
+{
+    public JsonSerializationException(move string message, move string path, int lineNumber, int linePosition) : base(move message, move path, lineNumber, linePosition) { }
+    internal static JsonException Create(string message, move string path, int line, int position)
+        => new JsonSerializationException(JsonException.Format(message, path, line, position), move path, line, position);
+}
+
+/// Key of a member, and what to do with it when it has no value: `[JsonProperty("e-mail", NullValueHandling = NullValueHandling.Ignore)]`.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class JsonPropertyAttribute : Attribute
+{
+    public JsonPropertyAttribute() { }
+    public JsonPropertyAttribute(string propertyName) { }
+    public string PropertyName { get; set; } = "";
+    public NullValueHandling NullValueHandling { get; set; }
+    public DefaultValueHandling DefaultValueHandling { get; set; }
+}
+
+/// Text of an enum value when enums are written as text: `[EnumMember(Value = "in-progress")]`.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class EnumMemberAttribute : Attribute { public string Value { get; set; } = ""; }
+
+/// The value that `DefaultValueHandling.Ignore` leaves out, as it is written in JSON. It does not give the member that value: an initializer does.
+[AttributeUsage(AttributeTargets.All)]
+public sealed class DefaultValueAttribute : Attribute
+{
+    public DefaultValueAttribute(string value) { }
+    public DefaultValueAttribute(bool value) { }
+    public DefaultValueAttribute(long value) { }
+    public DefaultValueAttribute(double value) { }
+}
+
+/// How names in the code become keys. A name given by an attribute is not changed.
+public enum NamingStrategy { Default, CamelCase, SnakeCase, KebabCase }
+
+public sealed class JsonSerializerSettings
+{
+    public Formatting Formatting { get; init; }
+    public NullValueHandling NullValueHandling { get; init; }
+    public DefaultValueHandling DefaultValueHandling { get; init; }
+    public MissingMemberHandling MissingMemberHandling { get; init; }
+    public FloatFormatHandling FloatFormatHandling { get; init; }
+    public StringEscapeHandling StringEscapeHandling { get; init; }
+    /// In place of a contract resolver.
+    public NamingStrategy NamingStrategy { get; init; }
+    /// Writes enums as text, as `StringEnumConverter` does. Both forms are always read.
+    public bool StringEnums { get; init; }
+    /// How deep objects and arrays may be inside each other when reading.
+    public int MaxDepth { get; init; } = 64;
+}
+
+public sealed class JsonLoadSettings
+{
+    public DuplicatePropertyNameHandling DuplicatePropertyNameHandling { get; init; }
+    public DateParseHandling DateParseHandling { get; init; }
+    public FloatParseHandling FloatParseHandling { get; init; }
+    public int MaxDepth { get; init; } = 64;
+    // Values remember how they were written, for a type that wants the text or every digit.
+    internal bool AsWritten { get; init; }
+}
+
+public sealed class JsonMergeSettings
+{
+    public MergeArrayHandling MergeArrayHandling { get; init; }
+    public MergeNullValueHandling MergeNullValueHandling { get; init; }
+    public StringComparison PropertyNameComparison { get; init; }
+}
+
+public sealed class JsonSelectSettings
+{
+    /// Makes a part of the path that finds nothing an error.
+    public bool ErrorWhenNoMatch { get; init; }
+}
+
+/// The rules by which names in the code become keys.
+public static class NamingStrategies
+{
+    // The strategies of the original, rule by rule.
+    public static string Apply(string name, NamingStrategy strategy) => strategy switch
+    {
+        NamingStrategy.CamelCase => Camel(name),
+        NamingStrategy.SnakeCase => Separated(name, '_'),
+        NamingStrategy.KebabCase => Separated(name, '-'),
+        _ => name.Clone(),
+    };
+
+    internal static string Camel(string s)
+    {
+        if (s.Length == 0) return "";
+        var chars = s.Chars().ToList();
+        if (!char.IsUpper(chars[0])) return s.Clone();
+        for (int i = 0; i < chars.Count; i++)
+        {
+            if (i == 1 && !char.IsUpper(chars[1])) break;
+            if (i > 0 && i + 1 < chars.Count && !char.IsUpper(chars[i + 1]))
+            {
+                // "ISBN code": the letter before the space is still part of the first word.
+                if (chars[i + 1] == ' ') chars[i] = char.ToLower(chars[i]);
+                break;
+            }
+            chars[i] = char.ToLower(chars[i]);
+        }
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in chars) sb.Append(c);
+        return sb.ToString();
+    }
+
+    private enum Part { Start, Lower, Upper, NewWord }
+
+    internal static string Separated(string s, char separator)
+    {
+        var chars = s.Chars().ToList();
+        var sb = new System.Text.StringBuilder();
+        var part = Part.Start;
+        for (int i = 0; i < chars.Count; i++)
+        {
+            char c = chars[i];
+            if (c == ' ') { if (part != Part.Start) part = Part.NewWord; }
+            else if (char.IsUpper(c))
+            {
+                if (part == Part.Upper)
+                {
+                    if (i > 0 && i + 1 < chars.Count && !char.IsUpper(chars[i + 1]) && chars[i + 1] != separator) sb.Append(separator);
+                }
+                else if (part == Part.Lower || part == Part.NewWord) sb.Append(separator);
+                sb.Append(char.ToLower(c));
+                part = Part.Upper;
+            }
+            else if (c == separator) { sb.Append(separator); part = Part.Start; }
+            else
+            {
+                if (part == Part.NewWord) sb.Append(separator);
+                sb.Append(c);
+                part = Part.Lower;
+            }
+        }
+        return sb.ToString();
+    }
+}

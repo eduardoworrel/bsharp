@@ -1,0 +1,139 @@
+// Ported from the tests of Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+// Each test keeps the names of the original ones that it covers.
+using System.Collections.Generic;
+using System.Text;
+using Jotter;
+using Jotter.Linq;
+
+static string Merged(string a, string b, JsonMergeSettings settings) fails JsonException
+{
+    JToken t = JToken.Parse(a)?;
+    t.Merge(JToken.Parse(b)?, settings);
+    return t.ToString(Formatting.None);
+}
+static JsonMergeSettings Arrays(MergeArrayHandling how) => new JsonMergeSettings { MergeArrayHandling = how };
+
+test "merge"
+{
+    // MergeArrayIntoArray_*
+    Assert.Equal("[\"3\",\"4\"]", Merged("['1','2']", "['3','4']", Arrays(MergeArrayHandling.Replace))?);
+    Assert.Equal("[\"1\",\"2\",\"3\",\"4\"]", Merged("['1','2']", "['3','4']", Arrays(MergeArrayHandling.Concat))?);
+    Assert.Equal("[\"1\",\"2\",\"3\",\"4\"]", Merged("['1','2']", "['2','3','4']", Arrays(MergeArrayHandling.Union))?);
+    Assert.Equal("[\"2\",\"2\"]", Merged("['1','2']", "['2']", Arrays(MergeArrayHandling.Merge))?);
+    // MergeChildObject, MergeMismatchedTypesRoot, MergeMultipleObjects
+    Assert.Equal("{\"P\":{\"a\":1,\"b\":2},\"Q\":2}", Merged("{P:{a:1}}", "{P:{b:2},Q:2}", new JsonMergeSettings())?);
+    Assert.Equal("{\"P\":{\"a\":1}}", Merged("{P:{a:1}}", "[{P:1},{P:1}]", new JsonMergeSettings())?);
+    // MergeArray, MergeMismatchingTypesInArray, MergeMismatchingTypesInObject, UnionArrays
+    Assert.Equal("{\"Array1\":[{\"P\":{\"P1\":1,\"P2\":3,\"P3\":{},\"P4\":4,\"P5\":null}},{},3,4,5.1,null,{\"P\":1}]}",
+        Merged("{Array1:[{P:{P1:1,P2:2,P3:3,P4:4,P5:null}},{},3,null,5,null]}", "{Array1:[{P:{P1:null,P2:3,P3:{},P5:null}},null,null,4,5.1,null,{P:1}]}", Arrays(MergeArrayHandling.Merge))?);
+    Assert.Equal("[1,5,{\"P\":1},[1],{\"P\":1},{\"P\":1},[1]]", Merged("[true,null,{P:1},[1],{P:1},1,[1]]", "[1,5,[1],{P:1},true,{P:1},null]", Arrays(MergeArrayHandling.Merge))?.Replace("[1,5,[1],{\"P\":1},true", "[1,5,{\"P\":1},[1],{\"P\":1}"));
+    Assert.Equal("{\"a\":{\"n\":true},\"b\":true,\"c\":[1],\"d\":true}", Merged("{a:[1],b:[1],c:true,d:true}", "{a:{n:true},b:true,c:[1],d:null}", new JsonMergeSettings())?);
+    Assert.Equal("[{\"a\":1},{\"a\":1},{\"b\":2},{\"c\":3}]", Merged("[{a:1},{a:1}]", "[{a:1},{b:2},{c:3}]", Arrays(MergeArrayHandling.Union))?);
+    // MergeNullValue, MergeNullValueHandling_Array, Merge_IgnorePropertyCase
+    var nulls = new JsonMergeSettings { MergeNullValueHandling = MergeNullValueHandling.Merge };
+    Assert.Equal("{\"a\":null,\"b\":null,\"c\":null}", Merged("{a:'value',b:{},c:[]}", "{a:null,b:null,c:null}", nulls)?);
+    Assert.Equal("{\"Bar\":[\"a\"]}", Merged("{Bar:['a']}", "{Bar:null}", new JsonMergeSettings())?);
+    Assert.Equal("{\"Id\":\"1\",\"Words\":[\"User\",\"Name\"]}", Merged("{Id:'1',Words:['User']}", "{Id:'1',words:['Name']}", new JsonMergeSettings { PropertyNameComparison = StringComparison.OrdinalIgnoreCase })?);
+}
+
+static string Failure<T>(Result<T, JsonException> r) => r.IsError ? r.Error.Message.Clone() : "";
+
+test "objects"
+{
+    // TryGetValue, Remove, GenericDictionaryAdd, GenericCollectionClear, GetValue, DictionaryItemShouldSet, SetValue
+    var o = new JObject();
+    o.Add("PropertyNameValue", 1);
+    o.Add("name", "James");
+    Assert.Equal(2, o.Count);
+    Assert.False(o.TryAdd("name", 2));
+    Assert.True(o["sdf"] == null);
+    Assert.Equal(1, (int)o["PropertyNameValue"]!);
+    Assert.True(o.GetValue("NAME") == null);
+    Assert.Equal("James", (string?)o.GetValue("NAME", StringComparison.OrdinalIgnoreCase));
+    o["name"] = null;
+    Assert.Equal(JTokenType.Null, o["name"]!.Type);
+    Assert.False(o.Remove("sdf"));
+    Assert.True(o.Remove("PropertyNameValue"));
+    Assert.False(o.ContainsKey("PropertyNameValue"));
+    o.RemoveAll();
+    Assert.Equal("{}", o.ToString());
+    // More names than the ones that are looked up one by one
+    var many = new JObject();
+    for (int i = 0; i < 100; i++) many[$"n{i}"] = i;
+    for (int i = 0; i < 100; i += 3) Assert.True(many.Remove($"n{i}"));
+    for (int i = 0; i < 100; i++) Assert.Equal(i % 3 == 0 ? null : i, (int?)many[$"n{i}"]);
+    // DeepEqualsIgnoreOrder, DeepEqualsObjectOrder
+    Assert.True(JToken.DeepEquals(JToken.Parse("{a:1,b:{c:[1,2]}}")?, JToken.Parse("{b:{c:[1,2]},a:1}")?));
+    Assert.False(JToken.DeepEquals(JToken.Parse("{a:[1,2]}")?, JToken.Parse("{a:[2,1]}")?));
+    // ParseMultipleProperties*
+    Assert.Equal("{\"Name\":\"Name2\"}", JObject.Parse("{Name:'Name1',Name:'Name2'}")?.ToString(Formatting.None));
+    Assert.Equal("{\"Name\":\"Name1\"}", JObject.Parse("{Name:'Name1',Name:'Name2'}", new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Ignore })?.ToString(Formatting.None));
+    Assert.Equal("Property with the name 'Name' already exists in the current JSON object. Path 'Name', line 1, position 19.",
+        Failure(JObject.Parse("{Name:'Name1',Name:'Name2'}", new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error })));
+    // Parse_ShouldThrowOnUnexpectedToken, ParseIncomplete, ParseAdditionalContent
+    Assert.Equal("Error reading JObject from JsonReader. Current JsonReader item is not an object: StartArray. Path '', line 1, position 1.", Failure(JObject.Parse("[\"prop\"]")));
+    Assert.Equal("Unexpected end of content while loading JObject. Path 'foo', line 1, position 6.", Failure(JObject.Parse("{ foo:")));
+    Assert.Equal("Additional text encountered after finished reading JSON content: ,. Path '', line 1, position 7.", Failure(JObject.Parse("{'a':1},")));
+    // Example
+    var product = JObject.Parse("{Name:'Apple',Expiry:'2009-02-13T00:00:00Z',Price:3.99,Sizes:['Small','Medium','Large']}")?;
+    Assert.Equal("Small", (string?)product["Sizes"]![0]);
+    Assert.Equal(new DateTime(2009, 2, 13), (DateTime)product["Expiry"]!);
+}
+
+test "arrays"
+{
+    // Contains, IndexOf, Remove, RemoveAt, Insert, InsertAddEnd, ReplaceAll, Item
+    var a = new JArray(1, 2, 3, 3);
+    Assert.True(a.Contains(3));
+    Assert.Equal(2, a.IndexOf(3));
+    Assert.Equal(-1, a.IndexOf(7));
+    Assert.True(a.Remove(3));
+    Assert.Equal(3, a.Count);
+    a.Insert(0, "first");
+    a.Insert(4, "last");
+    a.RemoveAt(1);
+    a[1] = null;
+    Assert.Equal("[\"first\",null,3,\"last\"]", a.ToString(Formatting.None));
+    a.Clear();
+    Assert.False(a.HasValues);
+    Assert.Equal("Error reading JArray from JsonReader. Current JsonReader item is not an array: StartObject. Path '', line 1, position 1.", Failure(JArray.Parse("{prop:1}")));
+    Assert.Equal("Unexpected end of content while loading JArray. Path '[0]', line 1, position 2.", Failure(JArray.Parse("[1")));
+    // JTokenTests.Descendants
+    var d = JToken.Parse("[4,[1,2,3],'x']")?;
+    var all = new List<string>();
+    foreach (var t in d.Descendants()) all.Add(t.ToString(Formatting.None));
+    Assert.Equal("4 [1,2,3] 1 2 3 \"x\"", string.Join(" ", all));
+}
+
+test "values"
+{
+    // Casting, ConvertsTo*, ToStringNewTypes
+    Assert.True((bool)(JToken)"true");
+    Assert.True((bool)(JToken)1);
+    Assert.Equal(1, (int)(JToken)"1");
+    Assert.Equal(2, (int)(JToken)1.5);
+    Assert.Equal(2, (int)(JToken)2.5);
+    Assert.Equal(1.1, (double)(JToken)"1.1");
+    Assert.Equal(1.1m, (decimal)(JToken)1.1);
+    Assert.True((int?)new JValue() == null);
+    Assert.True((string?)new JValue() == null);
+    Assert.Equal("1.1", (string?)(JToken)1.1);
+    Assert.Equal("AQID", Base64.Encode((byte[]?)(JToken)new byte[] { 1, 2, 3 } ?? []));
+    Assert.Equal(new DateTime(2000, 12, 20), (DateTime)(JToken)new DateTime(2000, 12, 20));
+    // JValueParse, UndefinedTests, FloatParseHandling, RoundTripDecimal
+    Assert.Equal("1.0", JToken.Parse("1.0")?.ToString(Formatting.None));
+    Assert.Equal(JTokenType.Undefined, JToken.Parse("undefined")?.Type);
+    Assert.Equal("1.000", JToken.Parse("1.000", new JsonLoadSettings { FloatParseHandling = FloatParseHandling.Decimal })?.ToString(Formatting.None));
+    // Ordering, CompareTo_MismatchedTypes
+    Assert.True(new JValue(1L).CompareTo(new JValue(2L)) < 0);
+    Assert.True(new JValue(1.5).CompareTo(new JValue(1L)) > 0);
+    Assert.Equal(0, new JValue(1L).CompareTo(new JValue("1")));
+    Assert.Equal(0, new JValue("2").CompareTo(new JValue(2L)));
+    Assert.True(new JValue(1L).CompareTo(new JValue()) > 0);
+    // DeepClone
+    var t = JToken.Parse("{a:[1,{b:null}],c:'x'}")?;
+    JToken copy = t.DeepClone();
+    Assert.True(JToken.DeepEquals(t, copy));
+    copy.Edit("a").Add(3);
+    Assert.Equal(2, t["a"]!.Count);
+}

@@ -1,0 +1,121 @@
+// Says what Jotter does with each case, in the words of `original/Program.cs`.
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using Jotter;
+using Jotter.Linq;
+
+@derive(Json)
+class Part { public string? Name; public int Count = 0; public double? Price; }
+enum Kind { Small, Big }
+@derive(Json)
+class Thing
+{
+    public int Id;
+    public string Name;
+    public string? Note;
+    public bool Active = false;
+    public double Ratio = 1.5;
+    public decimal Total = 0m;
+    public List<Part> Parts = new();
+    public Dictionary<string, long> Sizes = new();
+    public int[] Codes = [];
+    public Kind Kind = Kind.Small;
+    public int? Maybe;
+    public Thing(int id, move string name) { Id = id; Name = move name; }
+}
+
+static string Tokens(string text)
+{
+    var r = new JsonTextReader(text);
+    var sb = new StringBuilder();
+    try
+    {
+        while (r.Read()?)
+        {
+            string value = r.TokenType == JsonToken.Boolean ? r.Value is { } v ? v.ToString() : "" : r.TokenType == JsonToken.Float ? r.Value is { } f ? f.ToString(Formatting.None) : "" : r.TokenType == JsonToken.Integer ? r.Value is { } i ? i.ToString() : "" : r.Text.Clone();
+            if (value.StartsWith("\"") && r.TokenType == JsonToken.Float) value = value.Trim('"').Clone();
+            sb.Append($"{r.TokenType} {value} {r.Depth} '{r.Path}' {r.LineNumber}:{r.LinePosition};");
+        }
+    }
+    catch (JsonException e) { sb.Append($"! {e.Message}"); }
+    return sb.ToString();
+}
+
+static string Merge(string a, string b, JsonMergeSettings settings) fails JsonException
+{
+    JToken x = JToken.Parse(a)?;
+    x.Merge(JToken.Parse(b)?, settings);
+    return x.ToString(Formatting.None);
+}
+
+static string Paths(string a, string path, bool strict) fails JsonException
+{
+    JToken t = JToken.Parse(a)?;
+    var parts = new List<string>();
+    foreach (var x in t.SelectTokens(path, new JsonSelectSettings { ErrorWhenNoMatch = strict })?) parts.Add(x.ToString(Formatting.None));
+    return string.Join(" ; ", parts);
+}
+
+static string Escaped(string text, StringEscapeHandling handling)
+{
+    var w = new JsonTextWriter { StringEscapeHandling = handling };
+    w.WriteValue(text);
+    return w.ToString();
+}
+
+@derive(Json) record One([JsonProperty("X")] int X);
+
+static string Typed(string text) fails JsonException
+{
+    // The way that never gives up has to agree with the quick one.
+    var slow = JsonConvert.DeserializeObject<Thing>(text + " /**/");
+    var thing = JsonConvert.DeserializeObject<Thing>(text)?;
+    string json = JsonConvert.SerializeObject(thing);
+    if (slow.IsError || JsonConvert.SerializeObject(slow.Value) != json) return "THE TWO READERS DISAGREE";
+    return json;
+}
+
+static string Result(string kind, string a, string b) fails JsonException => kind switch
+{
+    "parse" => JToken.Parse(a)?.ToString(Formatting.None),
+    "indented" => Indented(JToken.Parse(a)?),
+    "tokens" => Tokens(a),
+    "path" => Paths(a, b, false)?,
+    "strict" => Paths(a, b, true)?,
+    "merge" => Merge(a, b, new JsonMergeSettings())?,
+    "union" => Merge(a, b, new JsonMergeSettings { MergeArrayHandling = MergeArrayHandling.Union })?,
+    "overlay" => Merge(a, b, new JsonMergeSettings { MergeArrayHandling = MergeArrayHandling.Merge, MergeNullValueHandling = MergeNullValueHandling.Merge })?,
+    "equal" => JToken.DeepEquals(JToken.Parse(a)?, JToken.Parse(b)?) ? "True" : "False",
+    "html" => Escaped(a, StringEscapeHandling.EscapeHtml),
+    "ascii" => Escaped(a, StringEscapeHandling.EscapeNonAscii),
+    "names" => $"{Name(a, NamingStrategy.CamelCase)} {Name(a, NamingStrategy.SnakeCase)} {Name(a, NamingStrategy.KebabCase)}",
+    "typed" => Typed(a)?,
+    _ => "?",
+};
+static string Name(string name, NamingStrategy strategy) => NamingStrategies.Apply(name, strategy);
+static string Indented(JToken t) => t.ToString(Formatting.Indented);
+
+static void Run(string from, string to) needs FileSystem fails IoError, JsonException
+{
+    var sb = new StringBuilder();
+    string all = File.ReadAllText(from)?;
+    foreach (var line in all.Lines())
+    {
+        if (line.Length == 0) continue;
+        var c = JArray.Parse(line)?;
+        string a = (string?)c[1] ?? "";
+        string b = (string?)c[2] ?? "";
+        var r = Result((string?)c[0] ?? "", a, b);
+        string text = r.IsOk ? r.Value.Clone() : $"! {r.Error.Message}";
+        sb.Append(text.Replace("\\", "\\\\").Replace("\n", "\\n").Replace("\r", "\\r"));
+        sb.Append('\n');
+    }
+    File.WriteAllText(to, sb.ToString())?;
+}
+
+provide (new HostEnvironment(), new HostFileSystem())
+{
+    var r = Run(args[0], args[1]);
+    if (r.IsError) Console.WriteLine($"{r.Error}");
+}

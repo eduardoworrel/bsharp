@@ -1,0 +1,240 @@
+// Ported from the tests of Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+// Each test keeps the names of the original ones that it covers.
+using System.Collections.Generic;
+using System.Text;
+using Jotter;
+using Jotter.Linq;
+using Jotter.Linq.JsonPath;
+
+static string Text(int? n) => n is int v ? v.ToString() : "-";
+static string Describe(PathFilter f) => f switch
+{
+    Root => "root",
+    Field(var name) => $"field({name ?? "*"})",
+    Fields(var names) => $"fields({string.Join("|", names)})",
+    Scan(var name) => $"scan({name ?? "*"})",
+    ScanFields(var names) => $"scanfields({string.Join("|", names)})",
+    Index(var at) => $"index({Text(at)})",
+    Indexes(var all) => $"indexes({string.Join("|", all)})",
+    Slice(var a, var b, var c) => $"slice({Text(a)}:{Text(b)}:{Text(c)})",
+    Query(var e) => $"query({Describe(e)})",
+    QueryScan(var e) => $"queryscan({Describe(e)})",
+};
+static string Describe(QueryExpression e) => e switch
+{
+    All(var parts) => Many("and", parts),
+    Any(var parts) => Many("or", parts),
+    Test(var op, var left, var right) => op == QueryOperator.Exists ? $"has {Describe(left)}" : $"{Describe(left)} {op} {Describe(right)}",
+};
+static string Many(string word, List<QueryExpression> parts)
+{
+    var all = new List<string>();
+    foreach (var p in parts) all.Add(Describe(p));
+    return $"{word}[{string.Join("; ", all)}]";
+}
+static string Describe(QuerySide s) => s switch
+{
+    Nothing => "",
+    Path(var filters) => Describe(filters),
+    Constant(var v) => v.ToString(Formatting.None),
+    Pattern(_) => "regex",
+};
+static string Describe(List<PathFilter> filters)
+{
+    var all = new List<string>();
+    foreach (var f in filters) all.Add(Describe(f));
+    return string.Join(" ", all);
+}
+static string Steps(string path) { var p = JPath.Parse(path); return p.IsOk ? Describe(p.Value.Filters) : p.Error.Message.Clone(); }
+
+test "paths: names, indexes and slices"
+{
+    // SingleProperty to WildcardArrayWithProperty, TwoProperties, IndexerOnly to SlicingIndexWhitespace, AdjacentIndexers
+    Assert.Equal("field(Blah)", Steps("Blah"));
+    Assert.Equal("field(Blah)", Steps("['Blah']"));
+    Assert.Equal("field(Blah)", Steps("[  'Blah'  ]"));
+    Assert.Equal("field(Blah.Ha)", Steps("['Blah.Ha']"));
+    Assert.Equal("field([*])", Steps("['[*]']"));
+    Assert.Equal("field(Blah)", Steps("$.Blah"));
+    Assert.Equal("field(Blah)", Steps(" $.Blah "));
+    Assert.Equal("field(*)", Steps("$.*"));
+    Assert.Equal("index(-)", Steps("$.[*]"));
+    Assert.Equal("index(1)", Steps("$[1]"));
+    Assert.Equal("index(-) field(derp)", Steps("[ * ].derp"));
+    Assert.Equal("field(*)", Steps("$.['*']"));
+    Assert.Equal("scan(Blah)", Steps("$..Blah"));
+    Assert.Equal("scan(*)", Steps("$..* "));
+    Assert.Equal("field(Blah) field(Two)", Steps("Blah.Two"));
+    Assert.Equal("field(Blah) scan(Two)", Steps("Blah..Two"));
+    Assert.Equal("field(Blah) index(0)", Steps("Blah[0]"));
+    Assert.Equal("field(Blah) index(0) scan(Two) field(Three) index(1) field(Four)", Steps("Blah[0]..Two.Three[1].Four"));
+    Assert.Equal("index(111119990)", Steps("[111119990]"));
+    Assert.Equal("index(10)", Steps("[  10  ]"));
+    Assert.Equal("indexes(111119990|3)", Steps("[   111119990  ,   3   ]"));
+    Assert.Equal("fields(111119990|3)", Steps("[ '111119990' , '3' ]"));
+    Assert.Equal("slice(111119990:3:2)", Steps("[111119990:3:2]"));
+    Assert.Equal("slice(111119990:3:-)", Steps("[111119990:3]"));
+    Assert.Equal("slice(-111119990:-3:-2)", Steps("[  -111119990  :  -3  :  -2  ]"));
+    Assert.Equal("slice(-3:-:-)", Steps("[  -3  :  ]"));
+    Assert.Equal("slice(-:1:-)", Steps("[ : 1 : ]"));
+    Assert.Equal("index(1) index(0) index(0) index(2147483647)", Steps("[1][0][0][2147483647]"));
+    Assert.Equal("field(frameworks) field(dnxcore50) field(dependencies) field(System.Xml.ReaderWriter) field(source)", Steps("frameworks.dnxcore50.dependencies.['System.Xml.ReaderWriter'].source"));
+}
+
+test "paths: conditions"
+{
+    // BooleanQuery_TwoValues to ScanQuery, SinglePropertyAndExistsQuery to FilterWithRoot, FilterWithFloatExp
+    Assert.Equal("query(1 GreaterThan 2)", Steps("[?(1 > 2)]"));
+    Assert.Equal("query(field(price) GreaterThan field(max_price))", Steps("[?(@.price > @.max_price)]"));
+    Assert.Equal("field(elements) query(has true)", Steps("$.elements[?(true)]"));
+    Assert.Equal("field(elements) queryscan(field(id) Equals \"AAA\")", Steps("$.elements..[?(@.id=='AAA')]"));
+    Assert.Equal("field(Blah) query(has scan(name))", Steps("Blah[ ?( @..name ) ]"));
+    Assert.Equal("field(Blah) query(field(name) Equals \"hi\")", Steps("Blah[ ?( @.name=='hi' ) ]"));
+    Assert.Equal("field(Blah) query(field(name) Equals \"h'i\")", Steps("Blah[ ?( @.name=='h\\'i' ) ]"));
+    Assert.Equal("field(Blah) query(field(name) Equals \"h\\\\i\")", Steps("Blah[ ?( @.name=='h\\\\i' ) ]"));
+    Assert.Equal("field(Blah) query(field(name) RegexEquals regex)", Steps("Blah[ ?( @.name=~/hi/i ) ]"));
+    Assert.Equal("field(Blah) query(field(title) RegexEquals regex)", Steps("Blah[?(@.title =~ /^.*Sword.*$/)]"));
+    Assert.Equal("field(Blah) query(field(name) Equals false)", Steps("Blah[ ?( @.name==false ) ]"));
+    Assert.Equal("field(Blah) query(field(name) Equals true)", Steps("Blah[ ?( @.name==true ) ]"));
+    Assert.Equal("field(Blah) query(field(name) Equals null)", Steps("Blah[ ?( @.name==null ) ]"));
+    Assert.Equal("query(scan(name) NotEquals null)", Steps("[?(@..name<>null)]"));
+    Assert.Equal("query(field(name) NotEquals null)", Steps("[?(@.name!=null)]"));
+    Assert.Equal("query(field(name) LessThan null)", Steps("[?(@.name<null)]"));
+    Assert.Equal("query(field(name) LessThanOrEquals null)", Steps("[?(@.name<=null)]"));
+    Assert.Equal("query(field(name) GreaterThan null)", Steps("[?(@.name>null)]"));
+    Assert.Equal("query(field(name) GreaterThanOrEquals -12)", Steps("[?(@.name>=-12)]"));
+    Assert.Equal("query(field(name) GreaterThanOrEquals 12.1)", Steps("[?(@.name>=12.1)]"));
+    Assert.Equal("query(field(name) GreaterThanOrEquals 5.56789)", Steps("[?(@.name>=5.56789e+0)]"));
+    Assert.Equal("query(and[has field(name); has field(title)])", Steps("[?(@.name&&@.title)]"));
+    Assert.Equal("query(and[has field(name); or[has field(title); has field(pie)]])", Steps("[?(@.name&&@.title||@.pie)]"));
+    Assert.Equal("query(root field(name) GreaterThanOrEquals 12.1)", Steps("[?($.name>=12.1)]"));
+}
+
+test "paths: mistakes"
+{
+    Assert.Equal("Unexpected character while parsing path:  ", Steps("$ .Blah"));
+    Assert.Equal("Unexpected end while parsing path.", Steps("$.Blah."));
+    Assert.Equal("Unexpected character while parsing path:  ", Steps("$. Blah"));
+    Assert.Equal("Path ended with an open regex.", Steps("Blah[?(@.title =~ /[\\"));
+    Assert.Equal("Unknown escape character: \\i", Steps("Blah[ ?( @.name=='h\\i' ) ]"));
+    Assert.Equal("Unexpected character while parsing path query: )", Steps("[?(@.name||)]"));
+    Assert.Equal("Unexpected character while parsing path query: |", Steps("[?(@.name|)]"));
+    Assert.Equal("Unexpected character while parsing path query: |", Steps("[?(@.name|"));
+    Assert.Equal("Path ended with open query.", Steps("[?(@.name||"));
+    Assert.Equal("Unexpected character while parsing path query: s", Steps("[?(@.name||s"));
+    Assert.Equal("Path ended with open query.", Steps("[?(@.name||@"));
+    Assert.Equal("Unexpected end while parsing path.", Steps("[?(@.name||@."));
+    Assert.Equal("Unexpected end while parsing path.", Steps("[?(@.name||@.)]"));
+    Assert.Equal("Unexpected character while parsing path indexer: [", Steps("Blah[[0]].Two.Three[1].Four"));
+    Assert.Equal("Path ended with open indexer.", Steps("Blah[0"));
+    Assert.Equal("Array index expected.", Steps("[]"));
+    Assert.Equal("Unexpected character while parsing path: ]", Steps("]"));
+    Assert.Equal("Unexpected character following indexer: B", Steps("[1]Blah"));
+}
+
+static string All(string json, string path, bool strict = false)
+{
+    var t = JToken.Parse(json);
+    if (t.IsError) return t.Error.Message.Clone();
+    var found = t.Value.SelectTokens(path, new JsonSelectSettings { ErrorWhenNoMatch = strict });
+    if (found.IsError) return found.Error.Message.Clone();
+    var all = new List<string>();
+    foreach (var x in found.Value) all.Add(x.ToString(Formatting.None));
+    return string.Join(" ", all);
+}
+static string One(string json, string path, bool strict = false)
+{
+    var t = JToken.Parse(json);
+    if (t.IsError) return t.Error.Message.Clone();
+    var found = t.Value.SelectToken(path, new JsonSelectSettings { ErrorWhenNoMatch = strict });
+    return found.IsError ? found.Error.Message.Clone() : found.Value is { } x ? x.ToString(Formatting.None) : "nothing";
+}
+
+test "paths: what they find"
+{
+    // GreaterThanIssue1518: text is compared with a number as a number
+    string mem = "{\"usingmem\":\"214376\"}";
+    Assert.Equal(mem, One(mem, "$..[?(@.usingmem>10)]"));
+    Assert.Equal(mem, One(mem, "$..[?(@.usingmem>27000)]"));
+    Assert.Equal("{\"age\":\"26\"}", All("{persons:[{age:'26'},{age:'2'}]}", "$.persons[?(@.age > 3)]"));
+    Assert.Equal("{\"age\":26}", All("{persons:[{age:26},{age:2}]}", "$.persons[?(@.age > '3')]"));
+    // RecursiveWildcard, ScanFilter, ScanFilterTrue
+    Assert.Equal("2 3 4", All("{a:[{id:1}],b:[{id:2},{id:3,c:{id:4}}],d:[{id:5}]}", "$.b..*.id"));
+    string tree = "{elements:[{id:'A',children:[{id:'AA',children:[{id:'AAA'},{id:'AAB'}]},{id:'AB'}]},{id:'B',children:[]}]}";
+    Assert.Equal("{\"id\":\"AAA\"}", All(tree, "$.elements..[?(@.id=='AAA')]"));
+    // The original counts the properties too, and finds 25.
+    Assert.Equal(16, JToken.Parse(tree)?.SelectTokens("$.elements..[?(true)]")?.Count);
+    Assert.Equal(2, JToken.Parse(tree)?.SelectTokens("$.elements[?(true)]")?.Count);
+    // ScanQuoted, ScanMultipleQuoted
+    string nodes = "{Node1:{Child1:{Name:'IsMe',TargetNode:{Prop1:'Val1',Prop2:'Val2'}},'My.Child.Node':{TargetNode:{Prop1:'Val3',Prop2:'Val4'}}},Node2:{TargetNode:{Prop1:'Val5',Prop2:'Val6'}}}";
+    Assert.Equal("{\"TargetNode\":{\"Prop1\":\"Val3\",\"Prop2\":\"Val4\"}}", All(nodes, "..['My.Child.Node']"));
+    Assert.Equal("\"Val1\" \"Val2\" {\"TargetNode\":{\"Prop1\":\"Val3\",\"Prop2\":\"Val4\"}} \"Val3\" \"Val4\" \"Val5\" \"Val6\"", All(nodes, "$..['My.Child.Node','Prop1','Prop2']"));
+    Assert.Equal("\"no one will find me\"", All("{cont:[],test:'no one will find me'}", "$..test"));
+    // EvaluatePropertyWithRequired to EvaluateDollarTypeString
+    Assert.Equal("\"1000\"", One("{bookId:'1000'}", "bookId", true));
+    Assert.Equal("1", One("{'':1}", "['']"));
+    Assert.Equal("{\"Blah\":1}", One("{Blah:1}", ""));
+    Assert.Equal("nothing", One("{Blah:1}", "['']"));
+    Assert.Equal("1", One("{' ':1}", "[' ']"));
+    Assert.Equal("{\"Blah\":1}", One("{Blah:1}", " "));
+    Assert.Equal("{\"Blah\":1}", One("{Blah:1}", "$"));
+    Assert.Equal("2", One("{$values:[1,2,3]}", "$values[1]"));
+    Assert.Equal("1 2", All("{Blah:1,Blah2:2}", "$.*"));
+    Assert.Equal("nothing", One("{Blah:1}", "Missing[1]"));
+    Assert.Equal("nothing", One("{Blah:1}", "[1]"));
+    Assert.Equal("nothing", One("[1,2,3,4,5]", "BlahBlah"));
+    Assert.Equal("nothing", One("[1,2,3,4,5]", "[1000].Ha"));
+    Assert.Equal("Path returned multiple tokens.", One("[1,2,3,4,5]", "[0, 1]"));
+    // EvaluateArraySlice, EvaluateArrayMultipleIndexes, EvaluateScan, EvaluateWildcardScanNestResults
+    string nine = "[1,2,3,4,5,6,7,8,9]";
+    Assert.Equal("7 8 9", All(nine, "[-3:]"));
+    Assert.Equal("9", All(nine, "[-1:-2:-1]"));
+    Assert.Equal("8", All(nine, "[-2:-1]"));
+    Assert.Equal("", All(nine, "[1:1]"));
+    Assert.Equal("2", All(nine, "[1:2]"));
+    Assert.Equal("9 8 7 6 5 4 3 2 1", All(nine, "[::-1]"));
+    Assert.Equal("9 7 5 3 1", All(nine, "[::-2]"));
+    Assert.Equal("2 3 1", All("[1,2,3,4]", "[1,2,0]"));
+    string names = "[{Name:1},{Name:2},{Name:{Name:[3]}}]";
+    Assert.Equal("1 2 {\"Name\":[3]} [3]", All(names, "$..Name"));
+    Assert.Equal(9, JToken.Parse(names)?.SelectTokens("$..*")?.Count);
+    Assert.Equal("\"Jeff\"", One("{'People':[{'N':'Jeff'}]}", "People[0].N"));
+}
+
+test "paths: what conditions find"
+{
+    Assert.Equal("{\"hi\":\"ho\"}", All("[{hi:'ho'},{hi2:'ha'}]", "[ ?( @.hi ) ]"));
+    Assert.Equal("{\"hi\":\"ha\"}", All("[{hi:'ho'},{hi:'ha'}]", "[ ?( @.['hi'] == 'ha' ) ]"));
+    Assert.Equal("[{\"hi\":\"ho\"}]", All("[[{hi:'ho'}],[{hi:'ha'}]]", "[ ?( @..hi <> 'ha' ) ]"));
+    Assert.Equal("2 3", All("[1,2,3]", "[ ?( @ > 1 ) ]"));
+    Assert.Equal("", All("[1,2,3,4,5,6,7,8,9]", "[?(@ <> 1)][?(@ <> 4)][?(@ < 7)]"));
+    Assert.Equal("{\"hi\":2} {\"hi\":3}", All("[{hi:1},{hi:2},{hi:3}]", "[ ?( 1 < @.hi ) ]"));
+    Assert.Equal("{\"hi\":1} {\"hi\":2} {\"hi\":2.0} {\"hi\":3}", All("[{hi:1},{hi:2},{hi:2.0},{hi:3}]", "[ ?( @.hi >= 1 ) ]"));
+    // NestedQuery, MultiplePaths, Exists_True
+    Assert.Equal("\"Bad Boys\" \"Independence Day\"", All("[{name:'Bad Boys',cast:[{name:'Will Smith'}]},{name:'Independence Day',cast:[{name:'Will Smith'}]},{name:'The Rock',cast:[{name:'Nick Cage'}]}]",
+        "[?(@.cast[?(@.name=='Will Smith')])].name"));
+    string prices = "[{price:199,max_price:200},{price:200,max_price:200},{price:201,max_price:200}]";
+    Assert.Equal("{\"price\":201,\"max_price\":200}", All(prices, "[?(@.price > @.max_price)]"));
+    Assert.Equal(3, JToken.Parse(prices)?.SelectTokens("[?(true)]")?.Count);
+    // WildcardWithProperty: a scan goes level by level
+    Assert.Equal("\"Sort system\" \"TSP-1\" \"Passenger 15\" \"Yard 11\" \"Sort yard 12\" \"Yard 13\"",
+        All("{station:92000041000001,containers:[{id:1,text:'Sort system',containers:[{id:'2',text:'Yard 11'},{id:'92000020100006',text:'Sort yard 12'},{id:'92000020100005',text:'Yard 13'}]},{id:'92000020100011',text:'TSP-1'},{id:'92000020100007',text:'Passenger 15'}]}",
+            "$..*[?(@.text)].text"));
+}
+
+test "paths: when nothing matches and that is an error"
+{
+    Assert.Equal("Index 1 not valid on JObject.", One("{Blah:1}", "[1]", true));
+    Assert.Equal("Index * not valid on JObject.", One("{Blah:1}", "[*]", true));
+    Assert.Equal("Array slice is not valid on JObject.", One("{Blah:1}", "[:]", true));
+    Assert.Equal("Property 'BlahBlah' not valid on JArray.", One("[1,2,3,4,5]", "BlahBlah", true));
+    Assert.Equal("Index 9 outside the bounds of JArray.", One("[1,2,3,4,5]", "[9,10]", true));
+    Assert.Equal("Property 'Missing' does not exist on JObject.", One("{Blah:1}", "Missing", true));
+    Assert.Equal("Property 'Missing' does not exist on JObject.", One("{Blah:1}", "['Missing','Missing2']", true));
+    Assert.Equal("Properties 'Missing', 'Missing2' not valid on JArray.", One("[1,2,3,4,5]", "['Missing','Missing2']", true));
+    Assert.Equal("Array slice of 99 to * returned no results.", One("[1,2,3,4,5]", "[99:]", true));
+    Assert.Equal("Array slice of 1 to -19 returned no results.", One("[1,2,3,4,5]", "[1:-19]", true));
+    Assert.Equal("Array slice of * to -19 returned no results.", One("[1,2,3,4,5]", "[:-19]", true));
+    Assert.Equal("Array slice of * to * returned no results.", One("[]", "[:]", true));
+    Assert.Equal("Index 1000 outside the bounds of JArray.", One("[1,2,3,4,5]", "[1000].Ha", true));
+}

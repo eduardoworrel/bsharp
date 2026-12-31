@@ -1,0 +1,495 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter;
+
+using System.Collections.Generic;
+using System.Text;
+using Jotter.Linq;
+
+/// Reads JSON token by token, without building anything: the text of a token is a view of the document unless it had escapes.
+///
+/// It accepts what the original accepts beyond the standard: comments, single quotes, names without quotes, a comma after the last item,
+/// `undefined`, `NaN`, infinities, and hexadecimal and octal numbers. Constructors, `new Date(…)`, are not read.
+public sealed class JsonTextReader
+{
+    private enum State { Start, Property, ObjectStart, Object, ArrayStart, Array, PostValue, Finished }
+    internal enum Container { None, Object, Array }
+
+    // One level of the path. The name is where it is in the document, quotes included, so nothing is copied until a path is asked for.
+    private struct Position { public Container Kind; public int Index; public int NameStart; public int NameEnd; }
+
+    private view string _text;
+    private int _at;
+    private State _state;
+    private Position _here;
+    private List<Position> _outer = new();
+
+    private JsonToken _token;
+    private int _start;      // where the token begins
+    private int _from;       // its text, without quotes
+    private int _length;
+    private string? _decoded; // when it had escapes
+    private byte _quote;
+
+    private long _integer;
+    private bool _big;       // an integer that needs more than 64 bits: only its digits are known
+    private double _float;
+    private decimal _decimal;
+    private DateTime _date;
+
+    // Lines are counted when somebody asks, from the last place that was asked about.
+    private int _line = 1;
+    private int _lineStart;
+    private int _counted;
+
+    public int MaxDepth { get; set; } = 64;
+    /// Reads one document after the other.
+    public bool SupportMultipleContent { get; set; }
+    public DateParseHandling DateParseHandling { get; set; }
+    public FloatParseHandling FloatParseHandling { get; set; }
+
+    public JsonTextReader(view string text) { _text = text; }
+
+    // ---- what was read ----
+
+    public JsonToken TokenType => _token;
+    public int Depth
+    {
+        get
+        {
+            int depth = _outer.Count;
+            return _here.Kind == Container.None || _token is JsonToken.StartObject or JsonToken.StartArray ? depth : depth + 1;
+        }
+    }
+    /// The quote around the last name or text: `"`, `'`, or nothing.
+    public char QuoteChar => (char)_quote;
+
+    /// The text of a name, string, comment or number.
+    public view string Text => _decoded is { } d ? d : _text.Slice(_from, _length);
+    /// The value of the token as a tree gives it, or null for a token that has none: `(long)reader.Value`.
+    [Owned] public JValue? Value => _token switch
+    {
+        JsonToken.PropertyName or JsonToken.String => new JValue(Text),
+        JsonToken.Comment => JValue.CreateComment(Text),
+        JsonToken.Integer => _big ? JValue.BigInteger(Text) : new JValue(_integer),
+        JsonToken.Float => FloatParseHandling == FloatParseHandling.Decimal && IsFinite(_float) ? new JValue(_decimal) : new JValue(_float),
+        JsonToken.Boolean => new JValue(_integer != 0),
+        JsonToken.Date => new JValue(_date),
+        JsonToken.Undefined => JValue.CreateUndefined(),
+        _ => null,
+    };
+    private static bool IsFinite(double v) => v - v == 0.0;
+
+    /// Where the reader is, as in `orders[2].price`.
+    public string Path
+    {
+        get
+        {
+            var sb = new StringBuilder();
+            foreach (var p in _outer) Append(mut sb, p);
+            if (_here.Kind != Container.None && _state != State.ObjectStart && _state != State.ArrayStart) Append(mut sb, _here);
+            return sb.ToString();
+        }
+    }
+    private void Append(mut StringBuilder sb, Position p)
+    {
+        if (p.Kind == Container.Array) { sb.Append('['); sb.Append(p.Index); sb.Append(']'); return; }
+        if (p.NameEnd == p.NameStart) return;
+        view string raw = _text.Slice(p.NameStart, p.NameEnd - p.NameStart);
+        bool quoted = raw[0] is 34 or 39;
+        int bad = -1;
+        string name = quoted ? Lexer.Decode(raw.Slice(1, raw.Length - 2), mut bad) : raw.Clone();
+        Lexer.AppendPath(mut sb, name);
+    }
+
+    /// From 1, and 0 before anything is read.
+    public int LineNumber { mut get { Count(); return _state == State.Start && _at == _lineStart ? 0 : _line; } }
+    /// Characters between the start of the line and the reader.
+    public int LinePosition { mut get { Count(); return Lexer.Units(_text.Slice(_lineStart, _at - _lineStart)); } }
+    private mut void Count()
+    {
+        int to = _at;
+        for (int i = _counted; i < to; i++)
+        {
+            byte c = _text[i];
+            if (c == 10 || c == 13 && !(i + 1 < _text.Length && _text[i + 1] == 10)) { _line++; _lineStart = i + 1; }
+        }
+        if (to > _counted) _counted = to;
+        // Between the two halves of a line end.
+        if (_lineStart > to) _lineStart = to;
+    }
+    /// Bytes of the document that were read.
+    internal int Offset => _at;
+
+    internal mut JsonException Error(string message)
+    {
+        int line = LineNumber;
+        int position = LinePosition;
+        return JsonReaderException.Create(message, Path, line, position);
+    }
+    internal mut JsonException Mismatch(string message)
+    {
+        int line = LineNumber;
+        int position = LinePosition;
+        return JsonSerializationException.Create(message, Path, line, position);
+    }
+
+    // ---- reading ----
+
+    /// Goes to the next token. False at the end of the document, which may come before it is complete.
+    public mut bool Read() fails JsonException
+    {
+        while (true)
+        {
+            switch (_state)
+            {
+                case State.Start or State.Property or State.Array or State.ArrayStart: return ReadValue()?;
+                case State.Object or State.ObjectStart: return ReadMember()?;
+                case State.PostValue:
+                    if (AfterValue()?) return true;
+                    if (_at >= _text.Length && _state == State.PostValue) { _token = JsonToken.None; return false; }
+                    break;
+                default:
+                    Blanks();
+                    if (_at >= _text.Length) { _token = JsonToken.None; return false; }
+                    if (_text[_at] == '/') { Comment()?; return true; }
+                    fail Error($"Additional text encountered after finished reading JSON content: {Current()}.");
+            }
+        }
+    }
+
+    /// Passes over the children of the current token.
+    public mut void Skip() fails JsonException
+    {
+        if (_token == JsonToken.PropertyName) Read()?;
+        if (_token is JsonToken.StartObject or JsonToken.StartArray)
+        {
+            int depth = Depth;
+            while (Read()? && depth < Depth) { }
+        }
+    }
+
+    private char Current() => Lexer.CharAt(_text, _at);
+    private mut void Blanks() { _at = Lexer.Blanks(_text, _at); }
+
+    private mut void Set(JsonToken token) { _token = token; _decoded = null; _from = _at; _length = 0; }
+
+    private mut void Push(Container kind) fails JsonException
+    {
+        if (_here.Kind == Container.Array) _here.Index++;
+        if (_here.Kind != Container.None) _outer.Add(_here);
+        _here = new Position { Kind = kind, Index = -1 };
+        _state = kind == Container.Object ? State.ObjectStart : State.ArrayStart;
+        if (_outer.Count + 1 > MaxDepth) fail Error($"The reader's MaxDepth of {MaxDepth} has been exceeded.");
+    }
+
+    private mut void Pop(Container kind) fails JsonException
+    {
+        var closed = _here.Kind;
+        if (_outer.Pop() is Some(var outer)) _here = outer; else _here = new Position();
+        if (closed != kind) fail Error($"JsonToken {_token} is not valid for closing JsonType {closed}.");
+        _state = _here.Kind != Container.None ? State.PostValue : SupportMultipleContent ? State.Start : State.Finished;
+    }
+
+    private mut void Done()
+    {
+        _state = _here.Kind != Container.None ? State.PostValue : SupportMultipleContent ? State.Start : State.Finished;
+        if (_here.Kind == Container.Array) _here.Index++;
+    }
+
+    private mut bool ReadValue() fails JsonException
+    {
+        Blanks();
+        _start = _at;
+        if (_at >= _text.Length) { _token = JsonToken.None; return false; }
+        byte c = _text[_at];
+        switch ((char)c)
+        {
+            case '"' or '\'':
+                Quoted(c)?;
+                _token = JsonToken.String;
+                if (DateParseHandling == DateParseHandling.DateTime && Lexer.Date(Text) is DateTime d) { _token = JsonToken.Date; _date = d; }
+                Done();
+                return true;
+            case '{': _at++; Set(JsonToken.StartObject); Push(Container.Object)?; return true;
+            case '[': _at++; Set(JsonToken.StartArray); Push(Container.Array)?; return true;
+            case ']': _at++; Set(JsonToken.EndArray); Pop(Container.Array)?; return true;
+            // The comma stays, so that several in a row give several values.
+            case ',': Set(JsonToken.Undefined); Done(); return true;
+            case '/': Comment()?; return true;
+            case 't': Word("true", "Error parsing boolean value.")?; Set(JsonToken.Boolean); _integer = 1; Done(); return true;
+            case 'f': Word("false", "Error parsing boolean value.")?; Set(JsonToken.Boolean); _integer = 0; Done(); return true;
+            case 'n':
+                if (_at + 1 >= _text.Length) { _at++; fail Error("Unexpected end when reading JSON."); }
+                if (_text[_at + 1] == 'e') Word("new", "Unexpected content while parsing JSON.", false)?;
+                if (_text[_at + 1] != 'u') fail Error("Unexpected character encountered while parsing value: n.");
+                Word("null", "Error parsing null value.")?;
+                Set(JsonToken.Null); Done(); return true;
+            case 'u': Word("undefined", "Error parsing undefined value.")?; Set(JsonToken.Undefined); Done(); return true;
+            case 'N': Word("NaN", "Error parsing NaN value.")?; Special(double.NaN); return true;
+            case 'I': Word("Infinity", "Error parsing Infinity value.")?; Special(double.PositiveInfinity); return true;
+            case '-':
+                if (_at + 1 < _text.Length && _text[_at + 1] == 'I') { Word("-Infinity", "Error parsing -Infinity value.")?; Special(double.NegativeInfinity); return true; }
+                Number()?;
+                return true;
+        }
+        if (c >= '0' && c <= '9' || c == '.') { Number()?; return true; }
+        fail Error($"Unexpected character encountered while parsing value: {Current()}.");
+    }
+
+    private mut void Special(double value)
+    {
+        int end = _at;
+        Set(JsonToken.Float);
+        _float = value;
+        _from = _start;
+        _length = end - _start;
+        Done();
+    }
+
+    private mut void Word(string word, string message, bool whole = true) fails JsonException
+    {
+        // The end of the text is reported before a wrong letter, as the original does.
+        if (_text.Length - _at < 3 * word.Length && Lexer.Units(_text.Slice(_at, _text.Length - _at)) < word.Length)
+        {
+            // The position goes on in the line of the word.
+            Count();
+            _counted = _text.Length;
+            _at = _text.Length;
+            fail Error("Unexpected end when reading JSON.");
+        }
+        for (int i = 0; i < word.Length; i++)
+            if (_text[_at + i] != word[i]) { _at += i; fail Error(message); }
+        _at += word.Length;
+        if (!whole) fail Error("Constructors are not supported.");
+        if (_at < _text.Length && !Lexer.EndsWord(_text, _at)) fail Error(message);
+    }
+
+    /// Text between quotes. A name and a string start in the same way.
+    private mut void Quoted(byte quote) fails JsonException
+    {
+        _quote = quote;
+        int from = _at + 1;
+        bool escaped = false;
+        int end = Lexer.TextEnd(_text, from, quote, mut escaped);
+        if (end < 0)
+        {
+            // A broken escape comes before the missing quote.
+            if (escaped) Decode(from, _text.Length)?;
+            _at = _text.Length;
+            fail Error($"Unterminated string. Expected delimiter: {(char)quote}.");
+        }
+        _from = from;
+        _length = end - from;
+        _decoded = null;
+        if (escaped) _decoded = Decode(from, end)?;
+        _at = end + 1;
+    }
+
+    private mut string Decode(int from, int end) fails JsonException
+    {
+        int bad = -1;
+        string text = Lexer.Decode(_text.Slice(from, end - from), mut bad);
+        if (bad < 0) return text;
+        // `bad` is after the backslash.
+        int at = from + bad;
+        if (at >= _text.Length) { _at = _text.Length; fail Error($"Unterminated string. Expected delimiter: {(char)_quote}."); }
+        if (_text[at] != 'u') { char c = Lexer.CharAt(_text, at); Count(); _at = at + 1; _counted = _at; fail Error($"Bad JSON escape sequence: \\{c}."); }
+        _at = at + 1;
+        if (_text.Length - _at <= 4) fail Error("Unexpected end while parsing Unicode escape sequence.");
+        fail Error($"Invalid Unicode escape sequence: \\u{Lexer.Take(_text, _at, 4)}.");
+    }
+
+    private mut void Comment() fails JsonException
+    {
+        _start = _at;
+        _at++;
+        // The original looks for one more character than it needs.
+        if (_at >= _text.Length || Lexer.After(_text, _at) >= _text.Length) fail Error("Unexpected end while parsing comment.");
+        byte kind = _text[_at];
+        if (kind != '*' && kind != '/') fail Error($"Error parsing comment. Expected: *, got {Current()}.");
+        int from = _at + 1;
+        int end = Lexer.CommentEnd(_text, from, kind == '*');
+        if (end < 0) { _at = _text.Length; fail Error("Unexpected end while parsing comment."); }
+        Set(JsonToken.Comment);
+        _from = from;
+        _length = end - from;
+        _at = kind == '*' ? end + 2 : end;
+    }
+
+    private mut bool ReadMember() fails JsonException
+    {
+        Blanks();
+        _start = _at;
+        if (_at >= _text.Length) { _token = JsonToken.None; return false; }
+        byte c = _text[_at];
+        if (c == '}') { Set(JsonToken.EndObject); Pop(Container.Object)?; _at++; return true; }
+        if (c == '/') { Comment()?; return true; }
+        int start = _at;
+        if (c == '"' || c == '\'') Quoted(c)?;
+        else
+        {
+            if (!Lexer.IsNamePart(_text, _at)) fail Error($"Invalid property identifier character: {Current()}.");
+            while (_at < _text.Length && Lexer.IsNamePart(_text, _at)) _at = Lexer.After(_text, _at);
+            if (_at >= _text.Length) fail Error("Unexpected end while parsing unquoted property name.");
+            if (_text[_at] != ':' && Lexer.Blanks(_text, _at) == _at) fail Error($"Invalid JavaScript property identifier character: {Current()}.");
+            _quote = 0;
+            _decoded = null;
+            _from = start;
+            _length = _at - start;
+        }
+        int end = _at;
+        Blanks();
+        if (_at >= _text.Length || _text[_at] != ':')
+            fail Error(_at >= _text.Length ? "Invalid character after parsing property name. Expected ':' but got: the end." : $"Invalid character after parsing property name. Expected ':' but got: {Current()}.");
+        _at++;
+        _token = JsonToken.PropertyName;
+        _state = State.Property;
+        _here.NameStart = start;
+        _here.NameEnd = end;
+        return true;
+    }
+
+    private mut bool AfterValue() fails JsonException
+    {
+        Blanks();
+        _start = _at;
+        if (_at >= _text.Length) return false;
+        switch ((char)_text[_at])
+        {
+            case '}': _at++; Set(JsonToken.EndObject); Pop(Container.Object)?; return true;
+            case ']': _at++; Set(JsonToken.EndArray); Pop(Container.Array)?; return true;
+            case '/': Comment()?; return true;
+            case ',': _at++; _state = _here.Kind == Container.Object ? State.Object : State.Array; return false;
+            default: fail Error($"After parsing a value an unexpected character was encountered: {Current()}.");
+        }
+    }
+
+    private mut void Number() fails JsonException
+    {
+        int from = _at;
+        int end = Lexer.NumberEnd(_text, from);
+        _at = end;
+        if (end < _text.Length && !Lexer.EndsNumber(_text, end)) fail Error($"Unexpected character encountered while parsing number: {Current()}.");
+        Done(); // so that the path of an error counts the number
+        _decoded = null;
+        _from = from;
+        _length = end - from;
+        view string number = _text.Slice(from, end - from);
+        var kind = Lexer.ReadNumber(number, mut _integer, mut _float);
+        if (kind == NumberKind.Bad) fail Error($"Input string '{number}' is not a valid number.");
+        _big = kind == NumberKind.Big;
+        if (_big && number.Length > 380) fail Error($"JSON integer {number} is too large to parse.");
+        _token = kind == NumberKind.Float ? JsonToken.Float : JsonToken.Integer;
+        if (_token == JsonToken.Float && FloatParseHandling == FloatParseHandling.Decimal)
+        {
+            var d = decimal.Parse(number);
+            if (d.IsError) fail Error($"Input string '{number}' is not a valid decimal.");
+            _decimal = d.Value;
+        }
+    }
+
+    // ---- reading as a type ----
+
+    /// Goes to the next token that is not a comment. False when there is no value: `null`, the end of an array, or the end of the document.
+    private mut bool NextValue() fails JsonException
+    {
+        do { if (!Read()?) return false; } while (_token == JsonToken.Comment);
+        return _token is not (JsonToken.Null or JsonToken.EndArray);
+    }
+
+    public mut int? ReadAsInt32() fails JsonException
+    {
+        if (!NextValue()?) return null;
+        if (_token == JsonToken.Integer)
+        {
+            if (_big || _integer < int.MinValue || _integer > int.MaxValue) fail Error($"JSON integer {Text} is too large or small for an Int32.");
+            return (int)_integer;
+        }
+        if (_token == JsonToken.Float) fail Error($"Input string '{Text}' is not a valid integer.");
+        if (_token != JsonToken.String) fail Error($"Error reading integer. Unexpected token: {_token}.");
+        if (Text.Length == 0) return null;
+        var parsed = int.Parse(Text.Trim());
+        if (parsed.IsError) fail Error($"Could not convert string to integer: {Text}.");
+        return parsed.Value;
+    }
+
+    public mut double? ReadAsDouble() fails JsonException
+    {
+        if (!NextValue()?) return null;
+        if (_token == JsonToken.Integer) return Lexer.ToDouble(Text, _big, _integer);
+        if (_token == JsonToken.Float) return _float;
+        if (_token != JsonToken.String) fail Error($"Error reading double. Unexpected token: {_token}.");
+        if (Text.Length == 0) return null;
+        var parsed = double.Parse(Text.Trim());
+        if (parsed.IsError) fail Error($"Could not convert string to double: {Text}.");
+        return parsed.Value;
+    }
+
+    public mut decimal? ReadAsDecimal() fails JsonException
+    {
+        if (!NextValue()?) return null;
+        if (_token == JsonToken.Integer && !_big) return (decimal)_integer;
+        if (_token is not (JsonToken.Integer or JsonToken.Float or JsonToken.String)) fail Error($"Error reading decimal. Unexpected token: {_token}.");
+        if (Text.Length == 0) return null;
+        var parsed = decimal.Parse(Text.Trim());
+        if (parsed.IsOk) return parsed.Value;
+        if (_token == JsonToken.String) fail Error($"Could not convert string to decimal: {Text}.");
+        fail Error($"Input string '{Text}' is not a valid decimal.");
+    }
+
+    public mut bool? ReadAsBoolean() fails JsonException
+    {
+        if (!NextValue()?) return null;
+        if (_token == JsonToken.Boolean) return _integer != 0;
+        if (_token == JsonToken.Integer) return _big || _integer != 0;
+        if (_token == JsonToken.Float) return _float != 0.0;
+        if (_token != JsonToken.String) fail Error($"Error reading boolean. Unexpected token: {_token}.");
+        if (Text.Length == 0) return null;
+        if (Lexer.Truth(Text) is bool b) return b;
+        fail Error($"Could not convert string to boolean: {Text}.");
+    }
+
+    public mut string? ReadAsString() fails JsonException
+    {
+        if (!NextValue()?) return null;
+        if (_token == JsonToken.Boolean) return _integer != 0 ? "True" : "False";
+        if (_token == JsonToken.Date) return _text.Slice(_from, _length).Clone();
+        if (_token is JsonToken.String or JsonToken.Integer or JsonToken.Float) return Text.Clone();
+        fail Error($"Error reading string. Unexpected token: {_token}.");
+    }
+
+    public mut DateTime? ReadAsDateTime() fails JsonException
+    {
+        if (!NextValue()?) return null;
+        if (_token == JsonToken.Date) return _date;
+        if (_token != JsonToken.String) fail Error($"Error reading date. Unexpected token: {_token}.");
+        if (Text.Length == 0) return null;
+        var parsed = DateTime.Parse(Text);
+        if (parsed.IsError) fail Error($"Could not convert string to DateTime: {Text}.");
+        return parsed.Value;
+    }
+
+    /// Base64 text, or a list of numbers.
+    public mut byte[]? ReadAsBytes() fails JsonException
+    {
+        if (!NextValue()?) return null;
+        if (_token == JsonToken.String)
+        {
+            try { return Base64.Decode(Text)?; } catch (FormatError) { fail Error("The text is not valid base64."); }
+        }
+        if (_token != JsonToken.StartArray) fail Error($"Error reading bytes. Unexpected token: {_token}.");
+        var list = new List<byte>();
+        while (ReadAsInt32()? is int n)
+        {
+            if (n < 0 || n > 255) fail Error($"{n} is not a byte.");
+            list.Add((byte)n);
+        }
+        if (_token != JsonToken.EndArray) fail Error("Unexpected end when reading bytes.");
+        return (move list).ToArray();
+    }
+
+    // Used by the loader, which knows the kind of the token.
+    internal long Integer => _integer;
+    internal bool IsBig => _big;
+    internal double Real => _float;
+}

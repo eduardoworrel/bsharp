@@ -1,0 +1,31 @@
+using Jotter;
+using Jotter.Linq;
+using System.Text;
+
+@derive(Json)
+record Line(string Item, int Count, [JsonProperty("unit_price")] double Price);
+@derive(Json)
+record Order(int Id, string? Note, List<Line> Lines, DateTime? Paid = null);
+
+test "first steps"
+{
+    var o = new Order(1, null, [new Line("nail", 3, 0.5)]);
+    string text = JsonConvert.SerializeObject(o);
+    Assert.Equal("{\"Id\":1,\"Note\":null,\"Lines\":[{\"Item\":\"nail\",\"Count\":3,\"unit_price\":0.5}],\"Paid\":null}", text);
+    var back = JsonConvert.DeserializeObject<Order>(text)?;
+    Assert.Equal(o, back);
+    Assert.Equal(o, JsonConvert.Slowly<Order>(text, new JsonSerializerSettings())?);
+    var t = JObject.Parse(text)?;
+    Assert.Equal(3, (int)t["Lines"]![0]!["Count"]!);
+    Assert.Equal("nail", (string?)t.SelectToken("$.Lines[?(@.Count > 2)].Item")?);
+    Assert.Equal(text, t.ToString(Formatting.None));
+    t["Note"] = "x";
+    t.Edit("Lines").Edit(0)["Count"] = 7;
+    Assert.Equal("x", t.ToObject<Order>()?.Note);
+    Assert.Equal(7, t.ToObject<Order>()?.Lines[0].Count);
+    Assert.True(JToken.DeepEquals(JToken.FromObject(o), JToken.Parse(text)?));
+    var bad = JsonConvert.DeserializeObject<Order>("{\"Id\":1,\n \"Lines\":[{\"Item\":1,\"Count\":\"z\",\"unit_price\":1}]}");
+    Assert.Equal("Could not convert string to integer: z. Path 'Lines[0].Count', line 2, position 31.", bad.IsError ? bad.Error.Message.Clone() : "");
+    var broken = JToken.Parse("{\"a\":[1,2 3]}");
+    Assert.Equal("After parsing a value an unexpected character was encountered: 3. Path 'a[1]', line 1, position 10.", broken.IsError ? broken.Error.Message.Clone() : "");
+}
