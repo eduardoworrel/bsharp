@@ -782,6 +782,11 @@ namespace Microsoft.CodeAnalysis.CSharp
         private Conversion GetImplicitUserDefinedOrUnionConversion(BoundExpression sourceExpression, TypeSymbol source, TypeSymbol destination, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
         {
             var conversionResult = AnalyzeImplicitUserDefinedConversions(sourceExpression, source, destination, ref useSiteInfo);
+            if (conversionResult.Kind == UserDefinedConversionResultKind.NoApplicableOperators && source.IsView())
+            {
+                // B#: what is lent converts through the operators of its own type.
+                conversionResult = AnalyzeImplicitUserDefinedConversions(sourceExpression: null, LentType(source), destination, ref useSiteInfo);
+            }
             var result = new Conversion(conversionResult, isImplicit: true);
 
             if (result.Exists)
@@ -886,6 +891,10 @@ namespace Microsoft.CodeAnalysis.CSharp
         private Conversion GetExplicitUserDefinedConversion(BoundExpression sourceExpression, TypeSymbol source, TypeSymbol destination, bool isChecked, ref CompoundUseSiteInfo<AssemblySymbol> useSiteInfo)
         {
             UserDefinedConversionResult conversionResult = AnalyzeExplicitUserDefinedConversions(sourceExpression, source, destination, isChecked: isChecked, ref useSiteInfo);
+            if (conversionResult.Kind == UserDefinedConversionResultKind.NoApplicableOperators && source.IsView())
+            {
+                conversionResult = AnalyzeExplicitUserDefinedConversions(sourceExpression: null, LentType(source), destination, isChecked: isChecked, ref useSiteInfo);
+            }
             return new Conversion(conversionResult, isImplicit: false);
         }
 
@@ -3163,6 +3172,9 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             return ThreeState.Unknown;
         }
+
+        /// <summary>B#: the `T` of a `View&lt;T>`.</summary>
+        internal static TypeSymbol LentType(TypeSymbol view) => ((NamedTypeSymbol)view).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].Type;
 
         /// <summary>B#: `View&lt;T>`, when the base library has it.</summary>
         internal NamedTypeSymbol? LendsItems => this.corLibrary.GetTypeByMetadataName("System.View`1");

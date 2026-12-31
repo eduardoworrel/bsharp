@@ -2578,6 +2578,12 @@ namespace Microsoft.CodeAnalysis.CSharp
 
             Debug.Assert(conversion.BestUserDefinedConversionAnalysis is object); // All valid user-defined conversions have this populated
 
+            // B#: what is lent converts through the operators of its own type, so the view is opened first.
+            if (source.Type is { } lent && lent.IsView() && !conversion.BestUserDefinedConversionAnalysis.FromType.IsView())
+            {
+                source = GenerateConversionForAssignment(ConversionsBase.LentType(lent), source, diagnostics);
+            }
+
             // Original expression --> conversion's "from" type
             BoundExpression convertedOperand = CreateConversion(
                 syntax: source.Syntax,
