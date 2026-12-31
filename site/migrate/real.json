@@ -1,0 +1,59 @@
+[
+ {
+  "name": "Fastenshtein",
+  "repository": "DanHarltey/Fastenshtein",
+  "commit": "4083e7423c058e28ab1a517729524761807e1e44",
+  "license": "MIT",
+  "what": "distance between two texts",
+  "files": 5,
+  "lines": 453,
+  "functions": 10,
+  "ready": 5,
+  "decisions": 28,
+  "checks": 21,
+  "blocked": {
+   "a part of .NET that B# does not have": 27,
+   "an exception where B# does not let one out": 1
+  }
+ },
+ {
+  "name": "Markdig",
+  "repository": "xoofx/markdig",
+  "commit": "cb5bff386939a02c506417748a911e92a929890f",
+  "license": "BSD 2-Clause",
+  "what": "Markdown",
+  "files": 334,
+  "lines": 44061,
+  "functions": 1405,
+  "ready": 783,
+  "decisions": 1480,
+  "checks": 323,
+  "blocked": {
+   "a part of .NET that B# does not have": 644,
+   "who owns a value, or may change it": 361,
+   "other places that the B# compiler refuses": 327,
+   "static state, events, reflection, tasks or unsafe code": 80,
+   "an exception where B# does not let one out": 68
+  }
+ },
+ {
+  "name": "Stateless",
+  "repository": "dotnet-state-machine/stateless",
+  "commit": "11960687bb4124baf6cde0b7ea589d9c0abbb85d",
+  "license": "Apache 2.0",
+  "what": "state machines",
+  "files": 63,
+  "lines": 9251,
+  "functions": 518,
+  "ready": 218,
+  "decisions": 612,
+  "checks": 80,
+  "blocked": {
+   "a part of .NET that B# does not have": 170,
+   "other places that the B# compiler refuses": 167,
+   "who owns a value, or may change it": 126,
+   "an exception where B# does not let one out": 122,
+   "static state, events, reflection, tasks or unsafe code": 27
+  }
+ }
+]

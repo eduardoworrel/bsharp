@@ -1,0 +1,5 @@
+var orders = new List<string> { "paid", "cancelled", "paid" };
+
+orders.RemoveAll(order => order == "cancelled");
+
+Console.WriteLine(orders.Count);

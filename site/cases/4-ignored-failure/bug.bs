@@ -1,0 +1,7 @@
+static int Total(string quantity, int price)
+{
+    int count = int.Parse(quantity);
+    return count * price;
+}
+
+Console.WriteLine(Total("3 units", 20));
