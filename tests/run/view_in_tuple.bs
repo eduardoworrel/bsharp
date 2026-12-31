@@ -1,0 +1,14 @@
+// A tuple with a view goes where one with a view that may be missing is expected.
+class Cat { public int Lives = 9; }
+static string Show((view Cat?, int) p) => p.Item1 is { } c ? $"{c.Lives} {p.Item2}" : $"none {p.Item2}";
+
+var cat = new Cat();
+(view Cat, int) known = (cat, 1);
+(view Cat?, int) maybe = known;
+Console.WriteLine(Show(known));
+Console.WriteLine(Show(maybe));
+Console.WriteLine(Show((null, 2)));
+
+(view Cat, (view string, int)) deep = (cat, ("text", 3));
+(view Cat?, (view string?, int)) wide = deep;
+Console.WriteLine($"{wide.Item1?.Lives} {wide.Item2.Item1 ?? "-"} {wide.Item2.Item2}");

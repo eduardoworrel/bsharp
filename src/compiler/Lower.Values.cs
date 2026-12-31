@@ -825,7 +825,8 @@ public sealed partial class Lowering
             var set = p.Property.SetMethod!;
             var value = Snapshot(Eval(a.Value, ty), true);
             Operand? recv = p.Instance is null ? null : Receiver(p.Instance, set);
-            Emit(null, Call(set, recv, [.. Arguments(set, p.Arguments), value], p.Instance is null ? CallKind.Direct : KindOf(set, p.Instance), p.Instance is null ? null : Ty.Of(p.Instance.Type).Bare, a));
+            var index = Arguments(set, p.Arguments, ref recv);
+            Emit(null, Call(set, recv, [.. index, value], p.Instance is null ? CallKind.Direct : KindOf(set, p.Instance), p.Instance is null ? null : Ty.Of(p.Instance.Type).Bare, a));
             return value.Place ?? Hold(new RDefault(Ty.ViewOf(ty)));
         }
         if (target is IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol { SetMethod: { } put } } e && !IsItem(e))

@@ -47,6 +47,8 @@ What people see as one character can also be several: `Graphemes()` goes through
 
 ## Building
 
+A type with `[InterpolatedStringHandler]` can receive a `$"..."` part by part, as in C#. `[InterpolatedStringHandlerArgument("level")]` on the parameter also gives its constructor other arguments of the call (`""` is the object that has the method), and a last `out bool` says whether the parts are evaluated at all.
+
 `StringBuilder` appends in place, and has `AppendJoin`, `Insert`, `Remove`, `Replace` and `Truncate`. `string.Format("{0,8:F2}", x)` takes the same width and format as `$"{x,8:F2}"`; prefer interpolation, which the compiler checks. A format that names a missing argument ends the program.
 
 `eng/unicode_categories.py`, `eng/unicode_normalize.py` and `eng/unicode_graphemes.pl` generate the tables in `runtime/`.

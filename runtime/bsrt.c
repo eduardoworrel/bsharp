@@ -302,9 +302,15 @@ bool bs_is(bs_obj* o, const bs_type* t) {
     for (const bs_type* b = o->type; b; b = b->base) if (b == t) return true;
     return find_itable(o->type, t) != 0;
 }
-void** bs_itab(bs_obj* o, const bs_type* iface) {
-    const bs_itable* t = find_itable(o->type, iface);
+#if !defined(_WIN32) && !defined(__wasm__)
+_Thread_local bs_known_itab bs_itabs[64];
+#endif
+void** bs_find_itab(const bs_type* type, const bs_type* iface) {
+    const bs_itable* t = find_itable(type, iface);
     if (!t) bs_fail("interface not implemented");
+#if !defined(_WIN32) && !defined(__wasm__)
+    bs_itabs[((uintptr_t)type >> 4 ^ (uintptr_t)iface >> 5) & 63] = (bs_known_itab){ type, iface, t->methods };
+#endif
     return t->methods;
 }
 bs_obj* bs_cast(bs_obj* o, const bs_type* t) {

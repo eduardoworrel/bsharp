@@ -1,0 +1,13 @@
+// Calls through interfaces that are not the first one of the type, or that come from its base, from several tasks.
+interface A { int F(); } interface B { int G(); } interface C { int H(); } interface D { int I(); }
+class Base : C, A { public virtual int F() => 1; public int H() => 2; }
+class Derived : Base, D, B { public override int F() => 10; public int G() => 20; public int I() => 30; }
+class Other : B, A { public int F() => 100; public int G() => 200; }
+
+static int Sum(A a, B b) { int s = 0; for (int i = 0; i < 1000; i++) s += a.F() + b.G(); return s; }
+
+A[] all = [new Base(), new Derived(), new Other()];
+foreach (var a in all) Console.WriteLine($"{a.F()} {(a as B)?.G() ?? -1} {(a as C)?.H() ?? -1} {(a as D)?.I() ?? -1}");
+var tasks = new List<Task<int>>();
+for (int i = 0; i < 4; i++) tasks.Add(fork Sum(new Derived(), new Other()));
+while (tasks.Count > 0) Console.WriteLine(tasks.RemoveAt(0).Join());

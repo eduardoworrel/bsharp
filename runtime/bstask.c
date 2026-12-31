@@ -507,7 +507,7 @@ static void unlink_node(bs_node* n) {
 }
 static void cancel(bs_node* n) {
     n->cancelled = 1;
-    unpark(n->owner);
+    if (n->owner) unpark(n->owner); // nobody, while the iterator that opened it is stopped at an item
     for (bs_node* c = n->child; c; c = c->next) if (!c->cancelled) cancel(c);
 }
 bool bs_cancelled(void) { bs_yield(); return self()->node->cancelled; }
@@ -538,6 +538,28 @@ static void wait_live(bs_node* n, int max) {
         if (ok) return;
         park(me, FOREVER);
     }
+}
+/// An iterator stops at an item: whoever walks it is not inside its scope. The tasks go on.
+void bs_scope_leave(int64_t h) {
+    bs_node* n = (bs_node*)(intptr_t)h;
+    LOCK(tree);
+    unlink_node(n);
+    n->next = n->prev = 0;
+    n->owner = 0;
+    UNLOCK(tree);
+    self()->node = n->parent;
+}
+/// The iterator goes on, maybe in another task.
+void bs_scope_return(int64_t h) {
+    bs_node* n = (bs_node*)(intptr_t)h;
+    thr* me = self();
+    LOCK(tree);
+    bool before = n->cancelled;
+    n->owner = me;
+    link_node(n, me->node);
+    if (n->cancelled && !before) for (bs_node* c = n->child; c; c = c->next) if (!c->cancelled) cancel(c);
+    UNLOCK(tree);
+    me->node = n;
 }
 /// Waits for the statement forks and closes the scope.
 void bs_scope_exit(int64_t h) {

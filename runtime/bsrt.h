@@ -152,7 +152,21 @@ static inline uint64_t bs_mix(uint64_t x) {
 bool bs_is(bs_obj* o, const bs_type* t);
 // Slots 1 and 2 of every type: `Equals(object)` and `GetHashCode()`.
 static inline bool bs_dynamic_equal(bs_obj* a, bs_obj* b) { return a == b || (a && b && ((bool (*)(bs_obj*, bs_obj*))a->type->vt[1])(a, b)); }
-void** bs_itab(bs_obj* o, const bs_type* iface);
+// The methods a type has for an interface. The first table of the type is the usual one; the search for others is kept, by thread.
+typedef struct { const bs_type *type, *iface; void** methods; } bs_known_itab;
+void** bs_find_itab(const bs_type* t, const bs_type* iface);
+#if !defined(_WIN32) && !defined(__wasm__)
+extern _Thread_local bs_known_itab bs_itabs[64];
+#endif
+static BS_INLINE void** bs_itab(bs_obj* o, const bs_type* iface) {
+    const bs_type* t = o->type;
+    if (t->iface_count && t->ifaces[0].iface == iface) return t->ifaces[0].methods;
+#if !defined(_WIN32) && !defined(__wasm__)
+    const bs_known_itab* k = &bs_itabs[((uintptr_t)t >> 4 ^ (uintptr_t)iface >> 5) & 63];
+    if (__builtin_expect(k->type == t && k->iface == iface, 1)) return k->methods;
+#endif
+    return bs_find_itab(t, iface);
+}
 bs_obj* bs_cast(bs_obj* o, const bs_type* t);
 static inline bs_obj* bs_as(bs_obj* o, const bs_type* t) { return bs_is(o, t) ? o : 0; }
 bs_str bs_obj_show(bs_obj* o);
@@ -346,6 +360,8 @@ int64_t bs_scope_enter(void);
 void bs_scope_limit(int32_t n);
 void bs_scope_cancel(int64_t scope);
 void bs_scope_exit(int64_t scope);
+void bs_scope_leave(int64_t scope);
+void bs_scope_return(int64_t scope);
 bool bs_scope_claim(int64_t scope, int32_t index);
 int32_t bs_scope_winner(int64_t scope);
 void bs_scope_spawn(int64_t scope, bs_fn* body);

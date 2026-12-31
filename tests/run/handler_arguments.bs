@@ -1,0 +1,79 @@
+// A `$"..."` handler that is created with arguments of the call, or with its receiver.
+using System.Runtime.CompilerServices;
+using System.Text;
+
+[InterpolatedStringHandler]
+struct LogHandler
+{
+    private StringBuilder _text;
+    public readonly bool On;
+    public LogHandler(int literal, int holes, Log log, int level, out bool go) { _text = new StringBuilder(); On = level >= log.Level; go = On; }
+    public mut void AppendLiteral(string s) => _text.Append(s);
+    public mut void AppendFormatted<T>(T value) => _text.Append($"<{value}>");
+    public string Text => _text.ToString();
+}
+
+class Log(int level)
+{
+    public int Level = level;
+    public int Lines;
+    public mut void Write(int level, [InterpolatedStringHandlerArgument("", "level")] LogHandler text)
+    {
+        if (!text.On) return;
+        Lines++;
+        Console.WriteLine($"{level}: {text.Text}");
+    }
+    public string this[int level, [InterpolatedStringHandlerArgument("", "level")] LogHandler text] => text.On ? text.Text : "off";
+}
+
+[InterpolatedStringHandler]
+struct Prefixed
+{
+    private StringBuilder _text;
+    public Prefixed(int literal, int holes, string prefix) { _text = new StringBuilder(); _text.Append(prefix); }
+    public Prefixed(int literal, int holes, List<int> numbers) { _text = new StringBuilder(); _text.Append($"{numbers.Count} numbers"); }
+    public mut void AppendLiteral(string s) => _text.Append(s);
+    public mut void AppendFormatted<T>(T value) => _text.Append($"{value}");
+    public string Text => _text.ToString();
+}
+
+static class Extensions
+{
+    public static string Then(this string start, [InterpolatedStringHandlerArgument("start")] Prefixed text) => text.Text;
+}
+
+service Journal { void Note(int level, [InterpolatedStringHandlerArgument("level")] Leveled text); }
+layer Screen : Journal { public void Note(int level, Leveled text) => Console.WriteLine($"note {text.Text}"); }
+
+[InterpolatedStringHandler]
+struct Leveled
+{
+    private StringBuilder _text;
+    public Leveled(int literal, int holes, int level) { _text = new StringBuilder(); _text.Append($"[{level}] "); }
+    public mut void AppendLiteral(string s) => _text.Append(s);
+    public mut void AppendFormatted(int value) => _text.Append(value);
+    public string Text => _text.ToString();
+}
+
+static int Noisy(int n) { Console.WriteLine($"evaluated {n}"); return n; }
+static string Join(move string prefix, [InterpolatedStringHandlerArgument("prefix")] Prefixed text) => $"{prefix}|{text.Text}";
+static string Count(move List<int> numbers, [InterpolatedStringHandlerArgument("numbers")] Prefixed text) => $"{numbers[0]}|{text.Text}";
+
+var log = new Log(2);
+log.Write(1, $"quiet {Noisy(1)}");
+log.Write(Noisy(3), $"loud {Noisy(4)} end");
+Console.WriteLine(log.Lines);
+Console.WriteLine(log[5, $"read {Noisy(6)}"]);
+Console.WriteLine(log[0, $"read {Noisy(7)}"]);
+
+var name = "file";
+Console.WriteLine(name.Then($" {1}+{2}"));
+Console.WriteLine("lit".Then($" {name.Then($"/{3}")}"));
+Console.WriteLine(Join($"p{8}", $"-{9}"));
+Console.WriteLine(Join(move name, $"-{9}"));
+Console.WriteLine(Count([4, 5, 6], $" {10}"));
+
+provide (new Screen())
+{
+    Journal.Note(2, $"service {11}");
+}

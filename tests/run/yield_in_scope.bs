@@ -1,0 +1,79 @@
+// An iterator may stop at an item inside `scope` and `provide`. Whoever walks it is not inside them.
+service Clock2 { int Now(); }
+layer Fixed(int value) : Clock2 { public int Now() => value; }
+
+class Loud(string name) { ~Loud() { Console.WriteLine($"free {name}"); } }
+
+static int Slow(int n) { Task.Sleep(n); return n * 10; }
+
+// Each item waits for a task that the scope owns.
+static Seq<int> Results(int count)
+{
+    var end = new Loud("results");
+    scope
+    {
+        var tasks = new List<Task<int>>();
+        for (int i = 1; i <= count; i++) { int n = i; tasks.Add(fork Slow(n)); }
+        while (tasks.Count > 0) yield return tasks.RemoveAt(0).Join();
+    }
+    Console.WriteLine("scope closed");
+    yield return -1;
+}
+
+// Tasks that would go on for ever stop when nobody wants the rest.
+static Seq<int> Ticks()
+{
+    var channel = new Channel<int>(1);
+    scope
+    {
+        fork { for (int i = 0; ; i++) if (channel.Send(i).IsError) break; Console.WriteLine("producer stopped"); };
+        while (channel.Receive() is Some(var x)) yield return x;
+    }
+}
+
+static Seq<int> Nested()
+{
+    scope
+    {
+        fork Slow(1);
+        yield return 1;
+        scope { var t = fork Slow(2); yield return 2; yield return (move t).Join(); }
+        yield return 3;
+    }
+}
+
+static Seq<int> Provided()
+{
+    provide (new Fixed(7))
+    {
+        yield return Clock2.Now();
+        provide (new Fixed(8)) { yield return Clock2.Now(); scope { yield return Clock2.Now() + 1; } }
+        yield return Clock2.Now();
+    }
+}
+static int Ask() needs Clock2 => Clock2.Now();
+
+foreach (var x in Results(3)) Console.WriteLine(x);
+foreach (var x in Results(3)) { Console.WriteLine(x); if (x == 20) break; }
+foreach (var x in Ticks()) { Console.WriteLine(x); if (x == 3) break; }
+
+// The walker has scopes of its own, opened and closed between items.
+var it = Nested();
+scope { fork Slow(1); Console.WriteLine(it.Next()); }
+scope { Console.WriteLine(it.Next()); scope { Console.WriteLine(it.Next()); } }
+Console.WriteLine(it.Next());
+Console.WriteLine(it.Next());
+
+// Two at a time.
+var a = Nested(); var b = Nested();
+for (int i = 0; i < 4; i++) Console.WriteLine($"{a.Next()} {b.Next()}");
+
+provide (new Fixed(1)) { foreach (var x in Provided()) Console.WriteLine($"{x} {Ask()}"); }
+
+// Started here, finished in another task.
+var moved = Ticks();
+Console.WriteLine(moved.Next());
+static int Three(move Seq<int> ticks) { int s = 0; for (int i = 0; i < 3; i++) if (ticks.Next() is Some(var x)) s += x; return s; }
+var other = fork Three(move moved);
+Console.WriteLine((move other).Join());
+Console.WriteLine($"cancelled {Task.IsCancelled}");

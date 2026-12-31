@@ -10,7 +10,8 @@ namespace BSharp;
 
 public sealed partial class Lowering
 {
-    private static bool IsMoved(IOperation op) => MarkedBy(op, "move");
+    // What a `$"..."` is created with has the syntax of the argument it stands for, and only reads it.
+    private static bool IsMoved(IOperation op) => op is not IInterpolatedStringHandlerArgumentPlaceholderOperation && MarkedBy(op, "move");
 
     private static bool MarkedBy(IOperation op, string word)
     {
@@ -93,6 +94,8 @@ public sealed partial class Lowering
             case IParameterReferenceOperation p: return Variable(p.Parameter);
             case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ImplicitReceiver or InstanceReferenceKind.InterpolatedStringHandler or InstanceReferenceKind.PatternInput }: return _implicitReceivers.Peek();
             case IInterpolatedStringHandlerArgumentPlaceholderOperation { PlaceholderKind: InterpolatedStringArgumentPlaceholderKind.TrailingValidityArgument }: return _validity!;
+            case IInterpolatedStringHandlerArgumentPlaceholderOperation h when _given.TryGetValue(h.PlaceholderKind == InterpolatedStringArgumentPlaceholderKind.CallsiteReceiver ? -1 : h.ArgumentIndex, out var given): return given;
+            case IInterpolatedStringHandlerArgumentPlaceholderOperation: Report("BS9001", op, "text created with this argument"); return Hold(new RDefault(Ty.Of(op.Type)));
             case IInstanceReferenceOperation: return This();
             case IConditionalAccessInstanceOperation: return _conditionalInstances.Peek();
             case IParenthesizedOperation p: return PlaceOf(p.Operand, hoist);

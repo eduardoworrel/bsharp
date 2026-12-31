@@ -133,12 +133,18 @@ public sealed partial class Lowering
 
     private void Suspend(bool first)
     {
+        // Whoever walks the sequence is not inside the scopes that are open here.
+        int[] open = [.. _scopes.Where(s => s.TaskScope >= 0).Select(s => s.TaskScope)];
+        foreach (int s in open.Reverse()) ScopeCall("Leave", s);
         Block resume = NewBlock(), abandon = NewBlock();
         Terminate(new TYield(resume, abandon, first));
         _cur = abandon;
+        // Nobody wants the rest: the tasks are asked to stop, and waited for.
+        foreach (int s in open) { ScopeCall("Return", s); ScopeCall("Cancel", s); }
         CleanupTo(0, false);
         Goto(_exit);
         _cur = resume;
+        foreach (int s in open) ScopeCall("Return", s);
     }
 
     private void LowerBody(IOperation op)

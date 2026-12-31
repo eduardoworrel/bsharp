@@ -53,6 +53,12 @@ namespace System.Runtime.CompilerServices
     public struct MethodArguments { }
     /// Type that a `$"..."` can become: it is created with the lengths and receives each part through `AppendLiteral` and `AppendFormatted`.
     public sealed class InterpolatedStringHandlerAttribute : Attribute { }
+    /// Which arguments of the call the type also receives when it is created, by the names of the parameters. An empty name is the object that has the method.
+    public sealed class InterpolatedStringHandlerArgumentAttribute : Attribute
+    {
+        public InterpolatedStringHandlerArgumentAttribute(string argument) { }
+        public InterpolatedStringHandlerArgumentAttribute(params string[] arguments) { }
+    }
     public sealed class IsReadOnlyAttribute : Attribute { }
     public sealed class IsExternalInit { }
     public sealed class TupleElementNamesAttribute : Attribute { public TupleElementNamesAttribute(string?[] names) { } }

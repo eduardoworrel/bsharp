@@ -2380,6 +2380,12 @@ namespace Microsoft.CodeAnalysis.CSharp
                 ConversionKind.ImplicitTuple,
                 (ConversionsBase conversions, TypeWithAnnotations s, TypeWithAnnotations d, bool _, ref CompoundUseSiteInfo<AssemblySymbol> u, bool _) =>
                 {
+                    // B#: a view of a value stands for a view of a value that may be missing.
+                    if (conversions.IncludeNullability && s.Type.IsView() && d.Type.IsView())
+                    {
+                        s = ((NamedTypeSymbol)s.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
+                        d = ((NamedTypeSymbol)d.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
+                    }
                     Conversion conversion = conversions.ClassifyImplicitConversionFromType(s.Type, d.Type, ref u);
 
                     if (!conversion.IsUserDefined && !conversion.IsUnion && !conversions.HasTopLevelNullabilityImplicitConversion(s, d))
