@@ -9909,6 +9909,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 int viewed = outer > 0 && !IsConditionalState ? ViewedSlot(outer, operandType.Type) : -1;
                 var lent = ((NamedTypeSymbol)operandType.Type).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
                 var state = viewed > 0 ? GetState(ref this.State, viewed) : lent.ToTypeWithState().State;
+                if (isSuppressed) state = NullableFlowState.NotNull;
                 var wanted = ((NamedTypeSymbol)targetType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0];
                 if (lent.Type.IsReferenceType && wanted.Type.IsReferenceType && (state.IsNotNull() || wanted.NullableAnnotation.IsAnnotated()))
                     operandType = TypeWithState.Create(((NamedTypeSymbol)operandType.Type).WithTypeArguments(ImmutableArray.Create(TypeWithAnnotations.Create(lent.Type, wanted.NullableAnnotation))), operandType.State);
@@ -10603,6 +10604,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 int outer = MakeSlot(conversionOperand);
                 int viewed = outer > 0 ? ViewedSlot(outer, lentType ?? conversionOperand.Type) : -1;
                 var state = viewed > 0 ? GetState(ref this.State, viewed) : lentType is null ? operandType.State : ((NamedTypeSymbol)lentType).TypeArgumentsWithAnnotationsNoUseSiteDiagnostics[0].ToTypeWithState().State;
+                if (conversionOperand.IsSuppressed) state = NullableFlowState.NotNull;
                 operandType = TypeWithState.Create(operandType.Type, state);
             }
             else if (targetType.IsView())

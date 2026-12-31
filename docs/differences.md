@@ -55,7 +55,7 @@ Calling a function whose service is neither declared nor provided does not compi
 - A number of any type is `T` with `where T : unmanaged, INumber<T>`: it has `T.Zero`, `T.One`, `T.FromInt(2)`, arithmetic and comparisons.
 - Dereferencing a `T?` that was not tested is an error.
 - Null is checked in every part of a type, and each finding is an error: `List<string?>` is not a `List<string>`, an override cannot return a `T?` its base did not promise, and `fail` needs a value. A `view T` stands for a `view T?`, and the other way around once it was compared with null.
-- An object whose type has no `?` is always there: `new C[3]`, `default` of a struct that holds a `C`, `null!` and a constructor that looks at a member before setting it do not compile. Text and arrays start empty. What was learned from `x != null` is forgotten when a `mut` method, a borrow or an inner function may have changed `x`.
+- An object whose type has no `?` is always there: `new C[3]`, `default` of a struct that holds a `C`, `null!` and a constructor that looks at a member before setting it do not compile. Neither does generic code that starts something with `default!` or `new T[n]`, when `T` is such an object. Text and arrays start empty. What was learned from `x != null` is forgotten when a `mut` method, a borrow or an inner function may have changed `x`.
 - `x!` is checked while the program runs, and ends it with a message if nothing is there.
 - An extension changes an object only if it says so: `this mut List<T> xs`, or `extension(mut List<T> xs)`. Without `mut`, the receiver is a read-only borrow, as in any other parameter.
 - `new T()` with `where T : new()` calls the constructor of the type each caller chose, with no reflection.
