@@ -135,6 +135,7 @@ public sealed class TlsConnection : Connection
 
     public override EndPoint Local => _session.Value.Local;
     public override EndPoint Remote => _session.Value.Remote;
+    internal override long WatchHandle => _session.Value.WatchHandle();
     public override Connection Share()
     {
         var c = new TlsConnection(_session.Share());
@@ -284,6 +285,13 @@ internal sealed class TlsSession
         }
     }
 
+    internal long WatchHandle()
+    {
+        var from = _in.Lock();
+        var e = Engine.Lock();
+        return TlsNative.Pending(e.Value.Handle) ? -1 : from.Value.WatchHandle;
+    }
+
     private int Decrypt(mut byte[] buffer, int offset, int count, mut bool output)
     {
         var e = Engine.Lock();
@@ -372,6 +380,7 @@ internal static class TlsNative
     [Native("bstls_handshake")] internal static extern int Handshake(long engine);
     [Native("bstls_read")] internal static extern int Read(long engine, mut byte[] buffer, int offset, int count);
     [Native("bstls_write")] internal static extern int Write(long engine, byte[] data, int offset, int count);
+    [Native("bstls_pending")] internal static extern bool Pending(long engine);
     [Native("bstls_close")] internal static extern void Close(long engine);
     [Native("bstls_cut")] internal static extern bool Cut(long engine);
     [Native("bstls_error")] internal static extern string Error(long engine);

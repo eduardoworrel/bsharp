@@ -498,8 +498,8 @@ public sealed class DebugAdapter
         foreach (var (i, t) in threads.Index())
         {
             string name = i == 0 ? "main" : $"task {i}";
-            // While the program runs there are no frames to ask for.
-            if (i > 0) try { if (Frames(t.Int("id")!.Value) is { Count: > 0 } f) name += ": " + (f.LastOrDefault(x => x.At("source").Str("presentationHint") is null) ?? f[^1]).Str("name"); } catch (DebugError) { }
+            // While the program runs there are no frames to ask for. A thread between two tasks has none either.
+            if (i > 0) try { name = Frames(t.Int("id")!.Value) is { Count: > 0 } f ? $"{name}: {(f.LastOrDefault(x => x.At("source").Str("presentationHint") is null) ?? f[^1]).Str("name")}" : $"idle {i}"; } catch (DebugError) { }
             r.Add((JsonNode)new JsonObject { ["id"] = t.Int("id"), ["name"] = name });
         }
         return new JsonObject { ["threads"] = r };

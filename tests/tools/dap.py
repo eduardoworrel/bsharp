@@ -512,8 +512,8 @@ def pauses_a_running_program(_):
 
 @test
 def shows_tasks_as_threads(_):
-    s = Session('static int Work(int n)\n{\n    return n * 2; //@ a\n}\nscope\n{\n    var t = fork Work(21);\n    Console.WriteLine((move t).Join());\n}\n', ["a"])
-    s.stop()
+    s = Session('static int Work(int n)\n{\n    return n * 2; //@ a\n}\nscope\n{\n    var t = fork Work(21);\n    System.Threading.Tasks.Task.Sleep(1000);\n    Console.WriteLine((move t).Join());\n}\n', ["a"])
+    s.stop() # without the sleep, the thread that joins could run the task itself
     equal("21", s.values()["n"])
     names = [t["name"] for t in s.request("threads")["threads"]]
     equal("main", names[0])

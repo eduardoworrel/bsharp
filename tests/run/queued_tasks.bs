@@ -1,0 +1,83 @@
+// Tasks wait in a queue for a thread. Whatever the running ones do, those in the queue have to start.
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Tasks that compute without a pause until the last one, which comes after them in the queue, sets them free.
+var free = new Atomic<bool>(false);
+var busy = new Atomic<int>(0);
+scope
+{
+    for (int i = 0; i < 40; i++) fork { busy.Add(1); while (!free.Load()) { } busy.Add(-1); };
+    fork free.Store(true);
+}
+Console.WriteLine($"computing {busy.Load()}");
+
+// The same, when it is the main task that computes.
+var set = new Atomic<bool>(false);
+scope { fork set.Store(true); while (!set.Load()) { } }
+Console.WriteLine($"main {set.Load()}");
+
+// Each task needs all the others to be running at the same time.
+var latch = new Latch(300);
+scope { for (int i = 0; i < 300; i++) fork { latch.Signal(); latch.Wait(); }; }
+Console.WriteLine("met");
+
+// Tasks inside tasks: some run in the thread that waits for them.
+static int Fib(int n)
+{
+    if (n < 2) return n;
+    var (a, b) = Task.All(() => Fib(n - 1), () => Fib(n - 2));
+    return a + b;
+}
+Console.WriteLine($"tree {Fib(17)}");
+static int Chain(int n)
+{
+    if (n == 0) return 0;
+    var next = Task.Fork(() => Chain(n - 1));
+    return (move next).Join() + 1;
+}
+Console.WriteLine($"chain {Chain(2000)}");
+
+// A chain of tasks through channels, in the order that keeps everybody waiting.
+var channels = new List<Channel<int>>();
+for (int i = 0; i < 101; i++) channels.Add(new Channel<int>(1));
+scope
+{
+    for (int i = 99; i >= 0; i--) fork { for (int k = 0; k < 50; k++) if (channels[i].Receive() is Some(var v)) _ = channels[i + 1].Send(v + 1); };
+    int total = 0;
+    fork { for (int k = 0; k < 50; k++) _ = channels[0].Send(k); };
+    for (int k = 0; k < 50; k++) if (channels[100].Receive() is Some(var v)) total += v;
+    Console.WriteLine($"line {total}");
+}
+
+// Limits, races and time limits.
+var most = new Atomic<int>(0);
+var now = new Atomic<int>(0);
+scope (3)
+{
+    for (int i = 0; i < 300; i++)
+        fork
+        {
+            int n = now.Add(1) + 1;
+            while (true) { int m = most.Load(); if (n <= m || most.CompareExchange(m, n)) break; }
+            if (i % 7 == 0) Task.Sleep(TimeSpan.FromMicroseconds(50));
+            now.Add(-1);
+        };
+}
+Console.WriteLine($"at most three {most.Load() <= 3}");
+int won = 0;
+for (int i = 0; i < 200; i++) won += Task.Race(() => { Task.Sleep(60000); return 0; }, () => 1);
+Console.WriteLine($"won {won}");
+int late = 0;
+for (int i = 0; i < 20; i++) if (Task.WithTimeout(TimeSpan.FromMicroseconds(200), () => { Task.Sleep(60000); return 1; }).IsError) late++;
+Console.WriteLine($"late {late}");
+
+// A task that is cancelled before it starts still runs, and sees it.
+var seen = new Atomic<int>(0);
+{
+    var work = new TaskScope();
+    for (int i = 0; i < 50; i++) work.Spawn(() => { if (!Task.Sleep(60000)) seen.Add(1); });
+    work.Cancel();
+}
+Console.WriteLine($"cancelled {seen.Load()}");

@@ -284,7 +284,11 @@ typedef struct { int64_t* p; int64_t len; } bsio_longs;
 
 #ifdef _WIN32
 // A list for WSAPoll. The first entry is a socket connected to itself, which ends the wait.
-typedef struct { WSAPOLLFD* fds; int64_t* keys; ULONG count, room; SOCKET wake; } selector;
+// `asked` has what other threads want to be told once: the thread that waits takes it into the list.
+typedef struct { SOCKET fd; int64_t key; } asked_once;
+typedef struct { WSAPOLLFD* fds; int64_t* keys; ULONG count, room; SOCKET wake; SRWLOCK lock; asked_once* asked; int64_t asked_count, asked_room; } selector;
+#define ONCE 4      // in `events`, and as a bit above the key in `keys`
+#define ONCE_KEY (INT64_C(1) << 62)
 int64_t bsio_selector_new(void) {
     bs_net_start();
     SOCKET s = WSASocketW(AF_INET, SOCK_DGRAM, 0, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
@@ -303,7 +307,7 @@ int64_t bsio_selector_new(void) {
     q->count = 1;
     return (int64_t)(intptr_t)q;
 }
-void bsio_selector_free(int64_t h) { selector* q = (selector*)(intptr_t)h; closesocket(q->wake); bs_free(q->fds); bs_free(q->keys); bs_free(q); }
+void bsio_selector_free(int64_t h) { selector* q = (selector*)(intptr_t)h; closesocket(q->wake); bs_free(q->fds); bs_free(q->keys); bs_free(q->asked); bs_free(q); }
 void bsio_selector_wake(int64_t h) { char b = 0; send(((selector*)(intptr_t)h)->wake, &b, 1, 0); }
 // `events` 0 stops watching.
 int64_t bsio_selector_watch(int64_t h, int64_t fd, int64_t key, int32_t events) {
@@ -323,9 +327,31 @@ int64_t bsio_selector_watch(int64_t h, int64_t fd, int64_t key, int32_t events) 
         q->fds = fds; q->keys = keys; q->room *= 2;
     }
     q->fds[i] = (WSAPOLLFD){ FD(fd), (SHORT)((events & WAIT_READ ? POLLRDNORM : 0) | (events & WAIT_WRITE ? POLLWRNORM : 0)), 0 };
-    q->keys[i] = key;
+    q->keys[i] = events & ONCE ? key | ONCE_KEY : key;
     if (i == q->count) q->count++;
     return 0;
+}
+int64_t bsio_selector_once(int64_t h, int64_t fd, int64_t key) {
+    selector* q = (selector*)(intptr_t)h;
+    AcquireSRWLockExclusive(&q->lock);
+    if (q->asked_count == q->asked_room) {
+        int64_t room = q->asked_room ? q->asked_room * 2 : 16;
+        asked_once* all = bs_alloc_raw(room * (int64_t)sizeof *all);
+        if (q->asked_count) memcpy(all, q->asked, (size_t)q->asked_count * sizeof *all);
+        bs_free(q->asked);
+        q->asked = all; q->asked_room = room;
+    }
+    q->asked[q->asked_count++] = (asked_once){ FD(fd), key };
+    bool first = q->asked_count == 1;
+    ReleaseSRWLockExclusive(&q->lock);
+    if (first) bsio_selector_wake(h);
+    return 0;
+}
+static void take_asked(selector* q) {
+    AcquireSRWLockExclusive(&q->lock);
+    for (int64_t i = 0; i < q->asked_count; i++) bsio_selector_watch((int64_t)(intptr_t)q, (int64_t)q->asked[i].fd, q->asked[i].key, WAIT_READ | ONCE);
+    q->asked_count = 0;
+    ReleaseSRWLockExclusive(&q->lock);
 }
 int64_t bsio_selector_wait(int64_t h, bsio_longs* found, int64_t deadline) {
     selector* q = (selector*)(intptr_t)h;
@@ -334,16 +360,20 @@ int64_t bsio_selector_wait(int64_t h, bsio_longs* found, int64_t deadline) {
         // In turns, to notice when the task is cancelled.
         int64_t left = deadline == INT64_MAX ? INT64_MAX : deadline - bs_now();
         int ms = left <= 0 ? 0 : left > 50000000 ? 50 : (int)((left + 999999) / 1000000);
+        take_asked(q);
         bs_block_enter();
         int got = WSAPoll(q->fds, q->count, ms);
         bs_block_exit();
         if (got == SOCKET_ERROR) return last();
         if (!got) { if (left <= 0) return 0; continue; }
         int64_t n = 0;
-        for (ULONG i = 1; i < q->count && n < found->len; i++) {
+        for (ULONG i = 1; i < q->count && n < found->len; ) {
             SHORT r = q->fds[i].revents;
             int can = (r & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL) ? WAIT_READ : 0) | (r & POLLWRNORM ? WAIT_WRITE : 0);
-            if (can) found->p[n++] = q->keys[i] * 4 + can;
+            if (can) found->p[n++] = (q->keys[i] & ~ONCE_KEY) * 4 + can;
+            // The last one takes the place of one that leaves, and is looked at next.
+            if (can && q->keys[i] & ONCE_KEY) { q->count--; q->fds[i] = q->fds[q->count]; q->keys[i] = q->keys[q->count]; }
+            else i++;
         }
         char b[64];
         if (q->fds[0].revents) while (recv(q->wake, b, sizeof b, 0) > 0) { }
@@ -352,13 +382,14 @@ int64_t bsio_selector_wait(int64_t h, bsio_longs* found, int64_t deadline) {
 }
 #else
 // A queue of the system, which is itself something to wait for: `bs_wait_fd` on it gives cancellation and time limits.
+#define ONCE 4      // in `events`: tell only once
 #ifdef __linux__
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 typedef struct { int queue, wake; } selector;
 typedef struct epoll_event found_event;
 static int watch(selector* q, int fd, int64_t key, int32_t events) {
-    struct epoll_event e = { .events = (events & WAIT_READ ? EPOLLIN : 0) | (events & WAIT_WRITE ? EPOLLOUT : 0), .data.u64 = (uint64_t)key };
+    struct epoll_event e = { .events = (events & WAIT_READ ? EPOLLIN : 0) | (events & WAIT_WRITE ? EPOLLOUT : 0) | (events & ONCE ? EPOLLONESHOT : 0), .data.u64 = (uint64_t)key };
     if (!events) return epoll_ctl(q->queue, EPOLL_CTL_DEL, fd, &e) && errno != ENOENT ? -1 : 0;
     int r = epoll_ctl(q->queue, EPOLL_CTL_MOD, fd, &e);
     return r && errno == ENOENT ? epoll_ctl(q->queue, EPOLL_CTL_ADD, fd, &e) : r;
@@ -377,7 +408,7 @@ static int watch(selector* q, int fd, int64_t key, int32_t events) {
     struct kevent e;
     int r = 0;
     // Each direction is an entry of its own, and removing one that is not there is no failure.
-    EV_SET(&e, fd, EVFILT_READ, events & WAIT_READ ? EV_ADD : EV_DELETE, 0, 0, (void*)(intptr_t)key);
+    EV_SET(&e, fd, EVFILT_READ, events & WAIT_READ ? EV_ADD | (events & ONCE ? EV_ONESHOT : 0) : EV_DELETE, 0, 0, (void*)(intptr_t)key);
     if (kevent(q->queue, &e, 1, 0, 0, 0) < 0 && errno != ENOENT) r = -1;
     EV_SET(&e, fd, EVFILT_WRITE, events & WAIT_WRITE ? EV_ADD : EV_DELETE, 0, 0, (void*)(intptr_t)key);
     if (kevent(q->queue, &e, 1, 0, 0, 0) < 0 && errno != ENOENT) r = -1;
@@ -410,6 +441,8 @@ int64_t bsio_selector_new(void) {
 void bsio_selector_free(int64_t h) { selector* q = (selector*)(intptr_t)h; close(q->queue); if (q->wake >= 0) close(q->wake); bs_free(q); }
 // `events` 0 stops watching.
 int64_t bsio_selector_watch(int64_t h, int64_t fd, int64_t key, int32_t events) { return watch((selector*)(intptr_t)h, FD(fd), key, events) ? last() : 0; }
+// The system takes this while another thread waits.
+int64_t bsio_selector_once(int64_t h, int64_t fd, int64_t key) { return bsio_selector_watch(h, fd, key, WAIT_READ | ONCE); }
 int64_t bsio_selector_wait(int64_t h, bsio_longs* found, int64_t deadline) {
     selector* q = (selector*)(intptr_t)h;
     found_event e[256];
