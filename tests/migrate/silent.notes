@@ -1,0 +1,30 @@
+silent.cs:9: decide: `xs` stands here for a place that belongs to somebody else, and this would put another value in that place; in C# only the variable changes
+  help: use another variable for the new value
+silent.cs:13: decide: BS1005: `list` cannot be read while `same` borrows it with `mut`
+silent.cs:14: decide: BS1004: `list` cannot be changed while `same` borrows it
+  help: finish using `same` first, or keep a `.Clone()`
+silent.cs:14: decide: BS1005: `list` cannot be read while `same` borrows it with `mut`
+silent.cs:16: decide: `a` is used after it was given to somebody else
+  help: use it before that, or keep an identifier instead of the object
+silent.cs:17: decide: `a` is used after it was given to somebody else
+  help: use it before that, or keep an identifier instead of the object
+silent.cs:18: decide: BS1005: `list` cannot be read while `same` borrows it with `mut`
+silent.cs:18: decide: BS1004: `list` cannot be changed while `same` borrows it
+  help: finish using `same` first, or keep a `.Clone()`
+silent.cs:20: decide: BS1004: `n` cannot be changed while `fs` borrows it
+  help: finish using `fs` first, or keep a `.Clone()`
+silent.cs:21: decide: `==` compares the items in B#, and asks in C# whether both are the same object
+  help: say what you want: `==` for the items, or compare an identifier
+silent.cs:21: decide: `Equals` compares the items in B#, and asks in C# whether both are the same object
+  help: say what you want: `==` for the items, or compare an identifier
+silent.cs:23: decide: `row` stands here for a place that belongs to somebody else, and this would put another value in that place; in C# only the variable changes
+  help: use another variable for the new value
+silent.cs:25: decide: `y` stands here for a place that belongs to somebody else, and this would put another value in that place; in C# only the variable changes
+  help: use another variable for the new value
+silent.cs:28: check: B# writes `5400s`, and C# writes `01:30:00`
+silent.cs:28: check: the format `P0` depends on the language of the machine in C#; B# always writes `25.6%`, without a space
+silent.cs:30: check: `true` and `false` are written in lower case; C# writes `True` and `False`
+silent.cs:31: check: `true` and `false` are written in lower case; C# writes `True` and `False`
+check: 4 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+0 of 2 functions ready, 13 decisions to make, 4 places to check. The result does not compile until the decisions are made.

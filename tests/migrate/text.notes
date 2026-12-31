@@ -1,0 +1,15 @@
+text.cs:8: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:11: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:12: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:13: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:31: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:41: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:43: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:46: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:52: check: text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language
+text.cs:55: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:56: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+text.cs:64: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+check: 11 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+4 of 4 functions ready, 0 decisions to make, 12 places to check. The result compiles.

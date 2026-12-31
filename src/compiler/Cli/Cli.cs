@@ -92,6 +92,7 @@ public static partial class Cli
         new("profile", "profile [FILES] [-- ARGS]", "show where a program spends time or memory", Profile, ProfileHelp),
         new("pkg", "pkg COMMAND", "manage dependencies", Pkg, PkgHelp),
         new("rewrite", "rewrite [--to VERSION | --pass NAME | RULES.toml] [--apply]", "change code by rules, for example to move to a new version", Rewrite, RewriteHelp),
+        new("migrate", "migrate PROJECT.csproj | FOLDER | FILES.cs | - [-o OUT]", "convert C# to B# and list what a person has to decide", Migrate, MigrateHelp),
         new("update", "update [--check]", "install the newest version of B#", Update, UpdateHelp),
         new("toolchain", "toolchain COMMAND", "manage the installed versions of B#", Toolchain, ToolchainHelp),
         new("lsp", "lsp", "language server for editors, on standard input and output", BSharp.Tools.LanguageServer.Main),

@@ -1,0 +1,4 @@
+owners.cs:59: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+check: 6 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+25 of 25 functions ready, 0 decisions to make, 1 place to check. The result compiles.
