@@ -378,6 +378,14 @@ static inline uint64_t escapes(uint64_t w) {
     uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
     return ((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & ones << 7;
 }
+#ifdef __SSE2__
+/// One bit for each of the 16 bytes that needs an escape.
+static inline uint32_t escapes16(__m128i w) {
+    __m128i control = _mm_cmpeq_epi8(_mm_max_epu8(w, _mm_set1_epi8(31)), _mm_set1_epi8(31));
+    __m128i mark = _mm_or_si128(_mm_cmpeq_epi8(w, _mm_set1_epi8('"')), _mm_cmpeq_epi8(w, _mm_set1_epi8('\\')));
+    return (uint32_t)_mm_movemask_epi8(_mm_or_si128(control, mark));
+}
+#endif
 static inline bool is_plain(const char* p, int32_t n) {
     if (n >= 8) {
         for (int32_t i = 0; i + 8 < n; i += 8) if (escapes(read8(p + i))) return false;
@@ -389,6 +397,12 @@ static inline bool is_plain(const char* p, int32_t n) {
 }
 int32_t bs_plain_end(bs_str s, int32_t start) {
     int32_t i = start;
+#ifdef __SSE2__
+    for (; i + 16 <= s.len; i += 16) {
+        uint32_t found = escapes16(_mm_loadu_si128((const __m128i*)(s.p + i)));
+        if (found) return i + __builtin_ctz(found);
+    }
+#endif
     for (; i + 8 <= s.len; i += 8) {
         uint64_t found = escapes(read8(s.p + i));
         // A borrow can only mark bytes after the first one found, which in memory order is the lowest.
@@ -821,42 +835,78 @@ void bs_sb_append_double(bs_obj* o, double v) {
     if (v != v || v - v != 0 || v == 0) { bs_str t = real(v, false); bs_sb_append(o, t); bs_str_drop(&t); return; }
     s->length += write_double((char*)sb_room(s, 64), v);
 }
-/// Appends the text between quotes. When a part of it needs an escape, changes nothing and returns false.
-static inline bool quoted(sb_obj* s, bs_str t, bool comma, bool colon) {
+/// Goes on with a quoted text from its first escape, at `i`, and closes it. What comes before `i` is already in the builder.
+static __attribute__((noinline)) void escaped(sb_obj* s, bs_str t, int32_t i, bool colon) {
+    static const char hex[] = "0123456789abcdef";
+    while (i < t.len) {
+        uint8_t c = (uint8_t)t.p[i++];
+        int32_t end = bs_plain_end(t, i), n = end - i, k = 2;
+        char* p = (char*)sb_room(s, (int64_t)n + 6);
+        p[0] = '\\';
+        switch (c) {
+            case '"': case '\\': p[1] = (char)c; break;
+            case '\n': p[1] = 'n'; break;
+            case '\r': p[1] = 'r'; break;
+            case '\t': p[1] = 't'; break;
+            default: memcpy(p + 1, "u00", 3); p[4] = hex[c >> 4]; p[5] = hex[c & 15]; k = 6;
+        }
+        copy_bytes(p + k, t.p + i, (size_t)n);
+        s->length += k + n;
+        i = end;
+    }
+    char* p = (char*)sb_room(s, 2);
+    p[0] = '"';
+    p[1] = ':';
+    s->length += 1 + colon;
+}
+/// Appends the text between quotes, with the escapes of JSON.
+static inline void quoted(sb_obj* s, bs_str t, bool comma, bool colon) {
     char* p = (char*)sb_room(s, (int64_t)t.len + 4);
-    int32_t n = t.len;
+    int32_t n = t.len, i = 0;
     *p = ',';
     p += comma;
     *p++ = '"';
     if (n >= 8) {
-        for (int32_t i = 0; i + 8 < n; i += 8) {
+#ifdef __SSE2__
+        for (; i + 16 < n; i += 16) {
+            __m128i w = _mm_loadu_si128((const __m128i*)(t.p + i));
+            if (escapes16(w)) goto escape;
+            _mm_storeu_si128((__m128i*)(p + i), w);
+        }
+#endif
+        for (; i + 8 < n; i += 8) {
             uint64_t w = read8(t.p + i);
-            if (escapes(w)) return false;
+            if (escapes(w)) goto escape;
             memcpy(p + i, &w, 8);
         }
         uint64_t w = read8(t.p + n - 8); // the last ones, some of them again
-        if (escapes(w)) return false;
+        if (escapes(w)) goto escape;
         memcpy(p + n - 8, &w, 8);
     }
     else if (n >= 4) {
         uint64_t w = read4(t.p) | read4(t.p + n - 4) << 32;
-        if (escapes(w)) return false;
+        if (escapes(w)) goto escape;
         memcpy(p, &w, 4);
         memcpy(p + n - 4, (char*)&w + 4, 4);
     }
-    else for (int32_t i = 0; i < n; i++) {
-        uint8_t c = (uint8_t)t.p[i];
-        if (c < 32 || c == '"' || c == '\\') return false;
-        p[i] = (char)c;
+    else for (int32_t j = 0; j < n; j++) {
+        uint8_t c = (uint8_t)t.p[j];
+        if (c < 32 || c == '"' || c == '\\') goto escape;
+        p[j] = (char)c;
     }
     p[n] = '"';
     if (colon) p[n + 1] = ':';
     s->length += n + 2 + comma + colon;
-    return true;
+    return;
+escape:;
+    int32_t first = bs_plain_end(t, i);
+    copy_bytes(p + i, t.p + i, (size_t)(first - i));
+    s->length += comma + 1 + first;
+    escaped(s, t, first, colon);
 }
-bool bs_sb_append_quoted(bs_obj* o, bs_str t) { return quoted((sb_obj*)o, t, false, false); }
-/// The key of an object with its colon, and the comma before it. As `bs_sb_append_quoted` when it needs an escape.
-bool bs_sb_append_key(bs_obj* o, bs_str t, bool comma) { return quoted((sb_obj*)o, t, comma, true); }
+void bs_sb_append_quoted(bs_obj* o, bs_str t) { quoted((sb_obj*)o, t, false, false); }
+/// The key of an object with its colon, and the comma before it.
+void bs_sb_append_key(bs_obj* o, bs_str t, bool comma) { quoted((sb_obj*)o, t, comma, true); }
 void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; if (c < 0x80) { *sb_room(s, 1) = (uint8_t)c; s->length++; return; } s->length += encode(c, (char*)sb_room(s, 4)); }
 void bs_sb_splice(bs_obj* o, int32_t at, int32_t remove, bs_str t) {
     sb_obj* s = (sb_obj*)o;

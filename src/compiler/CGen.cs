@@ -186,6 +186,27 @@ public sealed partial class CGen
         return name;
     }
 
+    private readonly Dictionary<MirBody, bool> _endless = [];
+
+    /// <summary>Whether every way through the body ends the program, as in a function that only builds the message of a failure.</summary>
+    private bool NeverReturns(MirBody body)
+    {
+        if (_endless.TryGetValue(body, out var known)) return known;
+        _endless[body] = false; // for one that calls itself
+        if (body.IsIterator || body.Blocks.Count == 0) return false;
+        var seen = new HashSet<Block> { body.Blocks[0] };
+        var todo = new Stack<Block>(seen);
+        while (todo.TryPop(out var b))
+        {
+            if (b.Stmts.Any(Ends)) continue;
+            if (b.Term is TReturn or null) return false;
+            foreach (var s in b.Successors) if (seen.Add(s)) todo.Push(s);
+        }
+        return _endless[body] = true;
+
+        bool Ends(Stmt s) => s is SAssign { Value: var v } && (v is RNative { Name: "bs_panic" } || v is RCall { Kind: CallKind.Direct } c && _bodies(c.Method.Def) is { } callee && NeverReturns(callee));
+    }
+
     private string Static(IFieldSymbol f)
     {
         if (_staticFields.TryAdd(f, Ty.Of(f.Type)))
@@ -298,6 +319,8 @@ public sealed partial class CGen
             g._emitted.Add((name, body, map));
             Defaults();
             Position(BodySyntax());
+            // Kept out of its callers, so that what they do when all is well stays small enough to be inlined.
+            if (!g._lines && g.NeverReturns(body)) _sb.Append("__attribute__((cold, noinline)) ");
             _sb.Append("static ").Append(head).Append(" {\n");
             int declarations = _sb.Length;
             foreach (var l in body.Locals)
@@ -828,6 +851,8 @@ public sealed partial class CGen
                 case "Drop": return e.NeedsDrop ? g.Drop(e, A(0)) : $"((void){A(0)})";
                 case "Move": return $"({{ size_t n_ = (size_t)({A(2)}); if (n_) memmove({A(0)}, {A(1)}, n_ * sizeof({c})); }})";
                 case "NeedsDrop": return e.NeedsDrop ? "true" : "false";
+                case "IsCopy": return e.IsCopy ? "true" : "false";
+                case "EqualIsSame": return e.Kind is TyKind.Int or TyKind.Char or TyKind.Bool ? "true" : "false";
                 case "AddressOf": return A(0);
                 case "AtomicLoad": return $"({{ {c} v_; __atomic_load({A(0)}, &v_, __ATOMIC_SEQ_CST); v_; }})";
                 case "AtomicStore": return $"({{ {c} v_ = {A(1)}; __atomic_store({A(0)}, &v_, __ATOMIC_SEQ_CST); }})";

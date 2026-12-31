@@ -1,0 +1,202 @@
+namespace System.Collections.Generic;
+
+using System.Runtime.CompilerServices;
+
+/// Sort in place for types whose equal values cannot be told apart, such as whole numbers, where stability has no meaning.
+/// No step branches on a comparison, so the order of the input costs no wrong guesses. When the pivots keep being bad, a heap sort finishes.
+internal static unsafe class QuickSort
+{
+    private const long Small = 32;
+
+    public static void Sort<T>(T* items, long count)
+    {
+        if (count < 2) return;
+        // Already in order, or in the opposite one.
+        long run = 1;
+        if (!After(items[0], items[1]))
+        {
+            while (run < count && !After(items[run - 1], items[run])) run++;
+            if (run == count) return;
+        }
+        else
+        {
+            while (run < count && After(items[run - 1], items[run])) run++;
+            if (run == count) { Reverse(items, count); return; }
+        }
+        T* room = Raw.Alloc<T>(Small);
+        int depth = 0;
+        for (long n = count; n > 1; n /= 2) depth += 2;
+        Part(items, count, null, depth, room);
+        Raw.Free(room);
+    }
+
+    private static bool After<T>(T a, T b) => Structural.CompareTo(a, b) > 0;
+
+    private static void Reverse<T>(T* items, long count) { for (long i = 0, j = count - 1; i < j; i++, j--) Swap(items + i, items + j); }
+
+    private static void Swap<T>(T* a, T* b)
+    {
+        T held = Raw.Take(a);
+        Raw.Put(a, Raw.Take(b));
+        Raw.Put(b, move held);
+    }
+
+    /// `before` is the item just before this part, which is not greater than any item of it; null in the first part.
+    private static void Part<T>(T* items, long count, T* before, int depth, T* room)
+    {
+        while (count > Small)
+        {
+            if (depth == 0) { Heap(items, count); return; }
+            depth--;
+            Swap(items, Pivot(items, count));
+            // Nothing here is less than the pivot: those equal to it are already in place, and only the greater ones are left.
+            if (before != null && !After(*items, *before))
+            {
+                long same = Split(items, count, true) + 1;
+                items += same;
+                count -= same;
+                before = null;
+                continue;
+            }
+            long less = Split(items, count, false);
+            Swap(items, items + less);
+            Part(items, less, before, depth, room);
+            before = items + less;
+            items += less + 1;
+            count -= less + 1;
+        }
+        Few(items, count, room);
+    }
+
+    private static T* Middle<T>(T* a, T* b, T* c)
+    {
+        bool ab = After(*a, *b);
+        bool bc = After(*b, *c);
+        bool ac = After(*a, *c);
+        return ab == bc ? b : ab == ac ? c : a;
+    }
+
+    private static T* Pivot<T>(T* items, long count)
+    {
+        long eighth = count / 8;
+        T* a = items;
+        T* b = items + eighth * 4;
+        T* c = items + eighth * 7;
+        if (count < 128) return Middle(a, b, c);
+        long step = eighth / 3;
+        return Middle(Middle(a, a + step, a + step * 2), Middle(b, b + step, b + step * 2), Middle(c, c + step, c + step * 2));
+    }
+
+    /// The pivot is the first item. Puts those less than it (or not greater, with `equal`) right after it, and says how many they are.
+    private static long Split<T>(T* items, long count, bool equal) => equal ? Split<T, NotGreater<T>>(items, count) : Split<T, Less<T>>(items, count);
+
+    private static long Split<T, S>(T* items, long count) where S : ISide<T>, new()
+    {
+        var side = new S();
+        T* first = items + 1;
+        T* end = items + count;
+        // One item is held apart, and its place is the gap that the others move through.
+        T held = Raw.Take(first);
+        T* gap = first;
+        T* left = first;
+        for (T* p = first + 1; p < end; p++)
+        {
+            bool goes = side.Left(*p, *items);
+            Raw.Put(gap, Raw.Take(left));
+            gap = p;
+            Raw.Put(left, Raw.Take(p));
+            left += goes ? 1 : 0;
+        }
+        bool last = side.Left(held, *items);
+        Raw.Put(gap, Raw.Take(left));
+        Raw.Put(left, move held);
+        return left - first + (last ? 1L : 0L);
+    }
+
+    /// Groups of four, then pairs of groups.
+    private static void Few<T>(T* items, long count, T* room)
+    {
+        long whole = count & ~3L;
+        for (long i = 0; i < whole; i += 4) Four(items + i);
+        T* from = items;
+        T* to = room;
+        if (whole > 4)
+        {
+            for (long width = 4; width < whole; width *= 2)
+            {
+                for (long lo = 0; lo < whole; lo += 2 * width) Merge(from + lo, Math.Min(width, whole - lo), Math.Min(2 * width, whole - lo), to + lo);
+                T* other = from;
+                from = to;
+                to = other;
+            }
+            if (from != items) Raw.Move(items, from, whole);
+        }
+        for (long i = Math.Max(whole, 1L); i < count; i++)
+        {
+            T item = Raw.Take(items + i);
+            long hole = i;
+            while (hole > 0 && After(items[hole - 1], item)) { Raw.Put(items + hole, Raw.Take(items + (hole - 1))); hole--; }
+            Raw.Put(items + hole, move item);
+        }
+    }
+
+    private static void Order<T>(T* a, T* b)
+    {
+        bool swap = After(*a, *b);
+        T low = Raw.Take(swap ? b : a);
+        T high = Raw.Take(swap ? a : b);
+        Raw.Put(a, move low);
+        Raw.Put(b, move high);
+    }
+
+    private static void Four<T>(T* p)
+    {
+        Order(p, p + 1);
+        Order(p + 2, p + 3);
+        Order(p, p + 2);
+        Order(p + 1, p + 3);
+        Order(p + 1, p + 2);
+    }
+
+    private static void Merge<T>(T* from, long middle, long count, T* to)
+    {
+        T* a = from;
+        T* b = from + middle;
+        T* aEnd = b;
+        T* bEnd = from + count;
+        while (a < aEnd && b < bEnd)
+        {
+            bool second = After(*a, *b);
+            Raw.Put(to, Raw.Take(second ? b : a));
+            b += second ? 1 : 0;
+            a += second ? 0 : 1;
+            to++;
+        }
+        Raw.Move(to, a, aEnd - a);
+        to += aEnd - a;
+        Raw.Move(to, b, bEnd - b);
+    }
+
+    private static void Heap<T>(T* items, long count)
+    {
+        for (long i = count / 2 - 1; i >= 0; i--) Sink(items, i, count);
+        for (long end = count - 1; end > 0; end--) { Swap(items, items + end); Sink(items, 0L, end); }
+    }
+
+    private static void Sink<T>(T* items, long at, long count)
+    {
+        while (true)
+        {
+            long child = 2 * at + 1;
+            if (child >= count) return;
+            if (child + 1 < count && After(items[child + 1], items[child])) child++;
+            if (!After(items[child], items[at])) return;
+            Swap(items + at, items + child);
+            at = child;
+        }
+    }
+}
+
+internal interface ISide<T> { bool Left(T item, T pivot); }
+internal struct Less<T> : ISide<T> { public bool Left(T item, T pivot) => Structural.CompareTo(item, pivot) < 0; }
+internal struct NotGreater<T> : ISide<T> { public bool Left(T item, T pivot) => Structural.CompareTo(item, pivot) <= 0; }

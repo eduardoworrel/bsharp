@@ -80,7 +80,8 @@ public sealed class ByteBuffer
     public int Length => _length;
     /// The storage; only the first `Length` bytes hold data.
     public ref byte[] Data => ref _data;
-    public byte this[int index] { get { if ((uint)index >= (uint)_length) Rt.Panic($"index {index} is outside a buffer of {_length} bytes"); return _data[index]; } }
+    public byte this[int index] { get { if (unchecked((uint)index) >= unchecked((uint)_length)) Outside(index); return _data[index]; } }
+    private void Outside(int index) => Rt.Panic($"index {index} is outside a buffer of {_length} bytes");
 
     /// Makes room for at least `count` more bytes and returns how many fit now.
     public mut int Reserve(int count)

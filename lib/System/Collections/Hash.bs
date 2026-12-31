@@ -37,9 +37,9 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
 
     private static ulong HashOf(K key) { ulong h = Structural.Hash(key); return h == 0UL ? 1UL : h; }
 
-    private static uint Slot(int entry, ulong hash, int mask) => TagOf(hash, mask) | (uint)(entry + 1);
-    private static uint TagOf(ulong hash, int mask) => (uint)(hash >> 32) & ~(uint)mask;
-    private static int EntryOf(uint slot, int mask) => (int)(slot & (uint)mask) - 1;
+    private static uint Slot(int entry, ulong hash, int mask) => TagOf(hash, mask) | unchecked((uint)(entry + 1));
+    private static uint TagOf(ulong hash, int mask) => unchecked((uint)(hash >> 32) & ~(uint)mask);
+    private static int EntryOf(uint slot, int mask) => unchecked((int)(slot & (uint)mask) - 1);
 
     /// Entry of a key, or -1.
     private int Find(K key, ulong hash)
@@ -47,14 +47,17 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         if (_slots == 0) return -1;
         int mask = _slots - 1;
         uint tag = TagOf(hash, mask);
-        for (int i = (int)(hash & (ulong)mask); ; i = (i + 1) & mask)
+        for (int i = unchecked((int)(hash & (ulong)mask)); ; i = unchecked(i + 1) & mask)
         {
             uint slot = _index[i];
             if (slot == 0U) return -1;
             // Part of the hash is in the slot, so that other keys are passed over without reading their entries.
-            if ((slot & ~(uint)mask) == tag) { int e = EntryOf(slot, mask); if (Structural.Same(_keys[e], key)) return e; }
+            if ((slot & ~unchecked((uint)mask)) == tag) { int e = EntryOf(slot, mask); if (Structural.Same(_keys[e], key)) return e; }
         }
     }
+
+    private static void Missing(K key) => Rt.Panic($"key {key} is not in the dictionary");
+    private static void Repeated(K key) => Rt.Panic($"key {key} is already in the dictionary");
 
     public bool ContainsKey(K key) => Find(key, HashOf(key)) >= 0;
     public bool ContainsValue(V value)
@@ -70,7 +73,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
         get
         {
             int e = Find(key, HashOf(key));
-            if (e < 0) Rt.Panic($"key {key} is not in the dictionary");
+            if (e < 0) Missing(key);
             return ref _values[e];
         }
         set
@@ -95,7 +98,7 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     public mut void Add(move K key, move V value)
     {
         ulong hash = HashOf(key);
-        if (Find(key, hash) >= 0) Rt.Panic($"key {key} is already in the dictionary");
+        if (Find(key, hash) >= 0) Repeated(key);
         Insert(move key, hash, move value);
     }
 
@@ -200,8 +203,8 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     private mut void Link(int entry, ulong hash)
     {
         int mask = _slots - 1;
-        int i = (int)(hash & (ulong)mask);
-        while (_index[i] != 0U) i = (i + 1) & mask;
+        int i = unchecked((int)(hash & (ulong)mask));
+        while (_index[i] != 0U) i = unchecked(i + 1) & mask;
         _index[i] = Slot(entry, hash, mask);
     }
 
@@ -209,9 +212,9 @@ public sealed unsafe class Dictionary<K, V> : IEnumerable<(view K Key, view V Va
     private mut void Unlink(int entry, ulong hash)
     {
         int mask = _slots - 1;
-        int hole = (int)(hash & (ulong)mask);
+        int hole = unchecked((int)(hash & (ulong)mask));
         while (EntryOf(_index[hole], mask) != entry) hole = (hole + 1) & mask;
-        for (int i = (hole + 1) & mask; _index[i] != 0U; i = (i + 1) & mask)
+        for (int i = (hole + 1) & mask; _index[i] != 0U; i = unchecked(i + 1) & mask)
         {
             int home = (int)(_hashes[EntryOf(_index[i], mask)] & (ulong)mask);
             // The entry may move back only if its home is not between the hole and its slot.

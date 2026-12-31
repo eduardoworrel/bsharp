@@ -1,0 +1,108 @@
+// Sorting in place, for values that cannot be told apart when they are equal, and the escapes of quoted text.
+using System.Text;
+
+static class Orders
+{
+    static ulong Next(mut ulong x) { x = unchecked(x * 6364136223846793005UL + 1442695040888963407UL); return x >> 33; }
+
+    /// One of several shapes of input: random, few different values, sorted, reversed, saw, organ pipe, nearly sorted, all equal.
+    public static List<long> Make(int shape, int count, ulong seed)
+    {
+        var list = new List<long>(count);
+        ulong x = seed;
+        for (int i = 0; i < count; i++)
+            list.Add(shape switch
+            {
+                0 => (long)Next(mut x) - 1000000000L, 1 => (long)(Next(mut x) % 5UL), 2 => (long)i, 3 => (long)(count - i), 4 => (long)(i % 37),
+                5 => (long)Math.Min(i, count - i), 6 => (long)(i + (int)(Next(mut x) % 50UL == 0UL ? 100 : 0)), _ => 7L,
+            });
+        return list;
+    }
+
+    public static string Read(string json) { try { return Json.Parse<string>(json)?; } catch (JsonError e) { return $"{e}"; } }
+
+    /// The same numbers by insertion in a tree, which shares no code with the sort.
+    public static List<long> Slow(List<long> items)
+    {
+        var counts = new SortedDictionary<long, int>();
+        foreach (var v in items) counts.GetOrAdd(v, 0)++;
+        var all = new List<long>(items.Count);
+        foreach (var (v, n) in counts) for (int i = 0; i < n; i++) all.Add(v);
+        return all;
+    }
+}
+
+test "numbers of every shape and size are sorted"
+{
+    foreach (var count in new int[] { 0, 1, 2, 3, 4, 5, 7, 8, 9, 31, 32, 33, 34, 63, 64, 65, 127, 128, 129, 1000, 5000 })
+        for (int shape = 0; shape < 8; shape++)
+        {
+            var list = Orders.Make(shape, count, (ulong)(count * 8 + shape));
+            var expected = Orders.Slow(list);
+            list.Sort();
+            if (!list.Equals(expected)) Assert.Fail($"{count} items of shape {shape}");
+        }
+}
+
+test "small lists in every order"
+{
+    for (int code = 0; code < 6561; code++)
+    {
+        var list = new List<long>();
+        for (int i = 0, c = code; i < 8; i++, c /= 3) list.Add((long)(c % 3));
+        var expected = Orders.Slow(list);
+        list.Sort();
+        if (!list.Equals(expected)) Assert.Fail($"code {code}");
+    }
+}
+
+test "other types that sort in place"
+{
+    var bytes = new byte[300];
+    for (int i = 0; i < 300; i++) bytes[i] = (byte)(i * 77 % 256);
+    Array.Sort(mut bytes);
+    for (int i = 1; i < 300; i++) Assert.True(bytes[i - 1] <= bytes[i]);
+    var ends = new List<long> { long.MaxValue, 0L, long.MinValue, -1L };
+    ends.Sort();
+    Assert.Equal($"[{long.MinValue}, -1, 0, {long.MaxValue}]", $"{ends}");
+    var large = new List<ulong> { ulong.MaxValue, 0UL, 1UL << 63 };
+    large.Sort();
+    Assert.Equal($"[0, {1UL << 63}, {ulong.MaxValue}]", $"{large}");
+    var letters = new List<char> { 'z', 'é', 'a', 'ß' };
+    letters.Sort();
+    Assert.Equal("[a, z, ß, é]", $"{letters}");
+    var flags = new List<bool> { true, false, true, false };
+    flags.Sort();
+    Assert.True(!flags[0] && !flags[1] && flags[2] && flags[3]);
+}
+
+test "zeros of both signs keep their order"
+{
+    var list = new List<double> { 1.0, 0.0, -0.0, -1.0, -0.0, 0.0 };
+    list.Sort();
+    Assert.Equal("[-1, 0, -0, -0, 0, 1]", $"{list}");
+}
+
+test "a copied list is independent"
+{
+    var list = new List<int> { 1, 2, 3 };
+    var copy = list.Clone();
+    copy[0] = 9;
+    copy.Add(4);
+    Assert.Equal("[1, 2, 3] [9, 2, 3, 4]", $"{list} {copy}");
+    Assert.Equal(0, new List<int>().Clone().Count);
+}
+
+test "escapes at every position of a text"
+{
+    foreach (var mark in new List<string> { "\"", "\\", "\n", "\r\n", "\t", "\u0001", "\u001f", "\"\"", "é\n" })
+        for (int before = 0; before < 40; before++)
+            for (int after = 0; after < 20; after += 1 + after / 3)
+            {
+                string text = new string('x', before) + mark + new string('é', after);
+                string json = Json.Write(text);
+                string expected = "\"" + new string('x', before) + mark.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t").Replace("\u0001", "\\u0001").Replace("\u001f", "\\u001f") + new string('é', after) + "\"";
+                Assert.Equal(expected, json);
+                Assert.Equal(text, Orders.Read(json));
+            }
+}
