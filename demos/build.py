@@ -24,7 +24,9 @@ def size(name, folder):
 
 def board(to):
     to.mkdir(parents=True)
-    for f in ("index.html", "page.css", "board.bs", "terminal.png", "window.png"): shutil.copy(here / "board" / f, to)
+    for f in ("index.html", "page.css", "terminal.png", "window.png"): shutil.copy(here / "board" / f, to)
+    # Some servers refuse names that they do not know.
+    shutil.copy(here / "board" / "board.bs", to / "board.bs.txt")
     web([here / "board" / "board.bs"], to)
     (to / "module.js").unlink()
     with tempfile.TemporaryDirectory() as t:
