@@ -23,6 +23,8 @@ internal sealed unsafe class Automaton(Search kind)
     /// The automaton cannot tell: use a matcher.
     internal const int Unknown = -2;
 
+    // Added to a state where nothing has begun, so that the search can pass over what no match starts with.
+    private const int Idle = 1 << 30;
     // Entries of the table that are not a state. A negative state means that a match ended before the character.
     private const int New = 0;
     private const int Dead = int.MinValue;
@@ -55,6 +57,8 @@ internal sealed unsafe class Automaton(Search kind)
     private bool _ready;
     private bool _useless;
     private int _failures;
+    // The first state for each thing that can come before, or 0.
+    private int[] _begin = new int[5];
     // One row for each state, which is known by the position of its row. Row 0 is not used.
     private List<int> _table = new();
     private List<State> _states = new();
@@ -116,6 +120,7 @@ internal sealed unsafe class Automaton(Search kind)
         _far.Clear();
         for (int i = 0; i < _classes; i++) _table.Add(New);
         _states.Add(new State(0, 0, 0, false, -1));
+        for (int i = 0; i < 5; i++) _begin[i] = 0;
     }
 
     private static bool Takes(Program program, Step step, int c) => c >= 0 && step.Op switch
@@ -202,7 +207,8 @@ internal sealed unsafe class Automaton(Search kind)
         bool open = state.Open && !matched;
         if (c < 0 || _next.Count == 0 && !open) return matched ? DeadMatch : Dead;
         int next = Intern(Before(c, last), open);
-        return next == 0 ? New : matched ? -next : next;
+        if (next == 0) return New;
+        return matched ? -next : _next.Count == 0 && program.Skips ? next + Idle : next;
     }
 
     /// The entry for a character, from the table or computed. New: there is no room for more states.
@@ -227,9 +233,11 @@ internal sealed unsafe class Automaton(Search kind)
     /// The state before anything is read, after character `c`.
     private mut int Begin(int c, bool last, bool open)
     {
+        int before = Before(c, last);
+        if (_begin[before] != 0) return _begin[before];
         _next.Clear();
         if (!open) _next.Add(0);
-        return Intern(Before(c, last), open);
+        return _begin[before] = Intern(before, open);
     }
 
     private static int CharBefore(string text, int at)
@@ -271,7 +279,8 @@ internal sealed unsafe class Automaton(Search kind)
                     byte b = *p;
                     if (b >= 128) break;
                     next = *(table + row + classes[(int)b]);
-                    if (next <= 0) break;
+                    // Anything but a state where something has begun.
+                    if (unchecked((uint)next - 1u) >= (uint)Idle - 1u) break;
                     row = next;
                     p++;
                 }
@@ -285,8 +294,15 @@ internal sealed unsafe class Automaton(Search kind)
             if (next == Dead) return found;
             if (next < 0) found = at;
             if (next == DeadMatch) return at;
-            row = next < 0 ? -next : next;
             at = after;
+            if (next < Idle) { row = next < 0 ? -next : next; continue; }
+            // Nothing has begun, so nothing was found either.
+            row = next - Idle;
+            int ahead = program.Candidate(text, at);
+            if (ahead < 0) return None;
+            if (ahead == at) continue;
+            at = ahead;
+            if (_edges) { row = Begin(CharBefore(text, at), false, true); if (row == 0) return GiveUp(); }
         }
     }
 

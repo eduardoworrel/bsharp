@@ -42,8 +42,11 @@ internal sealed class Program
     internal bool Backtracks;
     /// Text every match starts with, or empty.
     internal string Prefix = "";
-    /// Bytes a match can start with. Null when it can be empty or start with anything.
-    internal bool[]? First;
+    // The first `_window` bytes of a match: bit N of `_allowed[b]` says that `b` can be byte N of it. 0 when a match can be empty.
+    private int _window;
+    private byte[] _allowed = [];
+    // How far to move when the last byte of the window is this one: to the nearest place where the pattern allows it.
+    private byte[] _skip = [];
     /// Shortest and longest text of each look-behind, in characters, by the step that starts it.
     internal Dictionary<int, (int Min, int Max)> Widths = new();
     private int _marks;
@@ -74,7 +77,7 @@ internal sealed class Program
         Emit(Op.Match, 0, 0);
         Slots = _marks;
         FindPrefix();
-        if (Prefix.Length == 0) FindFirst();
+        if (Prefix.Length == 0) FindWindow();
         // `\G` depends on where the search began, which the states do not know.
         if (!Backtracks && !TooLarge && !Steps.Iter().Any(static s => s.Op == Op.At && s.A == (int)Edge.SearchStart)) Reverse = new Program(tree, parser, Sets);
     }
@@ -83,12 +86,31 @@ internal sealed class Program
 
     // ---- searching without groups ----
 
+    /// Whether `Candidate` can pass over a part of the text.
+    internal bool Skips => _window > 0 || Prefix.Length > 0;
+
     /// First position from `at` where a match could start, or -1.
-    internal int Candidate(string text, int at)
+    internal unsafe int Candidate(string text, int at)
     {
         if (Prefix.Length > 0) return StringOps.IndexOf(text, Prefix, at);
-        if (First is { } first) { int p = at; while (p < text.Length && !first[(int)text[p]]) p++; return p < text.Length ? p : -1; }
-        return at;
+        if (_window == 0) return at;
+        byte* bytes = StringOps.Data(Utf8.View(text));
+        byte* skip = StringOps.Data(_skip);
+        byte* allowed = StringOps.Data(_allowed);
+        // The last byte of the window.
+        int last = _window - 1;
+        byte* p = bytes + at + last;
+        byte* end = bytes + text.Length;
+        while (p < end)
+        {
+            byte n = skip[(int)*p];
+            if (n != 0) { p += n; continue; }
+            int k = last;
+            while (k > 0 && ((int)allowed[(int)*(p - k)] >> (last - k) & 1) != 0) k--;
+            if (k == 0) return (int)(p - bytes) - last;
+            p++;
+        }
+        return -1;
     }
 
     /// Where a search for any match stopped, `Automaton.None`, or `Automaton.Unknown` when only a matcher can tell.
@@ -253,35 +275,64 @@ internal sealed class Program
         Prefix = text.ToString();
     }
 
-    private mut void FindFirst()
+    /// Which bytes can come first, second and so on in a match, while every way through the pattern still needs more.
+    private mut void FindWindow()
     {
         if (TooLarge) return;
-        var first = new bool[256];
-        var seen = new bool[Steps.Count];
-        var todo = new List<int> { 0 };
-        while (todo.Pop() is Some(var at))
+        var allowed = new byte[256];
+        int size = 0;
+        var seen = new int[Steps.Count + 1];
+        var now = new List<int> { 0 };
+        while (size < 8)
         {
-            if (seen[at]) continue;
-            seen[at] = true;
-            var step = Steps[at];
-            switch (step.Op)
+            int bit = 1 << size;
+            bool wide = false;
+            var next = new List<int>();
+            while (now.Pop() is Some(var at))
             {
-                case Op.Letter: first[LeadByte(step.A)] = true; break;
-                case Op.FoldLetter:
-                    for (int c = 0; c < 128; c++) if (CharSet.Fold(c) == step.A) first[c] = true;
-                    for (int c = 128; c < 256; c++) first[c] = true;
-                    break;
-                case Op.Set:
-                    for (int c = 0; c < 128; c++) if (Sets[step.A].Contains(c)) first[c] = true;
-                    for (int c = 128; c < 256; c++) first[c] = true;
-                    break;
-                case Op.Split: todo.Add(step.A); todo.Add(step.B); break;
-                case Op.Jump: todo.Add(step.A); break;
-                case Op.Save or Op.At or Op.Mark or Op.Close: todo.Add(at + 1); break;
-                default: return;
+                if (seen[at] == size + 1) continue;
+                seen[at] = size + 1;
+                var step = Steps[at];
+                switch (step.Op)
+                {
+                    case Op.Letter:
+                        allowed[LeadByte(step.A)] |= (byte)bit;
+                        wide |= step.A >= 128;
+                        next.Add(at + 1);
+                        break;
+                    case Op.FoldLetter or Op.Set:
+                        for (int c = 0; c < 128; c++) if (step.Op == Op.Set ? Sets[step.A].Contains(c) : CharSet.Fold(c) == step.A) allowed[c] |= (byte)bit;
+                        // Some letters of other alphabets are a `k`, an `s` or an `i` without case.
+                        if (step.Op == Op.Set ? Sets[step.A].OnlyAscii : step.A < 128 && step.A != 'k' && step.A != 's' && step.A != 'i') { next.Add(at + 1); break; }
+                        for (int c = 128; c < 256; c++) allowed[c] |= (byte)bit;
+                        wide = true;
+                        break;
+                    case Op.Split: now.Add(step.A); now.Add(step.B); break;
+                    case Op.Jump: now.Add(step.A); break;
+                    case Op.Save or Op.At or Op.Mark or Op.Close: now.Add(at + 1); break;
+                    default: Look(move allowed, size); return;
+                }
             }
+            size++;
+            // The next character begins at a byte that depends on this one.
+            if (wide) break;
+            now = move next;
         }
-        First = move first;
+        Look(move allowed, size);
+    }
+
+    private mut void Look(move byte[] allowed, int size)
+    {
+        if (size == 0) return;
+        _window = size;
+        _skip = new byte[256];
+        for (int c = 0; c < 256; c++)
+        {
+            int n = 0;
+            while (n < size && ((int)allowed[c] >> (size - 1 - n) & 1) == 0) n++;
+            _skip[c] = (byte)n;
+        }
+        _allowed = move allowed;
     }
     private static int LeadByte(int c) => c < 0x80 ? c : c < 0x800 ? 0xc0 | c >> 6 : c < 0x10000 ? 0xe0 | c >> 12 : 0xf0 | c >> 18;
 }

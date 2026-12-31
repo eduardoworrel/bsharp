@@ -53,6 +53,9 @@ internal sealed class CharSet
         for (int c = 64; c < 128; c++) if (Find(c)) _high |= 1UL << (c - 64);
     }
 
+    /// True when no character after ASCII is in the set for sure.
+    internal bool OnlyAscii => !Negated && !FoldCase && Categories == 0u && Ranges.Iter().All(static r => r.High < 128);
+
     internal bool Contains(int c) => c < 64 ? (_low >> c & 1UL) != 0UL : c < 128 ? (_high >> (c - 64) & 1UL) != 0UL : Find(c);
 
     private bool Find(int c)
