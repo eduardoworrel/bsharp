@@ -48,7 +48,7 @@ Measured on 2026-12-31, Linux 6.18.44-fc-v5796 x86_64, Intel(R) Xeon(R) Processo
 
 ## Reading the numbers
 
-- **Score and p99 are a tie.** The three medians differ by less than the runs of one entry do. The test asks for about 600 payments a second at most, which none of the entries finds hard, and it scores nothing faster than 11 ms except for a small bonus. It does not say which one is faster.
+- **Score and p99 are a tie.** The three medians differ by less than the runs of one entry do. The test asks for about 600 payments a second at most and never looks for the limit of an entry, and each millisecond under 11 is worth 2% of the profit. It does not say which language is faster.
 - **The B# containers use 44% less processor time than the C# ones** for the same payments, and answer the median request a little sooner. In both measures every run of B# was better than every run of C#.
 - **They use a quarter less memory**, and here B# is far from the best: Blood needs less than a third of what B# does.
 - **C# failed to process payments in one of the three runs**: 7,586, which is why its lowest score is so far down. B# and Blood processed all of them in every run. We did not find out why, and three runs are too few to say how often it happens. In the official final the C# entry lost none.
