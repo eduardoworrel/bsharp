@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 
 // The same checks run on the real disk and on the one in memory, so the double cannot drift from the real thing.
 static string Say(Result<Unit, IoError> r) => r.IsOk ? "ok" : $"{r.Error.Kind}";
@@ -219,4 +220,45 @@ test "paths"
         Assert.Equal<string>(windows ? "//server/share/c" : "/server/share/c", Path.Normalize("//server/share/b/../c"));
         Assert.Equal<string>(windows ? "x.txt" : "C:\\a\\x.txt", Path.GetFileName("C:\\a\\x.txt"));
     }
+}
+
+/// Gives a few bytes at a time, so that lines cross the end of a read.
+sealed class Trickle(move byte[] data, int step) : Stream
+{
+    private readonly byte[] _data = move data;
+    private int _at;
+    public override mut int Read(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        int n = Math.Min(Math.Min(count, step), _data.Length - _at);
+        Bytes.Copy(_data, _at, mut buffer, offset, n);
+        _at += n;
+        return n;
+    }
+    public override mut void Write(byte[] data, int offset, int count) fails IoError { }
+}
+
+static string LinesOf(string text, int step)
+{
+    try
+    {
+        var lines = new LineReader<Trickle>(new Trickle(Utf8.GetBytes(text), step));
+        var all = new StringBuilder();
+        while (lines.Read()?) all.Append($"[{lines.Line}]");
+        Assert.False(lines.Read()?);
+        return all.ToString();
+    }
+    catch (IoError e) { return $"{e}"; }
+}
+
+test "a stream is read line by line"
+{
+    foreach (int step in new[] { 1, 3, 100 })
+    {
+        Assert.Equal("[one][][três][last]", LinesOf("one\r\n\ntrês\nlast", step));
+        Assert.Equal("[one][\r]", LinesOf("one\n\r\r\n", step));
+        Assert.Equal("[]", LinesOf("\n", step));
+        Assert.Equal("", LinesOf("", step));
+    }
+    string big = "x".Repeat(200000);
+    Assert.Equal($"[{big}][{big}][end]", LinesOf($"{big}\n{big}\nend", 70000));
 }
