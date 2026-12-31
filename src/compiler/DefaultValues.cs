@@ -102,6 +102,8 @@ public sealed partial class Lowering
         if (code.ContainingAssembly?.Name == "bsharp.core" || !visited.Add(code)) return found;
         foreach (var r in code.DeclaringSyntaxReferences)
         {
+            // The bridge to .NET, which the compiler writes, fills its places before it hands them over.
+            if (r.SyntaxTree.FilePath == "<.NET>") continue;
             var syntax = r.GetSyntax();
             var roots = code is IMethodSymbol ? [syntax] : syntax.DescendantNodes(n => n == syntax || n is not TypeDeclarationSyntax).Where(n => n is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax or VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax } } or ArrowExpressionClauseSyntax { Parent: BasePropertyDeclarationSyntax });
             foreach (var root in roots)
