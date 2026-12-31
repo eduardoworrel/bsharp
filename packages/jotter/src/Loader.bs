@@ -1,0 +1,315 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter.Linq;
+
+using System.Collections.Generic;
+using System.Text;
+
+/// Reads plain, correct JSON in one go. It gives up at anything else, without saying why: then the document is read again token by token, which accepts
+/// the extensions of the original and knows how to say what is wrong. So each rule and each message exists once.
+internal struct Quick
+{
+    internal view string Json;
+    internal int At;
+
+    internal Quick(view string json) { Json = json; }
+
+    /// The next byte that is not white space; 0 at the end.
+    internal mut byte Look()
+    {
+        int at = At;
+        while (at < Json.Length)
+        {
+            byte c = Json[at];
+            if (c > 32) { At = at; return c; }
+            if (c != 32 && c != 10 && c != 13 && c != 9) break;
+            at++;
+        }
+        At = at;
+        return 0;
+    }
+
+    /// Text at the quote where it is, with its escapes undone. False to give up.
+    internal mut bool Text(mut string text)
+    {
+        int from = At + 1;
+        int end = JsonText.PlainEnd(Json, from);
+        if (end >= Json.Length) return false;
+        if (Json[end] == 34) { text = Json.Slice(from, end - from).Clone(); At = end + 1; return true; }
+        bool escaped = false;
+        end = Lexer.TextEnd(Json, end, 34, mut escaped);
+        if (end < 0) return false;
+        int bad = -1;
+        text = Lexer.Decode(Json.Slice(from, end - from), mut bad);
+        At = end + 1;
+        return bad < 0;
+    }
+
+    internal mut bool Word(string word)
+    {
+        if (Json.Length - At < word.Length) return false;
+        for (int i = 1; i < word.Length; i++) if (Json[At + i] != word[i]) return false;
+        At += word.Length;
+        return At >= Json.Length || Json[At] is 44 or 93 or 125 or 32 or 10 or 13 or 9;
+    }
+
+    internal mut NumberKind Number(mut long whole, mut double real)
+    {
+        int first = At;
+        if (Json[first] == 45) first++;
+        int at = first;
+        long value = 0;
+        while (at < Json.Length && at - first < 18 && Json[at] >= 48 && Json[at] <= 57) { value = unchecked(value * 10 + (Json[at] - 48)); at++; }
+        int digits = at - first;
+        byte next = at < Json.Length ? Json[at] : (byte)44;
+        if (digits == 0 || digits > 1 && Json[first] == 48) return NumberKind.Bad;
+        if (next is 44 or 93 or 125 or 32 or 10 or 13 or 9) { whole = first > At ? -value : value; At = at; return NumberKind.Integer; }
+        if (next == 46)
+        {
+            int end = JsonText.ReadDouble(Json, At, mut real);
+            if (end >= 0 && (end == Json.Length || Json[end] is 44 or 93 or 125 or 32 or 10 or 13 or 9)) { At = end; return NumberKind.Float; }
+        }
+        int last = Lexer.NumberEnd(Json, At);
+        if (last < Json.Length && !Lexer.EndsNumber(Json, last)) return NumberKind.Bad;
+        var kind = Lexer.ReadNumber(Json.Slice(At, last - At), mut whole, mut real);
+        if (kind != NumberKind.Big) At = last;
+        return kind;
+    }
+}
+
+/// Builds a tree with `Quick`. Null is giving up.
+internal struct QuickTree
+{
+    private Quick _q;
+    private view JsonLoadSettings _settings;
+    private int _depth;
+
+    internal QuickTree(view string json, view JsonLoadSettings settings) { _q = new Quick(json); _settings = settings; }
+
+    internal mut JToken? Document()
+    {
+        JToken? t = Value();
+        return t != null && _q.Look() == 0 && _q.At >= _q.Json.Length ? move t : null;
+    }
+
+    private mut JToken? Value()
+    {
+        byte c = _q.Look();
+        switch ((char)c)
+        {
+            case '"':
+            {
+                string text = "";
+                if (!_q.Text(mut text)) return null;
+                if (_settings.DateParseHandling == DateParseHandling.DateTime && Lexer.Date(text) is DateTime d) return new JValue(d);
+                return JValue.Own(move text);
+            }
+            case '{': return Object();
+            case '[': return Array();
+            case 't': return _q.Word("true") ? new JValue(true) : null;
+            case 'f': return _q.Word("false") ? new JValue(false) : null;
+            case 'n': return _q.Word("null") ? new JValue() : null;
+        }
+        if (c != 45 && (c < 48 || c > 57)) return null;
+        long whole = 0;
+        double real = 0.0;
+        int start = _q.At;
+        var kind = _q.Number(mut whole, mut real);
+        if (kind == NumberKind.Integer) return new JValue(whole);
+        if (kind != NumberKind.Float) return null;
+        if (_settings.FloatParseHandling != FloatParseHandling.Decimal) return new JValue(real);
+        var exact = decimal.Parse(_q.Json.Slice(start, _q.At - start));
+        return exact.IsOk ? new JValue(exact.Value) : null;
+    }
+
+    private mut JToken? Object()
+    {
+        if (++_depth > _settings.MaxDepth) return null;
+        _q.At++;
+        var o = new JObject();
+        byte c = _q.Look();
+        if (c == '}') { _q.At++; _depth--; return o; }
+        while (true)
+        {
+            string name = "";
+            if (c != '"' || !_q.Text(mut name) || _q.Look() != ':') return null;
+            _q.At++;
+            JToken? value = Value();
+            if (value == null) return null;
+            int before = o.Find(name);
+            if (before < 0) o.Append(move name, move value);
+            else if (_settings.DuplicatePropertyNameHandling == DuplicatePropertyNameHandling.Replace) o.EditAt(before) = move value;
+            else if (_settings.DuplicatePropertyNameHandling == DuplicatePropertyNameHandling.Error) return null;
+            c = _q.Look();
+            _q.At++;
+            if (c == '}') { _depth--; return o; }
+            if (c != ',') return null;
+            c = _q.Look();
+        }
+    }
+
+    private mut JToken? Array()
+    {
+        if (++_depth > _settings.MaxDepth) return null;
+        _q.At++;
+        var items = new List<JToken>();
+        if (_q.Look() == ']') { _q.At++; _depth--; return new JArray(); }
+        while (true)
+        {
+            JToken? value = Value();
+            if (value == null) return null;
+            items.Add(move value);
+            byte c = _q.Look();
+            _q.At++;
+            if (c == ']') { _depth--; return new JArray(move items); }
+            if (c != ',') return null;
+        }
+    }
+}
+
+internal static class Loader
+{
+    internal static JToken Parse(string json, JsonLoadSettings settings) fails JsonException
+    {
+        var quick = new QuickTree(json, settings);
+        if (quick.Document() is { } t) return move t;
+        return Slowly(json, settings)?;
+    }
+
+    /// Token by token, with the extensions and the errors.
+    internal static JToken Slowly(string json, JsonLoadSettings settings) fails JsonException
+    {
+        var reader = new JsonTextReader(json) { MaxDepth = settings.MaxDepth, DateParseHandling = settings.DateParseHandling, FloatParseHandling = settings.FloatParseHandling };
+        JToken t = Load(mut reader, settings)?;
+        while (reader.Read()?) { }
+        return t;
+    }
+
+    internal static JToken Load(mut JsonTextReader reader, JsonLoadSettings settings) fails JsonException
+    {
+        while (reader.TokenType is JsonToken.None or JsonToken.Comment) if (!reader.Read()?) fail reader.Error("Error reading JToken from JsonReader.");
+        if (reader.TokenType is JsonToken.PropertyName or JsonToken.EndObject or JsonToken.EndArray)
+            fail reader.Error($"Error reading JToken from JsonReader. Unexpected token: {reader.TokenType}");
+        // Errors name the value where loading began.
+        return Value(mut reader, settings, reader.TokenType == JsonToken.StartObject ? "JObject" : "JArray", true)?;
+    }
+
+    private static JToken Value(mut JsonTextReader reader, JsonLoadSettings settings, string root, bool first = false) fails JsonException
+    {
+        if (reader.TokenType == JsonToken.StartObject)
+        {
+            var o = new JObject();
+            while (true)
+            {
+                Next(mut reader, root, first && o.Count == 0)?;
+                if (reader.TokenType == JsonToken.EndObject) return o;
+                string name = reader.Text.Clone();
+                int before = o.Find(name);
+                if (before >= 0 && settings.DuplicatePropertyNameHandling == DuplicatePropertyNameHandling.Error)
+                    fail reader.Error($"Property with the name '{name}' already exists in the current JSON object.");
+                Next(mut reader, root, false)?;
+                JToken value = Value(mut reader, settings, root)?;
+                if (before < 0) o.Append(move name, move value);
+                else if (settings.DuplicatePropertyNameHandling == DuplicatePropertyNameHandling.Replace) o.EditAt(before) = move value;
+            }
+        }
+        if (reader.TokenType == JsonToken.StartArray)
+        {
+            var a = new JArray();
+            while (true)
+            {
+                Next(mut reader, root, first && a.Count == 0)?;
+                if (reader.TokenType == JsonToken.EndArray) return a;
+                a.Add(Value(mut reader, settings, root)?);
+            }
+        }
+        if (reader.Value is not { } v) return new JValue();
+        if (!settings.AsWritten || reader.TokenType is not (JsonToken.Integer or JsonToken.Float or JsonToken.Boolean)) return move v;
+        if (v.Type == JTokenType.Boolean) return JValue.Written(v, v.AsBool() ?? false ? "true" : "false");
+        return JValue.Written(v, reader.Text);
+    }
+
+    private static void Next(mut JsonTextReader reader, string root, bool first) fails JsonException
+    {
+        do
+        {
+            first = first && reader.TokenType != JsonToken.Comment;
+            if (!reader.Read()?) fail reader.Error(first ? $"Error reading {root} from JsonReader." : $"Unexpected end of content while loading {root}.");
+        } while (reader.TokenType == JsonToken.Comment);
+    }
+
+    internal static JObject Object(move JToken t, string json) fails JsonException
+    {
+        if (t is not JObject) fail NotA(t, json, "JObject", "an object");
+        return AsObject(move t);
+    }
+    internal static JArray Array(move JToken t, string json) fails JsonException
+    {
+        if (t is not JArray) fail NotA(t, json, "JArray", "an array");
+        return AsArray(move t);
+    }
+    private static JsonException NotA(JToken t, string json, string type, string what)
+    {
+        var reader = new JsonTextReader(json);
+        while (reader.TokenType is JsonToken.None or JsonToken.Comment) if (!(reader.Read() ?? false)) break;
+        string found = reader.TokenType == JsonToken.None ? $"{t.Type}" : $"{reader.TokenType}";
+        return reader.Error($"Error reading {type} from JsonReader. Current JsonReader item is not {what}: {found}");
+    }
+
+    internal static JObject AsObject(move JToken t) => (JObject)(move t);
+    internal static JArray AsArray(move JToken t) => (JArray)(move t);
+}
+
+/// A tree as a member of a derived type, for any reader and writer of shapes.
+internal static class ShapeOfTree
+{
+    internal static void Write<W>(JToken t, mut W writer) where W : IShapeWriter
+    {
+        switch (t)
+        {
+            case JObject o:
+                writer.BeginMap(o.Count);
+                foreach (var p in o) { writer.Entry(); writer.Text(p.Name); Write(p.Value, mut writer); }
+                writer.EndMap();
+                break;
+            case JArray a:
+                writer.BeginSequence(a.Count);
+                foreach (var item in a) { writer.Item(); Write(item, mut writer); }
+                writer.EndSequence();
+                break;
+            case JValue v:
+                switch (v.Type)
+                {
+                    case JTokenType.Null or JTokenType.Undefined: writer.Null(); break;
+                    case JTokenType.Boolean: writer.Bool(v.AsBool() ?? false); break;
+                    case JTokenType.Integer: if (v.IsWhole) writer.Int(v.AsInt64() ?? 0L); else writer.Number(v.Raw); break;
+                    case JTokenType.Float: if (v.Raw.Length > 0) writer.Number(v.Raw); else writer.Float(v.AsDouble() ?? 0.0); break;
+                    default: writer.Text(v.Raw); break;
+                }
+                break;
+        }
+    }
+
+    internal static JToken Read<R, [Owned] E>(mut R reader) fails E where R : IShapeReader<E>
+    {
+        switch (reader.Peek())
+        {
+            case ShapeKind.Optional: _ = reader.ReadNull()?; return new JValue();
+            case ShapeKind.Bool: return new JValue(reader.ReadBool()?);
+            case ShapeKind.Int: return new JValue(reader.ReadInt(long.MinValue, long.MaxValue)?);
+            case ShapeKind.UInt: return new JValue(reader.ReadUInt(ulong.MaxValue)?);
+            case ShapeKind.Float: return new JValue(reader.ReadFloat()?);
+            case ShapeKind.Text: return JValue.Own(reader.ReadText()?);
+            case ShapeKind.Sequence:
+                var a = new JArray();
+                reader.BeginSequence()?;
+                while (reader.NextItem()?) a.Add(Read<R, E>(mut reader)?);
+                return a;
+            case ShapeKind.Map:
+                var o = new JObject();
+                reader.BeginMap()?;
+                while (reader.NextEntry()?) { string name = reader.ReadText()?; o[name] = Read<R, E>(mut reader)?; }
+                return o;
+            default: fail reader.Invalid(Shape.Of<JToken>(), "any value cannot be read from here");
+        }
+    }
+}

@@ -1,0 +1,513 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter.Linq;
+
+using System.Collections.Generic;
+using System.Text;
+using System.Runtime.CompilerServices;
+
+public enum JTokenType { None, Object, Array, Comment, Integer, Float, String, Boolean, Null, Undefined, Date, Raw, Bytes, Guid, TimeSpan }
+
+/// Any JSON: a `JObject`, a `JArray` or a `JValue`. A tree owns its parts, so a token has no `Parent`, and the same token is never in two places.
+///
+/// Asking a token for what its kind does not have, such as a name to a number, gives nothing; changing it in that way is a bug and ends the program.
+[Shape(ShapeKind.Record)]
+public abstract class JToken : IShaped<JToken>, IEquatable<JToken>, ICloneable<JToken>
+{
+    public abstract JTokenType Type { get; }
+    public virtual bool HasValues => false;
+    /// Children of an object or array.
+    public virtual int Count => 0;
+
+    /// The value of a property, or null if there is none. Setting it replaces the value or adds the property; null is written as JSON's `null`.
+    public virtual JToken? this[string name] { get => null; set { Wrong("child value"); } }
+    /// The item of an array, or null outside of it.
+    public virtual JToken? this[int index] { get => null; set { Wrong("child value"); } }
+
+    /// The child, to change it in place: `order.Edit("lines").Edit(0)["count"] = 3;`. One that does not exist ends the program.
+    public virtual mut ref JToken Edit(string name) { Wrong("child value"); return ref Edit(name); }
+    public virtual mut ref JToken Edit(int index) { Wrong("child value"); return ref Edit(index); }
+    /// Adds an item to an array.
+    public virtual mut void Add(move JToken item) { Wrong("child value"); }
+    /// Adds a property to an object. One with the same name ends the program.
+    public virtual mut void Add(string name, move JToken value) { Wrong("child value"); }
+    /// Takes a property out of an object. False if there was none.
+    public virtual mut bool Remove(string name) => false;
+    /// Takes an item out of an array.
+    public virtual mut void RemoveAt(int index) { Wrong("child value"); }
+    public virtual mut void RemoveAll() { }
+    /// Puts the content of another object or array into this one.
+    public virtual mut void Merge(JToken content, JsonMergeSettings settings) { }
+    public mut void Merge(JToken content) => Merge(content, new JsonMergeSettings());
+
+    private void Wrong(string what) { Assert.Fail($"Cannot access {what} on {KindName}."); }
+    internal string KindName => Type switch { JTokenType.Object => "JObject", JTokenType.Array => "JArray", _ => "JValue" };
+
+    // ---- walking ----
+
+    /// The values of an object or the items of an array.
+    public Seq<view JToken> Children()
+    {
+        if (this is JArray a) { foreach (var item in a) yield return item; }
+        else if (this is JObject o) { foreach (var p in o) yield return p.Value; }
+    }
+    /// Everything inside, in the order of the document, without the token itself.
+    public Seq<view JToken> Descendants()
+    {
+        foreach (var c in Children())
+        {
+            yield return c;
+            foreach (var d in c.Descendants()) yield return d;
+        }
+    }
+    public Seq<view JToken> DescendantsAndSelf()
+    {
+        yield return this;
+        foreach (var d in Descendants()) yield return d;
+    }
+    public view JToken? First => this is JArray a ? a[0] : this is JObject o ? o.ValueAt(0) : null;
+    public view JToken? Last => this is JArray a ? a[a.Count - 1] : this is JObject o ? o.ValueAt(o.Count - 1) : null;
+
+    /// The first token that a JSONPath finds, or null: `SelectToken("$.orders[?(@.total > 10)].id")`.
+    public view JToken? SelectToken(string path) fails JsonException => SelectToken(path, new JsonSelectSettings())?;
+    public view JToken? SelectToken(string path, JsonSelectSettings settings) fails JsonException
+    {
+        var found = SelectTokens(path, settings)?;
+        if (found.Count > 1) fail new JsonException("Path returned multiple tokens.");
+        view JToken? first = null;
+        if (found.Count > 0) first = found[0];
+        return first;
+    }
+    /// Every token that a JSONPath finds.
+    public List<view JToken> SelectTokens(string path) fails JsonException => SelectTokens(path, new JsonSelectSettings())?;
+    public List<view JToken> SelectTokens(string path, JsonSelectSettings settings) fails JsonException
+    {
+        var query = JsonPath.JPath.Parse(path)?;
+        return query.Evaluate(this, this, settings)?;
+    }
+
+    // ---- text ----
+
+    public static JToken Parse(string json) fails JsonException => Parse(json, new JsonLoadSettings())?;
+    public static JToken Parse(string json, JsonLoadSettings settings) fails JsonException => Loader.Parse(json, settings)?;
+    /// Reads the token where the reader is, or the next one.
+    public static JToken Load(mut JsonTextReader reader) fails JsonException => Loader.Load(mut reader, new JsonLoadSettings())?;
+    public static JToken Load(mut JsonTextReader reader, JsonLoadSettings settings) fails JsonException => Loader.Load(mut reader, settings)?;
+    public static JToken ReadFrom(mut JsonTextReader reader) fails JsonException => Loader.Load(mut reader, new JsonLoadSettings())?;
+
+    public abstract void WriteTo(mut JsonTextWriter writer);
+    public string ToString(Formatting formatting)
+    {
+        var w = new JsonTextWriter { Formatting = formatting };
+        WriteTo(mut w);
+        return w.Finish();
+    }
+    /// Indented JSON; the text itself for a `JValue`.
+    public override string ToString() => ToString(Formatting.Indented);
+
+    // ---- copies and comparisons ----
+
+    public abstract JToken DeepClone();
+    public JToken Clone() => DeepClone();
+    /// The same values; the order of properties does not matter. An integer and a number with a fraction are different.
+    public static bool DeepEquals(JToken? a, JToken? b) => a == null ? b == null : b != null && a.DeepEquals(b);
+    internal abstract bool DeepEquals(JToken other);
+    public bool Equals(JToken other) => DeepEquals(other);
+
+    // ---- types ----
+
+    /// The value of a type as a tree, with no text in between.
+    public static JToken FromObject<[Derives(typeof(Json))] T>(T value) => FromObject(value, new JsonSerializerSettings());
+    public static JToken FromObject<[Derives(typeof(Json))] T>(T value, JsonSerializerSettings settings)
+    {
+        var w = new ShapeWriter<TreeSink>(new TreeSink(), settings);
+        Shape.Write(value, mut w);
+        return Memory.Replace(mut w.To.Root, null) ?? new JValue();
+    }
+    /// Reads the tree into a type.
+    public T ToObject<[Derives(typeof(Json))] T>() fails JsonException => ToObject<T>(new JsonSerializerSettings())?;
+    public T ToObject<[Derives(typeof(Json))] T>(JsonSerializerSettings settings) fails JsonException
+    {
+        var r = new TreeReader(this, settings);
+        return Shape.Read<T, TreeReader, JsonException>(mut r)?;
+    }
+    /// A property or item as a type.
+    public T Value<[Derives(typeof(Json))] T>(string name) fails JsonException
+    {
+        if (this[name] is { } v) return v.ToObject<T>()?;
+        fail new JsonException($"Property '{name}' does not exist on {KindName}.");
+    }
+    public T Value<[Derives(typeof(Json))] T>(int index) fails JsonException
+    {
+        if (this[index] is { } v) return v.ToObject<T>()?;
+        fail new JsonException($"Index {index} outside the bounds of {KindName}.");
+    }
+
+    public static implicit operator JToken(bool v) => new JValue(v);
+    public static implicit operator JToken(int v) => new JValue((long)v);
+    public static implicit operator JToken(long v) => new JValue(v);
+    public static implicit operator JToken(ulong v) => new JValue(v);
+    public static implicit operator JToken(double v) => new JValue(v);
+    public static implicit operator JToken(decimal v) => new JValue(v);
+    public static implicit operator JToken(string? v) => v == null ? new JValue() : new JValue(v);
+    public static implicit operator JToken(DateTime v) => new JValue(v);
+    public static implicit operator JToken(TimeSpan v) => new JValue(v);
+    public static implicit operator JToken(Guid v) => new JValue(v);
+    public static implicit operator JToken(byte[] v) => new JValue(v);
+    public static implicit operator JToken(int? v) => v is int x ? new JValue((long)x) : new JValue();
+    public static implicit operator JToken(long? v) => v is long x ? new JValue(x) : new JValue();
+    public static implicit operator JToken(double? v) => v is double x ? new JValue(x) : new JValue();
+    public static implicit operator JToken(bool? v) => v is bool x ? new JValue(x) : new JValue();
+
+    // A cast that cannot be done ends the program, as in the original it throws. `Value<T>` and `ToObject<T>` give an error to handle.
+    public static explicit operator bool(JToken t) => t.Scalar("Boolean").AsBool() ?? t.Cannot<bool>("Boolean");
+    public static explicit operator int(JToken t) => t.Scalar("Int32").AsInt32() ?? t.Cannot<int>("Int32");
+    public static explicit operator long(JToken t) => t.Scalar("Int64").AsInt64() ?? t.Cannot<long>("Int64");
+    public static explicit operator ulong(JToken t) => t.Scalar("UInt64").AsUInt64() ?? t.Cannot<ulong>("UInt64");
+    public static explicit operator double(JToken t) => t.Scalar("Double").AsDouble() ?? t.Cannot<double>("Double");
+    public static explicit operator decimal(JToken t) => t.Scalar("Decimal").AsDecimal() ?? t.Cannot<decimal>("Decimal");
+    public static explicit operator DateTime(JToken t) => t.Scalar("DateTime").AsDateTime() ?? t.Cannot<DateTime>("DateTime");
+    public static explicit operator TimeSpan(JToken t) => t.Scalar("TimeSpan").AsTimeSpan() ?? t.Cannot<TimeSpan>("TimeSpan");
+    public static explicit operator Guid(JToken t) => t.Scalar("Guid").AsGuid() ?? t.Cannot<Guid>("Guid");
+    public static explicit operator bool?(JToken? t) => t == null || t.IsNothing ? null : (bool)t;
+    public static explicit operator int?(JToken? t) => t == null || t.IsNothing ? null : (int)t;
+    public static explicit operator long?(JToken? t) => t == null || t.IsNothing ? null : (long)t;
+    public static explicit operator double?(JToken? t) => t == null || t.IsNothing ? null : (double)t;
+    public static explicit operator decimal?(JToken? t) => t == null || t.IsNothing ? null : (decimal)t;
+    public static explicit operator DateTime?(JToken? t) => t == null || t.IsNothing ? null : (DateTime)t;
+    public static explicit operator string?(JToken? t) => t == null || t.IsNothing ? null : t.Scalar("String").AsText();
+    public static explicit operator byte[]?(JToken? t)
+    {
+        if (t == null || t.IsNothing) return null;
+        byte[]? bytes = t.Scalar("byte array").AsBytes();
+        if (bytes == null) t.Cannot<int>("byte array");
+        return bytes;
+    }
+
+    internal bool IsNothing => Type is JTokenType.Null or JTokenType.Undefined;
+    private view JValue Scalar(string to)
+    {
+        if (this is JValue v) return v;
+        Cannot<int>(to);
+        return Scalar(to);
+    }
+    private T Cannot<T>(string to) where T : struct { Assert.Fail($"Can not convert {Type} to {to}."); return default; }
+
+    // ---- as a member of a derived type ----
+
+    void IShaped<JToken>.WriteShape<W>(mut W writer) => ShapeOfTree.Write(this, mut writer);
+    static JToken IShaped<JToken>.ReadShape<R, E>(mut R reader) fails E => ShapeOfTree.Read<R, E>(mut reader)?;
+}
+
+/// Something with a name in a `JObject`.
+public struct JProperty
+{
+    public string Name { get; }
+    public JToken Value;
+    public JProperty(string name, move JToken value) { Name = name.Clone(); Value = move value; }
+    internal JProperty(move string name, move JToken value, bool owned) { Name = move name; Value = move value; }
+}
+
+/// A JSON object. Properties keep their order.
+[Shape(ShapeKind.Map)]
+public sealed class JObject : JToken, IShaped<JObject>, ICloneable<JObject>, IEnumerable<view JProperty>
+{
+    private List<JProperty> _items = new();
+    // Positions by the hash of the name, once there are more than a few: 0 is free, otherwise the position plus one. Its size is a power of two.
+    private int[] _index = [];
+    private const int Few = 8;
+
+    public JObject() { }
+    public JObject(move params JProperty[] properties) { foreach (var p in properties) if (Find(p.Name) >= 0) Duplicate(p.Name); _items.AddRange((move properties).Drain()); Rebuild(); }
+
+    public override JTokenType Type => JTokenType.Object;
+    public override int Count => _items.Count;
+    public override bool HasValues => _items.Count > 0;
+
+    private static ulong Mixed(string name) { ulong h = name.Hash(); return h ^ h >> 32; }
+
+    internal int Find(string name)
+    {
+        if (_index.Length == 0)
+        {
+            for (int i = 0; i < _items.Count; i++) if (_items[i].Name == name) return i;
+            return -1;
+        }
+        int mask = _index.Length - 1;
+        for (int at = (int)(Mixed(name) & (ulong)mask); ; at = at + 1 & mask)
+        {
+            int e = _index[at];
+            if (e == 0) return -1;
+            if (_items[e - 1].Name == name) return e - 1;
+        }
+    }
+    private mut void Index(int i)
+    {
+        int mask = _index.Length - 1;
+        int at = (int)(Mixed(_items[i].Name) & (ulong)mask);
+        while (_index[at] != 0) at = at + 1 & mask;
+        _index[at] = i + 1;
+    }
+    private mut void Rebuild()
+    {
+        if (_items.Count <= Few) { _index = []; return; }
+        int size = 16;
+        while (size < _items.Count * 2) size *= 2;
+        _index = new int[size];
+        for (int i = 0; i < _items.Count; i++) Index(i);
+    }
+    internal mut void Append(move string name, move JToken value)
+    {
+        _items.Add(new JProperty(move name, move value, true));
+        if (_items.Count <= Few) return;
+        if (_items.Count * 2 > _index.Length) Rebuild(); else Index(_items.Count - 1);
+    }
+
+    internal view JToken? ValueAt(int i) => i >= 0 && i < _items.Count ? _items[i].Value : null;
+    internal mut ref JToken EditAt(int i) => ref _items[i].Value;
+    internal view JProperty At(int i) => _items[i];
+
+    public override JToken? this[string name]
+    {
+        get { int i = Find(name); return i < 0 ? null : _items[i].Value; }
+        set
+        {
+            JToken v = value == null ? new JValue() : move value;
+            int i = Find(name);
+            if (i < 0) Append(name.Clone(), move v); else _items[i].Value = move v;
+        }
+    }
+    public override mut ref JToken Edit(string name)
+    {
+        int i = Find(name);
+        if (i < 0) Assert.Fail($"Property '{name}' does not exist on JObject.");
+        return ref _items[i].Value;
+    }
+
+    public bool ContainsKey(string name) => Find(name) >= 0;
+    public view JToken? GetValue(string name) => this[name];
+    /// The exact name wins over one that differs in upper and lower case.
+    public view JToken? GetValue(string name, StringComparison comparison)
+    {
+        int i = Find(name, comparison);
+        return i < 0 ? null : _items[i].Value;
+    }
+    internal int Find(string name, StringComparison comparison)
+    {
+        int found = Find(name);
+        if (found >= 0 || comparison == StringComparison.Ordinal) return found;
+        for (int i = 0; i < _items.Count; i++) if (_items[i].Name.EqualsIgnoreCase(name)) return i;
+        return -1;
+    }
+    public Option<view JProperty> Property(string name)
+    {
+        int i = Find(name);
+        if (i < 0) return Option<view JProperty>.None;
+        return Option<view JProperty>.Some(_items[i]);
+    }
+    public Seq<view JProperty> Properties() => _items.Iter();
+    public Seq<view JToken> PropertyValues() => Children();
+    public ListEnumerator<JProperty> GetEnumerator() => _items.GetEnumerator();
+    public Seq<view JProperty> Iter() => _items.Iter();
+
+    private void Duplicate(string name) { Assert.Fail($"Can not add property {name} to JObject. Property with the same name already exists on object."); }
+
+    public override mut void Add(string name, move JToken value)
+    {
+        if (Find(name) >= 0) Duplicate(name);
+        Append(name.Clone(), move value);
+    }
+    public mut void Add(move JProperty property)
+    {
+        if (Find(property.Name) >= 0) Duplicate(property.Name);
+        _items.Add(move property);
+        Rebuild();
+    }
+    /// False, and nothing changes, if the name is already there.
+    public mut bool TryAdd(string name, move JToken value)
+    {
+        if (Find(name) >= 0) return false;
+        Append(name.Clone(), move value);
+        return true;
+    }
+    public override mut bool Remove(string name)
+    {
+        int i = Find(name);
+        if (i < 0) return false;
+        _items.RemoveAt(i);
+        Rebuild();
+        return true;
+    }
+    public override mut void RemoveAll() { _items.Clear(); _index = []; }
+
+    public new static JObject Parse(string json) fails JsonException => Parse(json, new JsonLoadSettings())?;
+    public new static JObject Parse(string json, JsonLoadSettings settings) fails JsonException => Loader.Object(Loader.Parse(json, settings)?, json)?;
+    public new static JObject Load(mut JsonTextReader reader) fails JsonException => Loader.Object(Loader.Load(mut reader, new JsonLoadSettings())?, "")?;
+    public new static JObject FromObject<[Derives(typeof(Json))] T>(T value) => FromObject(value, new JsonSerializerSettings());
+    /// A value that is not an object in JSON ends the program.
+    public new static JObject FromObject<[Derives(typeof(Json))] T>(T value, JsonSerializerSettings settings)
+    {
+        JToken t = JToken.FromObject(value, settings);
+        if (t is not JObject) Assert.Fail($"Object serialized to {t.Type}. JObject instance expected.");
+        return Loader.AsObject(move t);
+    }
+
+    public override void WriteTo(mut JsonTextWriter writer)
+    {
+        writer.WriteStartObject();
+        foreach (var p in _items) { writer.WritePropertyName(p.Name); p.Value.WriteTo(mut writer); }
+        writer.WriteEndObject();
+    }
+
+    public override JToken DeepClone() => Clone();
+    public new JObject Clone()
+    {
+        var o = new JObject();
+        o._items.Reserve(_items.Count);
+        foreach (var p in _items) o._items.Add(new JProperty(p.Name, p.Value.DeepClone()));
+        o._index = _index.Clone();
+        return o;
+    }
+
+    internal override bool DeepEquals(JToken other)
+    {
+        if (other is not JObject o || o.Count != Count) return false;
+        for (int i = 0; i < _items.Count; i++)
+        {
+            // Usually both have the same order.
+            view string name = _items[i].Name;
+            int j = o._items[i].Name == name ? i : o.Find(name);
+            if (j < 0 || !_items[i].Value.DeepEquals(o._items[j].Value)) return false;
+        }
+        return true;
+    }
+
+    public override mut void Merge(JToken content, JsonMergeSettings settings)
+    {
+        if (content is not JObject o) return;
+        foreach (var p in o._items)
+        {
+            int i = Find(p.Name, settings.PropertyNameComparison);
+            if (i < 0) { Append(p.Name.Clone(), p.Value.DeepClone()); continue; }
+            if (_items[i].Value is not JValue && _items[i].Value.Type == p.Value.Type) _items[i].Value.Merge(p.Value, settings);
+            else if (!(p.Value.Type == JTokenType.Null) || settings.MergeNullValueHandling == MergeNullValueHandling.Merge) _items[i].Value = p.Value.DeepClone();
+        }
+    }
+
+    void IShaped<JObject>.WriteShape<W>(mut W writer) => ShapeOfTree.Write(this, mut writer);
+    static JObject IShaped<JObject>.ReadShape<R, E>(mut R reader) fails E
+    {
+        JToken t = ShapeOfTree.Read<R, E>(mut reader)?;
+        if (t is not JObject) fail reader.Invalid(Shape.Of<JObject>(), "expected an object");
+        return Loader.AsObject(move t);
+    }
+}
+
+/// A JSON array.
+[Shape(ShapeKind.Sequence)]
+public sealed class JArray : JToken, IShaped<JArray>, ICloneable<JArray>, IEnumerable<view JToken>
+{
+    private List<JToken> _items = new();
+
+    public JArray() { }
+    public JArray(move params JToken[] items) { _items = (move items).Drain().ToList(); }
+    internal JArray(move List<JToken> items) { _items = move items; }
+
+    public override JTokenType Type => JTokenType.Array;
+    public override int Count => _items.Count;
+    public override bool HasValues => _items.Count > 0;
+
+    public override JToken? this[int index]
+    {
+        get => index >= 0 && index < _items.Count ? _items[index] : null;
+        set { _items[index] = value == null ? new JValue() : move value; }
+    }
+    public override mut ref JToken Edit(int index) => ref _items[index];
+    public override mut void Add(move JToken item) { _items.Add(move item); }
+    public mut void Insert(int index, move JToken item) { _items.Insert(index, move item); }
+    public override mut void RemoveAt(int index) { _items.RemoveAt(index); }
+    /// Takes out the first item with the same value.
+    public mut bool Remove(JToken item)
+    {
+        int i = IndexOf(item);
+        if (i < 0) return false;
+        _items.RemoveAt(i);
+        return true;
+    }
+    public override mut void RemoveAll() { _items.Clear(); }
+    public mut void Clear() { _items.Clear(); }
+    /// Position of the first item with the same value, or -1. The original compares references.
+    public int IndexOf(JToken item)
+    {
+        for (int i = 0; i < _items.Count; i++) if (_items[i].DeepEquals(item)) return i;
+        return -1;
+    }
+    public bool Contains(JToken item) => IndexOf(item) >= 0;
+    public ListEnumerator<JToken> GetEnumerator() => _items.GetEnumerator();
+    public Seq<view JToken> Iter() => _items.Iter();
+
+    public new static JArray Parse(string json) fails JsonException => Parse(json, new JsonLoadSettings())?;
+    public new static JArray Parse(string json, JsonLoadSettings settings) fails JsonException => Loader.Array(Loader.Parse(json, settings)?, json)?;
+    public new static JArray Load(mut JsonTextReader reader) fails JsonException => Loader.Array(Loader.Load(mut reader, new JsonLoadSettings())?, "")?;
+    public new static JArray FromObject<[Derives(typeof(Json))] T>(T value) => FromObject(value, new JsonSerializerSettings());
+    /// A value that is not an array in JSON ends the program.
+    public new static JArray FromObject<[Derives(typeof(Json))] T>(T value, JsonSerializerSettings settings)
+    {
+        JToken t = JToken.FromObject(value, settings);
+        if (t is not JArray) Assert.Fail($"Object serialized to {t.Type}. JArray instance expected.");
+        return Loader.AsArray(move t);
+    }
+
+    public override void WriteTo(mut JsonTextWriter writer)
+    {
+        writer.WriteStartArray();
+        foreach (var item in _items) item.WriteTo(mut writer);
+        writer.WriteEndArray();
+    }
+
+    public override JToken DeepClone() => Clone();
+    public new JArray Clone()
+    {
+        var a = new JArray();
+        a._items.Reserve(_items.Count);
+        foreach (var item in _items) a._items.Add(item.DeepClone());
+        return a;
+    }
+    internal override bool DeepEquals(JToken other)
+    {
+        if (other is not JArray a || a.Count != Count) return false;
+        for (int i = 0; i < _items.Count; i++) if (!_items[i].DeepEquals(a._items[i])) return false;
+        return true;
+    }
+
+    public override mut void Merge(JToken content, JsonMergeSettings settings)
+    {
+        if (content is not JArray a) return;
+        switch (settings.MergeArrayHandling)
+        {
+            case MergeArrayHandling.Union:
+                foreach (var item in a._items) if (!Contains(item)) _items.Add(item.DeepClone());
+                break;
+            case MergeArrayHandling.Merge:
+                for (int i = 0; i < a.Count; i++)
+                {
+                    view JToken item = a._items[i];
+                    if (i >= _items.Count) _items.Add(item.DeepClone());
+                    else if (_items[i] is not JValue) _items[i].Merge(item, settings);
+                    else if (item.Type != JTokenType.Null) _items[i] = item.DeepClone();
+                }
+                break;
+            default:
+                if (settings.MergeArrayHandling == MergeArrayHandling.Replace) _items.Clear();
+                foreach (var item in a._items) _items.Add(item.DeepClone());
+                break;
+        }
+    }
+
+    void IShaped<JArray>.WriteShape<W>(mut W writer) => ShapeOfTree.Write(this, mut writer);
+    static JArray IShaped<JArray>.ReadShape<R, E>(mut R reader) fails E
+    {
+        JToken t = ShapeOfTree.Read<R, E>(mut reader)?;
+        if (t is not JArray) fail reader.Invalid(Shape.Of<JArray>(), "expected an array");
+        return Loader.AsArray(move t);
+    }
+}

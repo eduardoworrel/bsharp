@@ -1,0 +1,568 @@
+namespace Jotter;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+using Jotter.Linq;
+
+/// `QuickReader` met something that it does not read. The document is then read into a tree, which knows how.
+internal readonly struct GaveUp { }
+
+/// Reads plain JSON that fits the type straight into it, with nothing in between. What it accepts, `TreeReader` accepts with the same result.
+internal struct QuickReader : IShapeReader<GaveUp>
+{
+    private Quick _q;
+    private view JsonSerializerSettings _settings;
+    private int _depth;
+    private bool _first;
+    private bool _key;
+    private bool _bare;
+    private view string? _tag;
+    private int _expected;
+
+    internal QuickReader(view string json, view JsonSerializerSettings settings) { _q = new Quick(json); _settings = settings; _first = true; }
+
+    internal mut bool AtEnd() => _q.Look() == 0 && _q.At >= _q.Json.Length;
+
+    private mut void Enter() fails GaveUp { _q.At++; if (++_depth > _settings.MaxDepth) fail new GaveUp(); _first = true; }
+    private mut bool Next(byte close) fails GaveUp
+    {
+        byte c = _q.Look();
+        if (_first)
+        {
+            _first = false;
+            if (c != close) return true;
+        }
+        else if (c == ',')
+        {
+            _q.At++;
+            if (_q.Look() == close) fail new GaveUp();
+            return true;
+        }
+        if (c != close) fail new GaveUp();
+        _q.At++;
+        _depth--;
+        return false;
+    }
+    private mut void Colon() fails GaveUp { if (_q.Look() != ':') fail new GaveUp(); _q.At++; }
+    private mut string Quoted() fails GaveUp
+    {
+        string text = "";
+        if (_q.Look() != '"' || !_q.Text(mut text)) fail new GaveUp();
+        return text;
+    }
+
+    public mut GaveUp Missing(Shape shape, int member) => new GaveUp();
+    public mut GaveUp Invalid(Shape shape, string message) => new GaveUp();
+
+    public mut ShapeKind? Peek()
+    {
+        byte c = _q.Look();
+        if (_key || c == '"') return ShapeKind.Text;
+        if (c == '{') return ShapeKind.Map;
+        if (c == '[') return ShapeKind.Sequence;
+        if (c == 't' || c == 'f') return ShapeKind.Bool;
+        if (c == 'n') return ShapeKind.Optional;
+        if (c != '-' && (c < 48 || c > 57)) return null;
+        int at = _q.At;
+        long whole = 0;
+        double real = 0.0;
+        var kind = _q.Number(mut whole, mut real);
+        _q.At = at;
+        return kind == NumberKind.Integer ? ShapeKind.Int : kind == NumberKind.Float ? ShapeKind.Float : null;
+    }
+
+    public mut bool ReadNull() fails GaveUp
+    {
+        if (_key || _q.Look() != 'n') return false;
+        if (!_q.Word("null")) fail new GaveUp();
+        return true;
+    }
+    public mut bool ReadBool() fails GaveUp
+    {
+        if (_key) { bool? b = Lexer.Truth(ReadText()?); if (b is bool v) return v; fail new GaveUp(); }
+        byte c = _q.Look();
+        if (c == 't' && _q.Word("true")) return true;
+        if (c == 'f' && _q.Word("false")) return false;
+        fail new GaveUp();
+    }
+    public mut long ReadInt(long min, long max) fails GaveUp
+    {
+        long value = 0;
+        if (_key)
+        {
+            var parsed = long.Parse(ReadText()?);
+            if (parsed.IsError) fail new GaveUp();
+            value = parsed.Value;
+        }
+        else
+        {
+            byte c = _q.Look();
+            double real = 0.0;
+            if (c != '-' && (c < 48 || c > 57) || _q.Number(mut value, mut real) != NumberKind.Integer) fail new GaveUp();
+        }
+        if (value < min || value > max) fail new GaveUp();
+        return value;
+    }
+    public mut ulong ReadUInt(ulong max) fails GaveUp => (ulong)ReadInt(0, max > (ulong)long.MaxValue ? long.MaxValue : (long)max)?;
+    public mut double ReadFloat() fails GaveUp
+    {
+        if (_key) { var parsed = double.Parse(ReadText()?); if (parsed.IsOk) return parsed.Value; fail new GaveUp(); }
+        byte c = _q.Look();
+        if (c != '-' && (c < 48 || c > 57)) fail new GaveUp();
+        long whole = 0;
+        double real = 0.0;
+        var kind = _q.Number(mut whole, mut real);
+        if (kind == NumberKind.Integer) return whole == 0 && _q.Json[_q.At - 2] == '-' ? -0.0 : (double)whole;
+        if (kind != NumberKind.Float) fail new GaveUp();
+        return real;
+    }
+    public mut string ReadNumber() fails GaveUp
+    {
+        if (_key) return ReadText()?;
+        byte c = _q.Look();
+        if (c != '-' && (c < 48 || c > 57)) fail new GaveUp();
+        int from = _q.At;
+        long whole = 0;
+        double real = 0.0;
+        if (_q.Number(mut whole, mut real) is NumberKind.Bad or NumberKind.Big) fail new GaveUp();
+        return _q.Json.Slice(from, _q.At - from).Clone();
+    }
+    public mut char ReadChar() fails GaveUp
+    {
+        string text = ReadText()?;
+        if (text.CharCount != 1) fail new GaveUp();
+        foreach (var c in text) return c;
+        return '\0';
+    }
+    public mut string ReadText() fails GaveUp
+    {
+        string text = Quoted()?;
+        if (_key) { _key = false; Colon()?; }
+        return text;
+    }
+    public mut byte[]? ReadBytes() fails GaveUp
+    {
+        if (_q.Look() != '"') return null;
+        string text = ReadText()?;
+        try { return Base64.Decode(text)?; } catch (FormatError) { fail new GaveUp(); }
+    }
+    public mut int ReadChoice(Shape shape) fails GaveUp
+    {
+        int found = -1;
+        if (_q.Look() == '"') found = Members.FindChoice(shape, ReadText()?);
+        else
+        {
+            long value = ReadInt(long.MinValue, long.MaxValue)?;
+            for (int i = 0; i < shape.Count && found < 0; i++) if (shape.MemberValue(i) == value) found = i;
+        }
+        if (found < 0) fail new GaveUp();
+        return found;
+    }
+
+    public mut void BeginSequence() fails GaveUp { if (_q.Look() != '[') fail new GaveUp(); Enter()?; }
+    public mut bool NextItem() fails GaveUp => Next(93)?;
+    public mut void BeginMap() fails GaveUp { if (_q.Look() != '{') fail new GaveUp(); Enter()?; }
+    public mut bool NextEntry() fails GaveUp { if (!Next(125)?) return false; _key = true; return true; }
+
+    public mut void BeginRecord(Shape shape) fails GaveUp
+    {
+        if (_bare) return;
+        if (_q.Look() != '{') fail new GaveUp();
+        Enter()?;
+        _expected = 0;
+    }
+    public mut int NextMember(Shape shape) fails GaveUp
+    {
+        if (_bare) { _bare = false; return -1; }
+        while (Next(125)?)
+        {
+            int found = Key(shape)?;
+            if (found >= 0 && !(_settings.NullValueHandling == NullValueHandling.Ignore && _q.Look() == 'n')) return found;
+            if (found < 0 && _settings.MissingMemberHandling == MissingMemberHandling.Error) fail new GaveUp();
+            Skip()?;
+        }
+        _tag = null;
+        return -1;
+    }
+    /// Reads a key and its colon. The member that follows the last one is tried first, because that is the usual order.
+    private mut int Key(Shape shape) fails GaveUp
+    {
+        if (_q.Look() != '"') fail new GaveUp();
+        if (_expected < shape.Count && _settings.NamingStrategy == NamingStrategy.Default)
+        {
+            int end = JsonText.QuotedEnd(_q.Json, _q.At, Members.Declared(shape, _expected));
+            if (end >= 0) { _q.At = end; Colon()?; return _expected++; }
+        }
+        int from = _q.At + 1;
+        int stop = JsonText.PlainEnd(_q.Json, from);
+        int found;
+        if (stop < _q.Json.Length && _q.Json[stop] == '"')
+        {
+            _q.At = stop + 1;
+            view string key = _q.Json.Slice(from, stop - from);
+            if (_tag is { } t && t == key) { Colon()?; Skip()?; return Again(shape)?; }
+            found = Members.Find(shape, key, _settings.NamingStrategy, _expected);
+        }
+        else
+        {
+            string key = Quoted()?;
+            if (_tag is { } t && t == key) { Colon()?; Skip()?; return Again(shape)?; }
+            found = Members.Find(shape, key, _settings.NamingStrategy, _expected);
+        }
+        Colon()?;
+        if (found >= 0) _expected = found + 1;
+        return found;
+    }
+    /// After the key that names the case. -2 when it was the last one.
+    private mut int Again(Shape shape) fails GaveUp { _tag = null; if (_q.Look() == ',') { _q.At++; return Key(shape)?; } fail new GaveUp(); }
+
+    private mut void Skip() fails GaveUp
+    {
+        byte c = _q.Look();
+        if (c == '"')
+        {
+            bool escaped = false;
+            int end = Lexer.TextEnd(_q.Json, _q.At + 1, 34, mut escaped);
+            // An escape may be wrong, and only reading it tells.
+            if (end < 0) fail new GaveUp();
+            if (escaped) { Quoted()?; return; }
+            _q.At = end + 1;
+        }
+        else if (c == '{') { Enter()?; while (Next(125)?) { if (_q.Look() != '"') fail new GaveUp(); Skip()?; Colon()?; Skip()?; } }
+        else if (c == '[') { Enter()?; while (Next(93)?) Skip()?; }
+        else if (c == 't') { if (!_q.Word("true")) fail new GaveUp(); }
+        else if (c == 'f') { if (!_q.Word("false")) fail new GaveUp(); }
+        else if (c == 'n') { if (!_q.Word("null")) fail new GaveUp(); }
+        else ReadNumber()?;
+    }
+
+    public mut int BeginCase(Shape sum) fails GaveUp
+    {
+        byte c = _q.Look();
+        if (sum.Attribute("JsonTag") is { } tag)
+        {
+            // The tag may come after other members: look for it, and then read the record from its start.
+            if (c != '{') fail new GaveUp();
+            int start = _q.At;
+            Enter()?;
+            while (Next(125)?)
+            {
+                string key = Quoted()?;
+                Colon()?;
+                if (key != tag) { Skip()?; continue; }
+                int which = Members.FindChoice(sum, Quoted()?);
+                if (which < 0) fail new GaveUp();
+                _depth--;
+                _q.At = start;
+                _tag = tag;
+                return which;
+            }
+            fail new GaveUp();
+        }
+        if (c == '"')
+        {
+            int which = Members.FindChoice(sum, Quoted()?);
+            if (which < 0 || sum.MemberShape(which).Count > 0) fail new GaveUp();
+            _bare = true;
+            return which;
+        }
+        if (c != '{') fail new GaveUp();
+        Enter()?;
+        if (!Next(125)?) fail new GaveUp();
+        int found = Members.FindChoice(sum, Quoted()?);
+        if (found < 0) fail new GaveUp();
+        Colon()?;
+        return found;
+    }
+    public mut void EndCase(Shape sum, int index) fails GaveUp
+    {
+        if (sum.Attribute("JsonTag") == null && sum.MemberShape(index).Count > 0 && Next(125)?) fail new GaveUp();
+    }
+}
+
+/// Reads a tree into a type, with the conversions of the original: text that holds a number becomes the number, a number becomes text.
+internal struct TreeReader : IShapeReader<JsonException>
+{
+    private struct Level { public view JToken Token; public int Next; public view string Name; }
+
+    private view JsonSerializerSettings _settings;
+    private view JToken _here;
+    private List<Level> _levels = new();
+    // The key of a map is the next value.
+    private view string? _key;
+    private bool _bare;
+    private view string? _tag;
+
+    internal TreeReader(view JToken root, view JsonSerializerSettings settings) { _here = root; _settings = settings; }
+
+    private string Path()
+    {
+        var sb = new StringBuilder();
+        foreach (var l in _levels)
+        {
+            if (l.Next == 0) continue;
+            if (l.Token is JArray) sb.Append($"[{l.Next - 1}]"); else Lexer.AppendPath(mut sb, l.Name);
+        }
+        return sb.ToString();
+    }
+    private JsonException Error(string message) => JsonSerializationException.Create(message, Path(), -1, -1);
+    private JsonException Cannot(string type)
+    {
+        if (_key is { } k) return Error($"Could not convert string '{k}' to dictionary key type '{type}'.");
+        if (_here is not JValue v) return Error($"Cannot deserialize the current JSON {(_here is JArray ? "array (e.g. [1,2,3])" : "object (e.g. {\"name\":\"value\"})")} into type '{type}'.");
+        if (v.Type == JTokenType.Null || v.Type == JTokenType.String && v.Raw.Length == 0 && type != "char") return Error($"Error converting value {{null}} to type '{type}'.");
+        string? named = type switch { "int" => "integer", "bool" => "boolean", "double" => "double", "decimal" => "decimal", _ => null };
+        if (v.Type == JTokenType.String && named != null) return Error($"Could not convert string to {named}: {v.Raw}.");
+        if (v.Type == JTokenType.Float && type == "int") return Error($"Input string '{Written(v)}' is not a valid integer.");
+        if (v.Type == JTokenType.Integer && type == "int") return Error($"JSON integer {v} is too large or small for an Int32.");
+        return Error(v.Type == JTokenType.String ? $"Error converting value \"{v}\" to type '{type}'." : $"Error converting value {v} to type '{type}'.");
+    }
+
+    public mut JsonException Missing(Shape shape, int member)
+        => Error($"Required property '{Members.Key(shape, member, _settings.NamingStrategy)}' not found in JSON.");
+    public mut JsonException Invalid(Shape shape, string message) => Error(message);
+
+    /// The value as one without children, or the key of a map as text.
+    private mut JValue? Single()
+    {
+        if (_key is { } k) { _key = null; return new JValue(k); }
+        return _here is JValue v ? Copy(v) : null;
+    }
+    /// The digits of the document, when the tree kept them.
+    private static string Written(JValue v) => v.Raw.Length > 0 ? v.Raw.Clone() : v.ToString();
+    private static JValue Copy(JValue v) => v.Type == JTokenType.String ? new JValue(v.Raw) : v.Same();
+
+    public mut ShapeKind? Peek()
+    {
+        if (_key != null) return ShapeKind.Text;
+        return _here.Type switch
+        {
+            JTokenType.Object => ShapeKind.Map,
+            JTokenType.Array => ShapeKind.Sequence,
+            JTokenType.Null or JTokenType.Undefined => ShapeKind.Optional,
+            JTokenType.Boolean => ShapeKind.Bool,
+            JTokenType.Integer => _here is JValue { IsWhole: true } ? ShapeKind.Int : _here is JValue v && v.AsUInt64() != null ? ShapeKind.UInt : ShapeKind.Float,
+            JTokenType.Float => ShapeKind.Float,
+            _ => ShapeKind.Text,
+        };
+    }
+
+    public mut bool ReadNull() fails JsonException => _key == null && _here.Type is JTokenType.Null or JTokenType.Undefined;
+    public mut bool ReadBool() fails JsonException
+    {
+        var error = Cannot("bool");
+        if (Single() is { } v && v.AsBool() is bool b) return b;
+        fail move error;
+    }
+    public mut long ReadInt(long min, long max) fails JsonException
+    {
+        // The usual case, before anything is allocated.
+        if (_key == null && _here is JValue { Type: JTokenType.Integer, IsWhole: true } w && w.AsInt64() is long quick && quick >= min && quick <= max) return quick;
+        var error = Cannot(max == int.MaxValue ? "int" : max == long.MaxValue ? "long" : $"a number from {min} to {max}");
+        // A number with a fraction is not cut. `int` does not take 1e3 either, as in the original.
+        if (Single() is { } v && (v.Type != JTokenType.Float || max != int.MaxValue && v.AsDouble() is double r && r == Math.Floor(r)) && v.AsInt64() is long n && n >= min && n <= max) return n;
+        fail move error;
+    }
+    public mut ulong ReadUInt(ulong max) fails JsonException
+    {
+        var error = Cannot(max == ulong.MaxValue ? "ulong" : $"a number from 0 to {max}");
+        if (Single() is { } v && v.Type != JTokenType.Float && v.AsUInt64() is ulong n && n <= max) return n;
+        fail move error;
+    }
+    public mut double ReadFloat() fails JsonException
+    {
+        if (_key == null && _here is JValue { Type: JTokenType.Float } w && w.AsDouble() is double quick) return quick;
+        var error = Cannot("double");
+        if (Single() is { } v && v.AsDouble() is double d) return d;
+        fail move error;
+    }
+    public mut string ReadNumber() fails JsonException
+    {
+        var error = Cannot("decimal");
+        if (Single() is { } v && v.Type is JTokenType.Integer or JTokenType.Float or JTokenType.String) return (v.Type == JTokenType.Float ? Written(v) : v.ToString()).Trim().Clone();
+        fail move error;
+    }
+    public mut char ReadChar() fails JsonException
+    {
+        var error = Cannot("char");
+        if (Single() is { } v)
+        {
+            string text = v.ToString();
+            if (text.CharCount == 1) foreach (var c in text) return c;
+        }
+        fail move error;
+    }
+    public mut string ReadText() fails JsonException
+    {
+        if (_key is { } k) { _key = null; return k.Clone(); }
+        if (_here is JValue v && v.Type is not (JTokenType.Null or JTokenType.Undefined)) return Written(v);
+        fail Cannot("string");
+    }
+    public mut byte[]? ReadBytes() fails JsonException
+    {
+        if (_here is JArray) return null;
+        var error = Cannot("byte[]");
+        if (Single() is { } v && v.AsBytes() is { } bytes) return move bytes;
+        fail move error;
+    }
+    public mut int ReadChoice(Shape shape) fails JsonException
+    {
+        var error = Cannot(shape.Name);
+        if (Single() is { } v)
+        {
+            if (v.Type == JTokenType.String && Members.FindChoice(shape, v.Raw.Trim()) is int named && named >= 0) return named;
+            if (v.Type is JTokenType.Integer or JTokenType.String && v.AsInt64() is long n)
+                for (int i = 0; i < shape.Count; i++) if (shape.MemberValue(i) == n) return i;
+        }
+        fail move error;
+    }
+
+    // ---- containers ----
+
+    private mut void Enter() { _levels.Add(new Level { Token = _here, Next = 0, Name = "" }); }
+    /// Goes to the next child. At the end it goes back to the container.
+    private mut bool Next()
+    {
+        int n = _levels.Count - 1;
+        view JToken t = _levels[n].Token;
+        int i = _levels[n].Next;
+        if (i >= t.Count) { _levels.RemoveAt(n); _here = t; return false; }
+        _levels[n].Next = i + 1;
+        if (t is JObject o) { view JProperty p = o.At(i); _levels[n].Name = p.Name; _here = p.Value; }
+        else if (t[i] is { } item) _here = item;
+        return true;
+    }
+
+    public mut void BeginSequence() fails JsonException { if (_here is not JArray) fail Cannot("a list"); Enter(); }
+    public mut bool NextItem() fails JsonException => Next();
+    public mut void BeginMap() fails JsonException { if (_here is not JObject) fail Cannot("a dictionary"); Enter(); }
+    public mut bool NextEntry() fails JsonException
+    {
+        if (!Next()) return false;
+        _key = _levels[_levels.Count - 1].Name;
+        return true;
+    }
+
+    public mut void BeginRecord(Shape shape) fails JsonException
+    {
+        if (_bare) return;
+        if (_here is not JObject) fail Cannot(shape.Name);
+        Enter();
+    }
+    public mut int NextMember(Shape shape) fails JsonException
+    {
+        if (_bare) { _bare = false; return -1; }
+        while (Next())
+        {
+            view string key = _levels[_levels.Count - 1].Name;
+            if (_tag is { } tag && tag == key) { _tag = null; continue; }
+            int found = Members.Find(shape, key, _settings.NamingStrategy, Math.Max(0, Math.Min(_levels[_levels.Count - 1].Next, shape.Count) - 1));
+            if (found < 0)
+            {
+                if (_settings.MissingMemberHandling == MissingMemberHandling.Error) fail Error($"Could not find member '{key}' on object of type '{shape.Name}'.");
+                continue;
+            }
+            if (_settings.NullValueHandling == NullValueHandling.Ignore && _here.Type == JTokenType.Null) continue;
+            return found;
+        }
+        _tag = null;
+        return -1;
+    }
+
+    public mut int BeginCase(Shape sum) fails JsonException
+    {
+        if (sum.Attribute("JsonTag") is { } tag)
+        {
+            if (_here is not JObject) fail Cannot(sum.Name);
+            if (_here[tag] is not { } name) fail Error($"Required property '{tag}' not found in JSON.");
+            int which = name is JValue v ? Members.FindChoice(sum, v.Raw) : -1;
+            if (which < 0) fail Error($"Error converting value \"{name}\" to type '{sum.Name}'.");
+            _tag = tag;
+            return which;
+        }
+        if (_here is JValue { Type: JTokenType.String } s)
+        {
+            int which = Members.FindChoice(sum, s.Raw);
+            if (which < 0) fail Cannot(sum.Name);
+            if (sum.MemberShape(which).Count > 0) fail Error($"'{s.Raw}' of '{sum.Name}' needs its members.");
+            _bare = true;
+            return which;
+        }
+        if (_here is not JObject || _here.Count != 1) fail Cannot(sum.Name);
+        Enter();
+        Next();
+        int found = Members.FindChoice(sum, _levels[_levels.Count - 1].Name);
+        if (found < 0) fail Error($"Error converting value \"{_levels[_levels.Count - 1].Name}\" to type '{sum.Name}'.");
+        return found;
+    }
+    public mut void EndCase(Shape sum, int index) fails JsonException
+    {
+        if (sum.Attribute("JsonTag") == null && sum.MemberShape(index).Count > 0) Next();
+    }
+}
+
+/// JSON to and from values, in one call. The types derive `Json`: there is no reflection in B#, so the compiler writes the conversion of each type
+/// and refuses, at the member, what cannot be converted.
+public static class JsonConvert
+{
+    public static string SerializeObject<[Derives(typeof(Json))] T>(T value) => SerializeObject(value, new JsonSerializerSettings());
+    public static string SerializeObject<[Derives(typeof(Json))] T>(T value, Formatting formatting) => SerializeObject(value, new JsonSerializerSettings { Formatting = formatting });
+    public static string SerializeObject<[Derives(typeof(Json))] T>(T value, JsonSerializerSettings settings)
+    {
+        var w = new ShapeWriter<TextSink>(new TextSink(settings), settings);
+        Shape.Write(value, mut w);
+        return w.To.Writer.Finish();
+    }
+
+    public static T DeserializeObject<[Derives(typeof(Json))] T>(string json) fails JsonException => DeserializeObject<T>(json, new JsonSerializerSettings())?;
+    public static T DeserializeObject<[Derives(typeof(Json))] T>(string json, JsonSerializerSettings settings) fails JsonException
+    {
+        var quick = new QuickReader(json, settings);
+        try
+        {
+            T value = Shape.Read<T, QuickReader, GaveUp>(mut quick)?;
+            if (quick.AtEnd()) return value;
+        }
+        catch (GaveUp) { }
+        return Slowly<T>(json, settings)?;
+    }
+
+    /// Through a tree, with the extensions, the conversions and the errors.
+    internal static T Slowly<[Derives(typeof(Json))] T>(string json, JsonSerializerSettings settings) fails JsonException
+    {
+        JToken tree = Loader.Slowly(json, new JsonLoadSettings { MaxDepth = settings.MaxDepth, AsWritten = true })?;
+        try { return tree.ToObject<T>(settings)?; }
+        catch (JsonException e) { fail Located(json, e, settings.MaxDepth); }
+    }
+
+    /// The same error with its line, found by walking to the path again.
+    private static JsonException Located(string json, JsonException e, int maxDepth)
+    {
+        view string message = e.Message.TrimSuffix($" Path '{e.Path}'.");
+        var reader = new JsonTextReader(json) { MaxDepth = maxDepth };
+        bool atName = message.StartsWith("Could not find member ");
+        while (reader.Read() ?? false)
+            if (atName ? reader.TokenType == JsonToken.PropertyName : reader.TokenType is not (JsonToken.PropertyName or JsonToken.Comment))
+                if (reader.Path == e.Path) break;
+        if (message.StartsWith("Required property "))
+        {
+            // Known at the end of the object.
+            int depth = reader.Depth;
+            while (reader.Read() ?? false) if (reader.TokenType == JsonToken.EndObject && reader.Depth == depth) break;
+        }
+        return reader.Mismatch(message);
+    }
+
+    /// Changes only the members that the JSON has. Objects inside are changed too, and lists get the new items at the end.
+    public static void PopulateObject<[Derives(typeof(Json))] T>(string json, mut T target) fails JsonException => PopulateObject(json, mut target, new JsonSerializerSettings())?;
+    public static void PopulateObject<[Derives(typeof(Json))] T>(string json, mut T target, JsonSerializerSettings settings) fails JsonException
+    {
+        JToken changes = JToken.Parse(json)?;
+        JToken all = JToken.FromObject(target, settings);
+        all.Merge(changes, new JsonMergeSettings { MergeNullValueHandling = MergeNullValueHandling.Merge, PropertyNameComparison = StringComparison.OrdinalIgnoreCase });
+        target = all.ToObject<T>(settings)?;
+    }
+
+    public static string SerializeToken(JToken token, Formatting formatting = Formatting.None) => token.ToString(formatting);
+}

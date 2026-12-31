@@ -1,0 +1,250 @@
+namespace Jotter;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+using Jotter.Linq;
+
+/// What attributes and settings say about the members of a type.
+internal static class Members
+{
+    /// The name that an attribute gives: `[JsonProperty("x")]`, or the `[JsonName("x")]` of `System.Text.Json`.
+    [Static] private static view string? Given(Shape shape, int i)
+    {
+        if (shape.Attribute(i, "JsonProperty", "propertyName") is { } a) return a;
+        if (shape.Attribute(i, "JsonProperty", "PropertyName") is { } b) return b;
+        return shape.Attribute(i, "JsonName");
+    }
+    internal static string Key(Shape shape, int i, NamingStrategy names) => Given(shape, i) is { } given ? given.Clone() : NamingStrategies.Apply(shape.MemberName(i), names);
+    /// The key, when the names of the code are used as they are.
+    [Static] internal static view string Declared(Shape shape, int i) => Given(shape, i) ?? shape.MemberName(i);
+
+    /// Name of an enum value or of a case.
+    [Static] internal static view string Choice(Shape shape, int i) => shape.Attribute(i, "EnumMember", "Value") ?? Declared(shape, i);
+    internal static int FindChoice(Shape shape, string name)
+    {
+        for (int i = 0; i < shape.Count; i++) if (Choice(shape, i) == name) return i;
+        for (int i = 0; i < shape.Count; i++) if (Choice(shape, i).EqualsIgnoreCase(name) || shape.MemberName(i).EqualsIgnoreCase(name)) return i;
+        return -1;
+    }
+
+    /// Position of a key: the exact name first, and then without regard to upper and lower case, as the original does.
+    internal static int Find(Shape shape, string key, NamingStrategy names, int expected)
+    {
+        int count = shape.Count;
+        for (int n = 0; n < count; n++)
+        {
+            int i = expected + n;
+            while (i >= count) i -= count;
+            if (names == NamingStrategy.Default ? Declared(shape, i) == key : Key(shape, i, names) == key) return i;
+        }
+        for (int i = 0; i < count; i++) if (Key(shape, i, names).EqualsIgnoreCase(key)) return i;
+        return -1;
+    }
+
+    /// The name of the type as people know it.
+    internal static view string TypeName(Shape shape) => shape.Name;
+}
+
+/// Whether a member that has just been announced is written at all. The decision waits for its value.
+internal struct Omitting
+{
+    private NullValueHandling _nulls;
+    private DefaultValueHandling _defaults;
+
+    internal Omitting(JsonSerializerSettings settings) { _nulls = settings.NullValueHandling; _defaults = settings.DefaultValueHandling; }
+
+    internal bool Null(Shape owner, int i)
+        => (owner.Attribute(i, "JsonProperty", "NullValueHandling") is { } a ? a == "Ignore" : _nulls == NullValueHandling.Ignore)
+            || Defaults(owner, i) && owner.Attribute(i, "DefaultValue") == null;
+    internal bool Defaults(Shape owner, int i) => owner.Attribute(i, "JsonProperty", "DefaultValueHandling") is { } a ? a == "Ignore" : _defaults == DefaultValueHandling.Ignore;
+    /// `zero`: the value is the one a number or `bool` starts with.
+    internal bool Value(Shape owner, int i, bool zero, string text) => Defaults(owner, i) && (owner.Attribute(i, "DefaultValue") is { } v ? v == text : zero);
+    /// Nothing depends on the value, which is the usual case.
+    internal bool Never(Shape owner, int i) => _defaults == DefaultValueHandling.Include && owner.Attribute(i, "JsonProperty", "DefaultValueHandling") == null;
+}
+
+/// Receives the parts of a value and gives them to a `JsonTextWriter` or to a tree. `S` is where they go, known when compiling.
+internal struct ShapeWriter<S> : IShapeWriter where S : IJsonSink
+{
+    internal S To;
+    private view JsonSerializerSettings _settings;
+    private Omitting _omit;
+    // A member whose name waits for the value.
+    private Shape _owner;
+    private int _pending;
+    private bool _key;
+    // A case of a sum type: the key that names it, written inside its record, and its name.
+    private view string? _tag;
+    private view string _case;
+    private bool _bare;
+
+    internal ShapeWriter(move S to, view JsonSerializerSettings settings)
+    {
+        To = move to; _settings = settings; _omit = new Omitting(settings); _pending = -1; _case = ""; _owner = Shape.Of<int>();
+    }
+
+    private mut void Start()
+    {
+        if (_pending < 0) return;
+        int i = _pending;
+        _pending = -1;
+        if (_settings.NamingStrategy == NamingStrategy.Default) To.Name(Members.Declared(_owner, i)); else To.Name(Members.Key(_owner, i, _settings.NamingStrategy));
+    }
+    /// True when the member is left out.
+    private mut bool Omitted(bool zero, string text)
+    {
+        if (!_omit.Value(_owner, _pending, zero, text)) return false;
+        _pending = -1;
+        return true;
+    }
+    private bool May => _pending >= 0 && !_omit.Never(_owner, _pending);
+
+    /// A key of a map is text whatever it was.
+    private mut bool AsKey(string text) { if (!_key) return false; _key = false; To.Name(text); return true; }
+
+    public mut void Null()
+    {
+        if (_pending >= 0 && _omit.Null(_owner, _pending)) { _pending = -1; return; }
+        Start();
+        To.Null();
+    }
+    public mut void Bool(bool value)
+    {
+        if (_key && AsKey(value ? "True" : "False") || May && Omitted(!value, value ? "true" : "false")) return;
+        Start();
+        To.Bool(value);
+    }
+    public mut void Int(long value)
+    {
+        if (_key && AsKey(value.ToString()) || May && Omitted(value == 0, value.ToString())) return;
+        Start();
+        To.Int(value);
+    }
+    public mut void UInt(ulong value)
+    {
+        if (value <= (ulong)long.MaxValue) { Int((long)value); return; }
+        if (_key && AsKey(value.ToString()) || May && Omitted(false, value.ToString())) return;
+        Start();
+        To.Number(value.ToString(), false);
+    }
+    public mut void Float(double value)
+    {
+        if (_key && AsKey(value.ToString()) || May && Omitted(value == 0.0, value.ToString())) return;
+        // `null` in place of a NaN is only for a member that may be null.
+        bool nullable = _pending >= 0 && _owner.MemberShape(_pending).Kind == ShapeKind.Optional;
+        Start();
+        To.Float(value, nullable);
+    }
+    public mut void Number(string digits)
+    {
+        if (_key && AsKey(digits) || May && Omitted((decimal.Parse(digits) ?? decimal.One) == decimal.Zero, digits)) return;
+        Start();
+        To.Number(digits, true);
+    }
+    public mut void Char(char value) => Text(value.ToString());
+    public mut void Text(string value)
+    {
+        if (_key && AsKey(value) || May && Omitted(false, value)) return;
+        Start();
+        To.Text(value);
+    }
+    public mut bool Bytes(byte[] value) { Text(Base64.Encode(value)); return true; }
+    public mut void Choice(Shape shape, int index, long value)
+    {
+        if (index >= 0 && (_settings.StringEnums || _key)) Text(Members.Choice(shape, index)); else Int(value);
+    }
+
+    public mut void BeginSequence(int count) { Start(); To.Open(true); }
+    public mut void Item() { }
+    public mut void EndSequence() => To.Close();
+    public mut void BeginMap(int count) { Start(); To.Open(false); }
+    public mut void Entry() { _key = true; }
+    public mut void EndMap() => To.Close();
+
+    public mut void BeginRecord(Shape shape)
+    {
+        if (_bare) return;
+        Start();
+        To.Open(false);
+        if (_tag is { } tag) { To.Name(tag); To.Text(_case); _tag = null; }
+    }
+    public mut void Member(Shape shape, int index) { _owner = shape; _pending = index; }
+    public mut void EndRecord() { if (_bare) _bare = false; else To.Close(); }
+
+    public mut void BeginCase(Shape sum, int index)
+    {
+        view string name = Members.Choice(sum, index);
+        if (sum.Attribute("JsonTag") is { } tag) { _tag = tag; _case = name; return; }
+        if (sum.MemberShape(index).Count == 0) { Text(name); _bare = true; return; }
+        Start();
+        To.Open(false);
+        To.Name(name);
+    }
+    public mut void EndCase(Shape sum, int index)
+    {
+        if (sum.Attribute("JsonTag") == null && sum.MemberShape(index).Count > 0) To.Close();
+    }
+}
+
+/// Where a `ShapeWriter` puts what it receives.
+internal interface IJsonSink
+{
+    mut void Name(string name);
+    mut void Null();
+    mut void Bool(bool value);
+    mut void Int(long value);
+    mut void Float(double value, bool nullable);
+    /// Digits as they are; `real` for a number that may have a fraction.
+    mut void Number(string digits, bool real);
+    mut void Text(string value);
+    mut void Open(bool array);
+    mut void Close();
+}
+
+internal struct TextSink : IJsonSink
+{
+    internal JsonTextWriter Writer;
+    internal TextSink(JsonSerializerSettings s) { Writer = new JsonTextWriter { Formatting = s.Formatting, FloatFormatHandling = s.FloatFormatHandling, StringEscapeHandling = s.StringEscapeHandling }; }
+
+    public mut void Name(string name) => Writer.WritePropertyName(name);
+    public mut void Null() => Writer.WriteNull();
+    public mut void Bool(bool value) => Writer.WriteValue(value);
+    public mut void Int(long value) => Writer.WriteValue(value);
+    public mut void Float(double value, bool nullable) { if (value - value != 0.0) Writer.NotFinite(value, nullable); else Writer.WriteValue(value); }
+    public mut void Number(string digits, bool real) => Writer.WriteRawValue(!real || digits.Contains(".") ? digits : digits + ".0");
+    public mut void Text(string value) => Writer.WriteValue(value);
+    public mut void Open(bool array) { if (array) Writer.WriteStartArray(); else Writer.WriteStartObject(); }
+    public mut void Close() => Writer.WriteEnd();
+}
+
+/// Builds the tree of a value.
+internal struct TreeSink : IJsonSink
+{
+    // Each open object or array waits here, with the name it will have in the one around it.
+    private List<(JToken Token, string Name)> _open = new();
+    private string _name = "";
+    internal JToken? Root;
+
+    public TreeSink() { }
+
+    private mut void Put(move JToken token)
+    {
+        int n = _open.Count;
+        if (n == 0) { Root = move token; return; }
+        if (_open[n - 1].Token is JArray) _open[n - 1].Token.Add(move token);
+        else _open[n - 1].Token[_name] = move token;
+    }
+    public mut void Name(string name) { _name = name.Clone(); }
+    public mut void Null() => Put(new JValue());
+    public mut void Bool(bool value) => Put(new JValue(value));
+    public mut void Int(long value) => Put(new JValue(value));
+    public mut void Float(double value, bool nullable) => Put(new JValue(value));
+    public mut void Number(string digits, bool real) => Put(!real ? JValue.BigInteger(digits) : decimal.Parse(digits) is { IsOk: true } d ? new JValue(d.Value) : new JValue(digits));
+    public mut void Text(string value) => Put(new JValue(value));
+    public mut void Open(bool array) { JToken t = array ? new JArray() : new JObject(); _open.Add((move t, move _name)); _name = ""; }
+    public mut void Close()
+    {
+        if (_open.Pop() is Some(var (token, name))) { _name = move name; Put(move token); }
+    }
+}

@@ -1,0 +1,70 @@
+// Each rule of the package has a quick way for plain JSON and a careful one for everything else. Here they have to agree on anything.
+using System.Collections.Generic;
+using System.Testing;
+using System.Text;
+using Jotter;
+using Jotter.Linq;
+
+@derive(Json) enum Shade { Dark, Light }
+@derive(Json) [JsonTag("kind")] enum Part { Bolt(int Size), Plate(double Width, string? Name) }
+@derive(Json) record Thing(int Id, string Name, bool On, double Ratio, long Far, List<string> Words, Dictionary<string, int> Counts, Shade Shade, Part? Part, int? Maybe, decimal Price);
+
+static JToken Tree(mut Tape t, int depth)
+{
+    switch (t.Int(0, depth > 3 ? 5 : 7))
+    {
+        case 0: return new JValue();
+        case 1: return t.Bool();
+        case 2: return t.Draw<long>();
+        case 3: return t.Draw<double>();
+        case 4: case 5: return t.Draw<string>();
+        case 6:
+            var a = new JArray();
+            for (int n = t.Int(0, 5); n > 0; n--) a.Add(Tree(mut t, depth + 1));
+            return a;
+        default:
+            var o = new JObject();
+            for (int n = t.Int(0, 12); n > 0; n--) o[t.Draw<string>()] = Tree(mut t, depth + 1);
+            return o;
+    }
+}
+static string Said(Result<JToken, JsonException> r) => r.IsOk ? r.Value.ToString(Formatting.None) : r.Error.Message.Clone();
+
+test "a tree is read back as it was written" (mut Tape t)
+{
+    JToken tree = Tree(mut t, 0);
+    foreach (var how in new[] { Formatting.None, Formatting.Indented })
+    {
+        string text = tree.ToString(how);
+        Assert.Equal(text, JToken.Parse(text)?.ToString(how));
+        Assert.Equal(text, Loader.Slowly(text, new JsonLoadSettings())?.ToString(how));
+        // The library's own reader takes it too, when all of it is JSON.
+        if (!text.Contains("NaN") && !text.Contains("Infinity")) Assert.True(Json.Parse<JsonValue>(text).IsOk);
+    }
+    Assert.True(JToken.DeepEquals(tree, tree.DeepClone()));
+}
+
+test "the quick tree reader never accepts what the careful one refuses" (mut Tape t)
+{
+    string text = Tree(mut t, 0).ToString(t.Bool() ? Formatting.None : Formatting.Indented);
+    string bits = "{}[]:,\"'\\/*0123456789.-+eEntfau \n\t";
+    var cut = new List<byte>();
+    for (int i = 0; i < text.Length; i++) cut.Add(text[i]);
+    for (int n = t.Int(0, 3); n > 0; n--)
+    {
+        int at = t.Int(0, cut.Count);
+        if (at < cut.Count && t.Bool()) cut.RemoveAt(at); else cut.Insert(at, (byte)bits[t.Int(0, bits.Length - 1)]);
+    }
+    var broken = string.FromBytes((move cut).ToArray());
+    if (broken.IsOk) Assert.Equal(Said(Loader.Slowly(broken.Value, new JsonLoadSettings())), Said(JToken.Parse(broken.Value)));
+}
+
+test "a value is read back in both ways" (Thing x, bool indented, bool names)
+{
+    var settings = new JsonSerializerSettings { Formatting = indented ? Formatting.Indented : Formatting.None, StringEnums = names };
+    string text = JsonConvert.SerializeObject(x, settings);
+    string plain = JsonConvert.SerializeObject(x);
+    Assert.Equal(plain, JsonConvert.SerializeObject(JsonConvert.DeserializeObject<Thing>(text)?));
+    Assert.Equal(plain, JsonConvert.SerializeObject(JsonConvert.Slowly<Thing>(text, settings)?));
+    Assert.Equal(text, JToken.FromObject(x, settings).ToString(settings.Formatting));
+}

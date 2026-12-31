@@ -1,0 +1,232 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter;
+
+using System.Collections.Generic;
+using System.Text;
+
+internal enum NumberKind { Integer, Big, Float, Bad }
+
+/// What the readers share: where things end in a text, and what they say.
+internal static class Lexer
+{
+    internal static char CharAt(string text, int at)
+    {
+        foreach (var c in text.Slice(at, Math.Min(4, text.Length - at))) return c;
+        return '\0';
+    }
+    internal static int After(string text, int at)
+    {
+        at++;
+        while (at < text.Length && (text[at] & 0xC0) == 0x80) at++;
+        return at;
+    }
+    internal static string Take(string text, int at, int characters)
+    {
+        int end = at;
+        for (int i = 0; i < characters && end < text.Length; i++) end = After(text, end);
+        return text.Slice(at, end - at).Clone();
+    }
+    /// Length in UTF-16, which is how the original counts positions.
+    internal static int Units(string text)
+    {
+        int n = 0;
+        for (int i = 0; i < text.Length; i++) { byte c = text[i]; if ((c & 0xC0) != 0x80) n++; if (c >= 0xF0) n++; }
+        return n;
+    }
+
+    /// Passes over white space. A zero byte counts as white space too, as in the original.
+    internal static int Blanks(string text, int at)
+    {
+        while (at < text.Length)
+        {
+            byte c = text[at];
+            if (c == 32 || c >= 9 && c <= 13 || c == 0) { at++; continue; }
+            if (c < 0x80 || !char.IsWhiteSpace(CharAt(text, at))) break;
+            at = After(text, at);
+        }
+        return at;
+    }
+
+    internal static bool IsNamePart(string text, int at)
+    {
+        byte c = text[at];
+        if (c < 0x80) return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$';
+        return char.IsLetterOrDigit(CharAt(text, at));
+    }
+
+    /// What may follow `true` or `null`.
+    internal static bool EndsWord(string text, int at)
+    {
+        byte c = text[at];
+        if (c is 44 or 93 or 125) return true;
+        if (c == '/') return at + 1 < text.Length && (text[at + 1] == '*' || text[at + 1] == '/');
+        return Blanks(text, at) != at;
+    }
+    internal static bool EndsNumber(string text, int at) => text[at] is 44 or 93 or 125 or 41 or 47 || Blanks(text, at) != at;
+
+    internal static int NumberEnd(string text, int at)
+    {
+        while (at < text.Length)
+        {
+            byte c = text[at];
+            if (!(c >= '0' && c <= '9' || c is 43 or 45 or 46 or 120 or 88 || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')) break;
+            at++;
+        }
+        return at;
+    }
+
+    /// The closing quote, or -1. `escaped` says that there is a backslash on the way.
+    internal static int TextEnd(string text, int at, byte quote, mut bool escaped)
+    {
+        while (at < text.Length)
+        {
+            if (quote == '"') { at = JsonText.PlainEnd(text, at); if (at >= text.Length) break; }
+            byte c = text[at];
+            if (c == quote) return at;
+            if (c == '\\') { escaped = true; at++; }
+            at++;
+        }
+        return -1;
+    }
+
+    internal static int CommentEnd(string text, int at, bool block)
+    {
+        while (at < text.Length)
+        {
+            byte c = text[at];
+            if (block ? c == '*' && at + 1 < text.Length && text[at + 1] == '/' : c == 10 || c == 13) return at;
+            at++;
+        }
+        return block ? -1 : at;
+    }
+
+    /// The text without its escapes. When one is wrong, `bad` is the position after its backslash.
+    internal static string Decode(string raw, mut int bad)
+    {
+        var sb = new StringBuilder();
+        int from = 0;
+        while (true)
+        {
+            int slash = raw.IndexOf("\\", from);
+            if (slash < 0) { sb.Append(raw.Slice(from, raw.Length - from)); return sb.ToString(); }
+            sb.Append(raw.Slice(from, slash - from));
+            int at = slash + 1;
+            if (at >= raw.Length) { bad = at; return ""; }
+            byte c = raw[at];
+            from = at + 1;
+            switch ((char)c)
+            {
+                case 'b': sb.Append('\b'); break;
+                case 't': sb.Append('\t'); break;
+                case 'n': sb.Append('\n'); break;
+                case 'f': sb.Append('\f'); break;
+                case 'r': sb.Append('\r'); break;
+                case '\\' or '"' or '\'' or '/': sb.Append((char)c); break;
+                case 'u':
+                {
+                    int unit = Hex4(raw, from);
+                    if (unit < 0) { bad = at; return ""; }
+                    from += 4;
+                    // Half of a pair alone becomes U+FFFD.
+                    while (unit >= 0xD800 && unit <= 0xDBFF)
+                    {
+                        if (from + 1 >= raw.Length || raw[from] != '\\' || raw[from + 1] != 'u') { unit = 0xFFFD; break; }
+                        int next = Hex4(raw, from + 2);
+                        if (next < 0) { bad = from + 1; return ""; }
+                        from += 6;
+                        if (next >= 0xDC00 && next <= 0xDFFF) { unit = 0x10000 + ((unit - 0xD800) << 10) + (next - 0xDC00); break; }
+                        sb.Append('\uFFFD');
+                        unit = next;
+                    }
+                    if (unit >= 0xDC00 && unit <= 0xDFFF) unit = 0xFFFD;
+                    sb.Append((char)unit);
+                    break;
+                }
+                default: bad = at; return "";
+            }
+        }
+    }
+
+    private static int Hex4(string text, int at)
+    {
+        if (at + 4 > text.Length) return -1;
+        int v = 0;
+        for (int i = at; i < at + 4; i++)
+        {
+            int c = text[i];
+            int d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1;
+            if (d < 0) return -1;
+            v = v * 16 + d;
+        }
+        return v;
+    }
+
+    internal static NumberKind ReadNumber(string number, mut long integer, mut double real)
+    {
+        int n = number.Length;
+        if (n > 1 && number[0] == '0' && number[1] is not (46 or 101 or 69)) return Radix(number, mut integer) ? NumberKind.Integer : NumberKind.Bad;
+        bool negative = n > 0 && number[0] == '-';
+        int first = negative ? 1 : 0;
+        int digits = 0;
+        long value = 0;
+        for (int i = first; i < n && number[i] >= 48 && number[i] <= 57; i++) { digits++; if (digits < 19) value = value * 10 + (number[i] - 48); }
+        if (digits > 0 && first + digits == n)
+        {
+            if (digits < 19) { integer = negative ? -value : value; return NumberKind.Integer; }
+            var whole = long.Parse(number);
+            if (whole.IsOk) { integer = whole.Value; return NumberKind.Integer; }
+            return NumberKind.Big;
+        }
+        // Only what a number can be made of: `1a`, `1-2` and `.` are not.
+        var parsed = double.Parse(number);
+        if (parsed.IsError) return NumberKind.Bad;
+        real = parsed.Value;
+        return NumberKind.Float;
+    }
+
+    // `0x1F`, and `017` in octal. The bits are taken as they are, so 0xFFFFFFFFFFFFFFFF is -1.
+    private static bool Radix(string number, mut long value)
+    {
+        bool hex = number[1] == 'x' || number[1] == 'X';
+        int from = hex ? 2 : 1;
+        if (from == number.Length) return false;
+        ulong v = 0;
+        for (int i = from; i < number.Length; i++)
+        {
+            int c = number[i];
+            int d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : 99;
+            if (d >= (hex ? 16 : 8) || v >> (hex ? 60 : 61) != 0UL) return false;
+            v = hex ? v * 16UL + (ulong)d : v * 8UL + (ulong)d;
+        }
+        value = unchecked((long)v);
+        return true;
+    }
+
+    internal static double ToDouble(string digits, bool big, long value) => big ? double.Parse(digits) ?? 0.0 : (double)value;
+
+    internal static bool? Truth(string text)
+    {
+        view string t = text.Trim();
+        return t.EqualsIgnoreCase("true") ? true : t.EqualsIgnoreCase("false") ? false : null;
+    }
+
+    /// A text that is a whole ISO date with its time.
+    internal static DateTime? Date(string text)
+    {
+        if (text.Length < 19 || text.Length > 40 || text[4] != '-' || text[10] != 'T') return null;
+        var d = DateTime.Parse(text);
+        return d.IsOk ? d.Value : null;
+    }
+
+    // ---- paths ----
+
+    internal static void AppendPath(mut StringBuilder sb, string name)
+    {
+        bool special = false;
+        foreach (var c in name) if (c is '.' or ' ' or '\'' or '/' or '"' or '[' or ']' or '(' or ')' or '\t' or '\n' or '\r' or '\f' or '\b' or '\\' or '\u0085' or '\u2028' or '\u2029') special = true;
+        if (!special) { if (sb.Length > 0) sb.Append('.'); sb.Append(name); return; }
+        sb.Append("['");
+        Escaping.Append(mut sb, name, '\'', StringEscapeHandling.Default);
+        sb.Append("']");
+    }
+}
