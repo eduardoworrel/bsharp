@@ -45,3 +45,6 @@ static void LentM(List<C?> l) { (l.First() ?? new C()).V.ToString(); } //! CS860
 static void LentN(List<C?> l) { view C c = l[0]; } //! CS8604
 static void LentO(List<C?> l) { switch (l.First()) { case Some(var v): Console.WriteLine(v.V); break; case None: break; } } //! CS8602
 static void LentP(C? s) { var t = (Id(s), 1); Console.WriteLine(t.Item1.V); } //! CS8602
+class Tok { public int N = 3; public static explicit operator int(Tok t) => t.N; }
+class Shelf { private Tok? _t = null; public view Tok? Maybe() => _t; }
+static int Opened(Shelf s) => (int)s.Maybe(); //! CS8604

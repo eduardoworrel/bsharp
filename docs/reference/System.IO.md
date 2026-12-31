@@ -225,6 +225,24 @@ enum IoErrorKind
 }
 ```
 
+## LineReader<S>
+
+Reads a stream line by line, keeping only the current one in memory, whatever the size of the whole.
+
+    var lines = new LineReader(File.Open("server.log")?);
+    while (lines.Read()?) if (lines.Line.Contains("error")) Console.WriteLine(lines.Line);
+
+```csharp
+class LineReader<[Owned] S> where S : Stream
+{
+    LineReader(move S from);
+    /// The line that the last `Read` arrived at, without its end (`\n` or `\r\n`). Bytes that are not UTF-8 stay as they are.
+    view string Line { get; }
+    /// Goes to the next line; false when there are no more.
+    mut bool Read() fails IoError;
+}
+```
+
 ## MemoryFileSystem
 
 Files in memory, for tests. Starts with only `/`, which is also what relative paths start from.

@@ -1,0 +1,26 @@
+// The receiver and the indexes run before the value, and a compound assignment reads the old value first, as in C#.
+static int F(string name, int v) { Console.Write(name + " "); return v; }
+static string K(string k) { Console.Write(k + " "); return k.Clone(); }
+class Cell { public int V; int _n = 0; public int[] A = new int[5]; public string S = "s"; public int P { get { Console.Write("get "); return V; } set { Console.Write("set "); V = value; } }
+  public mut int Next() { _n++; V += 10; return _n; }
+  public mut void Go() { A[_n] = Next(); A[_n] += Next(); V += Next(); Console.WriteLine($"{A[0]} {A[1]} {A[2]} {V} {_n}"); S += Text(); Console.WriteLine(S); }
+  mut string Text() { S = "gone"; return "t".Clone(); }
+  public mut Cell Me() { Console.Write("me "); return new Cell(); } }
+var a = new int[] { 1, 2, 3 };
+a[F("i", 0)] = F("r", 5); Console.WriteLine();
+a[F("i", 0)] += F("r", 5); Console.WriteLine();
+int k = 0; a[k++] = k; Console.WriteLine(a[0]);
+int q = 5; q += q++ + 1; Console.WriteLine(q);
+k = 1; a[0] = 1; a[1] = 10; a[k] = a[k = 0]; Console.WriteLine($"{a[0]} {a[1]}");
+var d = new Dictionary<string, int>();
+d[K("a")] = F("r", 1); d[K("a")] += F("r", 2); d[K("b")] = d.Count; Console.WriteLine($"{d["a"]} {d["b"]}");
+var l = new List<int> { 1, 2, 3 };
+l[F("i", 1)] = F("r", 7); l[k] = l[k = 2]; l[k] += k--; Console.WriteLine(string.Join(",", l));
+l[^F("i", 1)] = F("r", 4); a[^F("i", 1)] = F("r", 9); Console.WriteLine($"{l[2]} {a[2]}");
+var c = new Cell(); c.P += F("r", 3); Console.WriteLine(c.V); c.P = F("r", 1); Console.WriteLine(c.V);
+c.Me().V = F("r", 1); c.Me().P += F("r", 1); Console.WriteLine();
+c.Go(); c.V += c.Next(); Console.WriteLine(c.V);
+(a[F("x", 0)], a[F("y", 1)]) = (F("p", 3), F("q", 4)); Console.WriteLine($"{a[0]} {a[1]}");
+string s = "a"; s += (s = "b") + "c"; Console.WriteLine(s);
+int z = 1; int Twice() { z *= 2; return z; } z += Twice(); Console.WriteLine(z);
+var g = new int[2, 2]; g[F("i", 0), F("j", 1)] = F("r", 6); Console.WriteLine(g[0, 1]);

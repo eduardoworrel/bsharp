@@ -17,6 +17,7 @@ void bsio_fill_bytes(bsio_bytes* b, int32_t start, int32_t n, uint8_t v) { range
 bool bsio_same_bytes(bsio_bytes a, bsio_bytes b) { return a.len == b.len && (!a.len || !memcmp(a.p, b.p, (size_t)a.len)); }
 bsio_bytes bsio_utf8_view(bs_str s) { return (bsio_bytes){ (uint8_t*)s.p, s.len }; }
 bs_str bsio_utf8_string(bsio_bytes b, int32_t start, int32_t n) { range(start, n, b.len); return bs_string_new((char*)b.p + start, n); }
+bs_str bsio_utf8_look(bsio_bytes b, int32_t start, int32_t n) { range(start, n, b.len); return (bs_str){ n ? (char*)b.p + start : "", n, 0 }; }
 bool bsio_utf8_valid(bsio_bytes b) {
     for (int64_t i = 0; i < b.len;) {
         uint8_t c = b.p[i];

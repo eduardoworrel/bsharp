@@ -139,6 +139,55 @@ public sealed class ByteBuffer
     public byte[] ToArray() => Bytes.Slice(_data, 0, _length);
 }
 
+/// Reads a stream line by line, keeping only the current one in memory, whatever the size of the whole.
+///
+///     var lines = new LineReader(File.Open("server.log")?);
+///     while (lines.Read()?) if (lines.Line.Contains("error")) Console.WriteLine(lines.Line);
+public sealed class LineReader<[Owned] S> where S : Stream
+{
+    private S _from;
+    private readonly ByteBuffer _data = new();
+    // The current line, where the next one starts, and up to where no line end was found.
+    private int _start;
+    private int _length;
+    private int _next;
+
+    public LineReader(move S from) { _from = move from; }
+
+    /// The line that the last `Read` arrived at, without its end (`\n` or `\r\n`). Bytes that are not UTF-8 stay as they are.
+    public view string Line => Utf8.Look(_data.Data, _start, _length);
+
+    /// Goes to the next line; false when there are no more.
+    public mut bool Read() fails IoError
+    {
+        int seen = _next;
+        while (true)
+        {
+            int end = Utf8.Look(_data.Data, 0, _data.Length).IndexOf("\n", seen);
+            if (end >= 0) { Take(end, end + 1); return true; }
+            // What was already given goes away, so the buffer grows only for a line that does not fit.
+            _data.Consume(_next);
+            _next = 0;
+            _start = 0;
+            _length = 0;
+            seen = _data.Length;
+            if (_data.Fill(mut _from, 65536)? == 0)
+            {
+                if (_data.Length == 0) return false;
+                Take(_data.Length, _data.Length);
+                return true;
+            }
+        }
+    }
+    private mut void Take(int end, int next)
+    {
+        _start = _next;
+        _next = next;
+        if (next > end && end > _start && _data[end - 1] == '\r') end--;
+        _length = end - _start;
+    }
+}
+
 /// Stream over memory: reads what is written to it, or a given content.
 public sealed class MemoryStream : Stream
 {

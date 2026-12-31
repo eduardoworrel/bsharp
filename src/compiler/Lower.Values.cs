@@ -30,6 +30,92 @@ public sealed partial class Lowering
 
     private static Operand Borrowish(Place p) => Operand.Of(p.Ty.IsCopy || p.Ty.Kind == TyKind.View ? Use.Copy : Use.Share, p);
 
+    // ---- what is on the left of `=` ----
+
+    /// <summary>Parts of an assignment target that ran before the value.</summary>
+    private readonly Dictionary<IOperation, Place> _early = [];
+
+    /// <summary>C# works out the receiver and the indexes before the value. Only what one side can change for the other is put first; the borrow of the target still starts after the value.</summary>
+    private void Early(IOperation target, IOperation value)
+    {
+        if (value.ConstantValue.HasValue) return;
+        bool effects = HasEffects(value);
+        if (!effects && !HasEffects(target)) return;
+        switch (target)
+        {
+            case IParenthesizedOperation p: Early(p.Operand, value); return;
+            case IConversionOperation c when PassThrough(c): Early(c.Operand, value); return;
+            case ITupleOperation t: foreach (var e in t.Elements) Early(e, value); return;
+            case IFieldReferenceOperation { Instance: { } of }: Early(of, value); return;
+            case IArrayElementReferenceOperation a:
+                Early(a.ArrayReference, value);
+                foreach (var i in a.Indices) Part(i);
+                return;
+            case IPropertyReferenceOperation p:
+                if (p.Instance != null) Early(p.Instance, value);
+                foreach (var i in p.Arguments) Part(i.Value);
+                return;
+            case IImplicitIndexerReferenceOperation i:
+                Early(i.Instance, value);
+                Part(i.Argument);
+                return;
+            case IInvocationOperation when effects: _early[target] = MutPlaceOf(target); return;
+        }
+
+        void Part(IOperation e)
+        {
+            e = Unconverted(e);
+            while (e is IParenthesizedOperation p) e = Unconverted(p.Operand);
+            if (e is IUnaryOperation { OperatorKind: UnaryOperatorKind.Hat } h) { Part(h.Operand); return; }
+            if (e.ConstantValue.HasValue || e is IDelegateCreationOperation) return;
+            if (!HasEffects(e) && !(effects && e.DescendantsAndSelf().Any(x => Root(x) is { } r && ReferenceEquals(x, r) && Changes(value, x)))) return;
+            var ty = Ty.Of(e.Type);
+            _early[e] = Hold(new RUse(!ty.IsCopy && IsPlace(e) && !IsMoved(e) ? Borrowed(e, ty) : Eval(e, ty)));
+        }
+    }
+
+    /// <summary>The variable, parameter or `this` that a place is part of.</summary>
+    private static IOperation? Root(IOperation? op)
+    {
+        while (true)
+            switch (op)
+            {
+                case ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation: return op;
+                case IParenthesizedOperation p: op = p.Operand; break;
+                case IConversionOperation c: op = c.Operand; break;
+                case IFieldReferenceOperation f: op = f.Instance; break;
+                case IPropertyReferenceOperation p: op = p.Instance; break;
+                case IArrayElementReferenceOperation a: op = a.ArrayReference; break;
+                case IImplicitIndexerReferenceOperation i: op = i.Instance; break;
+                default: return null;
+            }
+    }
+
+    /// <summary>Whether running <paramref name="value"/> can change what is kept in a variable, parameter or `this`.</summary>
+    private static bool Changes(IOperation value, IOperation root)
+    {
+        bool Same(IOperation? o) => (Root(o), root) switch
+        {
+            (ILocalReferenceOperation a, ILocalReferenceOperation b) => SymbolEqualityComparer.Default.Equals(a.Local, b.Local),
+            (IParameterReferenceOperation a, IParameterReferenceOperation b) => SymbolEqualityComparer.Default.Equals(a.Parameter, b.Parameter),
+            (IInstanceReferenceOperation, IInstanceReferenceOperation) => true,
+            _ => false,
+        };
+        return value.DescendantsAndSelf().Any(o => o switch
+        {
+            IDeconstructionAssignmentOperation d => d.Target.DescendantsAndSelf().Any(Same),
+            IAssignmentOperation a => Same(a.Target),
+            IIncrementOrDecrementOperation i => Same(i.Target),
+            // A function may have captured it.
+            IInvocationOperation { TargetMethod: { MethodKind: MethodKind.LocalFunction, IsStatic: false } or { MethodKind: MethodKind.DelegateInvoke } } => true,
+            ILocalReferenceOperation { Type.TypeKind: TypeKind.Delegate } or IParameterReferenceOperation { Type.TypeKind: TypeKind.Delegate } => true,
+            IInvocationOperation { Instance: { } on } i => Same(on) && (Signature.IsMut(i.TargetMethod) || Signature.Modifier(i.TargetMethod, "move")),
+            IPropertyReferenceOperation { Instance: { } on, Property.GetMethod: { } get } => Same(on) && Signature.IsMut(get),
+            IArgumentOperation { Parameter: { } p } a => Same(a.Value) && (p.IsMoveParam() || Signature.ParamTy(p) is { Mut: true }),
+            _ => false,
+        });
+    }
+
     // ---- rvalues ----
 
     private Rvalue Rvalue(IOperation op, Ty ty)
@@ -683,15 +769,21 @@ public sealed partial class Lowering
     }
 
     /// <summary>Reads, transforms and writes back to a place or property.</summary>
-    private Rvalue Update(IOperation target, bool returnOld, Func<Operand, Rvalue> change)
+    /// <summary><paramref name="value"/> is what `change` works out itself, after the old value is read; null when it did not have to wait.</summary>
+    private Rvalue Update(IOperation target, bool returnOld, Func<Operand, Rvalue> change, IOperation? value = null)
     {
+        // The old value, out of reach of what comes next.
+        Operand Old(Place p) => value is null ? Borrow(p)
+            : Strip(p).Ty.IsCopy || Strip(p).Ty.Kind == TyKind.View && Strip(p).Ty.Elem!.IsCopy ? Operand.Of(Use.Copy, Hold(new RUse(Borrow(p))))
+            : Strip(p).Ty.Bare.Kind == TyKind.String && Root(target) is { } r && Changes(value, r) ? Borrow(Hold(new RNative("$clone", [Borrow(p)], Ty.String)))
+            : Borrow(p);
         if (target is IPropertyReferenceOperation p && !IsPlace(target))
         {
             var recv = p.Instance is null ? null : MutPlaceOf(p.Instance);
             var args = Arguments(p.Property.GetMethod!, p.Arguments).Select(a => a.Use == Use.Const ? a : Borrowish(Hold(new RUse(a)))).ToImmutableArray();
             Operand[] Recv(IMethodSymbol m) => recv is null ? [] : [ReceiverOf(recv, m)];
             var old = Hold(Call(p.Property.GetMethod!, recv is null ? null : ReceiverOf(recv, p.Property.GetMethod!), args, p.Instance is null ? CallKind.Direct : KindOf(p.Property.GetMethod!, p.Instance), recv?.Ty.Bare, target));
-            var now = Hold(change(Borrow(old)));
+            var now = Hold(change(Old(old)));
             var set = p.Property.SetMethod!;
             Emit(null, Call(set, recv is null ? null : ReceiverOf(recv, set), [.. args, now.Ty.IsCopy ? Operand.Of(Use.Copy, now) : Operand.Of(Use.Move, now)], p.Instance is null ? CallKind.Direct : KindOf(set, p.Instance), recv?.Ty.Bare, target));
             return new RUse(Borrow(returnOld ? old : now));
@@ -702,9 +794,16 @@ public sealed partial class Lowering
             var (from, position) = FromEnd(e);
             _wantMut = false;
             var old = Hold(Call(take, ReceiverOf(from, take), [Operand.Of(Use.Copy, position)], KindOf(take, e.Instance), from.Ty.Bare, target));
-            var now = Hold(change(Borrow(old)));
+            var now = Hold(change(Old(old)));
             Emit(null, Call(put, ReceiverOf(from, put), [Operand.Of(Use.Copy, position), Operand.Of(now.Ty.IsCopy ? Use.Copy : Use.Move, now)], KindOf(put, e.Instance), from.Ty.Bare, target));
             return new RUse(Borrow(returnOld ? old : now));
+        }
+        if (value != null)
+        {
+            var now = Hold(change(Old(PlaceOf(target))));
+            var to = MutPlaceOf(target);
+            Emit(to, new RUse(Take(now)), false);
+            return new RUse(Borrow(to));
         }
         var at = MutPlaceOf(target);
         Place? before = returnOld && at.Ty.IsCopy ? Hold(new RUse(Operand.Of(Use.Copy, at))) : null;
@@ -748,24 +847,33 @@ public sealed partial class Lowering
     {
         if (NoCombining(c)) return new RDefault(Ty.Of(c.Type));
         var ty = Ty.Of(c.Target.Type).Bare;
+        Early(c.Target, c.Value);
+        // The old value is read first, which only shows when the new one can change it.
+        var waits = HasEffects(c.Value) && (!IsPlace(c.Target) || Root(c.Target) is { } r && Changes(c.Value, r)) ? c.Value : null;
+        Func<Operand> Now(Func<Operand> make)
+        {
+            if (waits != null) return make;
+            var made = make();
+            return () => made;
+        }
         if (ty.Kind == TyKind.String)
         {
-            var text = TextOf(c.Value);
-            return Update(c.Target, false, old => Concat([old, text]));
+            var text = Now(() => TextOf(c.Value));
+            return Update(c.Target, false, old => Concat([old, text()]), waits);
         }
         if (c.OperatorMethod is { } m)
         {
-            var arg = Argument(m.Parameters[1], c.Value);
-            return Update(c.Target, false, old => Call(m, null, [old, arg], CallKind.Direct, null, c));
+            var arg = Now(() => Argument(m.Parameters[1], c.Value));
+            return Update(c.Target, false, old => Call(m, null, [old, arg()], CallKind.Direct, null, c), waits);
         }
         var vt = Ty.Of(c.Value.Type).Bare;
-        var v = Snapshot(Eval(c.Value, vt), HasEffects(c.Target));
+        var v = Now(() => Snapshot(Eval(c.Value, vt), HasEffects(c.Target)));
         if (c.InConversion.MethodSymbol is { } read && c.OutConversion.MethodSymbol is { } write)
         {
             var number = Ty.Of(read.ReturnType);
-            return Update(c.Target, false, old => Through(write, Arith(BinOp(c.OperatorKind), Through(read, old, c), number, v, vt, c.IsChecked, c), ty, c));
+            return Update(c.Target, false, old => Through(write, Arith(BinOp(c.OperatorKind), Through(read, old, c), number, v(), vt, c.IsChecked, c), ty, c), waits);
         }
-        return Update(c.Target, false, old => Arith(BinOp(c.OperatorKind), old, ty, v, vt, c.IsChecked, c));
+        return Update(c.Target, false, old => Arith(BinOp(c.OperatorKind), old, ty, v(), vt, c.IsChecked, c), waits);
     }
 
     private Operand ValueOf(Operand refined)
@@ -813,6 +921,7 @@ public sealed partial class Lowering
             Assign(r, Operand.Of(r.Ty.Mut ? Use.RefMut : Use.RefShare, r.Ty.Mut ? MutPlaceOf(a.Value) : Strip(PlaceOf(a.Value))), true);
             return r;
         }
+        Early(target, a.Value);
         if (target is IPropertyReferenceOperation p && (!IsPlace(target) || p.Property is { ReturnsByRef: true, SetMethod: not null }))
         {
             // A constructor gives the first value of `override T P { get; }`.
@@ -872,6 +981,7 @@ public sealed partial class Lowering
         while (value is IConversionOperation { IsImplicit: true } c && c.Conversion.IsIdentity) value = c.Operand;
         if (IsPlace(value) && !IsMoved(value)) { Deconstruct(t, Strip(PlaceOf(value, hoist: true)), false, how); return; }
         var ty = Ty.Of(value.Type ?? (value as ITupleOperation)?.NaturalType);
+        Early(t, value);
         Place v = null!;
         HoistTemps(() => v = Hold(new RUse(Eval(value, ty))));
         Deconstruct(t, v, true, how);
