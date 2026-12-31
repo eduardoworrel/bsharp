@@ -1,6 +1,6 @@
 # Handoff
 
-State of B# on 2026-12-31, 00:35 UTC, for someone who has never seen it. Main was at `9f41bd8`. Work may have gone on, so compare with `git log origin/main` before trusting a line here.
+State of B# on 2026-12-31, 01:45 UTC, for someone who has never seen it. Main was at `907cf31`. Work may have gone on, so compare with `git log origin/main` before trusting a line here.
 
 B# is C# with what sets the [Blood](https://github.com/anomalyco/blood) language apart. The code comes from Roslyn, and programs become C, then native code or WebAssembly, without a garbage collector. Read in this order: [README](README.md), [differences from C#](docs/differences.md), [architecture](docs/architecture.md), [guide](docs/guide/README.md).
 
@@ -13,46 +13,45 @@ Every item of the scope exists and has tests: the language, the compiler and run
 | Every item exists and has tests | Yes, on Linux x64. Other systems: see below |
 | An API with a database, concurrency and tests compiles to native code without a GC | Yes: `examples/shop_api.bs` |
 | A web app in B# runs through WebAssembly | Yes: `examples/ui`, tested in Chromium |
-| Invalid ownership, undeclared services and broken refinements do not compile | Yes. 300 audit programs ran on 9707574; the gaps they found with null (`audit/48` to `50`) are fixed since |
+| Invalid ownership, undeclared services and broken refinements do not compile | Yes. The audit has no open case at cf5b782: none of its 324 programs misuses memory or crashes the compiler |
 | Memory tests show no leak and no use after free | Yes: suites `sanitize` and `sanitize-library` |
 | Each benefit of Blood has an example | Yes: `examples/README.md` |
-| Performance measured against C# and Blood | Yes: `bench/README.md`, measured at 566cda5. Later changes are not in the tables |
+| Performance measured against C# and Blood | Yes: `bench/README.md`, measured at 566cda5. B# got faster since, and the tables do not show it |
 
 What ran where:
 
 | System | Evidence |
 |---|---|
-| Linux x64, WebAssembly | All 25 suites at c5d0ed2. On main 9f41bd8, in a clean container: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm`, `dotnet` pass |
-| Windows x64 | Only in Wine: the 6 suites pass at 61e65a1. Never on real Windows |
-| Linux arm64 | Only in qemu: the 6 suites pass at 61e65a1 |
+| Linux x64, WebAssembly | All 27 suites, with the installed package, at 7e196ec. On main 907cf31, built from source: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm`, `dotnet` pass |
+| Windows x64 | Only in Wine: the 6 suites and optimised programs pass at 7e196ec. Never on real Windows |
+| Linux arm64 | Only in qemu: the 6 suites and optimised programs pass at 7e196ec. One suite needed a second run, because qemu itself had hung |
 | macOS arm64 | Reported from a real Apple Silicon Mac on 2026-12-30, built from source at 566cda5 with .NET SDK 10.0.405: of 22 suites, 12 passed, 1 failed and 9 were skipped. The 0.1.0 package has **not** run on a Mac |
 
 On that Mac:
 
 - Passed: `corlib`, `programs`, `errors`, `guide`, `library`, `testing`, `postgres`, `cli`, `tools`, `tty`, `window-macos`, `dotnet-library`.
-- Failed: `dotnet`, because .NET writes decimals in the language of the system and the test expected a point. The test is fixed in main (pull request 47), but the fix is newer than the 0.1.0 packages: in a checkout of 61e65a1, set `LC_ALL=en_US.UTF-8`.
+- Failed: `dotnet`, because .NET writes decimals in the language of the system and the test expected a point. The test is fixed since pull request 47, so 0.1.0 has the fix.
 - Skipped: `wasm`, `testing-wasm`, `web` (no WASI libraries); `windows`, `windows-library`, `testing-windows`, `window-windows` (no Wine); `window`, `text` (Linux only).
 
 ## Work not in main
 
 | Branch | What | Next step |
 |---|---|---|
-| `claude/project-thread-v5kjs5` (`f624733`) | 300 audit programs in `tests/audit`, with a runner and the results on 9707574 | Record the results again on the newest main, then decide whether it joins main |
+| `claude/project-thread-v5kjs5` (`12c65d1`) | The audit programs in `tests/audit`, with a runner and the results on cf5b782 | Decide whether it joins main |
 
 Every other `claude/` branch is in main, except the one with this file.
 
 ## What to do next
 
-1. Decide about `tests/audit`, above.
-2. Run the macOS package of 0.1.0 on a real Mac and the Windows package on real Windows. The commands are in [releasing.md](docs/releasing.md).
-3. Publish 0.1.0. Nothing is published: no tag and no release, so `install.sh`, `install.ps1` and `bsharp update` find nothing yet. The last complete rehearsal passed at 61e65a1; main has newer changes, so rehearse again with `eng/release.py`, then `eng/release.py --publish`, which has never run. Then change the line "No version has been published yet" in the README.
-4. Close the distance to Blood in allocation, JSON and text. Last figures, in ms, B# and Blood: trees 349 and 313, JSON 128 and 71, words 94 and 64. An idea: skip drops of locals that are proved empty. Then measure the tables of `bench/README.md` again: they are older.
+1. Publish 0.1.0. It is built and tested at 7e196ec, and its [notes](docs/releases/0.1.0.md) are written, but there is no tag or release yet, so `install.sh`, `install.ps1` and `bsharp update` find nothing. A person has to publish it, with `gh` signed in: GitHub does not let Claude's cloud sessions create releases. Whoever has the prepared files runs their `publish.sh`; otherwise check out 7e196ec, run `eng/release.py` and create the release with the files of `out/release` and those notes.
+2. After publishing, install 0.1.0 from scratch with the commands of the README.
+3. Run the macOS package on a real Mac and the Windows package on real Windows. The commands are in [releasing.md](docs/releasing.md).
+4. Close the distance to Blood in JSON and text. Last figures, in ms, B# and Blood: JSON 128 and 71, words 94 and 64; allocation is level (trees 310 and 326). Then measure the tables of `bench/README.md` again.
 5. Add to `examples/rejected` a case of undeclared `needs` through an interface, of a borrow that leaves `provide`, and of the default value of a refined type. The compiler refuses all three now.
-6. Publish the VS Code extension. It is not in the Marketplace.
+6. Decide whether `tests/audit`, above, joins main, and publish the VS Code extension: it is not in the Marketplace.
 
 ## Known gaps
 
-- `default!` in generic code is refused when it would leave an object out, but calls through an interface or a virtual method are not followed. Null can still pass there; native programs then end with a message, and WebAssembly does not notice.
 - `InterpolatedStringHandlerArgument` is not supported.
 - A tuple `(view T, int)` does not convert to `(view T?, int)`.
 - `yield` inside `provide` or `scope` is a listed gap.
