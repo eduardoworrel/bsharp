@@ -10,10 +10,17 @@ internal static class Escaping
     /// Adds the text with the escapes of the original, without quotes around it.
     internal static void Append(mut StringBuilder sb, string text, char quote, StringEscapeHandling handling)
     {
+        // Only quotes, backslashes and control characters have to be looked for.
+        bool usual = quote == '"' && handling == StringEscapeHandling.Default && !HasLineEnd(text);
         int from = 0;
         int i = 0;
         while (i < text.Length)
         {
+            if (usual)
+            {
+                i = JsonText.PlainEnd(text, i);
+                if (i >= text.Length) break;
+            }
             byte b = text[i];
             if (b >= 32 && b < 0x80 && b != 92 && b != 34 && b != 39 && handling != StringEscapeHandling.EscapeHtml) { i++; continue; }
             char c = b < 0x80 ? (char)b : Lexer.CharAt(text, i);
