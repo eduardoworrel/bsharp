@@ -28,7 +28,7 @@ public static class Msg
     {
         ["BS1001"] = ("use of `{0}` after move", "assign a new value before using it, or move a `.Clone()`"),
         ["BS1002"] = ("cannot mutate `{0}`: it is a read-only borrow", "declare the parameter or method `mut`, or use the place that owns the value, as in `mut order.Total`"),
-        ["BS1003"] = ("cannot move out of `{0}`: it is borrowed here", "take it by `move`, or use `.Clone()`"),
+        ["BS1003"] = ("cannot move out of `{0}`: it is borrowed here", "take it by `move`, use `.Clone()`, or, where it is lent as `mut`, put another value there with `Memory.Replace`"),
         ["BS1004"] = ("`{0}` cannot be changed while {1} borrows it", "finish using {1} first, or keep a `.Clone()`"),
         ["BS1005"] = ("`{0}` cannot be read while {1} borrows it with `mut`", null),
         ["BS1006"] = ("this value borrows `{0}`, which does not live long enough", "use an owned value (`.Clone()`), or `move () => ...` in a stored function"),

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace BSharp;
 
@@ -827,13 +828,13 @@ public sealed class Checker
     /// <returns>Whether the value may leave this place.</returns>
     private bool Movable(Place p)
     {
-        if (p.Static != null) { Report("BS1003", _stmt?.At, null, Name(p)); return false; }
+        if (p.Static != null) { Report("BS1003", _stmt?.At, null, Written(p)); return false; }
         var t = _b.Locals[p.Local].Ty;
         foreach (var x in p.Projs)
         {
             if (x.Kind == ProjKind.Capture && _b.Once && !x.Ty.IsBorrow) { t = x.Ty; continue; }
             // A parameter lent as `mut` may be empty for a while: `Refilled` checks that it has a value again at the end.
-            if (t.IsBorrow && !(t.Mut && p.Local > 0 && p.Local <= _b.ParamCount && !p.Projs.Any(y => y.Kind == ProjKind.Capture))) { Report("BS1003", _stmt?.At, null, Name(p)); return false; }
+            if (t.IsBorrow && !(t.Mut && p.Local > 0 && p.Local <= _b.ParamCount && !p.Projs.Any(y => y.Kind == ProjKind.Capture))) { Report("BS1003", _stmt?.At, null, Written(p)); return false; }
             if (t.Kind == TyKind.Pointer) return true;
             if (x.Kind == ProjKind.Index) { Report("BS1010", _stmt?.At, null, Name(new Place(p.Local, p.Projs[..p.Projs.IndexOf(x)], t))); return false; }
             t = x.Ty;
@@ -883,6 +884,10 @@ public sealed class Checker
 
     private string HolderName(int l, Loan loan) => _b.Locals[l] is { Kind: LocalKind.Var or LocalKind.Param } x ? $"`{x.Name}`" : l == 0 ? "the return value"
         : loan.At?.Where() is { SourceTree: { } tree } at && tree.GetText().ToString(at.SourceSpan).StartsWith("fork") ? $"the task forked on line {at.GetLineSpan().StartLinePosition.Line + 1}" : "a later use";
+
+    /// <summary>The name of a place that is being moved, or what the program wrote after `move` when it has none.</summary>
+    private string Written(Place p)
+        => _stmt?.At is CheckedExpressionSyntax { Keyword.Text: "move" } m && p.Local > _b.ParamCount && _b.Locals[p.Local].Kind == LocalKind.Temp && m.Expression.ToString() is { Length: < 40 } text ? text : Name(p);
 
     private void ReportMoved(Place p, SyntaxNode? at)
         => Report("BS1001", _stmt?.At, null, Name(p), at is null ? null : (at.Where(), "moved here"));

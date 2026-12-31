@@ -1,21 +1,16 @@
 namespace System.Numerics;
 
+using System.Runtime.CompilerServices;
+
 /// Work on the bits of whole numbers.
 public static class BitOperations
 {
     /// How many bits are 1.
-    public static int PopCount(uint v) { int n = 0; for (uint left = v; left != 0U; left &= left - 1U) n++; return n; }
+    [Native("bs_popcount32")] public static extern int PopCount(uint v);
     /// Zeros above the highest 1; 32 for zero.
-    public static int LeadingZeroCount(uint v)
-    {
-        if (v == 0U) return 32;
-        int n = 0;
-        uint left = v;
-        for (int half = 16; half > 0; half /= 2) if (left >> (32 - half) == 0U) { n += half; left <<= half; }
-        return n;
-    }
+    [Native("bs_clz32")] public static extern int LeadingZeroCount(uint v);
     /// Zeros below the lowest 1; 32 for zero.
-    public static int TrailingZeroCount(uint v) => v == 0U ? 32 : PopCount((v & unchecked(0U - v)) - 1U);
+    [Native("bs_ctz32")] public static extern int TrailingZeroCount(uint v);
     /// Position of the highest 1; 0 for zero.
     public static int Log2(uint v) => v == 0U ? 0 : 31 - LeadingZeroCount(v);
     public static bool IsPow2(uint v) => v != 0U && (v & (v - 1U)) == 0U;
@@ -29,18 +24,11 @@ public static class BitOperations
     public static uint RotateLeft(uint v, int by) => v << (by & 31) | v >> (32 - (by & 31) & 31);
     public static uint RotateRight(uint v, int by) => RotateLeft(v, 32 - (by & 31));
     /// How many bits are 1.
-    public static int PopCount(ulong v) { int n = 0; for (ulong left = v; left != 0UL; left &= left - 1UL) n++; return n; }
+    [Native("bs_popcount64")] public static extern int PopCount(ulong v);
     /// Zeros above the highest 1; 64 for zero.
-    public static int LeadingZeroCount(ulong v)
-    {
-        if (v == 0UL) return 64;
-        int n = 0;
-        ulong left = v;
-        for (int half = 32; half > 0; half /= 2) if (left >> (64 - half) == 0UL) { n += half; left <<= half; }
-        return n;
-    }
+    [Native("bs_clz64")] public static extern int LeadingZeroCount(ulong v);
     /// Zeros below the lowest 1; 64 for zero.
-    public static int TrailingZeroCount(ulong v) => v == 0UL ? 64 : PopCount((v & unchecked(0UL - v)) - 1UL);
+    [Native("bs_ctz64")] public static extern int TrailingZeroCount(ulong v);
     /// Position of the highest 1; 0 for zero.
     public static int Log2(ulong v) => v == 0UL ? 0 : 63 - LeadingZeroCount(v);
     public static bool IsPow2(ulong v) => v != 0UL && (v & (v - 1UL)) == 0UL;

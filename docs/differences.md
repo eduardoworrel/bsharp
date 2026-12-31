@@ -142,3 +142,4 @@ var r = Task.WithTimeout(TimeSpan.FromSeconds(2.0), () => Fetch(u))?;
 - An item cannot borrow the iterator's own variables: they change when it goes on. What the iterator borrows from its caller stays protected while the sequence lives.
 - An iterator may pass on what another sequence lends, itself included: `foreach (var x in Walk(node.Left)) yield return x;` in a `Seq<view T>` lends the caller's items, not the inner sequence's.
 - A sequence dropped halfway frees everything that was alive inside, in the usual order.
+- `yield return` may be inside `provide` and `scope`. Whoever walks the sequence is not inside them: they see their own services, and their own scopes. The tasks of the scope go on between items; a sequence dropped halfway cancels them and waits. `yield` does not go inside `defer` or `unsafe`.

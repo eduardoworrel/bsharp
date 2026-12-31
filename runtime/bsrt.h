@@ -140,6 +140,12 @@ static inline int64_t bs_index(int64_t i, int64_t len) {
     else t_ = d_ < 0 ? ((T)-1 < 0 ? (T)(1ull << (sizeof(T) * 8 - 1)) : (T)0) : ((T)-1 < 0 ? (T)~(1ull << (sizeof(T) * 8 - 1)) : (T)-1); t_; })
 static inline uint32_t bs_to_char(int64_t v) { if (v < 0 || v > 0x10ffff || (v >= 0xd800 && v < 0xe000)) bs_overflow(); return (uint32_t)v; }
 
+static inline int32_t bs_popcount32(uint32_t v) { return __builtin_popcount(v); }
+static inline int32_t bs_popcount64(uint64_t v) { return __builtin_popcountll(v); }
+static inline int32_t bs_clz32(uint32_t v) { return v ? __builtin_clz(v) : 32; }
+static inline int32_t bs_clz64(uint64_t v) { return v ? __builtin_clzll(v) : 64; }
+static inline int32_t bs_ctz32(uint32_t v) { return v ? __builtin_ctz(v) : 32; }
+static inline int32_t bs_ctz64(uint64_t v) { return v ? __builtin_ctzll(v) : 64; }
 static inline uint64_t bs_mix(uint64_t x) {
     x += 0x9e3779b97f4a7c15ull;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
@@ -152,7 +158,21 @@ static inline uint64_t bs_mix(uint64_t x) {
 bool bs_is(bs_obj* o, const bs_type* t);
 // Slots 1 and 2 of every type: `Equals(object)` and `GetHashCode()`.
 static inline bool bs_dynamic_equal(bs_obj* a, bs_obj* b) { return a == b || (a && b && ((bool (*)(bs_obj*, bs_obj*))a->type->vt[1])(a, b)); }
-void** bs_itab(bs_obj* o, const bs_type* iface);
+// The methods a type has for an interface. The first table of the type is the usual one; the search for others is kept, by thread.
+typedef struct { const bs_type *type, *iface; void** methods; } bs_known_itab;
+void** bs_find_itab(const bs_type* t, const bs_type* iface);
+#if !defined(_WIN32) && !defined(__wasm__)
+extern _Thread_local bs_known_itab bs_itabs[64];
+#endif
+static BS_INLINE void** bs_itab(bs_obj* o, const bs_type* iface) {
+    const bs_type* t = o->type;
+    if (t->iface_count && t->ifaces[0].iface == iface) return t->ifaces[0].methods;
+#if !defined(_WIN32) && !defined(__wasm__)
+    const bs_known_itab* k = &bs_itabs[((uintptr_t)t >> 4 ^ (uintptr_t)iface >> 5) & 63];
+    if (__builtin_expect(k->type == t && k->iface == iface, 1)) return k->methods;
+#endif
+    return bs_find_itab(t, iface);
+}
 bs_obj* bs_cast(bs_obj* o, const bs_type* t);
 static inline bs_obj* bs_as(bs_obj* o, const bs_type* t) { return bs_is(o, t) ? o : 0; }
 bs_str bs_obj_show(bs_obj* o);
@@ -176,11 +196,14 @@ static inline bool bs_same_bytes(const char* a, const char* b, size_t n) {
 static inline bool bs_string_equal(bs_str a, bs_str b) { return a.len == b.len && !a.p == !b.p && (a.p == b.p || bs_same_bytes(a.p, b.p, (size_t)a.len)); }
 uint64_t bs_string_hash(bs_str s);
 int32_t bs_plain_end(bs_str s, int32_t start);
+int32_t bs_quoted_end(bs_str s, int32_t start, bs_str wanted);
+int32_t bs_read_double(bs_str s, int32_t start, double* v);
 int32_t bs_string_compare(bs_str a, bs_str b);
 bs_str bs_string_concat(bs_str a, bs_str b);
 bs_str bs_concat(int32_t n, const bs_str* parts);
 bs_str bs_string_slice(bs_str s, int32_t start, int32_t len);
 int32_t bs_string_index_of(bs_str s, bs_str value, int32_t start);
+uint64_t bs_string_marks(bs_str s, int32_t start, bs_str value);
 int32_t bs_string_last_index_of(bs_str s, bs_str value);
 int32_t bs_string_char_count(bs_str s);
 int32_t bs_utf8_error(const uint8_t* p, int32_t len);
@@ -210,7 +233,9 @@ void bs_sb_append_char(bs_obj* sb, uint32_t c);
 void bs_sb_append_int(bs_obj* sb, int64_t v);
 void bs_sb_splice(bs_obj* sb, int32_t at, int32_t remove, bs_str s);
 void bs_sb_append_double(bs_obj* sb, double v);
+bs_str bs_sb_take(bs_obj* sb);
 bool bs_sb_append_quoted(bs_obj* sb, bs_str s);
+bool bs_sb_append_key(bs_obj* sb, bs_str s, bool comma);
 void bs_sb_append_byte(bs_obj* sb, uint8_t b);
 bs_str bs_sb_to_string(uint8_t* data, int32_t len);
 
@@ -346,6 +371,8 @@ int64_t bs_scope_enter(void);
 void bs_scope_limit(int32_t n);
 void bs_scope_cancel(int64_t scope);
 void bs_scope_exit(int64_t scope);
+void bs_scope_leave(int64_t scope);
+void bs_scope_return(int64_t scope);
 bool bs_scope_claim(int64_t scope, int32_t index);
 int32_t bs_scope_winner(int64_t scope);
 void bs_scope_spawn(int64_t scope, bs_fn* body);

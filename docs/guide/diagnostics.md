@@ -6,7 +6,7 @@ Codes that start with `BS` are B#'s own. Codes with `CS` come from the C# part o
 |---|---|---|
 | `BS1001` | The value was moved, so the variable is empty. | Move it last, assign a new value first, or move a `.Clone()`. |
 | `BS1002` | A plain parameter or method only reads, and so does a variable that borrows a value. | Mark the parameter `mut T x` or the method `mut`. For a variable that borrows, use the place that owns the value: `Put(mut box.Item)`. |
-| `BS1003` | Only the owner can give a value away, and here it is borrowed. | Take the parameter by `move`, or move a `.Clone()`. |
+| `BS1003` | Only the owner can give a value away, and here it is borrowed. | Take the parameter by `move`, move a `.Clone()`, or put another value there with `Memory.Replace(mut place, other)`. |
 | `BS1004` | Something changes, moves or frees a value that is still being looked at. | Finish using the borrow before the change, or keep a `.Clone()`. |
 | `BS1005` | The value is lent as `mut`, so nobody else may read it meanwhile. | Read it before, or after the `mut` borrow ends. For a task, after `Join`. |
 | `BS1006` | A view, closure or task would outlive what it points to. | Return an owned value, declare the source further out, or write `move () => …`. |

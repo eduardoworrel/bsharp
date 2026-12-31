@@ -48,3 +48,15 @@ Console.WriteLine(Longest(words));
 var later = new List<view string>();
 foreach (var word in words.Split(' ')) later.Add(word);
 Console.WriteLine(later[^1]);
+
+// Separators around the 64 bytes that are searched at a time.
+foreach (int n in new List<int> { 1, 7, 8, 62, 63, 64, 65, 127, 128, 129, 200 })
+{
+    var sb = new System.Text.StringBuilder();
+    for (int i = 0; i < 5; i++) { if (i > 0) sb.Append(' '); for (int k = 0; k < n + i % 3; k++) sb.Append((char)('a' + k % 26)); }
+    var made = sb.ToString();
+    int walked = 0, sum = 0;
+    foreach (var part in made.Split(' ')) { walked++; sum += part.Length; }
+    var list = made.Split(' ');
+    Console.WriteLine($"{n} {walked} {sum} {list.Count} {string.Join(" ", list) == made}");
+}

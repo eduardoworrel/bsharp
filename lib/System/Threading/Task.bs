@@ -49,6 +49,9 @@ public sealed class TaskScope
     public mut void Spawn([Task] move Action body) => Sched.ScopeSpawn(_handle, move body);
     public mut void Spawn<T>([Task] move Func<T> body) => Sched.ScopeSpawn(_handle, move () => { body(); });
     internal long Handle => _handle;
+    /// The iterator that opened it stops at an item, and goes on later.
+    internal mut void Leave() => Sched.ScopeLeave(_handle);
+    internal mut void Return() => Sched.ScopeReturn(_handle);
     ~TaskScope() { Sched.ScopeExit(_handle); }
 }
 

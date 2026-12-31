@@ -79,8 +79,32 @@ public sealed partial class Lowering
         return Borrowed(value, ty.Bare);
     }
 
+    /// <summary>What the call being written already has, for a `$"..."` that is created with some of it: by parameter, and the receiver at -1.</summary>
+    private Dictionary<int, Place> _given = [];
+
+    /// <summary>Keeps an argument where the text after it can read it.</summary>
+    private Operand Given(int at, Operand o)
+    {
+        if (o is { Use: not Use.Move, Place: { } p }) { _given[at] = Strip(p); return o; }
+        var held = Hold(new RUse(o));
+        _given[at] = Strip(held);
+        return Take(held);
+    }
+
+    private static bool Creates(IOperation op) => Unconverted(op) is IInterpolatedStringHandlerCreationOperation { HandlerCreation: IObjectCreationOperation c }
+        && c.Arguments.Any(a => a.Value.DescendantsAndSelf().Any(x => x is IInterpolatedStringHandlerArgumentPlaceholderOperation { PlaceholderKind: not InterpolatedStringArgumentPlaceholderKind.TrailingValidityArgument }));
+
     private ImmutableArray<Operand> Arguments(IMethodSymbol m, ImmutableArray<IArgumentOperation> args)
     {
+        Operand? none = null;
+        return Arguments(m, args, ref none);
+    }
+
+    private ImmutableArray<Operand> Arguments(IMethodSymbol m, ImmutableArray<IArgumentOperation> args, ref Operand? recv)
+    {
+        bool creates = args.Any(a => Creates(a.Value));
+        var outer = _given;
+        if (creates) { _given = []; if (recv != null) recv = Given(-1, recv); }
         var saved = _wantMut;
         _wantMut = false;
         var r = new Operand[args.Length];
@@ -89,8 +113,10 @@ public sealed partial class Lowering
             var a = args[i];
             bool later = false;
             for (int j = i + 1; j < args.Length; j++) later |= HasEffects(args[j].Value);
-            r[a.Parameter!.Ordinal] = Snapshot(Argument(a.Parameter, a.Value), later);
+            var o = Snapshot(Argument(a.Parameter!, a.Value), later);
+            r[a.Parameter!.Ordinal] = creates && later ? Given(a.Parameter.Ordinal, o) : o;
         }
+        _given = outer;
         _wantMut = saved;
         return [.. r];
     }
@@ -119,8 +145,9 @@ public sealed partial class Lowering
                     bool byRef = p.Property.ReturnsByRef;
                     var bare = Ty.Of(p.Instance.Type).Bare;
                     if (ArrayMember(get.Name, p.Instance, null, op) is { } known) return known;
-                    var recv = Snapshot(Receiver(p.Instance, get, mut: wantMut && byRef), p.Arguments.Any(a => HasEffects(a.Value)));
-                    var v = Call(get, recv, Arguments(get, p.Arguments), KindOf(get, p.Instance), bare, op);
+                    Operand? recv = Snapshot(Receiver(p.Instance, get, mut: wantMut && byRef), p.Arguments.Any(a => HasEffects(a.Value)));
+                    var args = Arguments(get, p.Arguments, ref recv);
+                    var v = Call(get, recv, args, KindOf(get, p.Instance), bare, op);
                     return byRef && !wantMut ? Narrowed(v) : v;
                 }
                 case IInvocationOperation i:
@@ -137,13 +164,18 @@ public sealed partial class Lowering
                     if (i.Instance is null)
                     {
                         if (m.ContainingType.IsService() && !m.IsStatic)
-                            return Call(m, ServiceOperand(m.ContainingType, i, m.Name), Arguments(m, i.Arguments), CallKind.Interface, Ty.Of(m.ContainingType), i);
+                        {
+                            Operand? service = ServiceOperand(m.ContainingType, i, m.Name);
+                            var given = Arguments(m, i.Arguments, ref service);
+                            return Call(m, service, given, CallKind.Interface, Ty.Of(m.ContainingType), i);
+                        }
                         return Call(m, null, Arguments(m, i.Arguments), CallKind.Direct, null, i);
                     }
                     bool effects = i.Arguments.Any(a => HasEffects(a.Value));
-                    var recv = Snapshot(Receiver(i.Instance, m, mut: wantMut && m.ReturnsByRef), effects);
+                    Operand? recv = Snapshot(Receiver(i.Instance, m, mut: wantMut && m.ReturnsByRef), effects);
                     var kind = i.Instance.Syntax is BaseExpressionSyntax ? CallKind.Direct : KindOf(m, i.Instance);
-                    var v = Call(m, recv, Arguments(m, i.Arguments), kind, Ty.Of(i.Instance.Type).Bare, i);
+                    var args = Arguments(m, i.Arguments, ref recv);
+                    var v = Call(m, recv, args, kind, Ty.Of(i.Instance.Type).Bare, i);
                     return m.ReturnsByRef && !wantMut ? Narrowed(v) : v;
                 }
             }

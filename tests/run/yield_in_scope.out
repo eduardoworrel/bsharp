@@ -1,0 +1,31 @@
+10
+20
+30
+scope closed
+-1
+free results
+10
+20
+free results
+0
+1
+2
+3
+producer stopped
+Some(1)
+Some(2)
+Some(20)
+Some(3)
+None
+Some(1) Some(1)
+Some(2) Some(2)
+Some(20) Some(20)
+Some(3) Some(3)
+7 1
+8 1
+9 1
+7 1
+Some(0)
+producer stopped
+6
+cancelled false

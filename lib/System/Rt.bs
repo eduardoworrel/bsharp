@@ -22,6 +22,8 @@ public static class Rt
     [Native("bs_parse_double")] public static extern bool ParseDouble(string text, mut double value);
     [Native("bs_panic")] [DoesNotReturn] public static extern void Panic(string message);
     /// First byte from `start` on that JSON escapes, a quote included, or the length of the text.
+    [Native("bs_quoted_end")] public static extern int QuotedEnd(string text, int start, string wanted);
+    [Native("bs_read_double")] public static extern int ReadDouble(string text, int start, mut double value);
     [Native("bs_plain_end")] public static extern int PlainEnd(string text, int start);
     [Native("bs_mix")] public static extern ulong Mix(ulong value);
     [Native("bs_write")] public static extern void Write(int fd, string text);

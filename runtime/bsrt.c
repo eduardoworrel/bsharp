@@ -1,7 +1,13 @@
 // B# runtime implementation: memory, text, objects and process start/stop.
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #include "bsrt.h"
 #include "bswin.h"
 #include <errno.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -302,9 +308,15 @@ bool bs_is(bs_obj* o, const bs_type* t) {
     for (const bs_type* b = o->type; b; b = b->base) if (b == t) return true;
     return find_itable(o->type, t) != 0;
 }
-void** bs_itab(bs_obj* o, const bs_type* iface) {
-    const bs_itable* t = find_itable(o->type, iface);
+#if !defined(_WIN32) && !defined(__wasm__)
+_Thread_local bs_known_itab bs_itabs[64];
+#endif
+void** bs_find_itab(const bs_type* type, const bs_type* iface) {
+    const bs_itable* t = find_itable(type, iface);
     if (!t) bs_fail("interface not implemented");
+#if !defined(_WIN32) && !defined(__wasm__)
+    bs_itabs[((uintptr_t)type >> 4 ^ (uintptr_t)iface >> 5) & 63] = (bs_known_itab){ type, iface, t->methods };
+#endif
     return t->methods;
 }
 bs_obj* bs_cast(bs_obj* o, const bs_type* t) {
@@ -330,37 +342,66 @@ static bs_str owned(char* p, int64_t len) {
     if (len > INT32_MAX) bs_fail("string too long");
     return (bs_str){ p, (int32_t)len, (int32_t)(len ? len : 1) };
 }
+// Most texts are short: up to 32 bytes, two copies that may overlap are faster than a call.
+static inline void copy_bytes(char* to, const char* p, size_t n) {
+    if (n > 32) memcpy(to, p, n);
+    else if (n >= 16) { char a[16], b[16]; memcpy(a, p, 16); memcpy(b, p + n - 16, 16); memcpy(to, a, 16); memcpy(to + n - 16, b, 16); }
+    else if (n >= 8) { uint64_t a, b; memcpy(&a, p, 8); memcpy(&b, p + n - 8, 8); memcpy(to, &a, 8); memcpy(to + n - 8, &b, 8); }
+    else if (n >= 4) { uint32_t a, b; memcpy(&a, p, 4); memcpy(&b, p + n - 4, 4); memcpy(to, &a, 4); memcpy(to + n - 4, &b, 4); }
+    else if (n) { char a = p[0], b = p[n / 2], c = p[n - 1]; to[0] = a; to[n / 2] = b; to[n - 1] = c; }
+}
 bs_str bs_string_new(const char* p, int64_t len) {
     if (len == 0) return (bs_str){ (char*)"", 0, 0 };
     char* q = bs_alloc_raw(len);
-    memcpy(q, p, (size_t)len);
+    copy_bytes(q, p, (size_t)len);
     return owned(q, len);
 }
 bs_str bs_string_clone(bs_str s) { return s.p ? bs_string_new(s.p, s.len) : s; }
+static inline uint64_t read8(const char* p) { uint64_t w; memcpy(&w, p, 8); return w; }
+static inline uint64_t read4(const char* p) { uint32_t w; memcpy(&w, p, 4); return w; }
+static inline uint64_t fold(uint64_t a, uint64_t b) { __uint128_t r = (__uint128_t)a * b; return (uint64_t)r ^ (uint64_t)(r >> 64); }
 uint64_t bs_string_hash(bs_str s) {
-    uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)s.len, w;
-    int32_t i = 0;
-    for (; i + 8 < s.len; i += 8) { memcpy(&w, s.p + i, 8); h = (h ^ w) * 0x9fb21c651e98df25ull; h ^= h >> 32; }
-    // The last 1 to 8 bytes are read in two halves, which may overlap.
-    int32_t left = s.len - i;
-    if (left >= 4) { uint32_t a, b; memcpy(&a, s.p + i, 4); memcpy(&b, s.p + s.len - 4, 4); w = (uint64_t)a << 32 | b; }
-    else if (left > 0) w = (uint64_t)(uint8_t)s.p[i] << 16 | (uint64_t)(uint8_t)s.p[i + left / 2] << 8 | (uint8_t)s.p[s.len - 1];
-    else w = 0;
-    return bs_mix((h ^ w) * 0x9fb21c651e98df25ull);
+    const uint64_t k1 = 0x9fb21c651e98df25ull, k2 = 0xa0761d6478bd642full;
+    uint64_t a = 0, b = 0, h = k2 ^ (uint64_t)s.len;
+    const char* p = s.p;
+    int32_t n = s.len;
+    for (; n > 16; n -= 16, p += 16) h = fold(read8(p) ^ k1, read8(p + 8) ^ h);
+    // The last 1 to 16 bytes are read in two halves, which may overlap, so that few lengths take different paths.
+    if (n >= 8) { a = read8(p); b = read8(p + n - 8); }
+    else if (n >= 4) { a = read4(p); b = read4(p + n - 4); }
+    else if (n > 0) a = (uint64_t)(uint8_t)p[0] << 16 | (uint64_t)(uint8_t)p[n / 2] << 8 | (uint8_t)p[n - 1];
+    return fold(fold(a ^ k1, b ^ h), k2);
+}
+// The high bit of the bytes under 32, and of each `"` and `\\`; maybe also of some after the first of them.
+static inline uint64_t escapes(uint64_t w) {
+    const uint64_t ones = 0x0101010101010101ull;
+    uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
+    return ((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & ones << 7;
+}
+static inline bool is_plain(const char* p, int32_t n) {
+    if (n >= 8) {
+        for (int32_t i = 0; i + 8 < n; i += 8) if (escapes(read8(p + i))) return false;
+        return !escapes(read8(p + n - 8));
+    }
+    if (n >= 4) return !escapes(read4(p) | read4(p + n - 4) << 32);
+    for (int32_t i = 0; i < n; i++) if ((uint8_t)p[i] < 32 || p[i] == '"' || p[i] == '\\') return false;
+    return true;
 }
 int32_t bs_plain_end(bs_str s, int32_t start) {
-    const uint64_t ones = 0x0101010101010101ull, high = ones << 7;
     int32_t i = start;
-    // Eight bytes at a time: a byte under 32, a `"` or a `\` leaves its high bit set.
-    for (uint64_t w; i + 8 <= s.len; i += 8) {
-        memcpy(&w, s.p + i, 8);
-        uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
-        uint64_t found = ((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & high;
+    for (; i + 8 <= s.len; i += 8) {
+        uint64_t found = escapes(read8(s.p + i));
         // A borrow can only mark bytes after the first one found, which in memory order is the lowest.
         if (found) return i + (__builtin_ctzll(found) >> 3);
     }
     while (i < s.len && (uint8_t)s.p[i] >= 32 && s.p[i] != '"' && s.p[i] != '\\') i++;
     return i;
+}
+/// The end of a quoted text that is exactly `wanted`, written without escapes, starting at its first quote. -1 when it is something else.
+int32_t bs_quoted_end(bs_str s, int32_t start, bs_str wanted) {
+    int64_t end = (int64_t)start + 1 + wanted.len;
+    if (end >= s.len || s.p[start] != '"' || s.p[end] != '"' || !bs_same_bytes(s.p + start + 1, wanted.p, (size_t)wanted.len)) return -1;
+    return is_plain(wanted.p, wanted.len) ? (int32_t)end + 1 : -1;
 }
 int32_t bs_string_compare(bs_str a, bs_str b) {
     int32_t n = a.len < b.len ? a.len : b.len;
@@ -390,6 +431,28 @@ int32_t bs_string_index_of(bs_str s, bs_str v, int32_t start) {
         p++;
     }
     return -1;
+}
+/// Which of the 64 bytes from `start` on are the first byte of `value`: the lowest bit is the first of them.
+uint64_t bs_string_marks(bs_str s, int32_t start, bs_str value) {
+    const uint64_t ones = 0x0101010101010101ull, low = ~(ones << 7);
+    const char* p = s.p + start;
+    int32_t left = s.len - start;
+    uint64_t marks = 0;
+#ifdef __SSE2__
+    if (left >= 64) {
+        __m128i wanted = _mm_set1_epi8(value.p[0]);
+        for (int32_t i = 0; i < 64; i += 16) marks |= (uint64_t)(uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), wanted)) << i;
+        return marks;
+    }
+#endif
+    int32_t i = 0, n = left < 64 ? left : 64;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w = read8(p + i) ^ ones * (uint8_t)value.p[0];
+        uint64_t zero = ~((w & low) + low | w | low); // the high bit of each byte that is zero, and nothing else
+        marks |= ((zero >> 7) * 0x0102040810204080ull >> 56) << i;
+    }
+    for (; i < n; i++) marks |= (uint64_t)(p[i] == value.p[0]) << i;
+    return marks;
 }
 int32_t bs_string_last_index_of(bs_str s, bs_str v) {
     for (int32_t i = s.len - v.len; i >= 0; i--) if (v.len == 0 || memcmp(s.p + i, v.p, (size_t)v.len) == 0) return i;
@@ -463,25 +526,34 @@ bs_str bs_string_pad(bs_str s, int32_t width) {
     if (s.len) memcpy(p + (width < 0 ? 0 : pad), s.p, (size_t)s.len);
     return owned(p, (int64_t)s.len + pad);
 }
-static int32_t digit_count(uint64_t v) {
-    static const uint64_t tens[] = { 0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull,
-        100000000000000ull, 1000000000000000ull, 10000000000000000ull, 100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull };
-    int32_t n = (64 - __builtin_clzll(v | 1)) * 1233 >> 12; // bits * log10(2)
-    return n + (v >= tens[n] || n == 0);
+// The eight decimal digits of a number, zeros in front included, the first one in the lowest byte.
+static inline uint64_t eight_digits(uint32_t v) {
+    uint64_t x = v / 10000 | (uint64_t)(v % 10000) << 32;     // two numbers of four digits
+    uint64_t q = x * 10486 >> 20 & 0x0000007f0000007full;      // four of two
+    x = q | (x - q * 100) << 16;
+    q = x * 103 >> 10 & 0x000f000f000f000full;                 // eight of one
+    return q | (x - q * 10) << 8;
 }
-// Writes the digits before `end`.
-static void write_digits(char* end, uint64_t v) {
-    static const char pairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
-    for (; v >= 100; v /= 100) { end -= 2; memcpy(end, pairs + v % 100 * 2, 2); }
-    if (v >= 10) memcpy(end - 2, pairs + v * 2, 2);
-    else end[-1] = (char)('0' + v);
+/// Writes the digits and says how many there are. `out` has room for eight, and for all of them.
+static int32_t write_digits(char* out, uint64_t v) {
+    const uint64_t zeros = 0x3030303030303030ull;
+    int32_t n = 0;
+    if (v >= 100000000) {
+        n = write_digits(out, v / 100000000);
+        uint64_t text = eight_digits((uint32_t)(v % 100000000)) | zeros;
+        memcpy(out + n, &text, 8);
+        return n + 8;
+    }
+    // Without a branch on the number of digits, which nobody can foresee.
+    uint64_t text = eight_digits((uint32_t)v);
+    int32_t skip = __builtin_ctzll(text | 1ull << 56) & ~7;
+    text = (text | zeros) >> skip;
+    memcpy(out, &text, 8);
+    return 8 - (skip >> 3);
 }
 static bs_str digits(uint64_t v, bool neg) {
-    int32_t n = digit_count(v) + neg;
-    char* p = bs_alloc_raw(n);
-    if (neg) *p = '-';
-    write_digits(p + n, v);
-    return owned(p, n);
+    char b[24] = "-";
+    return bs_string_new(b, write_digits(b + neg, v) + neg);
 }
 bs_str bs_int_to_string(int64_t v) { return digits(v < 0 ? 0 - (uint64_t)v : (uint64_t)v, v < 0); }
 bs_str bs_uint_to_string(uint64_t v) { return digits(v, false); }
@@ -557,11 +629,25 @@ static uint64_t shortest(double v, int* exponent) {
 }
 /// Writes a finite value other than zero, up to 64 bytes, and returns the length.
 static int32_t write_double(char* out, double v) {
-    char p[20];
+    char p[20 + 17];
+    // Most numbers have few decimals. One of up to 15 digits in all that reads back as the same number is the shortest.
+    double size = v < 0 ? -v : v;
+    if (size < 1e12 && size >= 0.001) {
+        int64_t thousandths = (int64_t)(size * 1000 + 0.5);
+        if ((double)thousandths / 1000 == size) {
+            uint32_t rest = (uint32_t)(thousandths % 1000);
+            *out = '-';
+            out += v < 0;
+            int32_t n = write_digits(out, (uint64_t)thousandths / 1000);
+            uint64_t text = eight_digits(rest * 100000);
+            uint64_t point = '.' | (text | 0x3030303030303030ull) << 8;
+            memcpy(out + n, &point, 8);
+            return n + (v < 0) + (rest ? 2 + ((63 - __builtin_clzll(text)) >> 3) : 0);
+        }
+    }
     int k, o = 0;
     uint64_t d = shortest(v < 0 ? -v : v, &k);
-    int n = digit_count(d);
-    write_digits(p + n, d);
+    int n = write_digits(p, d);
     int point = n + k; // digits before the point
     if (v < 0) out[o++] = '-';
     if (point > 17 || point < -3) { // as .NET decides
@@ -569,9 +655,9 @@ static int32_t write_double(char* out, double v) {
         if (n > 1) { out[o++] = '.'; memcpy(out + o, p + 1, (size_t)n - 1); o += n - 1; }
         return o + snprintf(out + o, 64 - (size_t)o, "E%+03d", point - 1);
     }
-    if (point <= 0) { out[o++] = '0'; out[o++] = '.'; for (int i = point; i < 0; i++) out[o++] = '0'; memcpy(out + o, p, (size_t)n); o += n; }
-    else if (point >= n) { memcpy(out + o, p, (size_t)n); o += n; for (int i = n; i < point; i++) out[o++] = '0'; }
-    else { memcpy(out + o, p, (size_t)point); o += point; out[o++] = '.'; memcpy(out + o, p + point, (size_t)(n - point)); o += n - point; }
+    if (point <= 0) { out[o++] = '0'; out[o++] = '.'; for (int i = point; i < 0; i++) out[o++] = '0'; memcpy(out + o, p, 20); o += n; }
+    else if (point >= n) { memcpy(out + o, p, 20); o += n; for (int i = n; i < point; i++) out[o++] = '0'; }
+    else { memcpy(out + o, p, 20); memcpy(out + o + point + 1, p + point, 17); out[o + point] = '.'; o += n + 1; }
     return o;
 }
 bs_str bs_double_to_string(double v) {
@@ -624,6 +710,29 @@ static bool read_simple(bs_str s, double* v) {
     if (p != end || !read_decimal(w, q, v)) return false;
     if (neg) *v = -*v;
     return true;
+}
+
+/// Reads the number of a JSON text that starts there, and says where it ends. -1 when it is not one, or is one that takes longer.
+int32_t bs_read_double(bs_str s, int32_t start, double* v) {
+    const char *p = s.p + start, *end = s.p + s.len;
+    bool neg = p < end && *p == '-';
+    p += neg;
+    const char* first = p;
+    uint64_t w = 0;
+    int q = 0;
+    for (; p < end && (unsigned)(*p - '0') < 10; p++) w = w * 10 + (uint64_t)(*p - '0');
+    int64_t digits = p - first;
+    if (digits == 0 || digits > 1 && *first == '0') return -1;
+    if (p < end && *p == '.') {
+        const char* point = ++p;
+        for (; p < end && (unsigned)(*p - '0') < 10; p++) w = w * 10 + (uint64_t)(*p - '0');
+        if (p == point) return -1;
+        digits += p - point;
+        q = (int)(point - p);
+    }
+    if (digits > 19 || p < end && (*p | 32) == 'e' || !read_decimal(w, q, v)) return -1;
+    if (neg) *v = -*v;
+    return (int32_t)(p - s.p);
 }
 
 bs_str bs_float_to_string(float v) { return real(v, true); }
@@ -697,17 +806,15 @@ static uint8_t* sb_room(sb_obj* s, int64_t extra) {
 void bs_sb_append(bs_obj* o, bs_str t) {
     sb_obj* s = (sb_obj*)o;
     if (!t.len) return;
-    memcpy(sb_room(s, t.len), t.p, (size_t)t.len);
+    copy_bytes((char*)sb_room(s, t.len), t.p, (size_t)t.len);
     s->length += t.len;
 }
 void bs_sb_append_int(bs_obj* o, int64_t v) {
     sb_obj* s = (sb_obj*)o;
     uint64_t n = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
-    int32_t len = digit_count(n) + (v < 0);
     char* p = (char*)sb_room(s, 20);
-    if (v < 0) *p = '-';
-    write_digits(p + len, n);
-    s->length += len;
+    *p = '-';
+    s->length += write_digits(p + (v < 0), n) + (v < 0);
 }
 void bs_sb_append_double(bs_obj* o, double v) {
     sb_obj* s = (sb_obj*)o;
@@ -715,27 +822,41 @@ void bs_sb_append_double(bs_obj* o, double v) {
     s->length += write_double((char*)sb_room(s, 64), v);
 }
 /// Appends the text between quotes. When a part of it needs an escape, changes nothing and returns false.
-bool bs_sb_append_quoted(bs_obj* o, bs_str t) {
-    const uint64_t ones = 0x0101010101010101ull, high = ones << 7;
-    sb_obj* s = (sb_obj*)o;
-    char* p = (char*)sb_room(s, (int64_t)t.len + 2);
-    int32_t i = 0;
+static inline bool quoted(sb_obj* s, bs_str t, bool comma, bool colon) {
+    char* p = (char*)sb_room(s, (int64_t)t.len + 4);
+    int32_t n = t.len;
+    *p = ',';
+    p += comma;
     *p++ = '"';
-    for (uint64_t w; i + 8 <= t.len; i += 8) { // see bs_plain_end
-        memcpy(&w, t.p + i, 8);
-        uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
-        if (((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & high) return false;
-        memcpy(p + i, &w, 8);
+    if (n >= 8) {
+        for (int32_t i = 0; i + 8 < n; i += 8) {
+            uint64_t w = read8(t.p + i);
+            if (escapes(w)) return false;
+            memcpy(p + i, &w, 8);
+        }
+        uint64_t w = read8(t.p + n - 8); // the last ones, some of them again
+        if (escapes(w)) return false;
+        memcpy(p + n - 8, &w, 8);
     }
-    for (; i < t.len; i++) {
+    else if (n >= 4) {
+        uint64_t w = read4(t.p) | read4(t.p + n - 4) << 32;
+        if (escapes(w)) return false;
+        memcpy(p, &w, 4);
+        memcpy(p + n - 4, (char*)&w + 4, 4);
+    }
+    else for (int32_t i = 0; i < n; i++) {
         uint8_t c = (uint8_t)t.p[i];
         if (c < 32 || c == '"' || c == '\\') return false;
         p[i] = (char)c;
     }
-    p[i] = '"';
-    s->length += t.len + 2;
+    p[n] = '"';
+    if (colon) p[n + 1] = ':';
+    s->length += n + 2 + comma + colon;
     return true;
 }
+bool bs_sb_append_quoted(bs_obj* o, bs_str t) { return quoted((sb_obj*)o, t, false, false); }
+/// The key of an object with its colon, and the comma before it. As `bs_sb_append_quoted` when it needs an escape.
+bool bs_sb_append_key(bs_obj* o, bs_str t, bool comma) { return quoted((sb_obj*)o, t, comma, true); }
 void bs_sb_append_char(bs_obj* o, uint32_t c) { sb_obj* s = (sb_obj*)o; if (c < 0x80) { *sb_room(s, 1) = (uint8_t)c; s->length++; return; } s->length += encode(c, (char*)sb_room(s, 4)); }
 void bs_sb_splice(bs_obj* o, int32_t at, int32_t remove, bs_str t) {
     sb_obj* s = (sb_obj*)o;
@@ -751,6 +872,15 @@ void bs_sb_splice(bs_obj* o, int32_t at, int32_t remove, bs_str t) {
 }
 void bs_sb_append_byte(bs_obj* o, uint8_t b) { sb_obj* s = (sb_obj*)o; *sb_room(s, 1) = b; s->length++; }
 bs_str bs_sb_to_string(uint8_t* d, int32_t len) { return bs_string_new((char*)d, len); }
+/// The text, leaving the builder empty: a long one is not copied.
+bs_str bs_sb_take(bs_obj* o) {
+    sb_obj* s = (sb_obj*)o;
+    if (s->length < 4096) { bs_str r = bs_string_new((char*)s->data, s->length); s->length = 0; return r; }
+    bs_str r = owned(s->capacity - s->length > s->length / 8 ? bs_realloc(s->data, s->length) : (char*)s->data, s->length);
+    s->data = 0;
+    s->length = s->capacity = 0;
+    return r;
+}
 
 // ---- process ----
 
@@ -840,7 +970,15 @@ void bs_start(int argc, char** argv) {
     LocalFree(wide);
 }
 #else
-void bs_start(int argc, char** argv) { bs_guard_thread(0); s_argc = argc; s_argv = argv; }
+void bs_start(int argc, char** argv) {
+#if defined __GLIBC__ && defined NDEBUG
+    // A program that builds and drops large values again and again keeps their pages, up to what glibc arrives at by itself after a while.
+    mallopt(M_MMAP_THRESHOLD, 32 << 20);
+    mallopt(M_TRIM_THRESHOLD, 64 << 20);
+#endif
+    bs_guard_thread(0);
+    s_argc = argc; s_argv = argv;
+}
 #endif
 int64_t bs_arg_count(void) { return s_argc > 1 ? s_argc - 1 : 0; }
 bs_str* bs_args(void) {

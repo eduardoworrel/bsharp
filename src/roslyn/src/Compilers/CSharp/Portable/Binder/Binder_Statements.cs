@@ -267,13 +267,28 @@ namespace Microsoft.CodeAnalysis.CSharp
             {
                 Error(diagnostics, ErrorCode.ERR_YieldNotAllowedInScript, node.YieldKeyword);
             }
-            else if (InUnsafeRegion && Compilation.IsFeatureEnabled(MessageID.IDS_FeatureRefUnsafeInIteratorAsync))
+            else if (YieldsInside(node, "defer", "errdefer")) // B#
+            {
+                Error(diagnostics, ErrorCode.ERR_BadYieldInFinally, node.YieldKeyword);
+            }
+            else if (InUnsafeRegion && Compilation.IsFeatureEnabled(MessageID.IDS_FeatureRefUnsafeInIteratorAsync) && (YieldsInside(node, "unsafe") || !YieldsInside(node, "scope")))
             {
                 Error(diagnostics, ErrorCode.ERR_BadYieldInUnsafe, node.YieldKeyword);
             }
 
             CheckRequiredLangVersionForIteratorMethods(node, diagnostics);
             return new BoundYieldReturnStatement(node, argument);
+        }
+
+        /// <summary>B#: `scope`, `defer` and `errdefer` are written as `unsafe` blocks.</summary>
+        private static bool YieldsInside(SyntaxNode node, params string[] keywords)
+        {
+            for (var n = node.Parent; n is StatementSyntax or ElseClauseSyntax or SwitchSectionSyntax or CatchClauseSyntax or FinallyClauseSyntax; n = n.Parent)
+            {
+                if (n is LocalFunctionStatementSyntax) break;
+                if (n is UnsafeStatementSyntax u && Array.IndexOf(keywords, u.UnsafeKeyword.Text) >= 0) return true;
+            }
+            return false;
         }
 
         private BoundStatement BindYieldBreakStatement(YieldStatementSyntax node, BindingDiagnosticBag diagnostics)

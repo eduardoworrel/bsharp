@@ -16,6 +16,8 @@ internal static class Sched
     [Native("bs_scope_limit")] public static extern void ScopeLimit(int n);
     [Native("bs_scope_cancel")] public static extern void ScopeCancel(long scope);
     [Native("bs_scope_exit")] public static extern void ScopeExit(long scope);
+    [Native("bs_scope_leave")] public static extern void ScopeLeave(long scope);
+    [Native("bs_scope_return")] public static extern void ScopeReturn(long scope);
     [Native("bs_scope_claim")] public static extern bool ScopeClaim(long scope, int index);
     [Native("bs_scope_winner")] public static extern int ScopeWinner(long scope);
     [Native("bs_scope_spawn")] public static extern void ScopeSpawn(long scope, move Action body);
