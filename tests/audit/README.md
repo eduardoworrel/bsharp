@@ -8,3 +8,5 @@ Small programs written by hand to check B# against its scope document and to try
 - `MEMORY` in `expected.txt` marks a program that compiles and then misuses memory, and `COMPILER-CRASH` one that breaks the compiler. Both are open bugs.
 
 `expected.txt` records what happened, not what should happen: some programs use names that B# does not have.
+
+`stress.bs` has five tasks that allocate and free each other's objects: build it with `--release` too, to exercise that allocator. The files in `tests/` are for `bsharp test`, and are not in `expected.txt`: `leak.bs` must fail with a memory leak, and `cancel_and_shrink.bs` must fail only in `bad`.

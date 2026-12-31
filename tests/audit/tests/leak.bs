@@ -1,0 +1,3 @@
+using System.Threading;
+class N { public Mutex<List<Shared<N>>> L = new(new List<Shared<N>>()); }
+test "cycle" { var a = new Shared<N>(new N()); a.Value.L.With((mut l) => l.Add(a.Share())); }

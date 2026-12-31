@@ -1,0 +1,6 @@
+using System.Threading.Tasks;
+class Job { public string N = "j" + 1; }
+static int Work(Job j) => j.N.Length;
+test "cancel frees" { var j = new Job(); var r = Task.WithTimeout(TimeSpan.FromSeconds(1.0), () => { while (Task.Sleep(100)) { } return Work(j); }); Assert.True(r.IsError); }
+test "prop" (List<int> xs) { var s = xs.OrderBy(x => x).ToList(); Assert.Equal(xs.Count, s.Count); for (int i = 1; i < s.Count; i++) Assert.True(s[i - 1] <= s[i]); }
+test "bad" (int a, int b) { Assert.True(a + (long)b < 1000); }

@@ -1,0 +1,20 @@
+using System.Threading; using System.Threading.Tasks;
+class Node { public string S; public Node? L; public List<int> D = new(); public Node(move string s) { S = move s; } }
+static long Work(int seed, Channel<Node> ch)
+{
+    long sum = 0; uint r = (uint)seed * 7919u + 1u; var keep = new List<Node>();
+    for (int i = 0; i < 60000; i++)
+    {
+        r = (uint)(((ulong)r * 48271ul) % 2147483647ul); int len = (int)(r % 700u);
+        var n = new Node($"{i}:{len}"); for (int k = 0; k < len % 40; k++) n.D.Add(k);
+        n.L = new Node("child".Clone()); sum += n.S.Length + n.D.Sum();
+        if (i % 3 == 0) _ = ch.Send(move n); else if (i % 5 == 0) keep.Add(move n);
+        if (keep.Count > 500) keep.Clear();
+    }
+    return sum;
+}
+static long Drain(Channel<Node> ch) { long t = 0; while (ch.Receive() is Some(var n)) t += n.S.Length + n.D.Count + (n.L == null ? 100 : n.L.S.Length); return t; }
+var ch = new Channel<Node>(capacity: 64);
+var d1 = fork Drain(ch); var d2 = fork Drain(ch); long total = 0;
+{ var a = fork Work(1, ch); var b = fork Work(2, ch); var c = fork Work(3, ch); total = (move a).Join() + (move b).Join() + (move c).Join(); }
+ch.Close(); Console.WriteLine(total); Console.WriteLine((move d1).Join() + (move d2).Join());

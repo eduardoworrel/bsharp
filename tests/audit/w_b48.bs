@@ -1,0 +1,1 @@
+class C { public int V = 1; } var l = new List<C?> { null }; Console.WriteLine(l[0].V);
