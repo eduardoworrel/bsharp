@@ -553,6 +553,8 @@ int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
     }
 }
 
+/// Whether tasks take turns, as in tests.
+bool bs_in_turns(void) { return s_det; }
 int64_t bs_now(void) {
     if (s_det) return s_clock;
     return real_now();

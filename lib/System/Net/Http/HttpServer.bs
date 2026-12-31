@@ -253,7 +253,7 @@ public sealed class HttpServer
     /// Same, with connections that wait for a request in a selector instead of in a task.
     private void RunInHall(move SharedSelector selector, [Concurrent] HttpHandler handler) needs Clock
     {
-        var hall = new HttpHall(move selector, _options.MaxConnections, Seats);
+        var hall = new HttpHall(move selector, _options.MaxConnections, Sched.InTurns() ? 8 : Seats);
         var sweep = Task.Elapsed + _options.IdleTimeout;
         long seen = 0;
         scope
@@ -293,6 +293,7 @@ public sealed class HttpServer
             _ = hall.Close();
         }
     }
+    /// Connections that may wait in tasks of their own. In tests where tasks take turns, each of those costs time to all the others.
     private const int Seats = 128;
     /// Closing may take a while with TLS.
     private static void Forget(move HttpLink link, HttpHall hall) { { var gone = move link; } hall.Leave(); }

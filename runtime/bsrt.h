@@ -367,6 +367,7 @@ int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline);
 int64_t bs_now(void);
 bool bs_sleep(int64_t ns);
 int32_t bs_width(void);
+bool bs_in_turns(void);
 bool bs_cancelled(void);
 int64_t bs_scope_enter(void);
 void bs_scope_limit(int32_t n);
