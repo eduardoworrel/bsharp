@@ -1,6 +1,6 @@
 """lint, benchmark and profile."""
-import json
-from run import has, lacks
+import json, shutil
+from run import ROOT, has, lacks
 
 LINT = {
     # One finding for each line that ends with `//! RULE`; the other lines must give none.
@@ -175,3 +175,12 @@ def test_tests_affected(b):
     has(b.bsharp("test", cwd="a"), "0 passed, 0 failed, 2 unchanged")
     has(b.bsharp("test", "--all", cwd="a"), "2 passed, 0 failed")
     has(b.bsharp("test", "--list", cwd="a"), "twice\nhalf\n")
+
+def test_broken_library(b):
+    (b.path / "home").mkdir()
+    (b.path / "home/runtime").symlink_to(ROOT / "runtime")
+    shutil.copytree(ROOT / "lib", b.path / "home/lib")
+    with open(b.path / "home/lib/System/Args.bs", "a", encoding="utf-8") as f: f.write("public class Broken { public int F( { }\n")
+    b.write("a.bs", "Console.WriteLine(1);\n")
+    for command in ("build", "check", "run"):
+        has(b.bsharp(command, "a.bs", env={"BSHARP_HOME": str(b.path / "home")}, code=1), "the base library has errors", "Args.bs", "CS1026")
