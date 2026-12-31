@@ -8,7 +8,7 @@ bench/run.py nbody json --runs 5      some of them
 bench/run.py --blood ~/.blood/bin/blood --wasm --write     with Blood and WebAssembly, and puts the tables in this file
 ```
 
-It needs the .NET 10 SDK with ahead-of-time compilation, `clang`, and a Blood compiler for its column. A program that prints something else than the others stops the run.
+It needs the .NET SDK, 10 or later, with ahead-of-time compilation, `clang`, and a Blood compiler for its column. A program that prints something else than the others stops the run.
 
 <!-- results -->
 

@@ -35,7 +35,7 @@ def build(names, out, blood, wasm):
     """Returns {name: {language: command}} and {name: {language: size of the program}}."""
     commands, sizes = {n: {} for n in names}, {n: {} for n in names}
     if blood:
-        shutil.copytree(HERE, f"{out}/blood", ignore=shutil.ignore_patterns("*.cs", "*.bs", "bench.csproj"))
+        shutil.copytree(HERE, f"{out}/blood", ignore=shutil.ignore_patterns("*.cs", "*.bs", "bench.csproj", "grep", "rinha"))
     def one(n):
         print("building", n, file=sys.stderr)
         sh([f"{ROOT}/bsharp", "build", f"{HERE}/{n}/{n}.bs", "--release", "-o", f"{out}/{n}.bs"])
