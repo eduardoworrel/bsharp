@@ -126,7 +126,7 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 
 ## System services, cryptography and TLS
 
-- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both).
+- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both). A server with many connections and few tasks uses `Network.Select()`: a `Selector` waits for all of them at once (epoll, kqueue or WSAPoll), `ReadNow` and `WriteNow` do what can be done without waiting, and a `Waker` interrupts the wait from another task. `apps/cinnabar` is built on it.
 - Windows programs are built with the headers and libraries of MinGW-w64 and need nothing installed. `--windows` builds them from another system and runs them in Wine; `eng/test.sh` does so when both are there. `runtime/bswin.h` holds what that side of the runtime shares. A thread waits for sockets with `select` and for processes and pipes with kernel events (`bs_wait_fd` with no events), and either wait ends when the task is cancelled.
 - `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`, the former with a patch that adds Ed25519. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
 - The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
@@ -161,6 +161,7 @@ eng/run-tools.sh [name]  tests/tools: the language server and the debugger, thro
 eng/run-errors.py        tests/errors and examples/rejected: programs that must not compile
 eng/run-guide.py         examples/, and the code in docs/guide: it must compile and print what the page says
 bench/run.py             the benchmarks against C# and Blood
+apps/cinnabar            a rewrite of part of Microsoft's Garnet, with its own tests and benchmark
 dotnet run --project src/reference   writes docs/reference from the /// texts in lib/
 eng/regen.sh             regenerate Roslyn's derived sources
 ```

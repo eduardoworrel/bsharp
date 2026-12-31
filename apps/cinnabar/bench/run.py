@@ -21,7 +21,7 @@ RATE = 60_000                         # commands per second in the latency test,
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument("peers"); a.add_argument("--rounds", type=int, default=5); a.add_argument("--quick", action="store_true", help="one round of short tests, to see that it works")
 a.add_argument("--only", default="", help="comma-separated names of servers"); a.add_argument("--out", default="results.json")
-a = a.parse_args()
+a = a.parse_args(); a.out = os.path.abspath(a.out)
 peers = os.path.abspath(a.peers)
 warm, long, rounds = (2, 1, 1) if a.quick else (10, 5, a.rounds)
 tmp = tempfile.mkdtemp(prefix="cinnabar-bench-")
