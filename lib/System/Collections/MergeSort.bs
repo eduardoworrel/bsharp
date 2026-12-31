@@ -21,6 +21,13 @@ internal static unsafe class MergeSort
 {
     private const int Run = 12;
 
+    /// By the natural order of the type.
+    public static void Sort<T>(T* items, int count)
+    {
+        if (Raw.EqualIsSame<T>()) QuickSort.Sort(items, (long)count);
+        else Sort<T, ByValue<T>>(items, count, new ByValue<T>());
+    }
+
     public static void Sort<T, O>(T* items, int count, O order) where O : ISortOrder<T>
     {
         // Short runs by insertion.

@@ -217,3 +217,66 @@ test "deep nesting fits in the stack"
     close = "]".Repeat(98);
     Assert.False(new Regex($"{open}[a]{close}").IsMatch("b"));
 }
+
+static class RandomPatterns
+{
+    static ulong Next(mut ulong x) { x = unchecked(x * 6364136223846793005UL + 1442695040888963407UL); return x >> 33; }
+    static int Below(mut ulong x, int n) => (int)(Next(mut x) % (ulong)n);
+
+    public static string Pattern(mut ulong x, int depth)
+    {
+        if (depth == 0)
+        {
+            var leaves = new string[] { "a", "b", "é", "\\n", "[ab]", "[^a]", ".", "\\w", "\\W", "\\b", "\\B", "^", "$", "(?m:^)", "(?m:$)", "\\A", "\\z", "\\Z", "(?i:B)", "", "[^b\\n]", " " };
+            return leaves[Below(mut x, leaves.Length)].Clone();
+        }
+        string left = Pattern(mut x, depth - 1);
+        switch (Below(mut x, 8))
+        {
+            case 0: return $"(?:{left})*";
+            case 1: return $"(?:{left})+?";
+            case 2: return $"({left})?";
+            case 3: return $"(?:{left}){{1,2}}";
+            case 4: return $"(?:{left}|{Pattern(mut x, depth - 1)})";
+            default: return $"{left}{Pattern(mut x, depth - 1)}";
+        }
+    }
+    public static string Text(mut ulong x, int length)
+    {
+        var parts = new string[] { "a", "b", "\n", "é", " ", "B", "a", "b" };
+        var text = new StringBuilder();
+        for (int i = 0; i < length; i++) text.Append(parts[Below(mut x, parts.Length)]);
+        return text.ToString();
+    }
+}
+
+test "the automata find what the matcher with groups finds"
+{
+    ulong x = 2026UL;
+    for (int n = 0; n < 1500; n++)
+    {
+        string pattern = RandomPatterns.Pattern(mut x, 1 + n % 4);
+        var fast = new Regex(pattern);
+        // `\G` keeps the automata out, and the second way never matches.
+        var slow = new Regex($"(?:{pattern})|\\G[^\\s\\S]");
+        for (int k = 0; k < 6; k++)
+        {
+            string text = RandomPatterns.Text(mut x, k * 3);
+            string expected = slow.Matches(text).Select(m => $"{m.Index},{m.End}").Join(" ");
+            string found = fast.Matches(text).Select(m => $"{m.Index},{m.End}").Join(" ");
+            Assert.Equal($"`{pattern}` on `{text}`: {expected}", $"`{pattern}` on `{text}`: {found}");
+            Assert.Equal(expected != "", fast.IsMatch(text));
+        }
+    }
+}
+
+test "a pattern with too many states still answers"
+{
+    var text = new StringBuilder();
+    ulong x = 7UL;
+    for (int i = 0; i < 20000; i++) { x = unchecked(x * 6364136223846793005UL + 1442695040888963407UL); text.Append((x >> 40 & 1UL) == 0UL ? 'a' : 'b'); }
+    text.Append("c");
+    string s = text.ToString();
+    Assert.True(!new Regex("a[ab]{14}d").IsMatch(s));
+    Assert.True(new Regex("a[ab]{14}c").IsMatch(s) == (s[s.Length - 16] == (byte)'a'));
+}

@@ -1,0 +1,371 @@
+namespace System.Text.RegularExpressions;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+
+/// What an automaton looks for.
+internal enum Search
+{
+    Any,   // whether there is a match
+    End,   // where the first match ends
+    Start, // where it starts, from its end back, with the program written backwards
+}
+
+/// The simulation with memory: a state is a set of threads, and what each character does to it is computed once. A text is then followed
+/// with one read of a table for each byte. States are made as texts need them, and it gives up when they are too many.
+///
+/// What a position is, such as the start of a line, depends on both sides of it. So a state has threads that did not go through `At` yet,
+/// and remembers what came before; they go on when the next character is known.
+internal sealed unsafe class Automaton(Search kind)
+{
+    internal const int None = -1;
+    /// The automaton cannot tell: use a matcher.
+    internal const int Unknown = -2;
+
+    // Added to a state where nothing has begun, so that the search can pass over what no match starts with.
+    private const int Idle = 1 << 30;
+    // Entries of the table that are not a state. A negative state means that a match ended before the character.
+    private const int New = 0;
+    private const int Dead = int.MinValue;
+    private const int DeadMatch = int.MinValue + 1;
+    private const int MaxTable = 200000;
+    private const int MaxThreads = 200000;
+
+    // What came before a position.
+    private const int Nothing = 0;
+    private const int Word = 1;
+    private const int Line = 2;
+    private const int LastLine = 3; // backwards: the line feed that ends the text
+    private const int Other = 4;
+
+    private struct State(int first, int count, int before, bool open, int same)
+    {
+        internal int First = first;
+        internal int Count = count;
+        internal int Before = before;
+        /// A match may still start.
+        internal bool Open = open;
+        /// Another state with the same hash, or -1.
+        internal int Same = same;
+    }
+
+    // Characters that no step tells apart have the same class. Two more: the end of the text, and the line feed that ends it.
+    private byte[] _class = new byte[256];
+    private int _classes;
+    private bool _edges;
+    private bool _ready;
+    private bool _useless;
+    private int _failures;
+    // The first state for each thing that can come before, or 0.
+    private int[] _begin = new int[5];
+    // One row for each state, which is known by the position of its row. Row 0 is not used.
+    private List<int> _table = new();
+    private List<State> _states = new();
+    private List<int> _threads = new();
+    private Dictionary<ulong, int> _known = new();
+    // Transitions for characters after ASCII: state and character.
+    private Dictionary<long, int> _far = new();
+    private List<int> _next = new();
+    private List<int> _todo = new();
+    private long[] _added = [];
+    private long[] _taken = [];
+    private long _round;
+
+    private mut void Prepare(Program program)
+    {
+        _ready = true;
+        _added = new long[program.Steps.Count + 1];
+        _taken = new long[program.Steps.Count + 1];
+        foreach (var step in program.Steps) if (step.Op == Op.At) _edges = true;
+        // Splits the classes by each step that takes a character.
+        var classes = new int[128];
+        int count = 1;
+        void Divide(mut int[] of, mut int total, Func<int, bool> side)
+        {
+            var other = new int[total];
+            var first = new int[total];
+            for (int c = 0; c < 128; c++)
+            {
+                int k = of[c];
+                int mine = side(c) ? 2 : 1;
+                if (first[k] == 0) first[k] = mine;
+                if (first[k] == mine) continue;
+                if (other[k] == 0) { other[k] = total; total++; }
+                of[c] = other[k];
+            }
+        }
+        var seen = new HashSet<(int Op, int A)>();
+        foreach (var step in program.Steps)
+        {
+            if (step.Op is not (Op.Letter or Op.FoldLetter or Op.Set) || !seen.Add(((int)step.Op, step.A))) continue;
+            Divide(mut classes, mut count, c => Takes(program, step, c));
+        }
+        if (_edges)
+        {
+            Divide(mut classes, mut count, c => c == 10);
+            Divide(mut classes, mut count, c => CharSet.IsWord(c));
+        }
+        for (int c = 0; c < 128; c++) _class[c] = (byte)classes[c];
+        _classes = count + 2;
+        Clear();
+    }
+
+    private mut void Clear()
+    {
+        _table.Clear();
+        _states.Clear();
+        _threads.Clear();
+        _known.Clear();
+        _far.Clear();
+        for (int i = 0; i < _classes; i++) _table.Add(New);
+        _states.Add(new State(0, 0, 0, false, -1));
+        for (int i = 0; i < 5; i++) _begin[i] = 0;
+    }
+
+    private static bool Takes(Program program, Step step, int c) => c >= 0 && step.Op switch
+    {
+        Op.Letter => c == step.A,
+        Op.FoldLetter => CharSet.Fold(c) == step.A,
+        Op.Set => program.Sets[step.A].Contains(c),
+        _ => false,
+    };
+
+    private int Before(int c, bool last) => !_edges ? Other : c < 0 ? Nothing : c == 10 ? last && kind == Search.Start ? LastLine : Line : CharSet.IsWord(c) ? Word : Other;
+
+    /// Whether a position between what came before and `c` is this edge.
+    private bool IsAt(Edge edge, int before, int c, bool last)
+    {
+        bool back = kind == Search.Start;
+        switch (edge)
+        {
+            case Edge.TextStart: return back ? c < 0 : before == Nothing;
+            case Edge.TextEnd: return back ? before == Nothing : c < 0;
+            case Edge.LineStart: return back ? c < 0 || c == 10 : before is Nothing or Line;
+            case Edge.LineEnd: return back ? before is Nothing or Line or LastLine : c < 0 || c == 10;
+            case Edge.BeforeLastLine: return back ? before is Nothing or LastLine : c < 0 || last;
+            default: return ((before == Word) != (c >= 0 && CharSet.IsWord(c))) == (edge == Edge.Word);
+        }
+    }
+
+    /// The state with the threads in `_next`, new or not. 0 when there are too many.
+    private mut int Intern(int before, bool open)
+    {
+        ulong hash = Rt.Mix((ulong)before * 2UL + (open ? 1UL : 0UL));
+        foreach (int pc in _next) hash = Rt.Mix(hash ^ (ulong)pc);
+        int head = _known.Get(hash) is Some(var known) ? known : -1;
+        for (int s = head; s >= 0; s = _states[s].Same)
+        {
+            var state = _states[s];
+            if (state.Before != before || state.Open != open || state.Count != _next.Count) continue;
+            int i = 0;
+            while (i < state.Count && _threads[state.First + i] == _next[i]) i++;
+            if (i == state.Count) return s * _classes;
+        }
+        if (_table.Count + _classes > MaxTable || _threads.Count + _next.Count > MaxThreads) return 0;
+        int number = _states.Count;
+        _states.Add(new State(_threads.Count, _next.Count, before, open, head));
+        foreach (int pc in _next) _threads.Add(pc);
+        for (int i = 0; i < _classes; i++) _table.Add(New);
+        _known[hash] = number;
+        return number * _classes;
+    }
+
+    /// What a character does to a state; -1 is the end of the text. `last` says that it is the line feed that ends it.
+    private mut int Compute(Program program, int row, int c, bool last)
+    {
+        var state = _states[row / _classes];
+        _round++;
+        _next.Clear();
+        bool matched = false;
+        for (int i = 0; i <= state.Count; i++)
+        {
+            if (i == state.Count && !state.Open) break;
+            _todo.Add(i < state.Count ? _threads[state.First + i] : 0);
+            while (_todo.Pop() is Some(var pc))
+            {
+                if (_added[pc] == _round) continue;
+                _added[pc] = _round;
+                var step = program.Steps[pc];
+                switch (step.Op)
+                {
+                    case Op.Jump: _todo.Add(step.A); break;
+                    case Op.Split: _todo.Add(step.B); _todo.Add(step.A); break;
+                    case Op.Save: _todo.Add(pc + 1); break;
+                    case Op.At: if (IsAt((Edge)step.A, state.Before, c, last)) _todo.Add(pc + 1); break;
+                    case Op.Match: matched = true; break;
+                    default:
+                        if (Takes(program, step, c) && _taken[pc + 1] != _round) { _taken[pc + 1] = _round; _next.Add(pc + 1); }
+                        break;
+                }
+                // Those after a match are less preferred than it. Backwards the longest one counts, so all go on.
+                if (matched && kind != Search.Start) { _todo.Clear(); break; }
+            }
+            if (matched && kind != Search.Start) break;
+        }
+        if (matched && kind == Search.Any) return DeadMatch;
+        bool open = state.Open && !matched;
+        if (c < 0 || _next.Count == 0 && !open) return matched ? DeadMatch : Dead;
+        int next = Intern(Before(c, last), open);
+        if (next == 0) return New;
+        return matched ? -next : _next.Count == 0 && program.Skips ? next + Idle : next;
+    }
+
+    /// The entry for a character, from the table or computed. New: there is no room for more states.
+    private mut int Go(Program program, int row, int c, bool last)
+    {
+        if (c >= 128)
+        {
+            long key = (long)row << 21 | (long)c;
+            if (_far.Get(key) is Some(var known)) return known;
+            int far = Compute(program, row, c, last);
+            if (far != New && _far.Count < 20000) _far[key] = far;
+            return far;
+        }
+        int column = c < 0 ? _classes - 2 : last ? _classes - 1 : (int)_class[c];
+        int next = _table[row + column];
+        if (next == New) { next = Compute(program, row, c, last); _table[row + column] = next; }
+        return next;
+    }
+
+    private mut int GiveUp() { Clear(); if (++_failures > 3) _useless = true; return Unknown; }
+
+    /// The state before anything is read, after character `c`.
+    private mut int Begin(int c, bool last, bool open)
+    {
+        int before = Before(c, last);
+        if (_begin[before] != 0) return _begin[before];
+        _next.Clear();
+        if (!open) _next.Add(0);
+        return _begin[before] = Intern(before, open);
+    }
+
+    private static int CharBefore(string text, int at)
+    {
+        if (at <= 0) return -1;
+        int p = at - 1;
+        while (p > 0 && ((int)text[p] & 0xc0) == 0x80) p--;
+        char c = '\0';
+        StringOps.DecodeChar(text, p, mut c);
+        return (int)c;
+    }
+
+    /// For `Any`, a position after which there was a match; for `End`, the end of the first match that starts at `from` or later. None or Unknown.
+    internal mut int Forward(Program program, string text, int from)
+    {
+        if (!_ready) Prepare(program);
+        if (_useless) return Unknown;
+        int at = program.Candidate(text, from);
+        if (at < 0) return None;
+        int start = Begin(_edges ? CharBefore(text, at) : -1, false, true);
+        if (start == 0) return GiveUp();
+        int row = start;
+        int found = None;
+        byte* bytes = StringOps.Data(Utf8.View(text));
+        // The last byte is left for the slow way, which knows about the end.
+        int fast = text.Length - 1;
+        while (true)
+        {
+            int next = New;
+            if (at < fast)
+            {
+                int* table = _table.Data;
+                byte* classes = StringOps.Data(_class);
+                byte* p = bytes + at;
+                byte* stop = bytes + fast;
+                // Characters after ASCII have the class of nothing, whose entry in the first row is never a state.
+                while (p < stop)
+                {
+                    byte b = *p;
+                    if (b >= 128) break;
+                    next = *(table + row + classes[(int)b]);
+                    // Anything but a state where something has begun.
+                    if (unchecked((uint)next - 1u) >= (uint)Idle - 1u) break;
+                    row = next;
+                    p++;
+                }
+                at = (int)(p - bytes);
+            }
+            int c = at < text.Length ? (int)text[at] : -1;
+            int after = at + 1;
+            if (c >= 128) { char wide = '\0'; after = StringOps.DecodeChar(text, at, mut wide); c = (int)wide; }
+            next = Go(program, row, c, c == 10 && at == text.Length - 1);
+            if (next == New) return GiveUp();
+            if (next == Dead) return found;
+            if (next < 0) found = at;
+            if (next == DeadMatch) return at;
+            at = after;
+            if (next < Idle) { row = next < 0 ? -next : next; continue; }
+            // Nothing has begun, so nothing was found either.
+            row = next - Idle;
+            int ahead = program.Candidate(text, at);
+            if (ahead < 0) return None;
+            if (ahead == at) continue;
+            at = ahead;
+            if (_edges) { row = Begin(CharBefore(text, at), false, true); if (row == 0) return GiveUp(); }
+        }
+    }
+
+    /// Where the match that ends at `end` starts: the first position from `from` on that fits.
+    internal mut int Backward(Program program, string text, int from, int end)
+    {
+        if (!_ready) Prepare(program);
+        if (_useless) return Unknown;
+        int length = text.Length;
+        int right = -1;
+        if (_edges && end < length) { char wide = '\0'; StringOps.DecodeChar(text, end, mut wide); right = (int)wide; }
+        int row = Begin(right, right == 10 && end == length - 1, false);
+        if (row == 0) return GiveUp();
+        int found = Unknown;
+        int at = end;
+        while (true)
+        {
+            int c = at > 0 ? (int)text[at - 1] : -1;
+            int before = at - 1;
+            if (c >= 128)
+            {
+                while (before > 0 && ((int)text[before] & 0xc0) == 0x80) before--;
+                char wide = '\0';
+                // Broken text may split in another way from this side.
+                if (StringOps.DecodeChar(text, before, mut wide) != at || wide == '\ufffd') return Unknown;
+                c = (int)wide;
+            }
+            int next = Go(program, row, c, c == 10 && at == length);
+            if (next == New) return GiveUp();
+            if (next < 0 && next != Dead) found = at;
+            if (next == Dead || next == DeadMatch || at <= from) return found;
+            row = next < 0 ? -next : next;
+            at = before;
+        }
+    }
+}
+
+/// Automata of one kind that nobody is using. A pattern that several tasks share gives each its own.
+[Shareable]
+internal sealed unsafe class Spare
+{
+    // The box of one automaton, as a number, or zero.
+    private readonly long* _box;
+
+    internal Spare() { _box = Raw.Alloc<long>(1); Raw.Put(_box, 0L); }
+    ~Spare() { Free(Raw.AtomicExchange(_box, 0L)); Raw.Free(_box); }
+
+    private static void Free(long box)
+    {
+        if (box == 0L) return;
+        Automaton* p = (Automaton*)(nint)box;
+        Raw.Drop(p);
+        Raw.Free(p);
+    }
+
+    /// The caller gives it back with `Return`.
+    internal Automaton* Take(Search kind)
+    {
+        long box = Raw.AtomicExchange(_box, 0L);
+        if (box != 0L) return (Automaton*)(nint)box;
+        Automaton* p = Raw.Alloc<Automaton>(1);
+        Raw.Put(p, new Automaton(kind));
+        return p;
+    }
+    internal void Return(Automaton* used) => Free(Raw.AtomicExchange(_box, (long)(nint)used));
+}

@@ -117,8 +117,11 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
         if (v.Type is not { IsObject: true, Def: "System.Collections.Generic.Dictionary" or "System.Collections.Generic.SortedDictionary" } || Object(v) is not { } o) return null;
         if (v.Type.Def.EndsWith("SortedDictionary", StringComparison.Ordinal)) return Sorted(o);
         long count = Number(o, "_count"), used = Number(o, "_used");
-        Value keys = Member(o, "_keys"), values = Member(o, "_values");
-        ulong k = backend.Pointer(keys.Address), x = backend.Pointer(values.Address), hashes = backend.Pointer(Member(o, "_hashes").Address);
+        var pairs = Member(o, "_pairs");
+        var pair = pairs.Type!.Elem!;
+        ulong first = backend.Pointer(pairs.Address);
+        Value key = Member(new(pair, first), "Key"), value = Member(new(pair, first), "Value");
+        ulong hashes = backend.Pointer(Member(o, "_hashes").Address);
         // Removed entries stay in place with a zero hash, so positions are looked up only as far as needed.
         var live = new List<long>();
         long next = 0;
@@ -135,7 +138,7 @@ internal sealed class Inspector(Backend backend, DebugInfo info)
             }
             return live[(int)i];
         }
-        return (new(count, keys.Type!.Elem!, i => k + (ulong)(Entry(i) * keys.Type.Elem!.Size)), new(count, values.Type!.Elem!, i => x + (ulong)(Entry(i) * values.Type.Elem!.Size)));
+        return (new(count, key.Type!, i => key.Address + (ulong)(Entry(i) * pair.Size)), new(count, value.Type!, i => value.Address + (ulong)(Entry(i) * pair.Size)));
     }
 
     public Value Element(Items s, long i) => new(s.Elem, s.At(i));

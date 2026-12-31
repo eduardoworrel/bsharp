@@ -117,10 +117,10 @@ public struct JsonWriter : IShapeWriter
 
     private mut void Name(string name)
     {
-        if (!_options.Indented && _out.AppendKey(name, !_first)) { _first = false; return; }
+        if (!_options.Indented) { _out.AppendKey(name, !_first); _first = false; return; }
         Separate();
-        Quote(mut _out, name);
-        _out.Append(_options.Indented ? ": " : ":");
+        _out.AppendQuoted(name);
+        _out.Append(": ");
     }
 
     private mut void Start()
@@ -147,30 +147,6 @@ public struct JsonWriter : IShapeWriter
         else _out.Append(text);
     }
 
-    private static void Quote(mut StringBuilder to, string s)
-    {
-        if (to.AppendQuoted(s)) return;
-        to.Append('"');
-        int start = 0;
-        while (true)
-        {
-            int i = Rt.PlainEnd(s, start);
-            if (i == s.Length) break;
-            byte c = s[i];
-            to.Append(s.Slice(start, i - start));
-            start = i + 1;
-            if (c == 34) to.Append("\\\"");
-            else if (c == 92) to.Append("\\\\");
-            else if (c == 10) to.Append("\\n");
-            else if (c == 13) to.Append("\\r");
-            else if (c == 9) to.Append("\\t");
-            else { to.Append("\\u00"); to.Append(Hex(c >> 4)); to.Append(Hex(c & 15)); }
-        }
-        to.Append(s.Slice(start, s.Length - start));
-        to.Append('"');
-    }
-    private static char Hex(int v) => (char)(v < 10 ? 48 + v : 87 + v);
-
     public mut void Null()
     {
         if (_pending >= 0 && _options.OmitNull) { _pending = -1; return; }
@@ -196,7 +172,7 @@ public struct JsonWriter : IShapeWriter
     public mut void Text(string value)
     {
         Start();
-        Quote(mut _out, value);
+        _out.AppendQuoted(value);
         if (_key) { _key = false; _out.Append(_options.Indented ? ": " : ":"); }
     }
     /// Base64, as most programs expect.
@@ -221,7 +197,7 @@ public struct JsonWriter : IShapeWriter
         if (_tag is { } tag)
         {
             Name(tag);
-            Quote(mut _out, _case);
+            _out.AppendQuoted(_case);
             _tag = null;
         }
     }

@@ -63,40 +63,47 @@ public static class ArrayDimensions
     public static int Total(int a, int b, int c, int d, int e, int f, int g) => Checked((long)Total(a, b, c, d, e, f) * Side(g));
     public static int Total(int a, int b, int c, int d, int e, int f, int g, int h) => Checked((long)Total(a, b, c, d, e, f, g) * Side(h));
 
+    private static void Outside(int a, int i, int b, int j) => Rt.Panic($"index [{i}, {j}] is outside an array of [{a}, {b}]");
     /// Position in the block: each index follows the size of its dimension.
     public static int At(int a, int i, int b, int j)
     {
-        if ((uint)i >= (uint)a || (uint)j >= (uint)b) Rt.Panic($"index [{i}, {j}] is outside an array of [{a}, {b}]");
+        if (unchecked((uint)i) >= unchecked((uint)a) || unchecked((uint)j) >= unchecked((uint)b)) Outside(a, i, b, j);
         return i * b + j;
     }
+    private static void Outside(int a, int i, int b, int j, int c, int k) => Rt.Panic($"index [{i}, {j}, {k}] is outside an array of [{a}, {b}, {c}]");
     public static int At(int a, int i, int b, int j, int c, int k)
     {
-        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c) Rt.Panic($"index [{i}, {j}, {k}] is outside an array of [{a}, {b}, {c}]");
+        if (unchecked((uint)i) >= unchecked((uint)a) || unchecked((uint)j) >= unchecked((uint)b) || unchecked((uint)k) >= unchecked((uint)c)) Outside(a, i, b, j, c, k);
         return (i * b + j) * c + k;
     }
+    private static void Outside(int a, int i, int b, int j, int c, int k, int d, int l) => Rt.Panic($"index [{i}, {j}, {k}, {l}] is outside an array of [{a}, {b}, {c}, {d}]");
     public static int At(int a, int i, int b, int j, int c, int k, int d, int l)
     {
-        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d) Rt.Panic($"index [{i}, {j}, {k}, {l}] is outside an array of [{a}, {b}, {c}, {d}]");
+        if (unchecked((uint)i) >= unchecked((uint)a) || unchecked((uint)j) >= unchecked((uint)b) || unchecked((uint)k) >= unchecked((uint)c) || unchecked((uint)l) >= unchecked((uint)d)) Outside(a, i, b, j, c, k, d, l);
         return ((i * b + j) * c + k) * d + l;
     }
+    private static void Outside(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m) => Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}] is outside an array of [{a}, {b}, {c}, {d}, {e}]");
     public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m)
     {
-        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}] is outside an array of [{a}, {b}, {c}, {d}, {e}]");
+        if (unchecked((uint)i) >= unchecked((uint)a) || unchecked((uint)j) >= unchecked((uint)b) || unchecked((uint)k) >= unchecked((uint)c) || unchecked((uint)l) >= unchecked((uint)d) || unchecked((uint)m) >= unchecked((uint)e)) Outside(a, i, b, j, c, k, d, l, e, m);
         return (((i * b + j) * c + k) * d + l) * e + m;
     }
+    private static void Outside(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n) => Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}]");
     public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n)
     {
-        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e || (uint)n >= (uint)f) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}]");
+        if (unchecked((uint)i) >= unchecked((uint)a) || unchecked((uint)j) >= unchecked((uint)b) || unchecked((uint)k) >= unchecked((uint)c) || unchecked((uint)l) >= unchecked((uint)d) || unchecked((uint)m) >= unchecked((uint)e) || unchecked((uint)n) >= unchecked((uint)f)) Outside(a, i, b, j, c, k, d, l, e, m, f, n);
         return ((((i * b + j) * c + k) * d + l) * e + m) * f + n;
     }
+    private static void Outside(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n, int g, int o) => Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}, {o}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}, {g}]");
     public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n, int g, int o)
     {
-        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e || (uint)n >= (uint)f || (uint)o >= (uint)g) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}, {o}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}, {g}]");
+        if (unchecked((uint)i) >= unchecked((uint)a) || unchecked((uint)j) >= unchecked((uint)b) || unchecked((uint)k) >= unchecked((uint)c) || unchecked((uint)l) >= unchecked((uint)d) || unchecked((uint)m) >= unchecked((uint)e) || unchecked((uint)n) >= unchecked((uint)f) || unchecked((uint)o) >= unchecked((uint)g)) Outside(a, i, b, j, c, k, d, l, e, m, f, n, g, o);
         return (((((i * b + j) * c + k) * d + l) * e + m) * f + n) * g + o;
     }
+    private static void Outside(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n, int g, int o, int h, int p) => Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}, {o}, {p}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}, {g}, {h}]");
     public static int At(int a, int i, int b, int j, int c, int k, int d, int l, int e, int m, int f, int n, int g, int o, int h, int p)
     {
-        if ((uint)i >= (uint)a || (uint)j >= (uint)b || (uint)k >= (uint)c || (uint)l >= (uint)d || (uint)m >= (uint)e || (uint)n >= (uint)f || (uint)o >= (uint)g || (uint)p >= (uint)h) Rt.Panic($"index [{i}, {j}, {k}, {l}, {m}, {n}, {o}, {p}] is outside an array of [{a}, {b}, {c}, {d}, {e}, {f}, {g}, {h}]");
+        if (unchecked((uint)i) >= unchecked((uint)a) || unchecked((uint)j) >= unchecked((uint)b) || unchecked((uint)k) >= unchecked((uint)c) || unchecked((uint)l) >= unchecked((uint)d) || unchecked((uint)m) >= unchecked((uint)e) || unchecked((uint)n) >= unchecked((uint)f) || unchecked((uint)o) >= unchecked((uint)g) || unchecked((uint)p) >= unchecked((uint)h)) Outside(a, i, b, j, c, k, d, l, e, m, f, n, g, o, h, p);
         return ((((((i * b + j) * c + k) * d + l) * e + m) * f + n) * g + o) * h + p;
     }
 
