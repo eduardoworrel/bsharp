@@ -19,6 +19,7 @@ SOURCES = {  # name: (repository, commit)
 BIG = "https://registry.npmjs.org/big.js/-/big.js-7.0.1.tgz"
 K6 = "grafana/k6:1.1.0"  # the version of the official runs
 CSHARP_IMAGE = "ruanpcr/rinha-backend@sha256:c6deba6f7b75c06777fabcba33982c165524e201c3d1f31b2b51c5e0937a33a8"
+AUTHOR = f"{CACHE}/rinha/participantes/RuanPabloCR-Rruim"  # what they sent to the challenge
 ENTRIES = {"csharp": "C#", "bsharp": "B#", "blood": "Blood"}
 VUS = 603  # MAX_REQUESTS of the official final
 
@@ -52,8 +53,8 @@ def fetch():
 def folder(entry):
     """The compose file of an entry. The author's image is named by its digest, so that a later push does not change what runs."""
     if entry != "csharp": return f"{HERE}/{entry}"
-    d = f"{CACHE}/csharp"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); source = f"{CACHE}/rinha/participantes/RuanPabloCR-Rruim"
-    shutil.copy(f"{source}/nginx.conf", d); shutil.copy(f"{source}/docker-compose.yml", d); sh("docker", "pull", "-q", CSHARP_IMAGE); sh("docker", "tag", CSHARP_IMAGE, "ruanpcr/rinha-backend:latest")
+    d = f"{CACHE}/csharp"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+    shutil.copy(f"{AUTHOR}/nginx.conf", d); shutil.copy(f"{AUTHOR}/docker-compose.yml", d); sh("docker", "pull", "-q", CSHARP_IMAGE); sh("docker", "tag", CSHARP_IMAGE, "ruanpcr/rinha-backend:latest")
     return d
 
 
@@ -147,7 +148,9 @@ def main():
     p.add_argument("entries", nargs="*"); p.add_argument("--runs", type=int, default=3); p.add_argument("--vus", type=int, default=VUS); p.add_argument("--write", action="store_true"); p.add_argument("--save")
     o = p.parse_args(); entries = o.entries or [e for e in ENTRIES if e == "csharp" or os.path.isdir(f"{HERE}/{e}")]
     if set(entries) - set(ENTRIES): p.error(f"unknown entry; there are {', '.join(ENTRIES)}")
-    os.makedirs(CACHE, exist_ok=True); fetch(); where = {e: folder(e) for e in entries}
+    os.makedirs(CACHE, exist_ok=True); fetch()
+    os.environ["NGINX_CONF"] = f"{AUTHOR}/nginx.conf"  # every entry runs behind nginx as the C# one set it up
+    where = {e: folder(e) for e in entries}
     for e in entries:
         if e != "csharp": print("building", e, file=sys.stderr); sh(f"{HERE}/build.sh", e)
     sh("docker", "pull", "-q", K6); sh("docker", "compose", "pull", "-q", cwd=f"{CACHE}/rinha/payment-processor")
