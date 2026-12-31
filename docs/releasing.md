@@ -8,7 +8,7 @@ eng/release.py                      # about half an hour; writes out/release/vVE
 eng/release.py --publish            # sends exactly those files to GitHub
 ```
 
-Change `<Version>` in `src/compiler/BSharp.Compiler.csproj`, write the notes in `docs/releases/VERSION.md`, and commit first. `eng/release.py` builds the four packages and the VS Code extension, installs the Linux package with `install.sh`, runs every suite with it, and runs the Windows package in Wine and the arm64 package in qemu. It publishes nothing without `--publish`.
+Change `<Version>` in `src/compiler/BSharp.Compiler.csproj`, write the notes in `docs/releases/VERSION.md`, and commit first. `eng/release.py` builds the four packages and the VS Code extension, installs the Linux package with `install.sh`, runs every suite with it, and runs the Windows package in Wine and the arm64 package in qemu. It publishes nothing without `--publish`, which needs [gh](https://cli.github.com) signed in on your own machine: Claude's cloud sessions may not create releases. Copy `out/release` there when the version was prepared elsewhere.
 
 `eng/test.py --require` names the tools that are missing. The package lists of Ubuntu are in `.github/workflows/ci.yml`.
 

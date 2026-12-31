@@ -38,14 +38,9 @@ def publish():
     if subprocess.run(["git", "merge-base", "--is-ancestor", commit, "origin/main"]).returncode: sys.exit(f"the files come from {commit[:10]}, which is not in main")
     for name, want in ready["files"].items():
         if digest(place / name) != want: sys.exit(f"{name} changed after it was tested")
-    def api(*args): return json.loads(output("gh", "api", *args))
-    # A draft shows nothing until every file is there.
-    release = api(f"repos/{repository}/releases", "-f", f"tag_name=v{version}", "-f", f"target_commitish={commit}", "-f", f"name=B# {version}",
-                  "-F", "draft=true", "-F", f"prerelease={'true' if '-' in version else 'false'}", "-F", f"body=@{notes}")
-    for name in ready["files"]:
-        api("-X", "POST", f"https://uploads.github.com/repos/{repository}/releases/{release['id']}/assets?name={name}", "-H", "Content-Type: application/octet-stream", "--input", str(place / name))
-        print("sent", name, flush=True)
-    print(api("-X", "PATCH", f"repos/{repository}/releases/{release['id']}", "-F", "draft=false")["html_url"])
+    # gh shows nothing until every file is there.
+    run("gh", "release", "create", f"v{version}", "--repo", repository, "--target", commit, "--title", f"B# {version}", "--notes-file", str(notes),
+        *(["--prerelease"] if "-" in version else []), *(str(place / name) for name in ready["files"]))
 
 def install(folder):
     """Installs from a local server, the way a person does from GitHub. Returns the installed command."""
