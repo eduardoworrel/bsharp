@@ -119,14 +119,14 @@ internal sealed class TerminalPainter
         if (n.IsContainer)
         {
             if (!s.Bg.IsDefault) Fill(clip, new CellStyle(Color.Default, bg, TextAttributes.None));
-            if (s.Border != BorderKind.None) Border(n, clip);
+            if (s.Border != BorderKind.None) Border(n, clip, i == scene.Lifted || i == scene.DropTarget);
             var inside = s.Border == BorderKind.None ? clip : clip.Within(n.X + 1, n.Y + 1, n.W - 2, n.H - 2);
             for (int c = i + 1; c < n.End; c = scene.Tree.Next(c))
                 if (scene.Tree.Nodes[c].Kind != NodeKind.Overlay) Element(scene, c, inside, fg);
             if (n.Kind == NodeKind.Scroll) ScrollBar(n, clip);
             return;
         }
-        if (s.Border != BorderKind.None) Border(n, clip);
+        if (s.Border != BorderKind.None) Border(n, clip, false);
         int edge = s.Border == BorderKind.None ? 0 : 1;
         int x = n.X + s.Padding.Left + edge;
         int y = n.Y + s.Padding.Top + edge;
@@ -289,10 +289,10 @@ internal sealed class TerminalPainter
         for (int r = 0; r < h; r++) Write(clip, x, y + r, r >= at && r < at + size ? "┃" : "│", CellStyle.Ink(Resolve(r >= at && r < at + size ? Color.Muted : Color.Border)));
     }
 
-    private mut void Border(Node n, Clip clip)
+    private mut void Border(Node n, Clip clip, bool marked)
     {
         string p = n.Style.Border switch { BorderKind.Rounded => "╭─╮│╰╯", BorderKind.Double => "╔═╗║╚╝", BorderKind.Thick => "┏━┓┃┗┛", _ => "┌─┐│└┘" };
-        var st = CellStyle.Ink(Resolve(n.Style.BorderColor.IsDefault ? Color.Border : n.Style.BorderColor));
+        var st = CellStyle.Ink(Resolve(marked ? Color.Accent : n.Style.BorderColor.IsDefault ? Color.Border : n.Style.BorderColor));
         // Each of these characters takes three bytes.
         var side = p.Slice(3, 3);
         var wall = p.Slice(9, 3);

@@ -346,3 +346,53 @@ test "numbers move from one view to the next, and stop"
     app.Advance(320);
     Assert.True(app.Shows("[100]"));
 }
+
+enum Carried { Take(int Item), Leave(int Shelf), Press }
+class Shelves : App<Carried>
+{
+    private int[] _shelf = [0, 0];
+    private int _held = -1;
+    private int _pressed;
+    public void View(mut Ui<Carried> ui)
+    {
+        ui.Row((mut ui) =>
+        {
+            for (int s = 0; s < 2; s++)
+                ui.Panel($"shelf {s}", (mut ui) =>
+                {
+                    ui.OnDrop(Carried.Leave(s));
+                    for (int i = 0; i < 2; i++)
+                        if (_shelf[i] == s) ui.Column((mut ui) => { ui.OnDrag(Carried.Take(i)); ui.Text($"item {i} in {s}"); ui.Button($"press {i}", Carried.Press); }, default, $"item{i}");
+                }, new Style { Grow = 1, Height = 18 });
+        });
+        ui.Text($"pressed {_pressed}");
+    }
+    public mut void On(move Carried message, mut Commands<Carried> commands)
+    {
+        switch (message)
+        {
+            case Take(var i): _held = i; break;
+            case Leave(var s): _shelf[_held] = s; break;
+            case Press: _pressed++; break;
+        }
+    }
+}
+
+test "what is picked up is left where the pointer lets it go"
+{
+    for (int window = 0; window < 2; window++)
+    {
+        var app = window == 0 ? new AppTester<Carried>(new Shelves(), 60, 20) : new AppTester<Carried>(new Shelves(), 500, 300, scale: 1.0);
+        app.Drag("item 1 in 0", "shelf 1");
+        Assert.True(app.Shows("item 1 in 1"));
+        Assert.True(app.Shows("item 0 in 0"));
+        // A button inside still works, and does not count as pressed when it is what was dragged.
+        app.Click("press 1");
+        app.Drag("press 1", "shelf 0");
+        Assert.True(app.Shows("item 1 in 0"));
+        Assert.True(app.Shows("pressed 1"));
+        // Nothing happens where nothing receives it.
+        app.Drag("item 1 in 0", "pressed 1");
+        Assert.True(app.Shows("item 1 in 0"));
+    }
+}

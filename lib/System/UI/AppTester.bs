@@ -98,6 +98,28 @@ public sealed class AppTester<[Owned] M>
         Point(new Pointer(PointerKind.Down, PointerButton.Left, x, y, 0, 0, KeyMods.None));
         Point(new Pointer(PointerKind.Up, PointerButton.Left, x, y, 0, 0, KeyMods.None));
     }
+    /// Takes an element with the pointer and leaves it on another. Both are known by key, text or title.
+    public mut void Drag(string name, string onto)
+    {
+        var (x, y) = Middle(name);
+        Point(new Pointer(PointerKind.Down, PointerButton.Left, x, y, 0, 0, KeyMods.None));
+        // It leaves its place first, and the app may show something else.
+        Point(new Pointer(PointerKind.Move, PointerButton.Left, x + Math.Max(1, (int)(8.0 * _scale + 0.5)), y, 0, 0, KeyMods.None));
+        var (toX, toY) = Middle(onto);
+        Point(new Pointer(PointerKind.Move, PointerButton.Left, toX, toY, 0, 0, KeyMods.None));
+        Point(new Pointer(PointerKind.Up, PointerButton.Left, toX, toY, 0, 0, KeyMods.None));
+    }
+    private (int, int) Middle(string name)
+    {
+        int top = _session.Scene.Tree.Top();
+        for (int i = top; i < _session.Scene.Tree.Nodes[top].End; i++)
+        {
+            var n = _session.Scene.Tree.Nodes[i];
+            if (InSight(i) && (n.Key == name || n.Text == name || n.IsContainer && n.Extra == name)) return (n.X + n.W / 2, n.Y + n.H / 2);
+        }
+        Rt.Panic($"nothing named \"{name}\" on screen:\n{Screen()}");
+        return (0, 0);
+    }
     public bool Has(string name) => Find(name) >= 0;
 
     private int Find(string name)

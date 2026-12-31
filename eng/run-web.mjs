@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Runs tests/web/controls.bs and examples/ui/tasks.bs in Chromium. Needs Playwright (NODE_PATH or a global install).
+// Runs tests/web/, examples/ui/tasks.bs and demos/board/board.bs in Chromium. Needs Playwright (NODE_PATH or a global install).
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,8 +26,8 @@ function serve(file, ...flags) {
     child.on('exit', c => fail(new Error(`bsharp exited with ${c}`)));
   });
 }
-async function check(name, url, body, { errors = 0 } = {}) {
-  const page = await browser.newPage(), seen = [];
+async function check(name, url, body, { errors = 0, ...options } = {}) {
+  const page = await browser.newPage(options), seen = [];
   page.setDefaultTimeout(5000);
   page.on('console', m => { if (m.type() === 'error') seen.push(m.text()); });
   page.on('pageerror', e => seen.push(e.message));
@@ -42,7 +42,9 @@ async function check(name, url, body, { errors = 0 } = {}) {
 }
 
 try {
-  const [controls, tasks] = await Promise.all([serve('tests/web/controls.bs'), serve('examples/ui/tasks.bs', '--release')]);
+  // A page of its own stays as it is.
+  cpSync(join(root, 'tests/web/module.html'), join(dir, 'tests_web_module.bs', 'index.html'));
+  const [controls, tasks, board, module] = await Promise.all([serve('tests/web/controls.bs'), serve('examples/ui/tasks.bs', '--release'), serve('demos/board/board.bs'), serve('tests/web/module.bs')]);
   writeFileSync(join(dir, 'tests_web_controls.bs', 'data.txt'), 'héllo');
   const status = p => p.locator('.bs-text').first().textContent();
   const has = (p, s) => p.locator('.bs-text').first().filter({ hasText: s }).waitFor();
@@ -136,6 +138,41 @@ try {
       await button(p, 'Remove');
       assert.equal(await p.getByRole('checkbox').count(), 1);
       await p.getByText('0 of 1 done').waitFor();
+    }),
+    check('a card is dragged with the mouse, and a click is still a click', board, async p => {
+      const at = async key => { const b = await p.locator(`[data-key=${key}]`).boundingBox(); return [b.x + b.width / 2, b.y + 20]; };
+      const inList = (list, card) => p.locator(`[data-key=list${list}] [data-key=card${card}]`).waitFor();
+      const drag = async (from, to) => { await p.mouse.move(...await at(from)); await p.mouse.down(); await p.mouse.move(...await at(to), { steps: 4 }); await p.mouse.up(); };
+      await drag('card1', 'card5');
+      await inList(1, 1);
+      assert.deepEqual(await p.locator('[data-key=list1] [data-drag]').evaluateAll(all => all.map(e => e.dataset.key)), ['card4', 'card1', 'card5']);
+      assert.equal(await p.locator('.bs-carried, .bs-lifted, .bs-over').count(), 0);
+      await p.mouse.move(...await at('card1')); await p.mouse.down(); await p.mouse.move(5, 5, { steps: 3 }); await p.mouse.up();
+      await inList(1, 1);
+      await button(p, 'Undo');
+      await inList(0, 1);
+      await button(p, 'Write a card of your own');
+      await button(p, '→');
+      await inList(1, 2);
+    }),
+    check('a finger that rests picks a card up', board, async p => {
+      const touch = await p.context().newCDPSession(p);
+      const send = (type, x, y) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+      const from = await p.locator('[data-key=card1]').boundingBox(), to = await p.locator('[data-key=list1]').boundingBox();
+      await send('touchStart', from.x + 40, from.y + 20);
+      await p.locator('.bs-carried').waitFor();
+      for (let i = 1; i <= 4; i++) await send('touchMove', from.x + 40, from.y + 20 + (to.y + 30 - from.y - 20) * i / 4);
+      await send('touchEnd');
+      await p.locator('[data-key=list1] [data-key=card1]').waitFor();
+    }, { hasTouch: true, viewport: { width: 390, height: 900 } }),
+    check('a script calls a program and reads its numbers in place', module, async p => {
+      assert.deepEqual(await p.evaluate(async () => {
+        const program = await (await import('/module.js')).load('app.wasm');
+        const first = [...program.numbers()], sum = program.call('sum', 1.5, 2, -1);
+        program.call('resize', 100000);
+        const after = program.numbers();
+        return [first, sum, after.length, after[99999], program.call('calls'), program.call('é')];
+      }), [[1, 2], 2.5, 100000, 7, 3, -1]);
     }),
   ]);
 } catch (e) { failed++; console.log(e); }
