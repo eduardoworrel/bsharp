@@ -178,6 +178,7 @@ public sealed partial class Lowering
         var ret = Signature.ReturnTy(m);
         TypeArguments(m, at);
         NeedsDefaults(m, at);
+        LeavesEmpty(m, at);
         ImmutableArray<Operand> all = recv is null ? args : [recv, .. args];
         // A number read through a borrow is read before the call can change where it lives.
         if (all.Any(o => o.Use is Use.Mut or Use.RefMut))
@@ -261,6 +262,7 @@ public sealed partial class Lowering
             case IMethodReferenceOperation m:
             {
                 TypeArguments(m.Method, m);
+                LeavesEmpty(m.Method, m);
                 ImmutableArray<Operand> recv = [];
                 if (m.Instance != null && !m.Method.IsStatic && m.Method.MethodKind != MethodKind.LocalFunction)
                 {

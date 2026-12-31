@@ -53,8 +53,93 @@ public sealed partial class Lowering
     private void NotThere(IOperation op, ITypeSymbol? type)
     {
         if (type is not { SpecialType: not SpecialType.System_String, TypeKind: TypeKind.Class or TypeKind.Interface or TypeKind.Delegate }) return;
-        for (var s = op.Syntax.Parent; s is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax; s = s.Parent)
-            if (s.RawKind == (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) { Report("BS4005", op, "this", type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)); return; }
+        for (var s = op.Syntax is LiteralExpressionSyntax or DefaultExpressionSyntax ? op.Syntax.Parent : op.Syntax; s is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax; s = s.Parent)
+            if (s.RawKind == (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) 
+            {
+                var d = Diag.Create("BS4005", Loc(op), "this", type.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+                // The usual reason in C# is a function that calls itself.
+                _diags.Add(type.TypeKind == TypeKind.Delegate ? d with { Hint = "give it where it is made; a function that calls itself is a local function: `int F(int n) => n < 2 ? n : F(n - 1) + F(n - 2);`" } : d);
+                return;
+            }
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ISymbol, HashSet<ISymbol>> s_empties = new();
+
+    /// <summary>A call to a generic method, or the making of a generic object, whose code starts something with the default of a type parameter that is an object here.</summary>
+    private void LeavesEmpty(IMethodSymbol m, IOperation at)
+    {
+        ISymbol code = m.MethodKind == MethodKind.Constructor ? m.ContainingType : m;
+        foreach (var (p, given) in Given(m))
+            if (DefaultValues.Absent(given) is { } absent && Empties(code.OriginalDefinition).Contains(p))
+            {
+                Report("BS4005", at, $"what `{code.Name}` leaves empty", absent.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+                return;
+            }
+    }
+
+    private static IEnumerable<(ISymbol, ITypeSymbol)> Given(IMethodSymbol m)
+        => (m.ContainingType is { } c ? c.OriginalDefinition.TypeParameters.Zip(c.TypeArguments) : []).Concat(m.OriginalDefinition.TypeParameters.Zip(m.TypeArguments)).Select(x => ((ISymbol)x.First, x.Second));
+
+    /// <summary>The type parameters whose default the code of a method, or of all members of a type, puts somewhere as if it were a value: `default!`, `new T[n]`.</summary>
+    private static HashSet<ISymbol> Empties(ISymbol code)
+    {
+        if (s_empties.TryGetValue(code, out var known)) return known;
+        // Code may call itself through other code: go over all of it until nothing new is found.
+        var sets = new Dictionary<ISymbol, HashSet<ISymbol>>(SymbolEqualityComparer.Default);
+        int before;
+        do
+        {
+            before = sets.Values.Sum(s => s.Count);
+            Collect(code, sets, new(SymbolEqualityComparer.Default));
+        }
+        while (sets.Values.Sum(s => s.Count) != before);
+        return s_empties.GetValue(code, _ => sets[code]);
+    }
+
+    private static HashSet<ISymbol> Collect(ISymbol code, Dictionary<ISymbol, HashSet<ISymbol>> sets, HashSet<ISymbol> visited)
+    {
+        if (!sets.TryGetValue(code, out var found)) sets[code] = found = new(SymbolEqualityComparer.Default);
+        if (code.ContainingAssembly?.Name == "bsharp.core" || !visited.Add(code)) return found;
+        foreach (var r in code.DeclaringSyntaxReferences)
+        {
+            // The bridge to .NET, which the compiler writes, fills its places before it hands them over.
+            if (r.SyntaxTree.FilePath == "<.NET>") continue;
+            var syntax = r.GetSyntax();
+            var roots = code is IMethodSymbol ? [syntax] : syntax.DescendantNodes(n => n == syntax || n is not TypeDeclarationSyntax).Where(n => n is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax or VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax } } or ArrowExpressionClauseSyntax { Parent: BasePropertyDeclarationSyntax });
+            foreach (var root in roots)
+                foreach (var op in Model(root).GetOperation(root)?.DescendantsAndSelf() ?? [])
+                    switch (op)
+                    {
+                        case IDefaultValueOperation when op.Type is ITypeParameterSymbol p: if (Suppressed(op)) found.Add(p); break;
+                        case IDefaultValueOperation: Parameters(op.Type, 0); break;
+                        case IArrayCreationOperation { Initializer: null, Type: IArrayTypeSymbol a } made when !made.DimensionSizes.Any(d => d.ConstantValue is { HasValue: true, Value: 0 }): Parameters(a.ElementType, 0); break;
+                        case IInvocationOperation i: Through(i.TargetMethod, i.TargetMethod); break;
+                        case IObjectCreationOperation { Constructor: { } c }: Through(c, c.ContainingType); break;
+                    }
+        }
+        return found;
+
+        // What a type parameter of the inner code is here.
+        void Through(IMethodSymbol m, ISymbol inner)
+        {
+            if (!Given(m).Any(g => Mentions(g.Item2))) return;
+            bool all = m.HasAttribute("NeedsDefaultAttribute");
+            var deeper = Collect(inner.OriginalDefinition, sets, visited);
+            foreach (var (p, given) in Given(m)) if (all || deeper.Contains(p)) Parameters(given, 0);
+        }
+        void Parameters(ITypeSymbol? t, int depth)
+        {
+            if (t is ITypeParameterSymbol { NullableAnnotation: not NullableAnnotation.Annotated } p) found.Add(p.OriginalDefinition);
+            else if (t is INamedTypeSymbol { TypeKind: TypeKind.Struct } s && depth < 8 && !s.IsSystem("Nullable", 1) && !s.IsSystem("Option", 1) && !s.IsSystem("Result", 2) && !s.IsSystem("View", 1))
+                foreach (var f in s.GetMembers().OfType<IFieldSymbol>()) if (!f.IsStatic) Parameters(f.Type, depth + 1);
+        }
+        static bool Mentions(ITypeSymbol t) => t is ITypeParameterSymbol || t is INamedTypeSymbol n && n.TypeArguments.Any(Mentions) || t is IArrayTypeSymbol a && Mentions(a.ElementType);
+        static bool Suppressed(IOperation op)
+        {
+            for (var s = op.Syntax; s is DefaultExpressionSyntax or LiteralExpressionSyntax or ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax; s = s.Parent)
+                if (s.RawKind == (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.SuppressNullableWarningExpression) return true;
+            return false;
+        }
     }
 
     /// <summary>Something starts with the default of a type. A type parameter is looked at for each type that takes its place.</summary>

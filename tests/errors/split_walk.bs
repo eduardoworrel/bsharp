@@ -1,0 +1,13 @@
+// The parts that a walk over `Split` lends borrow from the text.
+static string Text() => "a b";
+
+var text = Text();
+foreach (var part in text.Split(' '))
+{
+    text = "other"; //! BS1004
+    Console.WriteLine(part);
+}
+
+view string last = "";
+foreach (var part in Text().Split(' ')) last = part; //! BS1006
+Console.WriteLine(last);

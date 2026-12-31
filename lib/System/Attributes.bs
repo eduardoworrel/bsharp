@@ -27,6 +27,9 @@ public sealed class StaticAttribute : global::System.Attribute { }
 /// Method: it fills some positions with the default value of its type parameters, so they need one.
 [global::System.AttributeUsage(global::System.AttributeTargets.All)]
 public sealed class NeedsDefaultAttribute : global::System.Attribute { }
+/// Library method that returns a list: a `foreach` straight over the call uses the method of this name, which finds one item at a time.
+[global::System.AttributeUsage(global::System.AttributeTargets.All)]
+public sealed class LazilyAttribute : global::System.Attribute { public LazilyAttribute(string name) { } }
 /// Type parameter: the type must derive this trait.
 [global::System.AttributeUsage(global::System.AttributeTargets.All)]
 public sealed class DerivesAttribute : global::System.Attribute { public DerivesAttribute(global::System.Type trait) { } }

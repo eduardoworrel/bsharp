@@ -127,8 +127,9 @@ public static class Option
 /// Result of a function with `fails E`.
 public struct Result<T, E>
 {
-    internal T value;
+    // In this order most results of up to 7 bytes fit in two registers, next to an error that is an object.
     internal E error;
+    internal T value;
     internal bool failed;
     public bool IsOk => !failed;
     public bool IsError => failed;

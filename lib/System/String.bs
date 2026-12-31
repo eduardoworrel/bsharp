@@ -165,7 +165,7 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
 
     // ---- splitting ----
 
-    public List<view string> Split(char separator) => Split(separator.ToString());
+    [Lazily("Parts")] public List<view string> Split(char separator) => Split(separator.ToString());
     /// At most `count` parts; the last one keeps the rest.
     public List<view string> Split(string separator, int count)
     {
@@ -252,8 +252,11 @@ public sealed class String : IEquatable<string>, IHashable, IComparable<string>,
         return sb.ToString();
     }
 
+    internal Parts Parts(char separator) => new Parts(this, separator.ToString());
+    internal Parts Parts(string separator) => new Parts(this, separator.Clone());
+
     /// Parts without copying: each one borrows from this text.
-    public List<view string> Split(string separator)
+    [Lazily("Parts")] public List<view string> Split(string separator)
     {
         var parts = new List<view string>();
         int start = 0;
@@ -353,6 +356,28 @@ internal sealed unsafe class LineSeq(view string text) : Seq<view string>
         _at = next;
         return true;
     }
+}
+
+/// The walk of `Split`.
+internal struct Parts
+{
+    private view string _text;
+    private string _separator;
+    private int _start;
+    private int _end;
+    private bool _last;
+
+    public Parts(view string text, move string separator) { _text = text; _separator = move separator; _end = -1; }
+
+    public mut bool MoveNext()
+    {
+        if (_last) return false;
+        _start = _end < 0 ? 0 : _end + _separator.Length;
+        _end = _separator.Length == 0 ? -1 : StringOps.IndexOf(_text, _separator, _start);
+        if (_end < 0) { _end = _text.Length; _last = true; }
+        return true;
+    }
+    public view string Current => StringOps.Slice(_text, _start, _end - _start);
 }
 
 internal sealed unsafe class WordSeq(view string text) : Seq<view string>

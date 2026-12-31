@@ -1,0 +1,18 @@
+// .NET writes numbers as the language of the system does; a program can choose another. B# itself always writes them the same way.
+using Dotnet.System.Globalization;
+using StringBuilder = Dotnet.System.Text.StringBuilder;
+
+static string Text(double x) needs DotnetRuntime fails DotnetException
+{
+    var text = StringBuilder.New()?;
+    text.Append(x)?;
+    return text.ToString();
+}
+
+provide (DotnetHost.Start()?)
+{
+    CultureInfo.SetCurrentCulture(CultureInfo.GetCultureInfo("pt-BR")?)?;
+    Console.WriteLine($"{Text(1.5)?} {1.5}");
+    CultureInfo.SetCurrentCulture(CultureInfo.InvariantCulture()?)?;
+    Console.WriteLine($"{Text(1.5)?} {1.5}");
+}

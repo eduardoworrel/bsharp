@@ -1,0 +1,50 @@
+// A `foreach` straight over `Split` finds one part at a time, with the same parts as the list.
+static void Show(string text, string separator)
+{
+    var walked = new List<string>();
+    foreach (var part in text.Split(separator)) walked.Add($"[{part}]");
+    var list = text.Split(separator);
+    var kept = new List<string>();
+    foreach (var part in list) kept.Add($"[{part}]");
+    Console.WriteLine($"{walked.Count} {walked.Equals(kept)} {string.Join("", walked)}");
+}
+
+static string Made(int n) => $"a{n};b{n};c{n}";
+
+static view string Longest(string text)
+{
+    view string best = "";
+    foreach (var part in text.Split(' ')) if (part.Length > best.Length) best = part;
+    return best;
+}
+
+Show("a,b,c", ",");
+Show("", ",");
+Show(",", ",");
+Show(",a,,b,", ",");
+Show("abc", "");
+Show("one--two---three", "--");
+Show("a separator far away, after many bytes, is found too", ", ");
+Show("a", "longer than the text");
+
+// The text may be a temporary, and the separator may change meanwhile.
+foreach (var part in Made(7).Split(';')) Console.Write($"{part} ");
+Console.WriteLine();
+var by = "-";
+foreach (string part in "1-2+3-4".Split(by)) { by = "+"; Console.Write($"{part} "); }
+Console.WriteLine();
+
+foreach (var line in "k=v;x;y=z;stop;w=w".Split(';'))
+{
+    if (line == "stop") break;
+    if (!line.Contains("=")) continue;
+    foreach (var side in line.Split('=')) Console.Write($"<{side}>");
+}
+Console.WriteLine();
+
+// Parts borrow from the text, not from the walk.
+string words = "the longest of these words";
+Console.WriteLine(Longest(words));
+var later = new List<view string>();
+foreach (var word in words.Split(' ')) later.Add(word);
+Console.WriteLine(later[^1]);

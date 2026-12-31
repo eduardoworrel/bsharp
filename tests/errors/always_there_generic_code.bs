@@ -1,0 +1,35 @@
+// Generic code that starts something with `default!` or `new T[n]` cannot be used with an object that is always there.
+class C { public int V = 1; }
+static T Made<T>() => default!;
+static T Through<T>(int n) => n == 0 ? Made<T>() : Again<T>(n - 1);
+static T Again<T>(int n) => Through<T>(n);
+static int Other<T>() { int n = Made<int>(); return n; }
+static int Both<T>() { int n = Made<int>(); T t = Made<T>(); return n; }
+static T[] Room<T>(int n) => new T[n];
+static T? Missing<T>() => default;
+static (T, int) Pair<T>() => default;
+class Box<T> { public T Value = default!; }
+class Stack<T> { T[] _items; public Stack() { _items = Array.Empty<T>(); } }
+class Shelf<T> { public Box<T> Inner = new Box<T>(); }
+
+var a = Made<C>(); //! BS4005
+var b = Through<C>(3); //! BS4005
+var c = Other<C>();
+var d = Both<C>(); //! BS4005
+var e = Room<C>(2); //! BS4005
+var f = Missing<C>();
+var g = Pair<C>(); //! BS4005
+var h = new Box<C>(); //! BS4005
+var i = new Stack<C>();
+var j = new Shelf<C>(); //! BS4005
+Func<C> k = Made<C>; //! BS4005
+var l = Made<C?>();
+var m = Made<string>();
+var n = new Box<C?>();
+var o = Room<C?>(2);
+
+// The function that a `null!` stands for does not come later.
+Func<int, int> fib = null!; //! BS4005
+fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2);
+C? q = null;
+C r = q ?? null!; //! BS4005

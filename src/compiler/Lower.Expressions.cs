@@ -65,7 +65,8 @@ public sealed partial class Lowering
     /// <summary>`x!` says that a value is there. The program checks it.</summary>
     private static bool IsAsserted(IOperation op)
     {
-        if (op.Type is not { IsReferenceType: true } || IsNullConstant(op) || op is IDefaultValueOperation or IConversionOperation { Operand: IDefaultValueOperation }) return false;
+        var type = op.Type is INamedTypeSymbol n && n.IsSystem("View", 1) ? n.TypeArguments[0] : op.Type;
+        if (type is not { IsReferenceType: true } || IsNullConstant(op) || op is IDefaultValueOperation or IConversionOperation { Operand: IDefaultValueOperation }) return false;
         for (var s = op.Syntax.Parent; s is ParenthesizedExpressionSyntax or CheckedExpressionSyntax or PostfixUnaryExpressionSyntax; s = s.Parent)
             if (s.RawKind == (int)SyntaxKind.SuppressNullableWarningExpression) return true;
         return false;
@@ -224,6 +225,7 @@ public sealed partial class Lowering
 
     private Operand BorrowedCore(IOperation op, Ty ty)
     {
+        if (op.ConstantValue is { HasValue: true, Value: null }) NotThere(op, op.Type);
         if (op.ConstantValue.HasValue) return Constant(op.ConstantValue.Value, ty);
         if (IsMoved(op)) return Borrow(Hold(new RUse(Eval(op, ty))));
         switch (op)
