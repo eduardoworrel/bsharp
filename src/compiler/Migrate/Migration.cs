@@ -141,6 +141,8 @@ public sealed class Migration
             case "BS1008": return Lift(at);
             // A collection that was lent is not taken for a sequence.
             case "CS1503" or "CS0411" when d.Message.Contains("System.view"): return e != null && Items(_facts.Model(e).GetTypeInfo(e).Type) && _facts.Iterated.Add(e);
+            // A result that a type of the caller stands for may be a borrow, unless it is said that it is not.
+            case "BS1014": return at.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { } made && _facts.Model(made).GetDeclaredSymbol(made) is { ReturnType: ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } } maker && _facts.OwnedType.Add(_facts.Family(maker));
             case "BS1016": return Property(at) is { } p && _facts.OwnedProperty.Add(_facts.Family(p));
             case "BS1017": return Property(at) is { } q && Getter(q) is { } value && Own(value, copy: true);
             default: return false;
@@ -269,7 +271,7 @@ public sealed class Migration
         return d.Id switch
         {
             "BS1007" or "BS1003" or "BS1010" => ($"`{name}` would have two owners", "decide who keeps it: `move` it here, lend it with `view`, copy it with `.Clone()`, or share it with `Shared<T>`"),
-            "BS1001" => ($"`{name}` is used after it was given to somebody else", "use it before that, or keep an identifier instead of the object"),
+            "BS1001" => ($"`{(d.Message.Split('`') is [_, var used, ..] ? used : name)}` is used after it was given to somebody else", "use it before that, or keep an identifier instead of the object"),
             "BS1002" when at.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Select(i => _facts.Model(i).GetSymbolInfo(i).Symbol).OfType<ILocalSymbol>().FirstOrDefault() is { } l
                 && l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: InvocationExpressionSyntax } => ($"`{name}` changes `{l.Name}`, which was looked up, and a lookup gives something to look at", "find where it is and change it there: `int i = items.FindIndex(…); if (i >= 0) items[i].Count = 1;`, or `items[key].Count = 1`"),
             "BS1002" => ($"`{name}` changes through a name that only looks at it", d.Hint),

@@ -42,6 +42,7 @@ public static partial class Cli
             {
                 foreach (var e in errors.Take(20)) Console.Error.WriteLine(Text(e));
                 Console.Error.WriteLine($"error: the C# has {errors.Count} error{(errors.Count == 1 ? "" : "s")}; make it compile first");
+                if (errors.Any(e => e.Id is "CS0534" or "CS8795" or "CS9248")) Console.Error.WriteLine("help: what a source generator writes is not read; put the generated files with the others, or take that part out");
             }
             return 1;
         }
@@ -61,7 +62,12 @@ public static partial class Cli
         (output is null ? Console.Error : Console.Out).Write(MigrationReport.Short(result, output is null ? null : Projects.Display(output)));
         return code;
 
-        static string Json(JsonNode n) => n.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() });
+        static string Json(JsonNode n)
+        {
+            using var to = new MemoryStream();
+            using (var w = new Utf8JsonWriter(to, new() { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping })) n.WriteTo(w);
+            return Encoding.UTF8.GetString(to.ToArray());
+        }
         static string Text(Diagnostic d) { var p = d.Location.GetLineSpan(); return $"{(d.Location.IsInSource ? $"{p.Path}:{p.StartLinePosition.Line + 1}:{p.StartLinePosition.Character + 1}: " : "")}error {d.Id}: {d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}"; }
     }
 

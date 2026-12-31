@@ -27,12 +27,13 @@ internal sealed partial class Converter
         if (Reads(t, format) is { } how) Check("text", e, how);
         else if (t is ITypeParameterSymbol || t.SpecialType == SpecialType.System_Object) Check("text-of-any", e, "text made from a value of any type: `true` is written `true` and not `True`, and lists show their items", mark: false);
         else if (format is { Length: > 0 } && char.ToUpperInvariant(format[0]) is 'C' or 'P' && format.Length <= 3 && Shapes.Copied(t) | t.SpecialType == SpecialType.System_Decimal)
-            Check("text", e, $"the format `{format}` depends on the language of the machine in C#; B# always writes the same");
+            Check("text", e, $"the format `{format}` depends on the language of the machine in C#; B# always writes {(char.ToUpperInvariant(format[0]) == 'P' ? "`25.6%`, without a space" : "the same")}");
     }
 
     private static string? Reads(ITypeSymbol t, string? format)
     {
         if (t.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T) return ((INamedTypeSymbol)t).TypeArguments[0].SpecialType == SpecialType.System_Boolean ? "`true` and `false` are written in lower case; C# writes `True` and `False`" : null;
+        if (t.Is("System.TimeSpan")) return "B# writes `5400s`, and C# writes `01:30:00`";
         if (t is INamedTypeSymbol { IsTupleType: true } tuple) return tuple.TupleElements.Any(x => x.Type.SpecialType == SpecialType.System_Boolean) ? "`true` and `false` are written in lower case; C# writes `True` and `False`" : null;
         if (IsCollection(t)) return "B# writes the items; C# writes the name of the type";
         if (t.Is("System.DateTime") && format is null) return "B# writes `2026-12-31T10:20:30`; C# follows the language of the machine";
@@ -111,6 +112,13 @@ internal sealed partial class Converter
             Visit(n.Right);
             return;
         }
+        if (n.IsKind(SyntaxKind.SimpleAssignmentExpression) && Symbol(n.Left) is var name && (name is ILocalSymbol l && facts.MutLocal.Contains(l) || name is IParameterSymbol { RefKind: RefKind.None } p && facts.Mut(p)))
+        {
+            // `c = mut c.Next` goes on to another place; `c = new …` would put something in the place that the name stands for.
+            if (name is ILocalSymbol && facts.IsPlace(n.Right)) Edits.Before(n.Right, "mut ");
+            else Decide("ownership", n, $"`{name.Name}` stands here for a place that belongs to somebody else, and this would put another value in that place; in C# only the variable changes", "use another variable for the new value");
+        }
+        Order(n);
         Number(n);
         base.VisitAssignmentExpression(n);
     }
@@ -126,6 +134,7 @@ internal sealed partial class Converter
             Edits.Before(n, "unchecked(");
             Edits.After(n, ")");
         }
+        else if (Whole(Type(n)) && Type(n.Expression)?.SpecialType is SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_Decimal && !model.GetConstantValue(n).HasValue && !Settled(n)) Arithmetic++;
         base.VisitCastExpression(n);
     }
 
@@ -156,6 +165,37 @@ internal sealed partial class Converter
             }
         }
         base.VisitElementAccessExpression(n);
+    }
+
+    /// <summary>C# works out the place on the left before the value on the right, and B# after.</summary>
+    private void Order(AssignmentExpressionSyntax n)
+    {
+        bool plain = n.IsKind(SyntaxKind.SimpleAssignmentExpression);
+        if (plain && Shapes.Bare(n.Left) is IdentifierNameSyntax) return;
+        var (left, right) = (Of(n.Left), Of(n.Right));
+        if (left.Written.Overlaps(right.Read) || right.Written.Overlaps(left.Read) || left.Calls && (right.Calls || right.Read.Any(s => s is IFieldSymbol or IPropertySymbol)) || right.Changes && left.Read.Any(s => s is IFieldSymbol or IPropertySymbol && (!plain || Index(s))))
+            Check("order-of-work", n, "B# works out the right side before the place on the left, and C# after it: here that can change the result", "keep the left index, or the value, in a variable first");
+
+        bool Index(ISymbol s) => n.Left.DescendantNodes().OfType<BracketedArgumentListSyntax>().SelectMany(a => a.DescendantNodes().OfType<SimpleNameSyntax>()).Any(x => SymbolEqualityComparer.Default.Equals(Symbol(x), s));
+        (HashSet<ISymbol> Read, HashSet<ISymbol> Written, bool Calls, bool Changes) Of(ExpressionSyntax e)
+        {
+            var (read, written, calls, changes) = (new HashSet<ISymbol>(SymbolEqualityComparer.Default), new HashSet<ISymbol>(SymbolEqualityComparer.Default), false, false);
+            foreach (var x in e.DescendantNodesAndSelf(x => x is not AnonymousFunctionExpressionSyntax))
+                switch (x)
+                {
+                    case SimpleNameSyntax when Symbol(x) is ILocalSymbol or IParameterSymbol or IFieldSymbol { IsConst: false } or IPropertySymbol: read.Add(Symbol(x)!); break;
+                    case AssignmentExpressionSyntax a: Write(a.Left); break;
+                    case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PostIncrementExpression or (int)SyntaxKind.PostDecrementExpression } u: Write(u.Operand); break;
+                    case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PreIncrementExpression or (int)SyntaxKind.PreDecrementExpression } u: Write(u.Operand); break;
+                    case ArgumentSyntax { RefKindKeyword.RawKind: not 0 } r: Write(r.Expression); break;
+                    case InvocationExpressionSyntax i when Symbol(i) is IMethodSymbol m && (Shapes.InSource(m) || m.MethodKind == MethodKind.DelegateInvoke || Library.IsMut(m) || Shapes.Full(m.ContainingType) == "System.Console"):
+                        calls = true;
+                        changes |= m.MethodKind == MethodKind.DelegateInvoke || facts.Mutates(m) || m.Parameters.Any(facts.Mut);
+                        break;
+                }
+            return (read, written, calls, changes);
+            void Write(ExpressionSyntax place) { if (Symbol(place) is { } s) written.Add(s); }
+        }
     }
 
     private void Positions(SyntaxNode at)

@@ -1,0 +1,5 @@
+failures.cs:36: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+failures.cs:42: check: an index out of range, an overflow, a missing key and the like end the program in B#, and do not get here
+check: 5 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+9 of 9 functions ready, 0 decisions to make, 2 places to check. The result compiles.

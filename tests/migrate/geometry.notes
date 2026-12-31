@@ -1,0 +1,4 @@
+geometry.cs:2: check: items that compare equal keep their order in B#; `Sort` in C# may change it
+check: 4 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+11 of 11 functions ready, 0 decisions to make, 1 place to check. The result compiles.

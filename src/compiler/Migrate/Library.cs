@@ -54,6 +54,9 @@ internal static class Library
         System.Collections.Generic.HashSet: .ctor Count Add Remove Contains Clear IsSubsetOf IsSupersetOf Overlaps
         System.Collections.Generic.Queue: .ctor Count Enqueue Dequeue Peek TryDequeue TryPeek Clear
         System.Collections.Generic.Stack: .ctor Count Push Pop Peek TryPop TryPeek Clear
+        System.Collections.Generic.PriorityQueue: .ctor Count Enqueue~h Dequeue~h TryDequeue~h Clear
+        System.Collections.Generic.SortedDictionary: .ctor~c Count this[] Add Remove Clear ContainsKey TryGetValue
+        System.Collections.Generic.SortedSet: .ctor~c Count Add Remove Contains Clear Min Max
         System.Linq.Enumerable: Where Select Take Skip TakeWhile SkipWhile Concat Append Prepend Distinct Union Intersect Except Order~c OrderDescending~c OrderBy~c OrderByDescending~c ThenBy~c ThenByDescending~c Reverse ToList ToArray ToHashSet ToDictionary Count Any All Contains First Last Single FirstOrDefault LastOrDefault Min Max MinBy MaxBy Sum Average Range Repeat Empty SequenceEqual Zip Chunk GroupBy Aggregate SelectMany TakeLast SkipLast DistinctBy AsEnumerable
         System.Linq.IGrouping: Key
         System.Threading.Tasks.Task: Delay FromResult CompletedTask

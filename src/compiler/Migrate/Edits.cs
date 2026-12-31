@@ -22,6 +22,9 @@ internal sealed class Edits(string source)
     /// <summary>Of several things written after the same place, those of the smaller node come first.</summary>
     public void After(SyntaxNode n, params object[] text) => Add(new(n.Span.End, 0), Place.After, n.Span.Length, text);
     public void After(SyntaxToken t, params object[] text) => Add(new(t.Span.End, 0), Place.After, t.Span.Length, text);
+    /// <summary>Belongs to the node itself: closer to it than anything else written before or after it.</summary>
+    public void Prefix(SyntaxNode n, string text) => Add(new(n.SpanStart, 0), Place.Before, n.Span.Length - 1, text);
+    public void Suffix(SyntaxNode n, params object[] text) => Add(new(n.Span.End, 0), Place.After, n.Span.Length - 1, text);
     public void Replace(TextSpan span, params object[] text) => Add(span, Place.Replace, span.Length, text);
     public void Replace(SyntaxNode n, params object[] text) => Replace(n.Span, text);
     public void Replace(SyntaxToken t, string text) => Replace(t.Span, text);

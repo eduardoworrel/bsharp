@@ -127,6 +127,7 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
         if (model.GetDeclaredSymbol(n) is not { } m) return;
         if (m is { Name: "GetHashCode", IsOverride: true } or { Name: "Equals", IsOverride: true, Parameters: [{ Type.SpecialType: SpecialType.System_Object }] })
             Decide("equality", n, $"`{m.Name}` is not what B# calls to compare values", "implement `IEquatable<T>` and `IHashable`, or write `@derive(Eq, Hash)` above the type");
+        if (facts.OwnedType.Contains(facts.Family(m)) && n.TypeParameterList is { } generic) foreach (var p in generic.Parameters) Edits.Before(p, $"[{Owned}] ");
         if (m.Name == "GetEnumerator") Decide("iterator", n, "`foreach` over a type of yours reads `Iter()` in B#", "write `public Seq<view T> Iter()` instead of `GetEnumerator`");
         Function(m, n.ReturnType, n.ParameterList, n.Modifiers, n);
         if (Facts.IsMain(m)) Main(n, m);
@@ -265,9 +266,11 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
         if (indent.Trim() != "") indent = "";
         var nl = Edits.Break;
         var span = TextSpan.FromBounds(guards[0].SpanStart, guards[^1].Span.End);
+        // The whole lines go, when nothing else is on them.
+        var before = text.ToString(TextSpan.FromBounds(text.Lines.GetLineFromPosition(span.Start).Start, span.Start));
         var type = m.ContainingType.ToMinimalDisplayString(model, n.SpanStart);
         var arguments = string.Join(", ", m.Parameters.Select(p => (facts.Move(p) && !Shapes.Copied(p.Type) ? "move " : facts.Mut(p) ? "mut " : "") + p.Name));
-        Edits.Replace(TextSpan.FromBounds(span.Start, guards[^1].FullSpan.End), "");
+        Edits.Replace(TextSpan.FromBounds(before.Trim() == "" ? span.Start - before.Length : span.Start, guards[^1].FullSpan.End), "");
         var access = n.Modifiers.Any() ? n.Modifiers.ToString() + " " : "";
         Edits.After(n, nl + nl + indent + $"{access}static {type} {name}", n.ParameterList.Span, $" fails {string.Join(", ", facts.Fails(m).OrderBy(t => t.Name, StringComparer.Ordinal).Select(NameOf))}", nl + indent + "{" + nl + indent + "    ", span,
             nl + indent + $"    return new {type}({arguments});" + nl + indent + "}");

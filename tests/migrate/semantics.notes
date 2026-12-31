@@ -1,0 +1,9 @@
+semantics.cs:18: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+semantics.cs:35: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+semantics.cs:39: check: B# works out the right side before the place on the left, and C# after it: here that can change the result
+  help: keep the left index, or the value, in a variable first
+semantics.cs:54: check: the format `P1` depends on the language of the machine in C#; B# always writes `25.6%`, without a space
+semantics.cs:55: check: B# writes `5400s`, and C# writes `01:30:00`
+check: 20 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+9 of 9 functions ready, 0 decisions to make, 5 places to check. The result compiles.

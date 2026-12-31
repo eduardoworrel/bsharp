@@ -141,6 +141,19 @@ internal sealed class Facts
         }
     }
 
+    private HashSet<ISymbol>? _walked;
+    /// <summary>Whether the program goes through the items of a collection of this type.</summary>
+    public bool Walked(INamedTypeSymbol t)
+    {
+        _walked ??= Nodes.Select(n => n switch
+        {
+            ForEachStatementSyntax f => Model(f).GetTypeInfo(f.Expression).Type,
+            InvocationExpressionSyntax i when Model(i).GetSymbolInfo(i).Symbol is IMethodSymbol { ContainingType: var on } m && (Shapes.Full(on) == "System.Linq.Enumerable" || m.Name == "Join") => m.Name == "Join" ? Model(i).GetTypeInfo(i.ArgumentList.Arguments[^1].Expression).Type : Receiver(i) is { } r ? Model(r).GetTypeInfo(r).Type : null,
+            _ => null,
+        }).Select(x => x is INamedTypeSymbol { ContainingType: { } outer } ? outer : x).OfType<ISymbol>().ToHashSet(s_same);
+        return _walked.Contains(t);
+    }
+
     /// <summary>Whether this function, or one that it reaches, may look at a member. A function given as a value may do anything.</summary>
     public bool MayRead(IMethodSymbol m, ISymbol member)
     {
@@ -259,6 +272,8 @@ internal sealed class Facts
             foreach (var n in Nodes)
                 switch (n)
                 {
+                    // Another name for a second place, through which that one changes too.
+                    case AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } a when Model(a).GetSymbolInfo(a.Left).Symbol is ILocalSymbol l && MutLocal.Contains(l) && IsPlace(a.Right): Changed(a.Right, a); break;
                     case AssignmentExpressionSyntax a when a.Left is not (TupleExpressionSyntax or DeclarationExpressionSyntax): Written(a.Left); break;
                     case AssignmentExpressionSyntax { Left: TupleExpressionSyntax t }: foreach (var x in t.Arguments) Written(x.Expression); break;
                     case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PostIncrementExpression or (int)SyntaxKind.PostDecrementExpression } u: Written(u.Operand); break;
@@ -355,10 +370,15 @@ internal sealed class Facts
         {
             VariableDeclaratorSyntax { Initializer.Value: var v } => v,
             ForEachStatementSyntax f => f.Expression,
+            SingleVariableDesignationSyntax v when Lookup(v) is { } call => Receiver(call),
             _ => null,
         };
         return from != null && IsPlace(from) ? Shapes.Bare(from) : null;
     }
+
+    /// <summary>The `TryGetValue` that gives a variable its value: another name for what a dictionary holds.</summary>
+    public InvocationExpressionSyntax? Lookup(SingleVariableDesignationSyntax v) =>
+        v.Parent is DeclarationExpressionSyntax { Parent: ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { ArgumentList.Arguments.Count: 2 } i } } && Model(i).GetSymbolInfo(i).Symbol is IMethodSymbol { Name: "TryGetValue" } m && Library.Known(m) != null ? i : null;
 
     public bool IsPlace(ExpressionSyntax e) => Shapes.Bare(e) switch
     {

@@ -181,7 +181,11 @@ internal sealed partial class Converter
         if (s.ContainingType is not { IsTupleType: false, IsAnonymousType: false } t || t.TypeKind is TypeKind.Array or TypeKind.TypeParameter || t.IsTupleType) return;
         if (Library.Known(s) is { } known)
         {
+            if (s.Name is "Contains" or "IndexOf" or "Remove" or "Distinct" or "ToHashSet" or "ContainsKey" or "Union" or "Except" or "Intersect" or "GroupBy" && ((s as IMethodSymbol)?.TypeArguments ?? []).Concat(t.TypeArguments).FirstOrDefault() is { } compared && IsCollection(compared))
+                Check("equality", at, "collections are equal in B# when they have the same items; in C# they have to be the same object");
+            if (s.Name == "Remove" && t.Name is "Dictionary" or "HashSet" && facts.Walked(t)) Check("order", at, $"after a `Remove`, a new item goes to the end of a B# `{t.Name}`, and in .NET to the freed place: a walk gives them in another order");
             if (known.Differs == 'p') Positions(at is SimpleNameSyntax { Parent: MemberAccessExpressionSyntax m } ? m.Parent is InvocationExpressionSyntax i ? i : m : at);
+            else if (known.Differs == 'h' && s.Name == "Enqueue") Check("order", at, "items of the same priority may come out in another order");
             else if (known.Differs is 'c' && Ordered(at, s)) Check("order", at, "text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language");
             else if (known.Differs is 's' && s is IMethodSymbol { Parameters: [.., { Type.TypeKind: TypeKind.Delegate }] }) Check("order", at, "items that compare equal keep their order in B#; `Sort` in C# may change it");
             else if (known.Differs is 's' && Ordered(at, s)) Check("order", at, "text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language");
@@ -252,7 +256,7 @@ internal sealed partial class Converter
         var on = Facts.Receiver(n);
         var key = Library.Name(m);
         void Rename(string to) => Edits.Replace(name.Identifier, to);
-        void Then(string text) => Edits.After(n, text);
+        void Then(string text) => Edits.Suffix(n, text);
 
         // Overloads that take a rule of comparison.
         if (m.Parameters.FirstOrDefault(p => p.Type.Is("System.StringComparison")) is { } rule && facts.Arguments(n, m).FirstOrDefault(x => x.Parameter.Ordinal == rule.Ordinal).Argument is { } how)
@@ -283,13 +287,18 @@ internal sealed partial class Converter
                 return true;
             case "System.String.Format" or "System.String.Concat" or "System.String.Join":
                 if (m.Name == "Join" && m.Parameters[0].Type.SpecialType == SpecialType.System_Char) Edits.After(args[0], ".ToString()");
-                foreach (var a in args) if (!_dropped.Contains(a) && !IsCollection(Type(a.Expression))) Shown(a.Expression);
+                foreach (var a in args) if (!_dropped.Contains(a))
+                    if (Type(a.Expression)?.SpecialType == SpecialType.System_String || Items(Type(a.Expression)) is not { } each) Shown(a.Expression);
+                    else if (Reads(each, null) is { } parts) Check("text", a, parts);
+                    else if (each.SpecialType == SpecialType.System_Boolean) Check("text", a, "`true` and `false` are written in lower case; C# writes `True` and `False`");
                 return true;
             case { } text when m.Name == "ToString" && m.Parameters.Length <= 2 && on != null:
                 if (Type(on)?.SpecialType == SpecialType.System_Boolean) { Shown(on); Edits.Replace(TextSpan.FromBounds(on.Span.End, n.Span.End), ""); }
                 else if (Type(on) is { } shown && (args.Count == 0 || model.GetConstantValue(args[0].Expression).HasValue) && Reads(shown, args.Count > 0 ? model.GetConstantValue(args[0].Expression).Value as string : null) is { } reads) Check("text", n, reads);
                 else if (Type(on) is { TypeKind: TypeKind.TypeParameter }) Check("text-of-any", n, "text made from a value of any type: `true` is written `true` and not `True`, and lists show their items", mark: false);
                 return true;
+            case "System.Object.Equals" when IsCollection(on is null ? null : Type(on)) || m.IsStatic && IsCollection(Type(args[0].Expression)):
+                Decide("equality", n, "`Equals` compares the items in B#, and asks in C# whether both are the same object", "say what you want: `==` for the items, or compare an identifier"); return true;
             case "System.String.ToUpperInvariant": Rename("ToUpper"); return true;
             case "System.String.ToLowerInvariant": Rename("ToLower"); return true;
             case "System.Char.ToUpperInvariant": Rename("ToUpper"); return true;
@@ -322,6 +331,16 @@ internal sealed partial class Converter
                 if (args.Count(a => !_dropped.Contains(a)) != 2 || Type(args[0].Expression)?.SpecialType != SpecialType.System_String) { Decide("library", n, $"`{m.ContainingType.Name}.TryParse` takes only the text in B#", "`Parse(text)` gives a value or an error"); return true; }
                 Try(n, args[^1], () => Support_(n.Expression, "Try" + Short(m.ContainingType)), null); return true;
             case "System.Collections.Generic.Dictionary.TryGetValue" or "System.Collections.Generic.IDictionary.TryGetValue" or "System.Collections.Generic.IReadOnlyDictionary.TryGetValue": Try(n, args[1], () => Rename("Get"), "ContainsKey"); return true;
+            case "System.Collections.Generic.SortedDictionary.TryGetValue": Try(n, args[1], () => Rename("Get"), "ContainsKey"); return true;
+            case "System.Collections.Generic.PriorityQueue.Dequeue": if (n.Parent is not ExpressionStatementSyntax) Expect(n, "\"Queue empty.\""); return true;
+            case "System.Collections.Generic.PriorityQueue.TryDequeue":
+                if (args[1].Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax second } && args[0].Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax one } && (Loose(n.Parent) || n.Parent is BinaryExpressionSyntax))
+                {
+                    Rename("DequeueEntry"); DropArgument(args[0]); DropArgument(args[1]);
+                    Edits.Replace(n.ArgumentList, $"() is Some((var {one.Identifier.Text}, var {second.Identifier.Text}))"); return true;
+                }
+                if (Discarded(args[1])) { DropArgument(args[1]); Try(n, args[0], () => Rename("Dequeue"), null); return true; }
+                Decide("out", n, "B# gives the item and its priority back, and does not write them to variables", "`if (queue.DequeueEntry() is Some((var item, var priority)))`"); return true;
             case "System.Collections.Generic.Queue.TryDequeue": Try(n, args[0], () => Rename("Dequeue"), null); return true;
             case "System.Collections.Generic.Stack.TryPop": Try(n, args[0], () => Rename("Pop"), null); return true;
             case "System.Collections.Generic.Queue.TryPeek" or "System.Collections.Generic.Stack.TryPeek": Try(n, args[0], () => Rename("Peek"), null); return true;
@@ -340,7 +359,7 @@ internal sealed partial class Converter
             case "System.Collections.Generic.CollectionExtensions.GetValueOrDefault":
                 Rename("Get");
                 if (args.Count == 1) OrNothing(n, m.ReturnType);
-                else { Edits.Replace(args.GetSeparator(0), ") ??"); if (Loose(n.Parent)) Edits.Replace(n.ArgumentList.CloseParenToken, ""); else { Edits.Before(n, "("); } }
+                else { Edits.Replace(args.GetSeparator(0), ") ??"); if (Loose(n.Parent)) Edits.Replace(n.ArgumentList.CloseParenToken, ""); else { Edits.Prefix(n, "("); } }
                 return true;
             case "System.Threading.Tasks.Task.Delay": Rename("Sleep"); if (!Waited(n)) Decide("async", n, "this wait runs while the caller goes on", "`Task.Sleep` waits here; `fork` starts something that waits apart"); return true;
             case "System.Threading.Tasks.Task.FromResult": Edits.Replace(n, args[0].Span); return true;
@@ -368,27 +387,26 @@ internal sealed partial class Converter
 
     private static bool Loose(SyntaxNode? p) => p is null or ArgumentSyntax or ParenthesizedExpressionSyntax or StatementSyntax or EqualsValueClauseSyntax or ArrowExpressionClauseSyntax or AssignmentExpressionSyntax or LambdaExpressionSyntax;
 
-    private void Expect(InvocationExpressionSyntax n, string? why = null) { Used.Add("Expect"); Edits.After(n, $".Expect({why})"); }
+    private void Expect(InvocationExpressionSyntax n, string? why = null) { Used.Add("Expect"); Edits.Suffix(n, $".Expect({why})"); }
 
     /// <summary>C# gives null or zero when there is nothing.</summary>
     private void OrNothing(InvocationExpressionSyntax n, ITypeSymbol t)
     {
-        if (!t.IsValueType) { Used.Add("OrNull"); Edits.After(n, ".OrNull()"); return; }
+        if (!t.IsValueType) { Used.Add("OrNull"); Edits.Suffix(n, ".OrNull()"); return; }
         bool loose = Loose(n.Parent);
-        if (!loose) Edits.Before(n, "(");
-        Edits.After(n, loose ? " ?? default" : " ?? default)");
+        if (!loose) Edits.Prefix(n, "(");
+        Edits.Suffix(n, loose ? " ?? default" : " ?? default)");
     }
 
     /// <summary>`TryX(…, out var y)` is `X(…) is Some(var y)`.</summary>
     private void Try(InvocationExpressionSyntax n, ArgumentSyntax result, Action call, string? test)
     {
-        bool ignored = result.Expression is IdentifierNameSyntax { Identifier.ValueText: "_" } && Symbol(result.Expression) is IDiscardSymbol or null || result.Expression is DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax };
-        if (ignored)
+        if (Discarded(result))
         {
             DropArgument(result);
             if (test != null) { Edits.Replace(n.Expression is MemberAccessExpressionSyntax a ? a.Name.Identifier : ((SimpleNameSyntax)n.Expression).Identifier, test); return; }
             call();
-            Edits.After(n, ".IsSome");
+            Edits.Suffix(n, ".IsSome");
             return;
         }
         if (result.Expression is not DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax v } d) { Decide("out", n, "B# gives the value back, and does not write it to a variable that exists", $"`if (… is Some(var value))`, and assign it there"); return; }
@@ -396,14 +414,89 @@ internal sealed partial class Converter
         {
             // Only the value matters: what was not found is zero.
             DropArgument(result); call();
-            Edits.Before(s, $"var {v.Identifier.Text} = "); Edits.After(n, " ?? default");
+            Edits.Before(s, $"var {v.Identifier.Text} = "); Edits.Suffix(n, " ?? default");
             return;
         }
         DropArgument(result); call();
-        if (n.Parent is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } not) { Edits.Remove(not.OperatorToken); Edits.After(n, $" is not Some(var {v.Identifier.Text})"); return; }
+        if (n.Parent is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } not) { Edits.Remove(not.OperatorToken); Edits.Suffix(n, $" is not Some(var {v.Identifier.Text})"); return; }
         bool open = !(Loose(n.Parent) || n.Parent is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalAndExpression or (int)SyntaxKind.LogicalOrExpression } or ConditionalExpressionSyntax);
-        if (open) Edits.Before(n, "(");
-        Edits.After(n, $" is Some(var {v.Identifier.Text}){(open ? ")" : "")}");
+        if (open) Edits.Prefix(n, "(");
+        Edits.Suffix(n, $" is Some(var {v.Identifier.Text}){(open ? ")" : "")}");
+    }
+
+    private bool Discarded(ArgumentSyntax a) => a.Expression is IdentifierNameSyntax { Identifier.ValueText: "_" } && Symbol(a.Expression) is IDiscardSymbol or null || a.Expression is DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax };
+
+    /// <summary>
+    /// `if (!map.TryGetValue(key, out var x)) { x = new(); map[key] = x; }`, and `if (map.TryGetValue(key, out var x))` where `x` changes:
+    /// the item stays in the dictionary, and the variable is a name for that place.
+    /// </summary>
+    public override void VisitIfStatement(IfStatementSyntax n)
+    {
+        bool not = n.Condition is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression };
+        if ((not ? Shapes.Bare(((PrefixUnaryExpressionSyntax)n.Condition).Operand) : Shapes.Bare(n.Condition)) is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var map } } call
+            && call.ArgumentList.Arguments is [{ Expression: var key }, { Expression: DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax v } } result] && facts.Lookup(v) == call
+            && model.GetDeclaredSymbol(v) is ILocalSymbol x && !x.Type.IsValueType && Still(key) && Still(map))
+        {
+            bool mut = facts.MutLocal.Contains(x);
+            var made = not && n.Else is null ? Created(n.Statement, x, map, key) : null;
+            object[] name = [mut ? "mut var " : "var ", v.Identifier.Text, mut ? " = mut " : " = ", map.Span, "[", key.Span, "];"];
+            if (made != null || !not && mut)
+            {
+                Edits.Replace(((MemberAccessExpressionSyntax)call.Expression).Name, "ContainsKey");
+                DropArgument(result);
+                Visit(map); Visit(key);
+                var nl = Edits.Break + Indent(n);
+                if (made != null)
+                {
+                    Edits.Replace(n.Statement is BlockSyntax ? TextSpan.FromBounds(n.CloseParenToken.Span.End, n.Statement.Span.End) : n.Statement.Span, [n.Statement is BlockSyntax ? " " : "", map.Span, "[", key.Span, "] = ", made.Span, ";"]);
+                    Visit(made);
+                    Edits.After(n, [nl, .. name]);
+                }
+                else
+                {
+                    if (n.Statement is BlockSyntax b) Edits.After(b.OpenBraceToken, [" ", .. name]);
+                    else { Edits.Replace(new TextSpan(n.Statement.SpanStart, 0), ["{ ", .. name, " "]); Edits.After(n.Statement, " }"); }
+                    Visit(n.Statement);
+                    if (n.Else != null) Visit(n.Else);
+                }
+                return;
+            }
+        }
+        base.VisitIfStatement(n);
+    }
+
+    /// <summary>What a missing item starts as, when the statement does nothing but put it there.</summary>
+    private ExpressionSyntax? Created(StatementSyntax s, ILocalSymbol x, ExpressionSyntax map, ExpressionSyntax key)
+    {
+        List<StatementSyntax> all = s is BlockSyntax b ? [.. b.Statements] : [s];
+        bool Is(ExpressionSyntax e) => SymbolEqualityComparer.Default.Equals(Symbol(e), x);
+        bool Item(ExpressionSyntax e) => e is ElementAccessExpressionSyntax { ArgumentList.Arguments: [var i] } a && SyntaxFactory.AreEquivalent(a.Expression, map) && SyntaxFactory.AreEquivalent(i.Expression, key);
+        bool Put(StatementSyntax t, Func<ExpressionSyntax, bool> value) => t is ExpressionStatementSyntax { Expression: var e } && (e is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } a && Item(a.Left) && value(a.Right)
+            || e is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add", Expression: var on }, ArgumentList.Arguments: [var k, var w] } && SyntaxFactory.AreEquivalent(on, map) && SyntaxFactory.AreEquivalent(k.Expression, key) && value(w.Expression));
+        ExpressionSyntax? made = null;
+        bool Make(ExpressionSyntax e) { if (e is not AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } a || !Is(a.Left)) return false; made = a.Right; return true; }
+        bool fits = all is [var only] ? Put(only, Make) || only is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } inner } outer } && Is(outer.Left) && Item(inner.Left) && (made = inner.Right) != null
+            : all is [ExpressionStatementSyntax { Expression: var first }, var second] && Make(first) && Put(second, Is);
+        // What `new` in place means depends on the place.
+        return fits && made is BaseObjectCreationExpressionSyntax or LiteralExpressionSyntax or ArrayCreationExpressionSyntax ? made : null;
+    }
+
+    /// <summary>An expression that gives the same however often it is asked, and does nothing else.</summary>
+    private bool Still(ExpressionSyntax e) => Shapes.Bare(e) switch
+    {
+        LiteralExpressionSyntax or ThisExpressionSyntax => true,
+        IdentifierNameSyntax => Symbol(e) is ILocalSymbol or IParameterSymbol or IFieldSymbol,
+        MemberAccessExpressionSyntax m => Symbol(m) is IFieldSymbol && Still(m.Expression) || Symbol(m) is IPropertySymbol { SetMethod: null } p && !facts.MutGet.Contains(p) && Still(m.Expression),
+        ElementAccessExpressionSyntax { ArgumentList.Arguments: [var i] } a => (Type(a.Expression) is IArrayTypeSymbol || Type(a.Expression)?.SpecialType == SpecialType.System_String) && Still(a.Expression) && Still(i.Expression),
+        TupleExpressionSyntax t => t.Arguments.All(a => Still(a.Expression)),
+        _ => model.GetConstantValue(e).HasValue,
+    };
+
+    private string Indent(SyntaxNode n)
+    {
+        var text = tree.GetText();
+        var before = text.ToString(TextSpan.FromBounds(text.Lines.GetLineFromPosition(n.SpanStart).Start, n.SpanStart));
+        return before[..^before.TrimStart().Length];
     }
 
     private void Split(InvocationExpressionSyntax n, IMethodSymbol m, SimpleNameSyntax name)
@@ -418,12 +511,12 @@ internal sealed partial class Converter
         else
         {
             if (options != null) DropArgument((ArgumentSyntax)options.Parent!);
-            if ((how & 2) != 0) Edits.After(n, ".Select(x => x.Trim())");
-            if ((how & 1) != 0) Edits.After(n, ".Where(x => x.Length > 0)");
+            if ((how & 2) != 0) Edits.Suffix(n, ".Select(x => x.Trim())");
+            if ((how & 1) != 0) Edits.Suffix(n, ".Where(x => x.Length > 0)");
         }
         // Read once where it is made, the parts can stay borrowed. Anywhere else the program expects an array of its own.
         bool read = n.Parent is ForEachStatementSyntax || n.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax q } && Symbol(q) is IMethodSymbol { ContainingType: var on } && on.Is("System.Linq.Enumerable");
-        if (!read) Edits.After(n, ".Select(x => x.Clone()).ToArray()");
+        if (!read) Edits.Suffix(n, ".Select(x => x.Clone()).ToArray()");
     }
 
     private bool Query(InvocationExpressionSyntax n, IMethodSymbol m, SimpleNameSyntax name, ExpressionSyntax? on, SeparatedSyntaxList<ArgumentSyntax> args)
@@ -437,7 +530,7 @@ internal sealed partial class Converter
         {
             case "AsEnumerable": Edits.Replace(TextSpan.FromBounds(on!.Span.End, n.Span.End), text || Sequence(Type(on)) != null ? "" : ".Iter()"); return true;
             case "Aggregate" when args.Count != 2: Decide("library", n, "`Aggregate` starts from a value in B#, and gives what it ends with", "give it the value to start from, or use a loop"); return true;
-            case "Chunk": Edits.After(n, ".Select(x => (move x).ToArray())"); break;
+            case "Chunk": Edits.Suffix(n, ".Select(x => (move x).ToArray())"); break;
             // With the position of each item, or from two sequences: B# gives them together.
             case "Select" when m.Parameters[0].Type is INamedTypeSymbol { TypeArguments.Length: 3 }: Pairs(n, name, args[0], true, "Index()"); return true;
             case "Zip" when args.Count == 2: Pairs(n, name, args[1], false, "Zip(", args[0].Span, ")"); return true;
@@ -453,15 +546,15 @@ internal sealed partial class Converter
                 bool or = m.Name.EndsWith("OrDefault");
                 var plain = or ? m.Name[..^9] : m.Name;
                 if (args.Count > 1 || or && args.Count == 1 && m.Parameters[0].Type.TypeKind != TypeKind.Delegate) { Decide("library", n, $"`{m.Name}` takes no other value in B#", $"`{plain}()` gives an `Option<T>`: `xs.{plain}() ?? other`"); return true; }
-                if (args.Count == 1 && plain is "Last" or "Single") { Edits.Replace(name.Identifier, "Where"); Edits.After(n, $".{plain}()"); }
-                else if (args.Count == 1 && plain is "Min" or "Max") { Edits.Replace(name, "Select"); Edits.After(n, $".{plain}()"); }
+                if (args.Count == 1 && plain is "Last" or "Single") { Edits.Replace(name.Identifier, "Where"); Edits.Suffix(n, $".{plain}()"); }
+                else if (args.Count == 1 && plain is "Min" or "Max") { Edits.Replace(name, "Select"); Edits.Suffix(n, $".{plain}()"); }
                 else if (or) Edits.Replace(name.Identifier, plain);
                 if (or || plain is "MinBy" or "MaxBy" && !m.ReturnType.IsValueType) OrNothing(n, m.ReturnType);
                 else if (n.Parent is not ExpressionStatementSyntax) Expect(n, plain == "Single" ? "\"Sequence contains no elements, or more than one\"" : null);
                 break;
             case "Average":
                 if (m.ReturnType.SpecialType != SpecialType.System_Double) { Decide("library", n, "`Average` gives a `double?` in B#", "for other numbers, divide the sum by the count"); break; }
-                Used.Add("ExpectNumber"); Edits.After(n, ".Expect()");
+                Used.Add("ExpectNumber"); Edits.Suffix(n, ".Expect()");
                 break;
         }
         // The order that text gives, and anything else that differs, is said by the list.
@@ -504,18 +597,16 @@ internal sealed partial class Converter
     private void Throw(SyntaxToken word, ExpressionSyntax? e, SyntaxNode at)
     {
         var clause = at.FirstAncestorOrSelf<CatchClauseSyntax>();
-        Edits.Replace(word, "fail");
-        if (e is null)
-        {
-            if (clause?.Declaration is { Identifier.RawKind: not 0 } d) Edits.After(word, $" move {d.Identifier.Text}");
-            else if (clause?.Declaration is { } unnamed) { Edits.After(unnamed.Type, " caught"); Edits.After(word, " move caught"); }
-            else Decide("errors", at, "`throw;` needs the error that was caught", "give it a name: `catch (E e) { … fail move e; }`");
-        }
+        // Both send on the error that was caught, with the type it has.
+        if (e is null) { }
+        else if (clause != null && e is IdentifierNameSyntax again && again.Identifier.ValueText == clause.Declaration?.Identifier.ValueText) { Edits.Replace(TextSpan.FromBounds(word.Span.End, e.Span.End), ""); _dropped.Add(e); }
+        else Edits.Replace(word, "fail");
+        if (e is null || _dropped.Contains(e)) { }
         else if (e is IdentifierNameSyntax && Symbol(e) is ILocalSymbol && !facts.Moved.Contains(e)) Edits.Before(e, "move ");
         if (at.Ancestors().TakeWhile(x => x is not MemberDeclarationSyntax and not LocalFunctionStatementSyntax).OfType<AnonymousFunctionExpressionSyntax>().Any())
             Decide("errors", at, "the type of this function does not say that it can fail", "give back a `Result`, or do it in a loop");
     }
-    public override void VisitThrowStatement(ThrowStatementSyntax n) { Throw(n.ThrowKeyword, n.Expression, n); base.VisitThrowStatement(n); }
+    public override void VisitThrowStatement(ThrowStatementSyntax n) { Throw(n.ThrowKeyword, n.Expression, n); if (n.Expression is null || !_dropped.Contains(n.Expression)) base.VisitThrowStatement(n); }
     public override void VisitThrowExpression(ThrowExpressionSyntax n) { Throw(n.ThrowKeyword, n.Expression, n); base.VisitThrowExpression(n); }
 
     private static readonly string[] s_bugs = ["IndexOutOfRangeException", "NullReferenceException", "DivideByZeroException", "InvalidCastException", "KeyNotFoundException", "OverflowException", "ArithmeticException", "StackOverflowException", "OutOfMemoryException"];
@@ -529,17 +620,8 @@ internal sealed partial class Converter
             Decide("errors", n, $"nothing gives a `{type.Name}` in B#: it is a mistake in the program, and ends it", "test for it before: `Get`, `Check`, or a comparison");
         else if (any) Check("errors", n, "an index out of range, an overflow, a missing key and the like end the program in B#, and do not get here");
         else if (reach.Count == 0 && !Shapes.InSource(type!)) Check("errors", n, $"no call here gives a `{type!.Name}` in B#");
-        // `catch` takes the type that was declared, and not those derived from it.
-        if (type != null && reach.Count > 0 && !(reach is [var same] && SymbolEqualityComparer.Default.Equals(same, type)))
-        {
-            bool named = n.Declaration!.Identifier.ValueText != "" && n.Block.DescendantNodes().Concat(n.Filter?.DescendantNodes() ?? []).OfType<IdentifierNameSyntax>().Any(i => i.Identifier.ValueText == n.Declaration.Identifier.ValueText);
-            if (reach is [var only]) { Edits.Replace(n.Declaration.Type, NameOf(only)); _dropped.Add(n.Declaration); }
-            else if (any && !named && n.Filter is null) { Edits.Replace(TextSpan.FromBounds(n.CatchKeyword.Span.End, n.Declaration.Span.End), ""); _dropped.Add(n.Declaration); }
-            else Decide("errors", n, $"this `catch` receives {string.Join(" and ", reach.Select(t => $"`{t.Name}`"))}, and B# catches each type by its name", "write one `catch` for each, or join them in one type");
-        }
         base.VisitCatchClause(n);
     }
-    public override void VisitCatchDeclaration(CatchDeclarationSyntax n) { if (!_dropped.Contains(n)) base.VisitCatchDeclaration(n); }
 
     public override void VisitForEachStatement(ForEachStatementSyntax n)
     {
@@ -560,6 +642,10 @@ internal sealed partial class Converter
         {
             Edits.Before(n.Type, "mut ");
             Edits.Before(from.Value, "mut ");
+            // `var` would be the type with `?`, and then no other place without it fits.
+            if (n.Type.IsVar && (Symbol(from.Value) switch { IFieldSymbol f => f.Type, IPropertySymbol p => p.Type, ILocalSymbol v => v.Type, IParameterSymbol p => p.Type, _ => null }) is { NullableAnnotation: Microsoft.CodeAnalysis.NullableAnnotation.NotAnnotated } && model.GetTypeInfo(from.Value).Type is { } exact
+                && n.Parent!.Parent!.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a => a.Left is IdentifierNameSyntax i && SymbolEqualityComparer.Default.Equals(Symbol(i), l)))
+                Edits.Replace(n.Type, exact.WithNullableAnnotation(Microsoft.CodeAnalysis.NullableAnnotation.NotAnnotated).ToMinimalDisplayString(model, Microsoft.CodeAnalysis.NullableFlowState.NotNull, n.SpanStart));
         }
         if (!_dropped.Contains(n.Type)) Visit(n.Type);
         foreach (var v in n.Variables) Visit(v);

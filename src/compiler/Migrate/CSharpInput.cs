@@ -39,7 +39,7 @@ public sealed class CSharpInput
         file = Path.GetFullPath(file);
         var dir = Path.GetDirectoryName(file)!;
         var (code, output, error) = Processes.Capture("dotnet", ["msbuild", file, "-restore", "-nologo", "-t:ResolveReferences;GenerateGlobalUsings",
-            "-getItem:Compile,ReferencePathWithRefAssemblies,ReferencePath,PackageReference,ProjectReference,Using", "-getProperty:AssemblyName,DefineConstants,CheckForOverflowUnderflow"],
+            "-getItem:Compile,ReferencePathWithRefAssemblies,ReferencePath,PackageReference,ProjectReference,Using", "-getProperty:AssemblyName,DefineConstants,CheckForOverflowUnderflow,NoWarn"],
             new Dictionary<string, string> { ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1" });
         int start = output.IndexOf('{');
         if (code != 0 || start < 0) throw new CliError($"`dotnet` could not read {Projects.Display(file)}:\n{(output + error).Trim()}");
@@ -57,15 +57,16 @@ public sealed class CSharpInput
             : (string?)u["Alias"] is { Length: > 0 } alias ? $"global using {alias} = global::{u["Identity"]};" : $"global using global::{u["Identity"]};")), "<usings>", options);
         var references = Items("ReferencePathWithRefAssemblies").Concat(Items("ReferencePath")).Select(r => (string)r["FullPath"]!).Where(File.Exists).DistinctBy(Path.GetFileName).ToList();
         var packages = Items("PackageReference").Select(p => $"{p["Identity"]}@{p["Version"]}").Concat(Items("ProjectReference").Select(p => (string)p["Identity"]!)).ToList();
-        return Bind(trees, usings, references, Property("AssemblyName") is { Length: > 0 } n ? n : Path.GetFileNameWithoutExtension(file), dir, packages, Property("CheckForOverflowUnderflow").Equals("true", StringComparison.OrdinalIgnoreCase));
+        return Bind(trees, usings, references, Property("AssemblyName") is { Length: > 0 } n ? n : Path.GetFileNameWithoutExtension(file), dir, packages, Property("CheckForOverflowUnderflow").Equals("true", StringComparison.OrdinalIgnoreCase), Property("NoWarn"));
     }
 
     private static SyntaxTree Parse(string text, string path, CSharpParseOptions options) => CSharpSyntaxTree.ParseText(SourceText.From(text, System.Text.Encoding.UTF8), options, path);
 
-    private static CSharpInput Bind(List<SyntaxTree> trees, SyntaxTree usings, IEnumerable<string> assemblies, string name, string root, IReadOnlyList<string> packages, bool isChecked)
+    private static CSharpInput Bind(List<SyntaxTree> trees, SyntaxTree usings, IEnumerable<string> assemblies, string name, string root, IReadOnlyList<string> packages, bool isChecked, string silenced = "")
     {
         bool program = trees.Any(t => t.GetCompilationUnitRoot().Members.Any(m => m is GlobalStatementSyntax));
-        var options = new CSharpCompilationOptions(program ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, checkOverflow: isChecked, nullableContextOptions: NullableContextOptions.Enable);
+        var options = new CSharpCompilationOptions(program ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true, checkOverflow: isChecked, nullableContextOptions: NullableContextOptions.Enable,
+            specificDiagnosticOptions: silenced.Split([';', ',', ' ', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().Select(id => KeyValuePair.Create(int.TryParse(id, out int n) ? $"CS{n:0000}" : id, ReportDiagnostic.Suppress)));
         var c = CSharpCompilation.Create(name, [.. trees, usings], assemblies.Select(a => MetadataReference.CreateFromFile(a)), options);
         return new() { Compilation = c, Trees = trees, Name = name, Root = root, Packages = packages, Checked = isChecked };
     }
