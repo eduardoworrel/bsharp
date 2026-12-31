@@ -48,6 +48,12 @@ def test_incremental_programs(b):
     # The options are part of what is kept.
     for o in [[], ["--release"], []]: has(b.bsharp("run", *o, "a.bs", code=None), "index")
 
+def test_processor(b):
+    b.write("a.bs", 'Console.WriteLine("runs");\n')
+    has(b.bsharp("run", "--release", "--cpu", "native", "a.bs"), "runs")
+    has(b.bsharp("run", "--cpu", "no-such-thing", "a.bs", code=None), "does not know the processor `no-such-thing`")
+    has(b.bsharp("build", "--cpu", "native", "--wasm", "a.bs", code=None), "--cpu does not go with --wasm")
+
 def test_incremental_packages(b):
     b.bsharp("new", "--workspace", "w")
     b.bsharp("new", "core", "--lib", cwd="w"); b.bsharp("new", "app", cwd="w")

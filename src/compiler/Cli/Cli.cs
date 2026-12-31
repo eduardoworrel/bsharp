@@ -56,6 +56,8 @@ public static partial class Cli
           --wasm               build for WebAssembly (WASI)
           --web                build a web page that runs the program; `run` serves it
           --windows            build for Windows from another system; `run` and `test` use Wine
+          --cpu NAME           use everything that this processor has, for example x86-64-v3;
+                               the program does not run on older ones
           --sanitize           build with Clang's address and undefined behaviour checks
           --sanitize-threads   build with Clang's data race checks
           --keep-c             keep the generated C file
@@ -177,7 +179,7 @@ public static partial class Cli
     // ---- what a command works on ----
 
     private static readonly string[] s_targetFlags = ["--release", "--wasm", "--web", "--windows", "--sanitize", "--sanitize-threads", "--keep-c", "--offline", "--locked"];
-    private static readonly string[] s_targetValues = ["-p|--package"];
+    private static readonly string[] s_targetValues = ["-p|--package", "--cpu"];
 
     /// <summary>Loose files compiled as one program, or packages of a project. Only names the files the user pointed at inside a package.</summary>
     internal sealed record Target(List<string>? Files, Project? Project, List<Unit> Units, HashSet<string>? Only);
@@ -266,7 +268,8 @@ public static partial class Cli
     private static int Compile(string command, string[] args)
     {
         var a = new Arguments(args, command == "test" ? [.. s_targetFlags, "--threads", "--all", "--list"] : s_targetFlags, [.. s_targetValues, "-o|--output", .. command == "test" ? ["-k|--filter", "--seed", "--seeds?", "--explore?", "--trials", "--for", "--replay", "--shrink", "--timeout"] : Array.Empty<string>()]);
-        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"), Windows: a.Has("--windows"));
+        var o = new BuildOptions("", a.Has("--release"), a.Has("--wasm") || a.Has("--web"), command == "test", a.Has("--keep-c"), a.Has("--sanitize") ? "address,undefined" : a.Has("--sanitize-threads") ? "thread" : null, Web: a.Has("--web"), Windows: a.Has("--windows"), Cpu: a.Get("--cpu"));
+        if (o.Cpu != null) NativeToolchain.CheckCpu(o);
         if (o.Windows && o.Wasm) throw new CliError("--windows does not go with --wasm or --web");
         o = o with { DebugMap = command == "build" && !o.Release && !o.Wasm };
         if (o.Web && command == "test") throw new CliError("`test` has no --web; use --wasm");

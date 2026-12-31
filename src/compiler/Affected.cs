@@ -158,7 +158,7 @@ public sealed class Affected
     {
         var h = new Sha256();
         foreach (var f in Directory.EnumerateFiles(Path.Combine(Frontend.Root, "runtime")).Order(StringComparer.Ordinal)) h.AppendData(File.ReadAllBytes(f));
-        return $"{Convert.ToHexString(h.Finish())} {o.Release} {o.Wasm} {o.Windows} {o.Sanitize} {string.Join(' ', options)}\n";
+        return $"{Convert.ToHexString(h.Finish())} {o.Release} {o.Wasm} {o.Windows} {o.Sanitize} {o.Cpu} {string.Join(' ', options)}\n";
     }
 }
 

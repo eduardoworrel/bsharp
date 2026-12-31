@@ -1,0 +1,10 @@
+// Every multiplication and every addition rounds on its own, also on processors that can do both in one step.
+static double Mix(double a, double b, double c) => a * b - c;
+static float MixSingle(float a, float b, float c) => a * b + c;
+double tenth = double.Parse("0.1") ?? 0.0;
+Console.WriteLine(Mix(tenth, 10.0, 1.0));
+float third = float.Parse("0.1") ?? 0f;
+Console.WriteLine(MixSingle(third, 10f, -1f));
+double sum = 0.0;
+for (int i = 1; i <= 1000; i++) sum += tenth * i * (1.0 / i);
+Console.WriteLine(sum);
