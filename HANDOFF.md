@@ -1,6 +1,6 @@
 # Handoff
 
-State of B# on 2026-12-31, 01:45 UTC, for someone who has never seen it. Main was at `907cf31`. Work may have gone on, so compare with `git log origin/main` before trusting a line here.
+State of B# on 2026-12-31, 01:55 UTC, for someone who has never seen it. Main was at `1f1b607`, which is 0.1.0 (`7e196ec`) plus documents, faster JSON reading and new benchmark tables. Work may have gone on, so compare with `git log origin/main` before trusting a line here.
 
 B# is C# with what sets the [Blood](https://github.com/anomalyco/blood) language apart. The code comes from Roslyn, and programs become C, then native code or WebAssembly, without a garbage collector. Read in this order: [README](README.md), [differences from C#](docs/differences.md), [architecture](docs/architecture.md), [guide](docs/guide/README.md).
 
@@ -22,7 +22,7 @@ What ran where:
 
 | System | Evidence |
 |---|---|
-| Linux x64, WebAssembly | All 27 suites, with the installed package, at 7e196ec. On main 907cf31, built from source: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `cli`, `wasm`, `testing-wasm`, `dotnet` pass |
+| Linux x64, WebAssembly | All 27 suites, with the installed package, at 7e196ec. On main 1f1b607, built from source: `corlib`, `programs`, `errors`, `library`, `guide`, `testing`, `wasm`, `testing-wasm`, `release` pass; `cli` and `dotnet` passed on 907cf31, just before |
 | Windows x64 | Only in Wine: the 6 suites and optimised programs pass at 7e196ec. Never on real Windows |
 | Linux arm64 | Only in qemu: the 6 suites and optimised programs pass at 7e196ec. One suite needed a second run, because qemu itself had hung |
 | macOS arm64 | Reported from a real Apple Silicon Mac on 2026-12-30, built from source at 566cda5 with .NET SDK 10.0.405: of 22 suites, 12 passed, 1 failed and 9 were skipped. The 0.1.0 package has **not** run on a Mac |
@@ -46,7 +46,7 @@ Every other `claude/` branch is in main, except the one with this file.
 1. Publish 0.1.0. It is built and tested at 7e196ec, and its [notes](docs/releases/0.1.0.md) are written, but there is no tag or release yet, so `install.sh`, `install.ps1` and `bsharp update` find nothing. A person has to publish it, with `gh` signed in: GitHub does not let Claude's cloud sessions create releases. Whoever has the prepared files runs their `publish.sh`; otherwise check out 7e196ec, run `eng/release.py` and create the release with the files of `out/release` and those notes.
 2. After publishing, install 0.1.0 from scratch with the commands of the README.
 3. Run the macOS package on a real Mac and the Windows package on real Windows. The commands are in [releasing.md](docs/releasing.md).
-4. Close the distance to Blood in JSON and text. Last figures, in ms, B# and Blood: JSON 128 and 71, words 94 and 64; allocation is level (trees 310 and 326). Then measure the tables of `bench/README.md` again.
+4. Close the distance to Blood in JSON and text. Figures in `bench/README.md`, in ms, B# and Blood: JSON 129 and 79, words 100 and 69; allocation is level (trees 312 and 324). The runs varied a lot (68%, 56% and 8%), so measure on a quiet machine before drawing conclusions.
 5. Add to `examples/rejected` a case of undeclared `needs` through an interface, of a borrow that leaves `provide`, and of the default value of a refined type. The compiler refuses all three now.
 6. Decide whether `tests/audit`, above, joins main, and publish the VS Code extension: it is not in the Marketplace.
 
@@ -57,6 +57,7 @@ Every other `claude/` branch is in main, except the one with this file.
 - `yield` inside `provide` or `scope` is a listed gap.
 - The help of BS1003 does not mention `Memory.Replace`.
 - `bs_itab` searches in a line.
+- By choice, not a gap: a generic method called through an interface or a base class cannot use `default!` of its own `T`, not even for numbers.
 - A class whose primary constructor parameter is used by its methods stores it twice (reported at 17:56 UTC; not checked since).
 - `needs` on a `test` does not parse, on purpose: tests use `provide`.
 - The packages have no paid signature. The macOS one is signed ad hoc, so a browser download needs `xattr -dr com.apple.quarantine`, and Windows may warn.
