@@ -285,12 +285,13 @@ public struct SeqOwner<T>
 }
 
 /// Items of one group.
-public sealed class Grouping<K, T> : IEnumerable<view T>
+public sealed class Grouping<K, T> : IEnumerable<view T>, ICloneable<Grouping<K, T>>
 {
     public readonly K Key;
     public readonly List<T> Items;
     public Grouping(move K key, move List<T> items) { Key = move key; Items = move items; }
     public Seq<view T> Iter() => Items.Iter();
     public ListEnumerator<T> GetEnumerator() => Items.GetEnumerator();
+    public Grouping<K, T> Clone() => new(Structural.Copy(Key), Items.Clone());
     public override string ToString() => $"{Key}: {Items}";
 }
