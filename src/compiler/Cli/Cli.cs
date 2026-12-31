@@ -92,6 +92,7 @@ public static partial class Cli
         new("profile", "profile [FILES] [-- ARGS]", "show where a program spends time or memory", Profile, ProfileHelp),
         new("pkg", "pkg COMMAND", "manage dependencies", Pkg, PkgHelp),
         new("rewrite", "rewrite [--to VERSION | --pass NAME | RULES.toml] [--apply]", "change code by rules, for example to move to a new version", Rewrite, RewriteHelp),
+        new("migrate", "migrate PROJECT.csproj | FOLDER | FILES.cs | - [-o OUT]", "convert C# to B# and list what a person has to decide", Migrate, MigrateHelp),
         new("update", "update [--check]", "install the newest version of B#", Update, UpdateHelp),
         new("toolchain", "toolchain COMMAND", "manage the installed versions of B#", Toolchain, ToolchainHelp),
         new("lsp", "lsp", "language server for editors, on standard input and output", BSharp.Tools.LanguageServer.Main),
@@ -183,6 +184,9 @@ public static partial class Cli
 
     internal static Target Select(Arguments a)
     {
+        // The parser goes on after a mistake, so a broken file of the library would only lose some of its members.
+        var broken = Frontend.Core.SyntaxTrees.AsParallel().AsOrdered().SelectMany(t => t.GetDiagnostics()).Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        if (broken.Count > 0) throw new CliError("the base library has errors\n" + string.Join("\n", broken), 1);
         var options = new PackageOptions(a.Has("--offline"), a.Has("--locked"));
         if (a.Positional.Count == 0) return FromProject(Environment.CurrentDirectory, null);
 

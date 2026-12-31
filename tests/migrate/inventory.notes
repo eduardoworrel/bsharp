@@ -1,0 +1,5 @@
+inventory.cs:31: check: after a `Remove`, a new item goes to the end of a B# `Dictionary`, and in .NET to the freed place: a walk gives them in another order
+inventory.cs:37: check: what `OfCategory` gives can be read once in B#; in C# it starts again at each `foreach`
+check: 1 operation on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+10 of 10 functions ready, 0 decisions to make, 2 places to check. The result compiles.

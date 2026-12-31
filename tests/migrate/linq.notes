@@ -1,0 +1,5 @@
+linq.cs:40: check: text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language
+linq.cs:43: check: text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language
+check: 6 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+3 of 3 functions ready, 0 decisions to make, 2 places to check. The result compiles.

@@ -19,6 +19,10 @@ abstract class Connection : Stream
     /// Small writes go out at once (the default) or are gathered.
     virtual mut void SetNoDelay(bool on) fails IoError;
     virtual mut void SetKeepAlive(bool on) fails IoError;
+    /// Reads what is already here, without waiting: -1 when nothing is, 0 at the end.
+    virtual mut int ReadNow(mut byte[] buffer, int offset, int count) fails IoError;
+    /// Writes what fits without waiting and returns how many bytes that was.
+    virtual mut int WriteNow(byte[] data, int offset, int count) fails IoError;
 }
 ```
 
@@ -60,6 +64,7 @@ layer HostNetwork : Network
     Connection Connect(EndPoint to, TimeSpan? timeout) fails IoError;
     Listener Listen(EndPoint at, int backlog) fails IoError;
     UdpSocket Bind(EndPoint at) fails IoError;
+    Selector Select() fails IoError;
 }
 ```
 
@@ -132,6 +137,7 @@ layer MemoryNetwork : Network
     Connection Connect(EndPoint to, TimeSpan? timeout) fails IoError;
     Listener Listen(EndPoint at, int backlog) fails IoError;
     UdpSocket Bind(EndPoint at) fails IoError;
+    Selector Select() fails IoError;
 }
 ```
 
@@ -147,11 +153,50 @@ shareable service Network
         Connection Connect(EndPoint to, TimeSpan? timeout) fails IoError;
         Listener Listen(EndPoint at, int backlog) fails IoError;
         UdpSocket Bind(EndPoint at) fails IoError;
+        /// Waits for many connections of this network at once.
+    Selector Select() fails IoError;
     
     Listener Listen(EndPoint at) fails IoError;
     
     /// Connects to a name or an address in text. Every address of the name is tried until one answers.
     Connection Connect(string host, int port, TimeSpan? timeout = null) fails IoError;
+}
+```
+
+## Ready
+
+What can be done with a connection without waiting. At the end, or after a failure, `CanRead` is true and reading tells.
+
+```csharp
+readonly struct Ready
+{
+    /// The number given to `Selector.Add`.
+    readonly long Key;
+    readonly bool CanRead;
+    readonly bool CanWrite;
+    Ready(long key, bool canRead, bool canWrite);
+}
+```
+
+## Selector
+
+Waits for many connections at once, so that one task can serve them all with `ReadNow` and `WriteNow`.
+A connection that is closed leaves by itself.
+
+```csharp
+abstract class Selector
+{
+    /// Starts telling when the connection has something to read. `key`, zero or more, says which one it is.
+    abstract mut void Add(Connection connection, long key) fails IoError;
+    /// Changes what to tell about: something to read, room to write, both or none.
+    /// Ask for room only while something is waiting to go out, because there almost always is.
+    abstract mut void Watch(Connection connection, long key, bool reads, bool writes) fails IoError;
+    abstract mut void Remove(Connection connection) fails IoError;
+    /// Waits until something can be done and puts it in `ready`, which is emptied first.
+    /// `ready` is left empty when the time ran out or a `Waker` ended the wait.
+    abstract mut void Wait(mut List<Ready> ready, TimeSpan? timeout = null) fails IoError;
+    /// Lets other tasks end the wait.
+    abstract Waker Waker();
 }
 ```
 
@@ -165,5 +210,15 @@ abstract class UdpSocket
     abstract void Send(byte[] data, EndPoint to) fails IoError;
     abstract Datagram Receive(TimeSpan? timeout = null) fails IoError;
     virtual void SetBroadcast(bool on) fails IoError;
+}
+```
+
+## Waker
+
+```csharp
+abstract class Waker
+{
+    /// Ends the wait that is going on, or the next one. Several calls may end only one.
+    abstract void Wake();
 }
 ```

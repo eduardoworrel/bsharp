@@ -1,0 +1,98 @@
+namespace Cinnabar;
+
+using System.IO;
+using System.Text;
+
+/// What clients and tools ask about the server and the connection.
+internal static class ServerCommands
+{
+    public const string Version = "0.1.0";
+    /// The version of Redis whose behaviour the commands follow; clients read it to know what they can use.
+    public const string RedisVersion = "7.4.0";
+    public const string BadName = "ERR Client names cannot contain spaces, newlines or special characters.";
+
+    private static string Unknown(Call c) => $"ERR unknown subcommand or wrong number of arguments for '{c.Text(1)}'. Try {c.Text(0).ToUpper()} HELP.";
+
+    internal static bool IsName(byte[] name)
+    {
+        for (int i = 0; i < name.Length; i++) if (name[i] < 33 || name[i] > 126) return false;
+        return true;
+    }
+
+    public static void Client(Call c, mut Session me, mut Reply o)
+    {
+        if (c.Is(1, "ID") && c.Count == 2) o.Integer(me.Id);
+        else if (c.Is(1, "GETNAME") && c.Count == 2) { if (me.Name.Length == 0) o.Null(); else o.Bulk(me.Name); }
+        else if (c.Is(1, "SETNAME") && c.Count == 3) { if (!IsName(c[2])) { o.Error(BadName); return; } me.Name = c.Text(2); o.Ok(); }
+        else if (c.Is(1, "SETINFO") && c.Count == 4)
+        {
+            if (!IsName(c[3])) { o.Error($"ERR {c.Text(2)} cannot contain spaces, newlines or special characters."); return; }
+            if (c.Is(2, "LIB-NAME")) me.Library = c.Text(3);
+            else if (c.Is(2, "LIB-VER")) me.LibraryVersion = c.Text(3);
+            else { o.Error($"ERR Unrecognized option '{c.Text(2)}'"); return; }
+            o.Ok();
+        }
+        else if (c.Is(1, "INFO") && c.Count == 2)
+            o.Verbatim($"id={me.Id} name={me.Name} db=0 sub={me.Channels.Count} psub={me.Patterns.Count} multi={(me.InMulti ? me.Queue.Count : -1)} resp={me.Version} lib-name={me.Library} lib-ver={me.LibraryVersion}\n");
+        else if ((c.Is(1, "NO-EVICT") || c.Is(1, "NO-TOUCH")) && c.Count == 3 && (c.Is(2, "ON") || c.Is(2, "OFF"))) o.Ok();
+        else o.Error(Unknown(c));
+    }
+
+    public static void Command(Call c, int known, mut Reply o)
+    {
+        if (c.Count > 1 && c.Is(1, "COUNT")) o.Integer((long)known);
+        else if (c.Count > 1 && c.Is(1, "DOCS")) o.Map(0);
+        else if (c.Count == 1 || c.Is(1, "INFO") || c.Is(1, "LIST")) o.Array(0);
+        else o.Error(Unknown(c));
+    }
+
+    public static void Config(Call c, mut Reply o)
+    {
+        if (!c.Is(1, "GET") || c.Count < 3) { o.Error(Unknown(c)); return; }
+        var settings = new[]
+        {
+            ("save", ""), ("appendonly", "no"), ("maxmemory", "0"), ("maxmemory-policy", "noeviction"), ("databases", "1"), ("timeout", "0"),
+            ("proto-max-bulk-len", "536870912"), ("cluster-enabled", "no"), ("notify-keyspace-events", ""),
+        };
+        var asked = new List<int>();
+        for (int k = 0; k < settings.Length; k++)
+            for (int i = 2; i < c.Count; i++)
+                if (Glob.Matches(Utf8.GetBytes(c.Text(i).ToLower()), Utf8.View(settings[k].Item1))) { asked.Add(k); break; }
+        o.Map(asked.Count);
+        foreach (int k in asked) { o.Bulk(settings[k].Item1); o.Bulk(settings[k].Item2); }
+    }
+
+    /// Memory of the process in bytes, as Linux tells it; 0 elsewhere.
+    private static long Resident() needs FileSystem
+    {
+        string pages = File.ReadAllText("/proc/self/statm") ?? "";
+        foreach (var part in pages.Split(" ").Skip(1)) return (long.Parse(part) ?? 0L) * 4096L;
+        return 0L;
+    }
+
+    public static void Info(Call c, Server server, mut Reply o) needs Clock, FileSystem
+    {
+        var text = new StringBuilder();
+        bool all = c.Count == 1;
+        for (int i = 1; i < c.Count; i++) if (c.Is(i, "ALL") || c.Is(i, "DEFAULT") || c.Is(i, "EVERYTHING")) all = true;
+        bool Wants(string section) { if (all) return true; for (int i = 1; i < c.Count; i++) if (c.Is(i, section)) return true; return false; }
+        if (Wants("SERVER"))
+        {
+            long up = (Clock.Now().ToUnixTimeMilliseconds() - server.Started) / 1000L;
+            text.Append($"# Server\r\nredis_version:{RedisVersion}\r\nserver_name:cinnabar\r\ncinnabar_version:{Version}\r\nredis_mode:standalone\r\narch_bits:64\r\nworkers:{server.Workers}\r\nuptime_in_seconds:{up}\r\nuptime_in_days:{up / 86400L}\r\n\r\n");
+        }
+        if (Wants("CLIENTS")) text.Append($"# Clients\r\nconnected_clients:{server.Clients.Load()}\r\n\r\n");
+        if (Wants("MEMORY")) { long used = Resident(); text.Append($"# Memory\r\nused_memory:{used}\r\nused_memory_rss:{used}\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n\r\n"); }
+        if (Wants("PERSISTENCE")) text.Append("# Persistence\r\nloading:0\r\nrdb_bgsave_in_progress:0\r\naof_enabled:0\r\n\r\n");
+        if (Wants("STATS")) text.Append($"# Stats\r\ntotal_connections_received:{server.Received.Load()}\r\npubsub_patterns:{server.Broker.Patterns}\r\n\r\n");
+        if (Wants("REPLICATION")) text.Append("# Replication\r\nrole:master\r\nconnected_slaves:0\r\n\r\n");
+        if (Wants("CLUSTER")) text.Append("# Cluster\r\ncluster_enabled:0\r\n\r\n");
+        if (Wants("KEYSPACE"))
+        {
+            long keys = c.Store.Count();
+            text.Append("# Keyspace\r\n");
+            if (keys > 0L) text.Append($"db0:keys={keys}\r\n");
+        }
+        o.Verbatim(text.ToString());
+    }
+}
