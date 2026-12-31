@@ -1,0 +1,1353 @@
+{
+ "date": "2026-12-31",
+ "machine": {
+  "processor": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "processors": 4,
+  "for_the_server": 2,
+  "for_the_load": 2,
+  "memory_gb": 16,
+  "system": "Linux 6.18.44-fc-v5796",
+  "virtual": "docker",
+  "time_taken_by_other_guests_percent": 0.16
+ },
+ "versions": {
+  "Cinnabar": "23b4393",
+  "Garnet": "GarnetServer 2.2.14+933ea4272416d952cc0e6af77a4f76d3217bfcd5",
+  ".NET": "10.0.16",
+  "Redis": "8.12.2",
+  "memtier_benchmark": "memtier_benchmark v=2.6.2 sha=ffcaed71:0 bits=64 libevent=2.1.12-stable prometheus=yes"
+ },
+ "load": {
+  "keys": 1000000,
+  "value_bytes": 100,
+  "connections": 48,
+  "gets_per_set": 10,
+  "fixed_rate": 60000,
+  "seconds": 5,
+  "warm_up_seconds": 10
+ },
+ "commands": {
+  "Cinnabar": "cinnabar --port 7555",
+  "Garnet": "GarnetServer --port 7555",
+  "Garnet, benchmark flags": "GarnetServer --port 7555 --no-pubsub --no-obj --index 1g",
+  "Redis": "redis-server --port 7555 --save  --appendonly no",
+  "Redis, I/O threads": "redis-server --port 7555 --save  --appendonly no --io-threads 2"
+ },
+ "program_mb": {
+  "Cinnabar": 0.698632,
+  "Garnet": 27.552952,
+  ".NET runtime Garnet needs": 75.601006,
+  "Redis": 5.60484
+ },
+ "samples": {
+  "Cinnabar": [
+   {
+    "idle_mb": 3.33203125,
+    "million_texts_mb": 160.41015625,
+    "single": {
+     "ops": 201476.79,
+     "p50_ms": 0.231,
+     "p99_ms": 0.447,
+     "p999_ms": 0.719,
+     "server_cpu_us_per_op": 6.799358378794737
+    },
+    "pipeline_32": {
+     "ops": 2233705.9,
+     "p50_ms": 0.607,
+     "p99_ms": 1.695,
+     "p999_ms": 2.751,
+     "server_cpu_us_per_op": 0.7073032371926187
+    },
+    "fixed_rate": {
+     "ops": 59901.8,
+     "p50_ms": 0.175,
+     "p99_ms": 0.535,
+     "p999_ms": 0.999,
+     "server_cpu_us_per_op": 9.315245952542325
+    },
+    "own_get": {
+     "ops": 3695571.37,
+     "server_cpu_us_per_op": 0.5041858242853977
+    },
+    "own_set": {
+     "ops": 3443358.66,
+     "server_cpu_us_per_op": 0.5451796596313913
+    },
+    "hashes_mb": 78.09375,
+    "start_ms": 4.703529000011031
+   },
+   {
+    "idle_mb": 3.29296875,
+    "million_texts_mb": 163.15625,
+    "single": {
+     "ops": 211310.99,
+     "p50_ms": 0.223,
+     "p99_ms": 0.383,
+     "p999_ms": 0.519,
+     "server_cpu_us_per_op": 6.426084413574844
+    },
+    "pipeline_32": {
+     "ops": 2524007.62,
+     "p50_ms": 0.567,
+     "p99_ms": 1.015,
+     "p999_ms": 1.751,
+     "server_cpu_us_per_op": 0.577600326562072
+    },
+    "fixed_rate": {
+     "ops": 59944.01,
+     "p50_ms": 0.159,
+     "p99_ms": 0.407,
+     "p999_ms": 0.639,
+     "server_cpu_us_per_op": 8.10735066460257
+    },
+    "own_get": {
+     "ops": 3640615.88,
+     "server_cpu_us_per_op": 0.5146451420134982
+    },
+    "own_set": {
+     "ops": 3649714.51,
+     "server_cpu_us_per_op": 0.5165461282813552
+    },
+    "hashes_mb": 78.078125,
+    "start_ms": 4.031072500026767
+   },
+   {
+    "idle_mb": 3.265625,
+    "million_texts_mb": 161.4296875,
+    "single": {
+     "ops": 213122.42,
+     "p50_ms": 0.223,
+     "p99_ms": 0.375,
+     "p999_ms": 0.535,
+     "server_cpu_us_per_op": 6.418328644700471
+    },
+    "pipeline_32": {
+     "ops": 2524197.4,
+     "p50_ms": 0.575,
+     "p99_ms": 1.015,
+     "p999_ms": 3.167,
+     "server_cpu_us_per_op": 0.5981581482608256
+    },
+    "fixed_rate": {
+     "ops": 59936.07,
+     "p50_ms": 0.151,
+     "p99_ms": 0.423,
+     "p999_ms": 1.007,
+     "server_cpu_us_per_op": 8.37526527234628
+    },
+    "own_get": {
+     "ops": 3111715.31,
+     "server_cpu_us_per_op": 0.6103515625
+    },
+    "own_set": {
+     "ops": 3538347.86,
+     "server_cpu_us_per_op": 0.5299789545244158
+    },
+    "hashes_mb": 78.05859375,
+    "start_ms": 4.295883000054346
+   },
+   {
+    "idle_mb": 3.328125,
+    "million_texts_mb": 161.55859375,
+    "single": {
+     "ops": 194777.05,
+     "p50_ms": 0.231,
+     "p99_ms": 0.503,
+     "p999_ms": 1.407,
+     "server_cpu_us_per_op": 7.803179179475173
+    },
+    "pipeline_32": {
+     "ops": 1965580.47,
+     "p50_ms": 0.719,
+     "p99_ms": 1.927,
+     "p999_ms": 3.295,
+     "server_cpu_us_per_op": 0.8169362793771507
+    },
+    "fixed_rate": {
+     "ops": 59963.97,
+     "p50_ms": 0.183,
+     "p99_ms": 0.591,
+     "p999_ms": 1.519,
+     "server_cpu_us_per_op": 9.672405627338895
+    },
+    "own_get": {
+     "ops": 3035984.01,
+     "server_cpu_us_per_op": 0.5996551883930978
+    },
+    "own_set": {
+     "ops": 3111715.31,
+     "server_cpu_us_per_op": 0.587864925986842
+    },
+    "hashes_mb": 78.08203125,
+    "start_ms": 4.863863999958085
+   },
+   {
+    "idle_mb": 3.3203125,
+    "million_texts_mb": 160.2890625,
+    "single": {
+     "ops": 203208.24,
+     "p50_ms": 0.231,
+     "p99_ms": 0.423,
+     "p999_ms": 0.759,
+     "server_cpu_us_per_op": 6.731601028635876
+    },
+    "pipeline_32": {
+     "ops": 2529047.5,
+     "p50_ms": 0.567,
+     "p99_ms": 1.111,
+     "p999_ms": 1.631,
+     "server_cpu_us_per_op": 0.613614912993201
+    },
+    "fixed_rate": {
+     "ops": 59983.55,
+     "p50_ms": 0.167,
+     "p99_ms": 0.487,
+     "p999_ms": 0.703,
+     "server_cpu_us_per_op": 8.668833875135455
+    },
+    "own_get": {
+     "ops": 3666910.84,
+     "server_cpu_us_per_op": 0.5130333365899953
+    },
+    "own_set": {
+     "ops": 3484424.55,
+     "server_cpu_us_per_op": 0.5415149201127822
+    },
+    "hashes_mb": 78.09375,
+    "start_ms": 4.95191100003467
+   }
+  ],
+  "Garnet": [
+   {
+    "idle_mb": 72.73828125,
+    "million_texts_mb": 353.45703125,
+    "single": {
+     "ops": 180734.8,
+     "p50_ms": 0.239,
+     "p99_ms": 0.663,
+     "p999_ms": 1.575,
+     "server_cpu_us_per_op": 10.866029163448538
+    },
+    "pipeline_32": {
+     "ops": 2172221.99,
+     "p50_ms": 0.647,
+     "p99_ms": 1.487,
+     "p999_ms": 2.319,
+     "server_cpu_us_per_op": 0.8460202617710046
+    },
+    "fixed_rate": {
+     "ops": 59969.37,
+     "p50_ms": 0.175,
+     "p99_ms": 0.711,
+     "p999_ms": 1.343,
+     "server_cpu_us_per_op": 21.443983845309837
+    },
+    "own_get": {
+     "ops": 3756167.93,
+     "server_cpu_us_per_op": 0.4752944803248306
+    },
+    "own_set": {
+     "ops": 3370479.01,
+     "server_cpu_us_per_op": 0.5261242331754132
+    },
+    "hashes_mb": 389.48046875,
+    "start_ms": 663.4843085000028
+   },
+   {
+    "idle_mb": 73.0859375,
+    "million_texts_mb": 353.66015625,
+    "single": {
+     "ops": 204754.74,
+     "p50_ms": 0.223,
+     "p99_ms": 0.463,
+     "p999_ms": 1.359,
+     "server_cpu_us_per_op": 9.59143607825518
+    },
+    "pipeline_32": {
+     "ops": 2374230.21,
+     "p50_ms": 0.615,
+     "p99_ms": 1.327,
+     "p999_ms": 2.271,
+     "server_cpu_us_per_op": 0.7791379045452462
+    },
+    "fixed_rate": {
+     "ops": 59955.0,
+     "p50_ms": 0.143,
+     "p99_ms": 0.607,
+     "p999_ms": 1.103,
+     "server_cpu_us_per_op": 16.779251104995417
+    },
+    "own_get": {
+     "ops": 3314951.83,
+     "server_cpu_us_per_op": 0.5101085916275621
+    },
+    "own_set": {
+     "ops": 3245840.43,
+     "server_cpu_us_per_op": 0.538427722054
+    },
+    "hashes_mb": 380.6328125,
+    "start_ms": 705.499279999998
+   },
+   {
+    "idle_mb": 72.91015625,
+    "million_texts_mb": 353.40625,
+    "single": {
+     "ops": 198138.09,
+     "p50_ms": 0.231,
+     "p99_ms": 0.487,
+     "p999_ms": 0.767,
+     "server_cpu_us_per_op": 9.93179962392393
+    },
+    "pipeline_32": {
+     "ops": 2459030.86,
+     "p50_ms": 0.599,
+     "p99_ms": 1.143,
+     "p999_ms": 2.007,
+     "server_cpu_us_per_op": 0.7587714960859425
+    },
+    "fixed_rate": {
+     "ops": 59955.0,
+     "p50_ms": 0.151,
+     "p99_ms": 0.559,
+     "p999_ms": 0.959,
+     "server_cpu_us_per_op": 19.94829455424903
+    },
+    "own_get": {
+     "ops": 3775002.0,
+     "server_cpu_us_per_op": 0.4819261795010851
+    },
+    "own_set": {
+     "ops": 3610408.64,
+     "server_cpu_us_per_op": 0.5110950257995005
+    },
+    "hashes_mb": 387.6796875,
+    "start_ms": 676.7842010000322
+   },
+   {
+    "idle_mb": 72.9609375,
+    "million_texts_mb": 355.34375,
+    "single": {
+     "ops": 161399.75,
+     "p50_ms": 0.287,
+     "p99_ms": 0.615,
+     "p999_ms": 1.071,
+     "server_cpu_us_per_op": 12.117862944244203
+    },
+    "pipeline_32": {
+     "ops": 2041839.3,
+     "p50_ms": 0.671,
+     "p99_ms": 1.735,
+     "p999_ms": 3.007,
+     "server_cpu_us_per_op": 0.8854106268080398
+    },
+    "fixed_rate": {
+     "ops": 59985.36,
+     "p50_ms": 0.159,
+     "p99_ms": 0.743,
+     "p999_ms": 1.567,
+     "server_cpu_us_per_op": 20.104825158037933
+    },
+    "own_get": {
+     "ops": 3435302.02,
+     "server_cpu_us_per_op": 0.5219116792778841
+    },
+    "own_set": {
+     "ops": 2967000.6,
+     "server_cpu_us_per_op": 0.5847518280905072
+    },
+    "hashes_mb": 380.796875,
+    "start_ms": 768.9351295000506
+   },
+   {
+    "idle_mb": 72.81640625,
+    "million_texts_mb": 353.5859375,
+    "single": {
+     "ops": 182215.72,
+     "p50_ms": 0.247,
+     "p99_ms": 0.543,
+     "p999_ms": 1.495,
+     "server_cpu_us_per_op": 10.810798945480645
+    },
+    "pipeline_32": {
+     "ops": 2048281.83,
+     "p50_ms": 0.711,
+     "p99_ms": 1.471,
+     "p999_ms": 2.367,
+     "server_cpu_us_per_op": 0.9060319860533561
+    },
+    "fixed_rate": {
+     "ops": 59960.42,
+     "p50_ms": 0.167,
+     "p99_ms": 0.655,
+     "p999_ms": 1.295,
+     "server_cpu_us_per_op": 21.18036330160171
+    },
+    "own_get": {
+     "ops": 3630061.58,
+     "server_cpu_us_per_op": 0.4973132965824502
+    },
+    "own_set": {
+     "ops": 3552979.0,
+     "server_cpu_us_per_op": 0.5183345219571228
+    },
+    "hashes_mb": 384.09375,
+    "start_ms": 728.4789294999428
+   }
+  ],
+  "Garnet, benchmark flags": [
+   {
+    "idle_mb": 71.4453125,
+    "million_texts_mb": 1238.640625,
+    "single": {
+     "ops": 189781.93,
+     "p50_ms": 0.239,
+     "p99_ms": 0.503,
+     "p999_ms": 1.191,
+     "server_cpu_us_per_op": 10.368809272918858
+    },
+    "pipeline_32": {
+     "ops": 2254989.38,
+     "p50_ms": 0.631,
+     "p99_ms": 1.479,
+     "p999_ms": 2.239,
+     "server_cpu_us_per_op": 0.8114579638169562
+    },
+    "fixed_rate": {
+     "ops": 60000.0,
+     "p50_ms": 0.167,
+     "p99_ms": 0.607,
+     "p999_ms": 0.975,
+     "server_cpu_us_per_op": 21.266666666666676
+    },
+    "own_get": {
+     "ops": 3235192.96,
+     "server_cpu_us_per_op": 0.5476166930379747
+    },
+    "own_set": {
+     "ops": 3151840.06,
+     "server_cpu_us_per_op": 0.5835525461158736
+    },
+    "start_ms": 668.529006
+   },
+   {
+    "idle_mb": 71.48828125,
+    "million_texts_mb": 1238.5,
+    "single": {
+     "ops": 189403.51,
+     "p50_ms": 0.247,
+     "p99_ms": 0.463,
+     "p999_ms": 0.703,
+     "server_cpu_us_per_op": 10.506198128946423
+    },
+    "pipeline_32": {
+     "ops": 2242819.72,
+     "p50_ms": 0.639,
+     "p99_ms": 1.335,
+     "p999_ms": 2.175,
+     "server_cpu_us_per_op": 0.8221079632836952
+    },
+    "fixed_rate": {
+     "ops": 59948.34,
+     "p50_ms": 0.167,
+     "p99_ms": 0.687,
+     "p999_ms": 1.359,
+     "server_cpu_us_per_op": 20.98450349463713
+    },
+    "own_get": {
+     "ops": 2976006.4,
+     "server_cpu_us_per_op": 0.6031314477303983
+    },
+    "own_set": {
+     "ops": 2925480.42,
+     "server_cpu_us_per_op": 0.642115801622832
+    },
+    "start_ms": 725.0545450000345
+   },
+   {
+    "idle_mb": 72.23828125,
+    "million_texts_mb": 1238.73828125,
+    "single": {
+     "ops": 211455.31,
+     "p50_ms": 0.223,
+     "p99_ms": 0.415,
+     "p999_ms": 0.799,
+     "server_cpu_us_per_op": 9.343938261913992
+    },
+    "pipeline_32": {
+     "ops": 2401401.31,
+     "p50_ms": 0.599,
+     "p99_ms": 1.311,
+     "p999_ms": 4.671,
+     "server_cpu_us_per_op": 0.7703115756261093
+    },
+    "fixed_rate": {
+     "ops": 59970.45,
+     "p50_ms": 0.151,
+     "p99_ms": 0.631,
+     "p999_ms": 1.335,
+     "server_cpu_us_per_op": 19.84299025525757
+    },
+    "own_get": {
+     "ops": 3082438.54,
+     "server_cpu_us_per_op": 0.5570167247675966
+    },
+    "own_set": {
+     "ops": 2883492.3,
+     "server_cpu_us_per_op": 0.6051526565161842
+    },
+    "start_ms": 688.4906139999316
+   },
+   {
+    "idle_mb": 72.32421875,
+    "million_texts_mb": 1240.41015625,
+    "single": {
+     "ops": 187306.05,
+     "p50_ms": 0.231,
+     "p99_ms": 0.599,
+     "p999_ms": 1.575,
+     "server_cpu_us_per_op": 10.410171431500004
+    },
+    "pipeline_32": {
+     "ops": 2045883.8,
+     "p50_ms": 0.687,
+     "p99_ms": 1.551,
+     "p999_ms": 3.071,
+     "server_cpu_us_per_op": 0.8777952598273973
+    },
+    "fixed_rate": {
+     "ops": 59978.16,
+     "p50_ms": 0.167,
+     "p99_ms": 0.727,
+     "p999_ms": 1.447,
+     "server_cpu_us_per_op": 20.440623822496676
+    },
+    "own_get": {
+     "ops": 3033922.43,
+     "server_cpu_us_per_op": 0.5660372385290151
+    },
+    "own_set": {
+     "ops": 2858436.31,
+     "server_cpu_us_per_op": 0.6169972242120338
+    },
+    "start_ms": 727.8377565000937
+   },
+   {
+    "idle_mb": 72.12109375,
+    "million_texts_mb": 1240.3046875,
+    "single": {
+     "ops": 176351.35,
+     "p50_ms": 0.255,
+     "p99_ms": 0.639,
+     "p999_ms": 1.271,
+     "server_cpu_us_per_op": 11.15890438610716
+    },
+    "pipeline_32": {
+     "ops": 2237882.98,
+     "p50_ms": 0.639,
+     "p99_ms": 1.511,
+     "p999_ms": 2.479,
+     "server_cpu_us_per_op": 0.816780861090776
+    },
+    "fixed_rate": {
+     "ops": 59955.0,
+     "p50_ms": 0.167,
+     "p99_ms": 0.695,
+     "p999_ms": 1.175,
+     "server_cpu_us_per_op": 21.082478525560838
+    },
+    "own_get": {
+     "ops": 3138738.1,
+     "server_cpu_us_per_op": 0.576434295917036
+    },
+    "own_set": {
+     "ops": 3018363.85,
+     "server_cpu_us_per_op": 0.5954487842512205
+    },
+    "start_ms": 733.550816999923
+   }
+  ],
+  "Redis": [
+   {
+    "idle_mb": 9.2421875,
+    "million_texts_mb": 174.79296875,
+    "single": {
+     "ops": 177777.57,
+     "p50_ms": 0.255,
+     "p99_ms": 0.527,
+     "p999_ms": 0.887,
+     "server_cpu_us_per_op": 5.602221989733759
+    },
+    "pipeline_32": {
+     "ops": 1516888.81,
+     "p50_ms": 0.991,
+     "p99_ms": 1.735,
+     "p999_ms": 2.447,
+     "server_cpu_us_per_op": 0.6525824864262841
+    },
+    "fixed_rate": {
+     "ops": 59960.08,
+     "p50_ms": 0.119,
+     "p99_ms": 0.399,
+     "p999_ms": 0.623,
+     "server_cpu_us_per_op": 7.137925398673148
+    },
+    "own_get": {
+     "ops": 1978395.84,
+     "server_cpu_us_per_op": 0.5042474001448674
+    },
+    "own_set": {
+     "ops": 1552271.84,
+     "server_cpu_us_per_op": 0.637392454509494
+    },
+    "hashes_mb": 44.73828125,
+    "start_ms": 18.55407099998274
+   },
+   {
+    "idle_mb": 9.3046875,
+    "million_texts_mb": 174.76953125,
+    "single": {
+     "ops": 171727.41,
+     "p50_ms": 0.255,
+     "p99_ms": 0.591,
+     "p999_ms": 1.175,
+     "server_cpu_us_per_op": 5.764581479738953
+    },
+    "pipeline_32": {
+     "ops": 1217450.36,
+     "p50_ms": 1.175,
+     "p99_ms": 2.783,
+     "p999_ms": 3.919,
+     "server_cpu_us_per_op": 0.7818454179916425
+    },
+    "fixed_rate": {
+     "ops": 59992.98,
+     "p50_ms": 0.135,
+     "p99_ms": 0.591,
+     "p999_ms": 1.559,
+     "server_cpu_us_per_op": 8.06755409761741
+    },
+    "own_get": {
+     "ops": 1692271.04,
+     "server_cpu_us_per_op": 0.5834807389937104
+    },
+    "own_set": {
+     "ops": 1403781.91,
+     "server_cpu_us_per_op": 0.7042518028846158
+    },
+    "hashes_mb": 44.6796875,
+    "start_ms": 19.81559550000611
+   },
+   {
+    "idle_mb": 9.328125,
+    "million_texts_mb": 174.8828125,
+    "single": {
+     "ops": 179337.39,
+     "p50_ms": 0.247,
+     "p99_ms": 0.511,
+     "p999_ms": 0.735,
+     "server_cpu_us_per_op": 5.564544816888561
+    },
+    "pipeline_32": {
+     "ops": 1510370.99,
+     "p50_ms": 0.991,
+     "p99_ms": 1.863,
+     "p999_ms": 2.895,
+     "server_cpu_us_per_op": 0.6540426721800433
+    },
+    "fixed_rate": {
+     "ops": 59924.6,
+     "p50_ms": 0.119,
+     "p99_ms": 0.503,
+     "p999_ms": 2.039,
+     "server_cpu_us_per_op": 7.409311034199641
+    },
+    "own_get": {
+     "ops": 2007457.71,
+     "server_cpu_us_per_op": 0.4940585475316198
+    },
+    "own_set": {
+     "ops": 1472332.67,
+     "server_cpu_us_per_op": 0.6748492248331478
+    },
+    "hashes_mb": 44.75,
+    "start_ms": 17.816981000009946
+   },
+   {
+    "idle_mb": 9.1015625,
+    "million_texts_mb": 174.671875,
+    "single": {
+     "ops": 146925.16,
+     "p50_ms": 0.287,
+     "p99_ms": 0.775,
+     "p999_ms": 1.079,
+     "server_cpu_us_per_op": 6.7784244654844805
+    },
+    "pipeline_32": {
+     "ops": 1376791.47,
+     "p50_ms": 1.055,
+     "p99_ms": 2.287,
+     "p999_ms": 3.343,
+     "server_cpu_us_per_op": 0.7058897347946121
+    },
+    "fixed_rate": {
+     "ops": 59978.48,
+     "p50_ms": 0.127,
+     "p99_ms": 0.495,
+     "p999_ms": 0.767,
+     "server_cpu_us_per_op": 7.769282325049427
+    },
+    "own_get": {
+     "ops": 2007072.74,
+     "server_cpu_us_per_op": 0.4968440941068514
+    },
+    "own_set": {
+     "ops": 1374612.03,
+     "server_cpu_us_per_op": 0.7212254318046457
+    },
+    "hashes_mb": 45.171875,
+    "start_ms": 22.542021000049317
+   },
+   {
+    "idle_mb": 9.11328125,
+    "million_texts_mb": 174.73046875,
+    "single": {
+     "ops": 173970.42,
+     "p50_ms": 0.255,
+     "p99_ms": 0.535,
+     "p999_ms": 0.831,
+     "server_cpu_us_per_op": 5.7362058044884945
+    },
+    "pipeline_32": {
+     "ops": 1190801.32,
+     "p50_ms": 1.263,
+     "p99_ms": 2.399,
+     "p999_ms": 3.135,
+     "server_cpu_us_per_op": 0.8178693881060629
+    },
+    "fixed_rate": {
+     "ops": 59955.0,
+     "p50_ms": 0.127,
+     "p99_ms": 0.527,
+     "p999_ms": 0.943,
+     "server_cpu_us_per_op": 7.872571094987906
+    },
+    "own_get": {
+     "ops": 1963656.14,
+     "server_cpu_us_per_op": 0.5059962077773147
+    },
+    "own_set": {
+     "ops": 1456191.85,
+     "server_cpu_us_per_op": 0.6793120257166941
+    },
+    "hashes_mb": 44.7734375,
+    "start_ms": 18.488854499992158
+   }
+  ],
+  "Redis, I/O threads": [
+   {
+    "idle_mb": 9.5703125,
+    "million_texts_mb": 176.2265625,
+    "single": {
+     "ops": 112585.8,
+     "p50_ms": 0.415,
+     "p99_ms": 0.719,
+     "p999_ms": 1.391,
+     "server_cpu_us_per_op": 10.266940451745382
+    },
+    "pipeline_32": {
+     "ops": 1761604.39,
+     "p50_ms": 0.847,
+     "p99_ms": 1.503,
+     "p999_ms": 2.767,
+     "server_cpu_us_per_op": 1.01602204325098
+    },
+    "fixed_rate": {
+     "ops": 59947.83,
+     "p50_ms": 0.143,
+     "p99_ms": 0.591,
+     "p999_ms": 1.063,
+     "server_cpu_us_per_op": 12.97769770971992
+    },
+    "own_get": {
+     "ops": 1496819.98,
+     "server_cpu_us_per_op": 1.2534064892017496
+    },
+    "own_set": {
+     "ops": 1235678.53,
+     "server_cpu_us_per_op": 1.5936283341616957
+    },
+    "hashes_mb": 45.48046875,
+    "start_ms": 19.966555500019467
+   },
+   {
+    "idle_mb": 9.64453125,
+    "million_texts_mb": 176.375,
+    "single": {
+     "ops": 111043.32,
+     "p50_ms": 0.407,
+     "p99_ms": 0.975,
+     "p999_ms": 2.751,
+     "server_cpu_us_per_op": 10.301610256945931
+    },
+    "pipeline_32": {
+     "ops": 1567488.03,
+     "p50_ms": 0.919,
+     "p99_ms": 1.943,
+     "p999_ms": 2.975,
+     "server_cpu_us_per_op": 1.1022477689688677
+    },
+    "fixed_rate": {
+     "ops": 59901.45,
+     "p50_ms": 0.167,
+     "p99_ms": 0.911,
+     "p999_ms": 1.895,
+     "server_cpu_us_per_op": 13.52163461538463
+    },
+    "own_get": {
+     "ops": 1225690.77,
+     "server_cpu_us_per_op": 1.4830972546728975
+    },
+    "own_set": {
+     "ops": 1026047.18,
+     "server_cpu_us_per_op": 1.915325094772544
+    },
+    "hashes_mb": 45.4375,
+    "start_ms": 20.191923500021858
+   },
+   {
+    "idle_mb": 9.45703125,
+    "million_texts_mb": 176.1796875,
+    "single": {
+     "ops": 111144.44,
+     "p50_ms": 0.423,
+     "p99_ms": 0.671,
+     "p999_ms": 0.967,
+     "server_cpu_us_per_op": 10.454134061224158
+    },
+    "pipeline_32": {
+     "ops": 1790406.43,
+     "p50_ms": 0.839,
+     "p99_ms": 1.327,
+     "p999_ms": 2.239,
+     "server_cpu_us_per_op": 1.0197963356137452
+    },
+    "fixed_rate": {
+     "ops": 59997.76,
+     "p50_ms": 0.143,
+     "p99_ms": 0.583,
+     "p999_ms": 2.063,
+     "server_cpu_us_per_op": 12.967142128544715
+    },
+    "own_get": {
+     "ops": 1484319.01,
+     "server_cpu_us_per_op": 1.252348490071704
+    },
+    "own_set": {
+     "ops": 1178816.86,
+     "server_cpu_us_per_op": 1.6535825815405978
+    },
+    "hashes_mb": 45.37109375,
+    "start_ms": 18.271040499939772
+   },
+   {
+    "idle_mb": 9.49609375,
+    "million_texts_mb": 176.265625,
+    "single": {
+     "ops": 104663.28,
+     "p50_ms": 0.415,
+     "p99_ms": 1.487,
+     "p999_ms": 2.863,
+     "server_cpu_us_per_op": 10.509219451609818
+    },
+    "pipeline_32": {
+     "ops": 1450581.94,
+     "p50_ms": 0.935,
+     "p99_ms": 2.879,
+     "p999_ms": 4.639,
+     "server_cpu_us_per_op": 1.1194342610851566
+    },
+    "fixed_rate": {
+     "ops": 59558.62,
+     "p50_ms": 0.191,
+     "p99_ms": 1.567,
+     "p999_ms": 2.847,
+     "server_cpu_us_per_op": 13.464101883966979
+    },
+    "own_get": {
+     "ops": 1166893.24,
+     "server_cpu_us_per_op": 1.5436540570175448
+    },
+    "own_set": {
+     "ops": 927303.65,
+     "server_cpu_us_per_op": 2.0797164351851842
+    },
+    "hashes_mb": 45.62890625,
+    "start_ms": 28.107644500096285
+   },
+   {
+    "idle_mb": 9.5625,
+    "million_texts_mb": 176.140625,
+    "single": {
+     "ops": 113896.18,
+     "p50_ms": 0.399,
+     "p99_ms": 0.975,
+     "p999_ms": 2.319,
+     "server_cpu_us_per_op": 10.236906241878952
+    },
+    "pipeline_32": {
+     "ops": 1457767.23,
+     "p50_ms": 0.943,
+     "p99_ms": 2.799,
+     "p999_ms": 5.567,
+     "server_cpu_us_per_op": 1.1358647936786657
+    },
+    "fixed_rate": {
+     "ops": 59890.4,
+     "p50_ms": 0.183,
+     "p99_ms": 0.911,
+     "p999_ms": 1.799,
+     "server_cpu_us_per_op": 14.25885668680272
+    },
+    "own_get": {
+     "ops": 1192620.3,
+     "server_cpu_us_per_op": 1.5583444148936163
+    },
+    "own_set": {
+     "ops": 1018885.11,
+     "server_cpu_us_per_op": 1.9119446536144593
+    },
+    "hashes_mb": 45.2265625,
+    "start_ms": 19.076829499908854
+   }
+  ]
+ },
+ "summary": {
+  "single.ops": {
+   "Cinnabar": {
+    "median": 203208.24,
+    "min": 194777.05,
+    "max": 213122.42
+   },
+   "Garnet": {
+    "median": 182215.72,
+    "min": 161399.75,
+    "max": 204754.74
+   },
+   "Garnet, benchmark flags": {
+    "median": 189403.51,
+    "min": 176351.35,
+    "max": 211455.31
+   },
+   "Redis": {
+    "median": 173970.42,
+    "min": 146925.16,
+    "max": 179337.39
+   },
+   "Redis, I/O threads": {
+    "median": 111144.44,
+    "min": 104663.28,
+    "max": 113896.18
+   }
+  },
+  "single.server_cpu_us_per_op": {
+   "Cinnabar": {
+    "median": 6.731601028635876,
+    "min": 6.418328644700471,
+    "max": 7.803179179475173
+   },
+   "Garnet": {
+    "median": 10.810798945480645,
+    "min": 9.59143607825518,
+    "max": 12.117862944244203
+   },
+   "Garnet, benchmark flags": {
+    "median": 10.410171431500004,
+    "min": 9.343938261913992,
+    "max": 11.15890438610716
+   },
+   "Redis": {
+    "median": 5.7362058044884945,
+    "min": 5.564544816888561,
+    "max": 6.7784244654844805
+   },
+   "Redis, I/O threads": {
+    "median": 10.301610256945931,
+    "min": 10.236906241878952,
+    "max": 10.509219451609818
+   }
+  },
+  "pipeline_32.ops": {
+   "Cinnabar": {
+    "median": 2524007.62,
+    "min": 1965580.47,
+    "max": 2529047.5
+   },
+   "Garnet": {
+    "median": 2172221.99,
+    "min": 2041839.3,
+    "max": 2459030.86
+   },
+   "Garnet, benchmark flags": {
+    "median": 2242819.72,
+    "min": 2045883.8,
+    "max": 2401401.31
+   },
+   "Redis": {
+    "median": 1376791.47,
+    "min": 1190801.32,
+    "max": 1516888.81
+   },
+   "Redis, I/O threads": {
+    "median": 1567488.03,
+    "min": 1450581.94,
+    "max": 1790406.43
+   }
+  },
+  "pipeline_32.server_cpu_us_per_op": {
+   "Cinnabar": {
+    "median": 0.613614912993201,
+    "min": 0.577600326562072,
+    "max": 0.8169362793771507
+   },
+   "Garnet": {
+    "median": 0.8460202617710046,
+    "min": 0.7587714960859425,
+    "max": 0.9060319860533561
+   },
+   "Garnet, benchmark flags": {
+    "median": 0.816780861090776,
+    "min": 0.7703115756261093,
+    "max": 0.8777952598273973
+   },
+   "Redis": {
+    "median": 0.7058897347946121,
+    "min": 0.6525824864262841,
+    "max": 0.8178693881060629
+   },
+   "Redis, I/O threads": {
+    "median": 1.1022477689688677,
+    "min": 1.01602204325098,
+    "max": 1.1358647936786657
+   }
+  },
+  "own_get.ops": {
+   "Cinnabar": {
+    "median": 3640615.88,
+    "min": 3035984.01,
+    "max": 3695571.37
+   },
+   "Garnet": {
+    "median": 3630061.58,
+    "min": 3314951.83,
+    "max": 3775002.0
+   },
+   "Garnet, benchmark flags": {
+    "median": 3082438.54,
+    "min": 2976006.4,
+    "max": 3235192.96
+   },
+   "Redis": {
+    "median": 1978395.84,
+    "min": 1692271.04,
+    "max": 2007457.71
+   },
+   "Redis, I/O threads": {
+    "median": 1225690.77,
+    "min": 1166893.24,
+    "max": 1496819.98
+   }
+  },
+  "own_get.server_cpu_us_per_op": {
+   "Cinnabar": {
+    "median": 0.5146451420134982,
+    "min": 0.5041858242853977,
+    "max": 0.6103515625
+   },
+   "Garnet": {
+    "median": 0.4973132965824502,
+    "min": 0.4752944803248306,
+    "max": 0.5219116792778841
+   },
+   "Garnet, benchmark flags": {
+    "median": 0.5660372385290151,
+    "min": 0.5476166930379747,
+    "max": 0.6031314477303983
+   },
+   "Redis": {
+    "median": 0.5042474001448674,
+    "min": 0.4940585475316198,
+    "max": 0.5834807389937104
+   },
+   "Redis, I/O threads": {
+    "median": 1.4830972546728975,
+    "min": 1.252348490071704,
+    "max": 1.5583444148936163
+   }
+  },
+  "own_set.ops": {
+   "Cinnabar": {
+    "median": 3484424.55,
+    "min": 3111715.31,
+    "max": 3649714.51
+   },
+   "Garnet": {
+    "median": 3370479.01,
+    "min": 2967000.6,
+    "max": 3610408.64
+   },
+   "Garnet, benchmark flags": {
+    "median": 2925480.42,
+    "min": 2858436.31,
+    "max": 3151840.06
+   },
+   "Redis": {
+    "median": 1456191.85,
+    "min": 1374612.03,
+    "max": 1552271.84
+   },
+   "Redis, I/O threads": {
+    "median": 1026047.18,
+    "min": 927303.65,
+    "max": 1235678.53
+   }
+  },
+  "own_set.server_cpu_us_per_op": {
+   "Cinnabar": {
+    "median": 0.5415149201127822,
+    "min": 0.5165461282813552,
+    "max": 0.587864925986842
+   },
+   "Garnet": {
+    "median": 0.5261242331754132,
+    "min": 0.5110950257995005,
+    "max": 0.5847518280905072
+   },
+   "Garnet, benchmark flags": {
+    "median": 0.6051526565161842,
+    "min": 0.5835525461158736,
+    "max": 0.642115801622832
+   },
+   "Redis": {
+    "median": 0.6793120257166941,
+    "min": 0.637392454509494,
+    "max": 0.7212254318046457
+   },
+   "Redis, I/O threads": {
+    "median": 1.9119446536144593,
+    "min": 1.5936283341616957,
+    "max": 2.0797164351851842
+   }
+  },
+  "fixed_rate.p50_ms": {
+   "Cinnabar": {
+    "median": 0.167,
+    "min": 0.151,
+    "max": 0.183
+   },
+   "Garnet": {
+    "median": 0.159,
+    "min": 0.143,
+    "max": 0.175
+   },
+   "Garnet, benchmark flags": {
+    "median": 0.167,
+    "min": 0.151,
+    "max": 0.167
+   },
+   "Redis": {
+    "median": 0.127,
+    "min": 0.119,
+    "max": 0.135
+   },
+   "Redis, I/O threads": {
+    "median": 0.167,
+    "min": 0.143,
+    "max": 0.191
+   }
+  },
+  "fixed_rate.p99_ms": {
+   "Cinnabar": {
+    "median": 0.487,
+    "min": 0.407,
+    "max": 0.591
+   },
+   "Garnet": {
+    "median": 0.655,
+    "min": 0.559,
+    "max": 0.743
+   },
+   "Garnet, benchmark flags": {
+    "median": 0.687,
+    "min": 0.607,
+    "max": 0.727
+   },
+   "Redis": {
+    "median": 0.503,
+    "min": 0.399,
+    "max": 0.591
+   },
+   "Redis, I/O threads": {
+    "median": 0.911,
+    "min": 0.583,
+    "max": 1.567
+   }
+  },
+  "fixed_rate.p999_ms": {
+   "Cinnabar": {
+    "median": 0.999,
+    "min": 0.639,
+    "max": 1.519
+   },
+   "Garnet": {
+    "median": 1.295,
+    "min": 0.959,
+    "max": 1.567
+   },
+   "Garnet, benchmark flags": {
+    "median": 1.335,
+    "min": 0.975,
+    "max": 1.447
+   },
+   "Redis": {
+    "median": 0.943,
+    "min": 0.623,
+    "max": 2.039
+   },
+   "Redis, I/O threads": {
+    "median": 1.895,
+    "min": 1.063,
+    "max": 2.847
+   }
+  },
+  "fixed_rate.server_cpu_us_per_op": {
+   "Cinnabar": {
+    "median": 8.668833875135455,
+    "min": 8.10735066460257,
+    "max": 9.672405627338895
+   },
+   "Garnet": {
+    "median": 20.104825158037933,
+    "min": 16.779251104995417,
+    "max": 21.443983845309837
+   },
+   "Garnet, benchmark flags": {
+    "median": 20.98450349463713,
+    "min": 19.84299025525757,
+    "max": 21.266666666666676
+   },
+   "Redis": {
+    "median": 7.769282325049427,
+    "min": 7.137925398673148,
+    "max": 8.06755409761741
+   },
+   "Redis, I/O threads": {
+    "median": 13.464101883966979,
+    "min": 12.967142128544715,
+    "max": 14.25885668680272
+   }
+  },
+  "idle_mb": {
+   "Cinnabar": {
+    "median": 3.3203125,
+    "min": 3.265625,
+    "max": 3.33203125
+   },
+   "Garnet": {
+    "median": 72.91015625,
+    "min": 72.73828125,
+    "max": 73.0859375
+   },
+   "Garnet, benchmark flags": {
+    "median": 72.12109375,
+    "min": 71.4453125,
+    "max": 72.32421875
+   },
+   "Redis": {
+    "median": 9.2421875,
+    "min": 9.1015625,
+    "max": 9.328125
+   },
+   "Redis, I/O threads": {
+    "median": 9.5625,
+    "min": 9.45703125,
+    "max": 9.64453125
+   }
+  },
+  "million_texts_mb": {
+   "Cinnabar": {
+    "median": 161.4296875,
+    "min": 160.2890625,
+    "max": 163.15625
+   },
+   "Garnet": {
+    "median": 353.5859375,
+    "min": 353.40625,
+    "max": 355.34375
+   },
+   "Garnet, benchmark flags": {
+    "median": 1238.73828125,
+    "min": 1238.5,
+    "max": 1240.41015625
+   },
+   "Redis": {
+    "median": 174.76953125,
+    "min": 174.671875,
+    "max": 174.8828125
+   },
+   "Redis, I/O threads": {
+    "median": 176.2265625,
+    "min": 176.140625,
+    "max": 176.375
+   }
+  },
+  "hashes_mb": {
+   "Cinnabar": {
+    "median": 78.08203125,
+    "min": 78.05859375,
+    "max": 78.09375
+   },
+   "Garnet": {
+    "median": 384.09375,
+    "min": 380.6328125,
+    "max": 389.48046875
+   },
+   "Redis": {
+    "median": 44.75,
+    "min": 44.6796875,
+    "max": 45.171875
+   },
+   "Redis, I/O threads": {
+    "median": 45.4375,
+    "min": 45.2265625,
+    "max": 45.62890625
+   }
+  },
+  "start_ms": {
+   "Cinnabar": {
+    "median": 4.703529000011031,
+    "min": 4.031072500026767,
+    "max": 4.95191100003467
+   },
+   "Garnet": {
+    "median": 705.499279999998,
+    "min": 663.4843085000028,
+    "max": 768.9351295000506
+   },
+   "Garnet, benchmark flags": {
+    "median": 725.0545450000345,
+    "min": 668.529006,
+    "max": 733.550816999923
+   },
+   "Redis": {
+    "median": 18.55407099998274,
+    "min": 17.816981000009946,
+    "max": 22.542021000049317
+   },
+   "Redis, I/O threads": {
+    "median": 19.966555500019467,
+    "min": 18.271040499939772,
+    "max": 28.107644500096285
+   }
+  }
+ }
+}

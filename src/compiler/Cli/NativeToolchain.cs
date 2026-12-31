@@ -28,14 +28,26 @@ public static class NativeToolchain
 
     private static List<string> CompileFlags(BuildOptions o)
     {
-        List<string> a = ["-std=gnu17", "-w", "-I" + RuntimeDir, "-fno-strict-aliasing"];
+        // Without the last one, processors that multiply and add in one step would round once instead of twice, and give another result.
+        List<string> a = ["-std=gnu17", "-w", "-I" + RuntimeDir, "-fno-strict-aliasing", "-ffp-contract=off"];
         a.AddRange(o.Release ? ["-O2", "-flto", "-DNDEBUG"] : ["-O0", "-g", "-DBS_COUNT"]);
         if (o.Sanitize != null) a.AddRange(["-fsanitize=" + o.Sanitize, "-fno-sanitize-recover=all", "-fno-sanitize=pointer-overflow,function"]);
         // The sampler walks frame pointers and reads line tables.
         if (o.Measure >= Measure.Profile) a.AddRange(["-g", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls"]);
         if (o.Measure != Measure.None) a.AddRange(["-Dmalloc=bs_perf_malloc", "-Dcalloc=bs_perf_calloc", "-Drealloc=bs_perf_realloc", "-Dfree=bs_perf_free", "-Dstrdup=bs_perf_strdup", "-D_Exit=bs_perf_exit"]);
         a.AddRange(Platform(o));
+        if (o.Cpu != null) a.Add(CpuFlag(o));
         return a;
+    }
+
+    private static string CpuFlag(BuildOptions o) => (RuntimeInformation.OSArchitecture == Architecture.Arm64 && !(o.ForWindows && !OperatingSystem.IsWindows()) ? "-mcpu=" : "-march=") + o.Cpu;
+
+    /// <summary>Stops when the C compiler does not know the processor.</summary>
+    internal static void CheckCpu(BuildOptions o)
+    {
+        if (o.Wasm) throw new CliError("--cpu does not go with --wasm or --web");
+        if (o.Cpu!.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or '+')) || Processes.Capture(Compiler, [.. Platform(o), CpuFlag(o), "-fsyntax-only", "-x", "c", Path.Combine(RuntimeDir, "bsmodule.c")]).Code != 0)
+            throw new CliError($"the C compiler does not know the processor `{o.Cpu}`; x86-64-v3 is any x64 processor with AVX2, and `native` is this machine");
     }
 
     private static List<string> LinkFlags(BuildOptions o)
