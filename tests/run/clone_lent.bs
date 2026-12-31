@@ -1,0 +1,19 @@
+// What a value borrows is still borrowed in its clone: the text is neither copied nor freed twice.
+@derive(Clone) class Box<K> { public readonly K Key; public Box(move K key) { Key = move key; } }
+record Two(view string A, List<view string> B);
+@derive(Clone) enum Maybe { One(string S), Two(int N) }
+class Plain { public int N = 4; }
+var names = new List<string> { "x".Clone(), "y".Clone() };
+foreach (var n in names)
+{
+    var b = new Box<view string>(n);
+    var c = b.Clone();
+    Console.WriteLine(c.Key);
+    var a = new Box<(view string, int)[]>([(n, 1), (n, 2)]);
+    Console.WriteLine(a.Clone().Key[1]);
+    var t = new Two(n, [n, n]);
+    Console.WriteLine(t.Clone().B.Count);
+}
+var p = new Plain();
+var q = new Box<view Plain>(p);
+Console.WriteLine(q.Clone().Key.N);

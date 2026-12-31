@@ -1,0 +1,95 @@
+// The four Redis commands that the entry uses, over the network service. Tasks share the client; each command takes a free connection.
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+
+shareable service Redis
+{
+    string? Get(string key) fails IoError;
+    void Set(string key, string value, int seconds) fails IoError;
+    void AddSorted(string key, long score, string member) fails IoError;
+    List<string> RangeByScore(string key, long from, long to) fails IoError;
+}
+
+enum Reply { Null, Number(long Value), Text(string Value), Many(List<Reply> Items) }
+
+class RedisConnection(move Connection link)
+{
+    private Connection _link = move link;
+    private ByteBuffer _in = new();
+    private int _at;
+
+    public mut Reply Send(string command) fails IoError
+    {
+        _link.Write(command)?;
+        _in.Clear();
+        _at = 0;
+        return Read()?;
+    }
+    private mut Reply Read() fails IoError
+    {
+        var head = Line()?;
+        char kind = (char)head[0];
+        long number = kind == '-' || kind == '+' ? 0L : long.Parse(head.Slice(1, head.Length - 1)) ?? 0L;
+        switch (kind)
+        {
+            case '-': fail new IoError(IoErrorKind.InvalidData, "ask", "redis", head.Clone());
+            case ':': return Reply.Number(number);
+            case '+': return Reply.Text(head.Substring(1).Clone());
+            case '$':
+                if (number < 0) return Reply.Null;
+                Need((int)number + 2)?;
+                var value = Utf8.GetString(_in.Data, _at, (int)number);
+                _at += (int)number + 2;
+                return Reply.Text(move value);
+            default:
+                var items = new List<Reply>();
+                for (long i = 0; i < number; i++) items.Add(Read()?);
+                return Reply.Many(move items);
+        }
+    }
+    private mut string Line() fails IoError
+    {
+        for (int end = _at; ; end++)
+        {
+            Need(end + 2 - _at)?;
+            if (_in[end] != '\r') continue;
+            var line = Utf8.GetString(_in.Data, _at, end - _at);
+            _at = end + 2;
+            return line;
+        }
+    }
+    private mut void Need(int count) fails IoError
+    {
+        while (_in.Length - _at < count) if (_in.Fill(mut _link)? == 0) fail new IoError(IoErrorKind.UnexpectedEnd, "read from", "redis");
+    }
+}
+
+layer RedisClient(string host, int port) : Redis
+{
+    private readonly string _host = host.Clone();
+    private readonly HostNetwork _network = new();
+    private readonly Mutex<List<RedisConnection>> _free = new(new List<RedisConnection>());
+
+    private static string Part(string text) => $"${text.Length}\r\n{text}\r\n";
+    // A connection goes back only after a whole answer; after an error it is closed.
+    private Reply Send(string command) fails IoError
+    {
+        var link = _free.With((mut free) => free.Pop()) is Some(var idle) ? move idle : new RedisConnection(((Network)_network).Connect(_host, port)?);
+        var reply = link.Send(command)?;
+        _free.Lock().Value.Add(move link);
+        return reply;
+    }
+    public string? Get(string key) fails IoError => Send($"*2\r\n$3\r\nGET\r\n{Part(key)}")? is Reply.Text(var value) ? value.Clone() : null;
+    public void Set(string key, string value, int seconds) fails IoError { Send($"*5\r\n$3\r\nSET\r\n{Part(key)}{Part(value)}$2\r\nEX\r\n{Part($"{seconds}")}")?; }
+    public void AddSorted(string key, long score, string member) fails IoError { Send($"*4\r\n$4\r\nZADD\r\n{Part(key)}{Part($"{score}")}{Part(member)}")?; }
+    public List<string> RangeByScore(string key, long from, long to) fails IoError
+    {
+        var found = new List<string>();
+        if (Send($"*4\r\n$13\r\nZRANGEBYSCORE\r\n{Part(key)}{Part($"{from}")}{Part($"{to}")}")? is Reply.Many(var items))
+            foreach (var item in items) if (item is Reply.Text(var text)) found.Add(text.Clone());
+        return found;
+    }
+}

@@ -35,7 +35,7 @@ def build(names, out, blood, wasm):
     """Returns {name: {language: command}} and {name: {language: size of the program}}."""
     commands, sizes = {n: {} for n in names}, {n: {} for n in names}
     if blood:
-        shutil.copytree(HERE, f"{out}/blood", ignore=shutil.ignore_patterns("*.cs", "*.bs", "bench.csproj"))
+        shutil.copytree(HERE, f"{out}/blood", ignore=shutil.ignore_patterns("*.cs", "*.bs", "bench.csproj", "grep", "rinha"))
     def one(n):
         print("building", n, file=sys.stderr)
         sh([f"{ROOT}/bsharp", "build", f"{HERE}/{n}/{n}.bs", "--release", "-o", f"{out}/{n}.bs"])
@@ -71,6 +71,20 @@ def run(measure, cmd):
         if r.returncode: sys.exit(f"{' '.join(cmd)} ended with {r.returncode}")
         numbers.seek(0); ns, kb = numbers.read().split()
     return int(ns) / 1e6, int(kb) / 1024, r.stdout
+
+
+def about(blood):
+    """The date, the machine and the versions, for the top of a table."""
+    cpu = next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), platform.processor()) if os.path.exists("/proc/cpuinfo") else platform.processor()
+    versions = [f"B# {sh(['git', '-C', ROOT, 'rev-parse', '--short', 'HEAD']).strip()}", sh(["clang", "--version"]).split("\n")[0].replace("Ubuntu ", ""), f".NET {sh(['dotnet', '--version']).strip()}"]
+    if blood: versions.append(sh([blood, "--version"]).split(" (")[0].replace("blood", "Blood").strip())
+    return f"{time.strftime('%Y-%m-%d')}, {platform.system()} {platform.machine()}, {cpu}, {os.cpu_count()} processors, {', '.join(versions)}"
+
+
+def write(file, text):
+    """Puts the tables between the two marks of a README."""
+    s = open(file).read()
+    open(file, "w").write(re.sub(r"(<!-- results -->\n).*(<!-- end -->)", lambda m: f"{m[1]}\n{text}\n\n{m[2]}", s, flags=re.S))
 
 
 def table(head, rows):
@@ -112,16 +126,11 @@ def main():
             ls = [l for l in ("B#", "Blood") if l in next(iter(modules.values()))]
             def size(f): b = open(f, "rb").read(); return f"{len(b) / 1024:.0f} ({len(gzip.compress(b, 9)) / 1024:.0f})"
             text += ["Size of the WebAssembly module, in KiB (compressed with gzip):", table(["", *ls], [[n, *(size(m[l]) for l in ls)] for n, m in modules.items()])]
-        cpu = next((l.split(":")[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), platform.processor()) if os.path.exists("/proc/cpuinfo") else platform.processor()
-        versions = [f"B# {sh(['git', '-C', ROOT, 'rev-parse', '--short', 'HEAD']).strip()}", sh(["clang", "--version"]).split("\n")[0].replace("Ubuntu ", ""), f".NET {sh(['dotnet', '--version']).strip()}"]
-        if o.blood: versions.append(sh([o.blood, "--version"]).split(" (")[0].replace("blood", "Blood").strip())
-        text.insert(0, f"Measured on {time.strftime('%Y-%m-%d')}, {platform.system()} {platform.machine()}, {cpu}, {os.cpu_count()} processors, {o.runs} runs. {', '.join(versions)}.")
+        text.insert(0, f"Measured on {about(o.blood)}, {o.runs} runs.")
         text = "\n\n".join(text)
         print(text)
-        if o.write:
-            f = f"{HERE}/README.md"; s = open(f).read()
-            s = re.sub(r"(<!-- results -->\n).*(<!-- end -->)", lambda m: f"{m[1]}\n{text}\n\n{m[2]}", s, flags=re.S); open(f, "w").write(s)
+        if o.write: write(f"{HERE}/README.md", text)
     finally: shutil.rmtree(out)
 
 
-main()
+if __name__ == "__main__": main()
