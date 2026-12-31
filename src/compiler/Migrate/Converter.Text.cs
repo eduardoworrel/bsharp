@@ -167,19 +167,17 @@ internal sealed partial class Converter
         base.VisitElementAccessExpression(n);
     }
 
-    /// <summary>C# works out the place on the left before the value on the right, and B# after.</summary>
+    /// <summary>A call that finds the place on the left may run after the value is read.</summary>
     private void Order(AssignmentExpressionSyntax n)
     {
-        bool plain = n.IsKind(SyntaxKind.SimpleAssignmentExpression);
-        if (plain && Shapes.Bare(n.Left) is IdentifierNameSyntax) return;
+        if (Shapes.Bare(n.Left) is IdentifierNameSyntax) return;
         var (left, right) = (Of(n.Left), Of(n.Right));
-        if (left.Written.Overlaps(right.Read) || right.Written.Overlaps(left.Read) || left.Calls && (right.Calls || right.Read.Any(s => s is IFieldSymbol or IPropertySymbol)) || right.Changes && left.Read.Any(s => s is IFieldSymbol or IPropertySymbol && (!plain || Index(s))))
-            Check("order-of-work", n, "B# works out the right side before the place on the left, and C# after it: here that can change the result", "keep the left index, or the value, in a variable first");
+        if (left.Calls && !right.Calls && right.Written.Count == 0 && right.Read.Any(s => s is IFieldSymbol or IPropertySymbol))
+            Check("order-of-work", n, "C# makes the call on the left before it reads the value on the right, and B# may do it after: if the call changes what is read, the result is another", "keep the value, or what the call gives, in a variable first");
 
-        bool Index(ISymbol s) => n.Left.DescendantNodes().OfType<BracketedArgumentListSyntax>().SelectMany(a => a.DescendantNodes().OfType<SimpleNameSyntax>()).Any(x => SymbolEqualityComparer.Default.Equals(Symbol(x), s));
-        (HashSet<ISymbol> Read, HashSet<ISymbol> Written, bool Calls, bool Changes) Of(ExpressionSyntax e)
+        (HashSet<ISymbol> Read, HashSet<ISymbol> Written, bool Calls) Of(ExpressionSyntax e)
         {
-            var (read, written, calls, changes) = (new HashSet<ISymbol>(SymbolEqualityComparer.Default), new HashSet<ISymbol>(SymbolEqualityComparer.Default), false, false);
+            var (read, written, calls) = (new HashSet<ISymbol>(SymbolEqualityComparer.Default), new HashSet<ISymbol>(SymbolEqualityComparer.Default), false);
             foreach (var x in e.DescendantNodesAndSelf(x => x is not AnonymousFunctionExpressionSyntax))
                 switch (x)
                 {
@@ -190,10 +188,9 @@ internal sealed partial class Converter
                     case ArgumentSyntax { RefKindKeyword.RawKind: not 0 } r: Write(r.Expression); break;
                     case InvocationExpressionSyntax i when Symbol(i) is IMethodSymbol m && (Shapes.InSource(m) || m.MethodKind == MethodKind.DelegateInvoke || Library.IsMut(m) || Shapes.Full(m.ContainingType) == "System.Console"):
                         calls = true;
-                        changes |= m.MethodKind == MethodKind.DelegateInvoke || facts.Mutates(m) || m.Parameters.Any(facts.Mut);
                         break;
                 }
-            return (read, written, calls, changes);
+            return (read, written, calls);
             void Write(ExpressionSyntax place) { if (Symbol(place) is { } s) written.Add(s); }
         }
     }

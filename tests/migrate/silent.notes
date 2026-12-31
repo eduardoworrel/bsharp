@@ -21,12 +21,10 @@ silent.cs:23: decide: `row` stands here for a place that belongs to somebody els
   help: use another variable for the new value
 silent.cs:25: decide: `y` stands here for a place that belongs to somebody else, and this would put another value in that place; in C# only the variable changes
   help: use another variable for the new value
-silent.cs:27: check: B# works out the right side before the place on the left, and C# after it: here that can change the result
-  help: keep the left index, or the value, in a variable first
 silent.cs:28: check: B# writes `5400s`, and C# writes `01:30:00`
 silent.cs:28: check: the format `P0` depends on the language of the machine in C#; B# always writes `25.6%`, without a space
 silent.cs:30: check: `true` and `false` are written in lower case; C# writes `True` and `False`
 silent.cs:31: check: `true` and `false` are written in lower case; C# writes `True` and `False`
 check: 4 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
 
-0 of 2 functions ready, 13 decisions to make, 5 places to check. The result does not compile until the decisions are made.
+0 of 2 functions ready, 13 decisions to make, 4 places to check. The result does not compile until the decisions are made.
