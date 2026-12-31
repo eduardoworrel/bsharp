@@ -176,3 +176,14 @@ test "string.Format takes formats"
     Assert.Equal("00FF|    2.35|1,000", string.Format("{0:X4}|{1,8:F2}|{2:N0}", 255, 2.346, 1000));
     Assert.Equal("2026-12-30 1.5", string.Format("{0:yyyy-MM-dd} {1:0.0}", new DateTime(2026, 12, 30), 1.50m));
 }
+
+test "functions of float"
+{
+    Assert.Equal(1.4142135f, MathF.Sqrt(2f));
+    Assert.Equal(2f, MathF.Round(2.5f));
+    Assert.Equal(3f, MathF.Round(2.5f, MidpointRounding.AwayFromZero));
+    Assert.Equal(-3f, MathF.Floor(-2.5f));
+    Assert.Equal(1024f, MathF.Pow(2f, 10f));
+    Assert.True(MathF.Abs(MathF.Sin(MathF.PI)) < 1e-6f);
+    Assert.Equal(-1, MathF.Sign(-0.5f));
+}

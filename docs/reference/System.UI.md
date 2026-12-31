@@ -64,6 +64,8 @@ class AppTester<[Owned] M>
     mut void Reply(int status, string body);
     /// Clicks the control with this text or key. Fails the test if there is none that can be used.
     mut void Click(string name);
+    /// Takes an element with the pointer and leaves it on another. Both are known by key, text or title.
+    mut void Drag(string name, string onto);
     bool Has(string name);
     /// Key or text of the element that has the keyboard; empty when none has.
     string Focused();
@@ -401,6 +403,8 @@ class Node
     int Message;
     int Change;
     int Submit;
+    int Drag;
+    int Drop;
     int X;
     int Y;
     int W;
@@ -436,6 +440,23 @@ enum NodeKind
 
 ```csharp
 delegate M NumberMessage<M>(double value);
+```
+
+## PageModule
+
+A program without an interface of its own, for a page that draws by itself: its scripts call the program and read what
+it holds. Build it with `--web`; the page loads it with `load` of `module.js`, also inside a worker.
+
+```csharp
+interface PageModule
+{
+    /// What a script asked for with `call(name, ...numbers)`. The script gets the result.
+    mut double Call(string name, double[] numbers);
+    /// What `numbers()` gives to the script, without a copy.
+    float[] Numbers { get; }
+    /// Keeps the program ready for the scripts. It does not return.
+    static void Run(move PageModule module);
+}
 ```
 
 ## Painter
@@ -880,6 +901,10 @@ struct Ui<[Owned] M>
     mut void TextArea(string key, string value, move TextMessage<M> change, string placeholder = "", Style style = default, int rows = 5);
     /// Sent when Enter is pressed in the input declared just before.
     mut void OnEnter(move M message);
+    /// Lets the pointer pick up the container that is being described, and tells the app when that begins.
+    mut void OnDrag(move M message);
+    /// Lets what was picked up be left on the container that is being described. The app knows what it was from `OnDrag`.
+    mut void OnDrop(move M message);
     mut void Slider(string key, double value, double min, double max, move NumberMessage<M> change, double step = 0.0, Style style = default);
     /// Columns of text with a header. `widths` are shares of the room.
     mut void Table(string[] header, int[] widths, List<string[]> rows);
