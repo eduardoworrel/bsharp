@@ -1,0 +1,35 @@
+// A `catch` of a class takes the errors of the classes derived from it; `throw;` and a `when` that says no send the error on as it was raised.
+class ArgE : Exception { public ArgE(move string m) : base(move m) { } }
+class NegE : ArgE { public NegE(move string m) : base(move m) { } }
+class OthE : Exception { public OthE(move string m) : base(move m) { } }
+static int F(int x) fails NegE { if (x < 0) fail new NegE("neg"); return x; }
+static int H(int x) fails NegE, OthE { if (x < 0) fail new NegE("neg"); if (x == 0) fail new OthE("zero"); return x; }
+static int Up(int x) fails ArgE { if (x == 0) fail new ArgE("arg"); return F(x)?; }
+static int Any(int x) fails Exception => H(x)?;
+static int Same(int x) fails NegE, OthE { try { return H(x)?; } catch (Exception e) { Console.WriteLine($"log {e.Message}"); throw; } }
+static int Bare(int x) fails NegE, OthE { try { return H(x)?; } catch { Console.WriteLine("bare"); throw; } finally { Console.WriteLine("fin"); } }
+static string When(int x) { try { return $"{H(x)?}"; } catch (ArgE e) when (e.Message == "zero") { return "no"; } catch (Exception e) when (e.Message.Length > 3) { return $"long {e.Message}"; } catch (NegE e) { return $"neg {e.Message}"; } catch (OthE) { return "oth"; } }
+static string Down(int x) { try { return $"{Up(x)?}"; } catch (NegE e) { return $"neg {e.Message}"; } catch (ArgE e) { return $"arg {e.Message}"; } }
+static int Nest(int x) fails NegE { try { try { return Up(x)?; } catch (NegE) { Console.WriteLine("inner"); throw; } } catch (ArgE e) when (e is not NegE) { Console.WriteLine(e.Message); return 1; } catch (ArgE e) { fail new NegE($"again {e.Message}"); } }
+try { Console.WriteLine(F(-1)?); } catch (ArgE e) { Console.WriteLine($"arg {e.Message}"); }
+try { Console.WriteLine(H(0)?); } catch (ArgE e) { Console.WriteLine($"arg {e.Message}"); } catch (Exception e) { Console.WriteLine($"any {e.Message}"); }
+foreach (var x in new[] { -1, 0, 1 })
+{
+    Console.WriteLine(Up(x) is { IsOk: true } ? "ok" : "bad");
+    Console.WriteLine(Any(x) ?? 7);
+    Console.WriteLine(Same(x) ?? 8);
+    Console.WriteLine(Bare(x) ?? 9);
+    Console.WriteLine(When(x));
+    Console.WriteLine(Down(x));
+    { var r = Nest(x); if (r.IsOk) Console.WriteLine(r.Value); else Console.WriteLine(r.Error.Message); }
+    try { Same(x)?; } catch (NegE e) { Console.WriteLine($"still neg {e.Message}"); } catch (OthE e) { Console.WriteLine($"still oth {e.Message}"); }
+}
+// Several kinds of error in a plain `catch`, in a loop.
+class E1 : Exception { public E1(move string m) : base(move m) { } }
+class E2(int code) { public int Code => code; ~E2() { Console.WriteLine($"end {code}"); } }
+static int P(int x) fails E1, E2 { if (x < 0) fail new E1("neg"); if (x == 0) fail new E2(4); return x; }
+static int G(int x) fails E1, E2 { for (int i = 0; i < 3; i++) { try { return P(x + i)?; } catch when (i < 1) { Console.WriteLine($"retry {i}"); } catch { throw; } } return 9; }
+foreach (var x in new[] { -5, -1, 0, 1 }) try { Console.WriteLine(G(x)?); } catch (E1 e) { Console.WriteLine(e.Message); } catch (E2 e) { Console.WriteLine(e.Code); }
+static int Two(int x) fails E1, E2 { try { return P(x)?; } catch (E1 e) { try { P(0)?; } catch (E2 q) { Console.WriteLine(q.Code); } throw; } }
+Console.WriteLine(Two(-1) ?? 3);
+Console.WriteLine(Two(0) ?? 3);

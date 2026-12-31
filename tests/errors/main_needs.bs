@@ -1,0 +1,8 @@
+// Nobody calls the method where the program starts, so nobody can give it a service.
+static class Program
+{
+    static void Main() needs Clock //! BS2004
+    {
+        Console.WriteLine(Clock.Now().Year > 2000);
+    }
+}

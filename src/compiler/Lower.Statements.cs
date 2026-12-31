@@ -121,7 +121,7 @@ public sealed partial class Lowering
             int r = DeclareLocal(v.Symbol);
             Assign(LocalPlace(r), Operand.Of(mut ? Use.RefMut : Use.RefShare, place), true);
         }
-        else if (_cats.GetValueOrDefault(v.Symbol) == Cat.Place)
+        else if (_cats.GetValueOrDefault(v.Symbol) == Cat.Place && (!ty.IsCopy || ty.IsBorrow || ty.HoldsViews))
         {
             // Borrow: temporaries of the initialiser live until the end of the block.
             HoistTemps(() =>
@@ -143,14 +143,15 @@ public sealed partial class Lowering
     /// <summary>Temporaries created inside move to the block scope.</summary>
     private void HoistTemps(Action a)
     {
+        var target = _scopes.FindLast(s => !s.Temp) ?? Top;
+        int before = target.Items.Count;
         PushScope(temp: true);
         a();
         var items = Top.Items;
         _scopes.RemoveAt(_scopes.Count - 1);
-        var target = _scopes.FindLast(s => !s.Temp) ?? Top;
-        // Temporaries go before the variable itself, so they die after it.
+        // Temporaries go before the variable declared with them, so they die after it.
         int at = target.Items.Count;
-        if (at > 0 && target.Items[^1] is DropLocal { Local: var last } && _body.Locals[last].Kind == LocalKind.Var) at--;
+        if (at > before && target.Items[^1] is DropLocal { Local: var last } && _body.Locals[last].Kind == LocalKind.Var) at--;
         target.Items.InsertRange(at, items);
     }
 
@@ -196,7 +197,7 @@ public sealed partial class Lowering
     {
         PushScope(temp: true);
         Block t = NewBlock(), f = NewBlock(), end = c.WhenFalse is null ? f : NewBlock();
-        Condition(c.Condition, t, f);
+        Decide(c.Condition, t, f);
         _cur = t;
         Statement(c.WhenTrue);
         Goto(end);
@@ -238,7 +239,7 @@ public sealed partial class Lowering
         Goto(next); _cur = next;
         PushScope(); // pattern variables of the condition live for one iteration
         Block test = NewBlock();
-        Condition(w.Condition!, body, test, w.ConditionIsUntil);
+        Decide(w.Condition!, body, test, w.ConditionIsUntil);
         _cur = body;
         Statement(w.Body);
         RunCleanup(Top, false);
@@ -257,7 +258,7 @@ public sealed partial class Lowering
             Block head = NewBlock(), body = NewBlock(), done = NewBlock();
             Goto(head); _cur = head;
             PushScope();
-            if (f.Condition != null) Condition(f.Condition, body, done); else Goto(body);
+            if (f.Condition != null) Decide(f.Condition, body, done); else Goto(body);
             _cur = body;
             Statement(f.Body);
             RunCleanup(Top, false);
@@ -431,7 +432,7 @@ public sealed partial class Lowering
         if (t.Finally != null) Top.Items.Add(new Deferred(t.Finally, false));
         var end = NewBlock();
         PushScope(); // catch variables live here
-        var catches = new List<(ICatchClauseOperation, Block, int, Ty)>();
+        var catches = new List<Catching>();
         foreach (var c in t.Catches)
         {
             var ty = Ty.Of(c.ExceptionType);
@@ -441,24 +442,44 @@ public sealed partial class Lowering
                 v = NewLocal("$err", ty, LocalKind.Temp);
                 Top.Items.Add(new DropLocal(v));
             }
-            catches.Add((c, NewBlock(), v, ty));
+            bool goesOn = c.Filter != null || c.Syntax.DescendantNodes(n => n == c.Syntax || n is not CatchClauseSyntax).OfType<ThrowStatementSyntax>().Any(x => x.Expression is null);
+            catches.Add(new Catching(c, NewBlock(), v, ty, Top) { GoesOn = goesOn, Which = goesOn ? NewLocal("$which", Ty.I32, LocalKind.Temp) : -1 });
         }
         PushScope();
         Top.Catches = catches;
         Statement(t.Body);
         PopScope();
         Goto(end);
-        foreach (var (c, block, v, ty) in catches)
+        for (int k = 0; k < catches.Count; k++)
         {
-            _cur = block;
+            var caught = catches[k];
+            var c = caught.Clause;
+            _cur = caught.Block;
             PushScope();
-            if (v >= 0 && c.ExceptionDeclarationOrExpression is IVariableDeclaratorOperation d)
+            var error = caught.Var >= 0 ? LocalPlace(caught.Var) : null;
+            if (error != null && c.ExceptionDeclarationOrExpression is IVariableDeclaratorOperation d)
             {
                 _vars.Remove(d.Symbol);
-                int i = DeclareLocal(d.Symbol, ty);
-                Assign(LocalPlace(i), Operand.Of(Use.Move, LocalPlace(v)), true);
+                int i = DeclareLocal(d.Symbol, caught.Ty);
+                Assign(LocalPlace(i), Operand.Of(Use.Move, error), true);
+                error = LocalPlace(i);
+            }
+            _handling.Push((caught, error));
+            if (c.Filter != null)
+            {
+                Block yes = NewBlock(), no = NewBlock();
+                Decide(c.Filter, yes, no);
+                _cur = no;
+                // The clauses after this one are next.
+                PushScope();
+                Top.Catches = catches[(k + 1)..];
+                Rethrow(c.Filter);
+                _scopes.RemoveAt(_scopes.Count - 1);
+                Terminate(new TUnreachable());
+                _cur = yes;
             }
             Statement(c.Handler);
+            _handling.Pop();
             PopScope();
             Goto(end);
         }
@@ -471,6 +492,7 @@ public sealed partial class Lowering
 
     private void Fail(IThrowOperation t)
     {
+        if (t.Exception is null) { Rethrow(t); return; }
         var ty = Ty.Of(Unconverted(t.Exception!).Type);
         var e = Eval(Unconverted(t.Exception!), ty);
         Raise(e, t);
@@ -482,10 +504,35 @@ public sealed partial class Lowering
         return o;
     }
 
+    /// <summary>The error of the current `catch` goes on, as the type it had when it was raised.</summary>
+    private void Rethrow(IOperation at)
+    {
+        var (from, error) = _handling.Peek();
+        for (int i = 0; i < from.Arrived.Count; i++)
+        {
+            var (ty, kept) = from.Arrived[i];
+            Block? next = null;
+            if (i < from.Arrived.Count - 1)
+            {
+                var mine = NewBlock();
+                next = NewBlock();
+                Branch(Operand.Of(Use.Copy, Hold(new RBin("==", Operand.Of(Use.Copy, LocalPlace(from.Which)), Operand.Const(i, Ty.I32), Ty.I32, false, Ty.Bool))), mine, next);
+                _cur = mine;
+            }
+            if (kept >= 0) Raise(Take(LocalPlace(kept)), at);
+            else if (from.Ty == ty) Raise(Take(error!), at);
+            else if (from.Ty.Kind == TyKind.Sum && from.Ty.Cases.IndexOf(ty) is >= 0 and var c) Raise(Take(error!.Case(c, ty)), at);
+            else Raise(Take(Hold(new RCast(Take(error!), true, ty))), at);
+            if (next != null) { Terminate(new TUnreachable()); _cur = next; }
+        }
+        Terminate(new TUnreachable());
+        _cur = NewBlock();
+    }
+
     /// <summary>Takes the error to the nearest catch that accepts it, or to the function's Result.</summary>
     private void Raise(Operand error, IOperation at)
     {
-        if (error.Ty.Kind == TyKind.Sum && SplitsAcrossCatches(error.Ty))
+        if (error.Ty.Kind == TyKind.Sum && GoesSeparately(error.Ty))
         {
             var e = Hold(new RUse(error));
             for (int i = 0; i < error.Ty.Cases.Length; i++)
@@ -505,14 +552,25 @@ public sealed partial class Lowering
         for (int i = _scopes.Count - 1; i >= 0; i--)
         {
             if (_scopes[i].Catches is not { } cs) continue;
-            foreach (var (_, block, v, ty) in cs)
+            foreach (var c in cs)
             {
-                if (v >= 0 && !Accepts(ty, error.Ty)) continue;
-                if (v >= 0) Emit(LocalPlace(v), ErrorValue(error, ty));
+                var fits = c.Var < 0 ? Fit.Always : Fits(c.Ty, error.Ty);
+                if (fits == Fit.Never) continue;
+                Block? next = null;
+                if (fits == Fit.Sometimes)
+                {
+                    // What was raised is known as a base class of what is caught here: the object says what it is.
+                    if (error.Place is null || error.Use != Use.Move) error = Take(Hold(new RUse(error)));
+                    Block mine = NewBlock();
+                    next = NewBlock();
+                    Branch(Operand.Of(Use.Copy, Hold(new RIsType(Borrow(error.Place!), c.Ty))), mine, next);
+                    _cur = mine;
+                }
+                Land(c, error, fits);
                 CleanupTo(i, true);
-                Goto(block);
-                _cur = NewBlock();
-                return;
+                Goto(c.Block);
+                _cur = next ?? NewBlock();
+                if (next is null) return;
             }
         }
 
@@ -520,7 +578,7 @@ public sealed partial class Lowering
         if (ret.Kind == TyKind.Struct && ret.Def!.IsSystem("Result", 2))
         {
             var target = ret.Args[1];
-            if (!Accepts(target, error.Ty)) { Report("BS3001", at, error.Ty, OwnerName()); }
+            if (Fits(target, error.Ty) != Fit.Always) { Report("BS3001", at, error.Ty, OwnerName()); }
             else
             {
                 Emit(LocalPlace(0).Field("f_error", target), ErrorValue(error, target));
@@ -540,19 +598,52 @@ public sealed partial class Lowering
         _cur = NewBlock();
     }
 
-    /// <summary>No single catch takes the whole error, but one takes part of it.</summary>
-    private bool SplitsAcrossCatches(Ty error)
+    private void Land(Catching c, Operand error, Fit fits)
     {
-        for (int i = _scopes.Count - 1; i >= 0; i--)
+        if (c.GoesOn)
         {
-            if (_scopes[i].Catches is not { } cs) continue;
-            if (cs.Any(c => c.Var < 0 || Accepts(c.Ty, error))) return false;
-            if (cs.Any(c => error.Cases.Any(x => Accepts(c.Ty, x)))) return true;
+            int which = c.Arrived.FindIndex(a => a.Ty == error.Ty);
+            if (which < 0)
+            {
+                which = c.Arrived.Count;
+                int kept = c.Var >= 0 ? -1 : NewLocal("$err", error.Ty, LocalKind.Temp);
+                if (kept >= 0) c.Home.Items.Add(new DropLocal(kept));
+                c.Arrived.Add((error.Ty, kept));
+            }
+            Assign(LocalPlace(c.Which), Operand.Const(which, Ty.I32), true);
+            if (c.Arrived[which].Kept is >= 0 and var k) Emit(LocalPlace(k), new RUse(error));
         }
-        return false;
+        if (c.Var >= 0) Emit(LocalPlace(c.Var), fits == Fit.Sometimes ? new RCast(error, true, c.Ty) : ErrorValue(error, c.Ty));
     }
 
-    private bool IsRootFunction() => _parent is null && (_method.Name is "<Main>$" or "Main" && _method.IsStatic || _method.HasAttribute("testAttribute"));
+    /// <summary>The cases of the error do not all go to the same place in the same form.</summary>
+    private bool GoesSeparately(Ty error)
+    {
+        for (int i = _scopes.Count - 1; i >= 0; i--)
+            foreach (var c in _scopes[i].Catches ?? [])
+            {
+                if (c.Var < 0 || Accepts(c.Ty, error)) return false;
+                if (error.Cases.Any(x => Fits(c.Ty, x) != Fit.Never)) return true;
+            }
+        var ret = _body.ReturnTy;
+        return ret.Kind == TyKind.Struct && ret.Def!.IsSystem("Result", 2) && !Accepts(ret.Args[1], error) && error.Cases.All(x => Fits(ret.Args[1], x) == Fit.Always);
+    }
+
+    private enum Fit { Never, Sometimes, Always }
+
+    /// <summary>Whether an error of a type can be given as another: the same, one of its cases, or a class derived from either.</summary>
+    private static Fit Fits(Ty target, Ty error)
+    {
+        if (Accepts(target, error)) return Fit.Always;
+        if (target.Kind == TyKind.Sum) return target.Cases.Any(c => Inherits(error, c)) ? Fit.Always : Fit.Never;
+        return Inherits(error, target) ? Fit.Always : Inherits(target, error) ? Fit.Sometimes : Fit.Never;
+    }
+
+    private static bool Inherits(Ty derived, Ty from)
+    {
+        for (var t = derived.BaseClass; t != null; t = t.BaseClass) if (t == from) return true;
+        return false;
+    }
 
     private static bool Accepts(Ty target, Ty error) => target == error || target.Kind == TyKind.Sum && target.Cases.Contains(error)
         || target.Kind == TyKind.Sum && error.Kind == TyKind.Sum && error.Cases.All(c => target.Cases.Contains(c));
@@ -560,9 +651,14 @@ public sealed partial class Lowering
     private Rvalue ErrorValue(Operand error, Ty target)
     {
         if (target == error.Ty) return new RUse(error);
+        if (target.Kind != TyKind.Sum || error.Ty.Kind == TyKind.Sum) return new RCast(error, false, target);
         int c = target.Cases.IndexOf(error.Ty);
-        return c >= 0 ? new RSum(c, error, target) : new RCast(error, false, target);
+        if (c >= 0) return new RSum(c, error, target);
+        var up = target.Cases.First(x => Inherits(error.Ty, x));
+        return new RSum(target.Cases.IndexOf(up), Take(Hold(new RCast(error, false, up))), target);
     }
+
+    private bool IsRootFunction() => _parent is null && (_method.Name is "<Main>$" or "Main" && _method.IsStatic || _method.HasAttribute("testAttribute"));
 }
 
 internal static class Signature2

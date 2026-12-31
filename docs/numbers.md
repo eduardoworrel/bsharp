@@ -39,7 +39,7 @@ Formats do not depend on the machine: the point, the comma and the names of mont
 
 ## Math and bits
 
-`Math` has the functions of .NET for every number type that they make sense for, `decimal` included. `Min` and `Max` give NaN when either side is NaN. `System.Numerics.BitOperations` counts, rotates and finds bits.
+`Math` has the functions of .NET for every number type that they make sense for, `decimal` included, and `MathF` those of `float`. `Min` and `Max` give NaN when either side is NaN. `System.Numerics.BitOperations` counts, rotates and finds bits.
 
 ## Dates and lengths of time
 

@@ -48,4 +48,4 @@ A language server, a debugger and a VS Code extension are included. See [docs/ed
 
 ## User interfaces
 
-The same app runs in a terminal, in a native window and in a browser page through WebAssembly. See [docs/ui.md](docs/ui.md) and [examples/ui](examples/ui).
+The same app runs in a terminal, in a native window and in a browser page through WebAssembly. See [docs/ui.md](docs/ui.md) and [examples/ui](examples/ui). [demos](demos/README.md) has two pages to try: a board of cards, and a particle simulation in B# and C# side by side.

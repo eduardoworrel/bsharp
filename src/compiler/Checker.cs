@@ -596,7 +596,7 @@ public sealed class Checker
         var path = Path(d.Place);
         if (_s.Moved.ContainsKey(path)) return;
         Ends(d.Place);
-        if (RunsUserCode(d.Place.Ty)) Read(d.Place);
+        if (RunsUserCode(d.Place.Ty)) Read(d.Place, dropping: true); // the parts that moved out are not dropped here
     }
 
     private void Dead(int l)
@@ -772,12 +772,13 @@ public sealed class Checker
 
     private readonly Dictionary<string, string> _names = [];
 
-    private void Read(Place p, bool writing = false)
+    private void Read(Place p, bool writing = false, bool dropping = false)
     {
         if (!_reporting || p.Static != null) return;
         var path = Path(p);
-        foreach (var (k, at) in _s.Moved)
-            if (Overlap(k, path)) { ReportMoved(p, at); return; }
+        if (!dropping)
+            foreach (var (k, at) in _s.Moved)
+                if (Overlap(k, path)) { ReportMoved(p, at); return; }
         foreach (var (loan, holder) in Active(p.Local))
         {
             if (holder == p.Local || !(writing || loan.Mut) || !Overlap(loan.Path, path)) continue;

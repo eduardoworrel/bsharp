@@ -47,6 +47,7 @@ public static class Msg
         ["BS2001"] = ("`{0}` needs service `{1}`, which `{2}` does not declare", "add `needs {1}` to the signature or use `provide`"),
         ["BS2002"] = ("`{0}` does not implement any service", null),
         ["BS2003"] = ("`{0}` declares `needs {1}`, which `{2}` does not", "whoever calls `{2}` has no `{1}` to give: add `needs {1}` there, or make the object with what it uses"),
+        ["BS2004"] = ("the program starts at `{0}`, so nobody can give it `{1}`", "drop `needs {1}` and give the service inside, with `provide`"),
         ["BS3001"] = ("error `{0}` is not listed in `fails` of `{1}`", "add `fails {0}` or handle it with `??`, `catch` or `switch`"),
         ["BS3002"] = ("this result may be an error and is being ignored", "use `?` to propagate it or `??` to supply a value"),
         ["BS3003"] = ("`?` only works on Option and Result", null),

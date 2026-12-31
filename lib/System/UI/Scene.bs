@@ -38,6 +38,12 @@ internal sealed class Scene
     private ulong _pressed;
     private bool _reveal;
     private bool _dragging;
+    // An element that the pointer took, where, and where it would be left.
+    private ulong _held;
+    private int _heldX;
+    private int _heldY;
+    private bool _lifted;
+    private ulong _over;
     /// Text that an input method is still building. It shows in the focused field but is not part of its text.
     private Composition _composition;
 
@@ -46,6 +52,9 @@ internal sealed class Scene
     public int Focused => _tree.Find(_focus);
     public int Hovered => _tree.Find(_hover);
     public int Pressed => _tree.Find(_pressed);
+    /// The element being carried, or -1, and the one that would receive it.
+    public int Lifted => _lifted ? _tree.Find(_held) : -1;
+    public int DropTarget => _lifted ? _tree.Find(_over) : -1;
     public bool HasActions => !_actions.IsEmpty;
     public mut UiAction TakeAction() => _actions.RemoveAt(0);
 
@@ -339,6 +348,8 @@ internal sealed class Scene
             {
                 int f = Focused;
                 if (_dragging && f >= 0) { Drag(m, f, p, true); return true; }
+                if (_held != 0 && Carry(m, hit, p)) return true;
+                if (_lifted) return false;
                 ulong over = target < 0 ? 0UL : _tree.Nodes[target].Id;
                 if (over == _hover) return false;
                 _hover = over;
@@ -346,6 +357,12 @@ internal sealed class Scene
             }
             case PointerKind.Down:
                 if (p.Button != PointerButton.Left) return false;
+                int taken = hit;
+                while (taken >= 0 && _tree.Nodes[taken].Drag < 0) taken = _tree.Nodes[taken].Parent;
+                if (target >= 0 && (_tree.Nodes[target].IsEditor || _tree.Nodes[target].Kind == NodeKind.Slider)) taken = -1;
+                _held = taken < 0 ? 0UL : _tree.Nodes[taken].Id;
+                _heldX = p.X;
+                _heldY = p.Y;
                 if (target < 0) return false;
                 SetFocus(target);
                 _pressed = _tree.Nodes[target].Id;
@@ -358,10 +375,47 @@ internal sealed class Scene
                 _pressed = 0;
                 bool dragged = _dragging;
                 _dragging = false;
+                _held = 0;
+                if (_lifted)
+                {
+                    int place = Receiver(hit);
+                    if (place >= 0) _actions.Add(UiAction.Press(_tree.Nodes[place].Drop));
+                    _lifted = false;
+                    _over = 0;
+                    return true;
+                }
                 if (was != 0 && !dragged && target >= 0 && _tree.Nodes[target].Id == was) Activate(target);
                 return was != 0;
             }
         }
+    }
+
+    private int Receiver(int hit)
+    {
+        int i = hit;
+        while (i >= 0 && _tree.Nodes[i].Drop < 0) i = _tree.Nodes[i].Parent;
+        return i;
+    }
+
+    /// Moves what the pointer took. It only leaves its place after a clear movement, so that a click stays a click.
+    private mut bool Carry(TextMetrics m, int hit, Pointer p)
+    {
+        bool begins = !_lifted && (Math.Abs(p.X - _heldX) >= m.UnitX || Math.Abs(p.Y - _heldY) >= m.UnitY);
+        if (begins)
+        {
+            int i = _tree.Find(_held);
+            if (i < 0 || _tree.Nodes[i].Drag < 0) { _held = 0; return false; }
+            _lifted = true;
+            _pressed = 0;
+            _hover = 0;
+            _actions.Add(UiAction.Press(_tree.Nodes[i].Drag));
+        }
+        if (!_lifted) return false;
+        int place = Receiver(hit);
+        ulong over = place < 0 ? 0UL : _tree.Nodes[place].Id;
+        bool changed = begins || over != _over;
+        _over = over;
+        return changed;
     }
 
     private mut void Drag(TextMetrics m, int i, Pointer p, bool extend)
