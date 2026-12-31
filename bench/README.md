@@ -12,7 +12,7 @@ It needs the .NET 10 SDK with ahead-of-time compilation, `clang`, and a Blood co
 
 <!-- results -->
 
-Measured on 2026-12-31, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 processors, 9 runs. B# 5087637, clang version 18.1.3 (1ubuntu1), .NET 10.0.116, Blood 0.0.28.
+Measured on 2026-12-31, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 processors, 9 runs. B# 5c215c2, clang version 18.1.3 (1ubuntu1), .NET 10.0.116, Blood 0.0.28.
 
 Median time of a whole run, in ms:
 
