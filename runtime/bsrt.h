@@ -195,6 +195,7 @@ static inline bool bs_same_bytes(const char* a, const char* b, size_t n) {
 }
 static inline bool bs_string_equal(bs_str a, bs_str b) { return a.len == b.len && !a.p == !b.p && (a.p == b.p || bs_same_bytes(a.p, b.p, (size_t)a.len)); }
 uint64_t bs_string_hash(bs_str s);
+uint64_t bs_bytes_hash(const void* bytes, int64_t n);
 int32_t bs_plain_end(bs_str s, int32_t start);
 int32_t bs_quoted_end(bs_str s, int32_t start, bs_str wanted);
 int32_t bs_read_double(bs_str s, int32_t start, double* v);

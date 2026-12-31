@@ -514,6 +514,9 @@ public sealed partial class CGen
         return m is null || m.Def.IsExtern || m.Def.IsImplicitlyDeclared ? null : m;
     }
 
+    /// <summary>Two values are the same exactly when their bytes are, so an array of them is compared and hashed as a block. Not true of a `double`.</summary>
+    private static bool IsBits(Ty t) => t.Kind is TyKind.Int or TyKind.Char or TyKind.Bool or TyKind.Enum;
+
     private string Equal(Ty t, string a, string b)
     {
         t = t.Bare;
@@ -530,6 +533,7 @@ public sealed partial class CGen
             string All(IEnumerable<(string Name, Ty Type)> fs, string x, string y) => "  return " + string.Join(" && ", fs.Select(f => Equal(f.Type, x + f.Name, y + f.Name)).DefaultIfEmpty("true")) + ";\n";
             switch (t.Kind)
             {
+                case TyKind.Array when IsBits(t.Elem!): return "  return a->len == b->len && !a->p == !b->p && (a->p == b->p || bs_same_bytes((const char*)a->p, (const char*)b->p, (size_t)a->len * sizeof *a->p));\n";
                 case TyKind.Array: return $"  if (a->len != b->len || !a->p != !b->p) return false;\n  for (int64_t i = 0; i < a->len; i++) if (!{Equal(t.Elem!, "a->p[i]", "b->p[i]")}) return false;\n  return true;\n";
                 case TyKind.Sum: return $"  if (a->tag != b->tag) return false;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: return {Equal(c, CaseAt(t, "(*a)", i), CaseAt(t, "(*b)", i))};\n"))}  }}\n  return true;\n";
                 case TyKind.Class:
@@ -556,6 +560,7 @@ public sealed partial class CGen
             string All(IEnumerable<(string Name, Ty Type)> fs, string x) => string.Concat(fs.Select(f => $"  h = bs_mix(h ^ {Hash(f.Type, x + f.Name)});\n"));
             string body = t.Kind switch
             {
+                TyKind.Array when IsBits(t.Elem!) => "  h = bs_bytes_hash(a->p, a->len * (int64_t)sizeof *a->p);\n",
                 TyKind.Array => $"  for (int64_t i = 0; i < a->len; i++) h = bs_mix(h ^ {Hash(t.Elem!, "a->p[i]")});\n",
                 TyKind.Sum => $"  h = bs_mix((uint64_t)a->tag + 1);\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => $"    case {i}: h ^= {Hash(c, CaseAt(t, "(*a)", i))}; break;\n"))}  }}\n",
                 TyKind.Class => t.Def!.IsRecord || t.Derives("Eq") ? All(Fields(t), $"(({ObjectStruct(t)}*)*a)->") : "  h = bs_mix((uint64_t)(uintptr_t)*a);\n",
