@@ -45,6 +45,10 @@ public static unsafe class Raw
     public static extern void Drop<T>(T* p);
     public static extern void Move<T>(T* to, T* from, long count);
     public static extern bool NeedsDrop<T>();
+    /// Copying the bits makes another value, and nothing is freed.
+    public static extern bool IsCopy<T>();
+    /// Two values that compare as equal are the same in everything: whole numbers, characters and `bool`, but not `0.0` and `-0.0`.
+    public static extern bool EqualIsSame<T>();
     public static extern T* AddressOf<T>(mut T place);
     public static extern long SizeOf<T>();
     /// The number behind the enum value at `p`, and the value with a number.

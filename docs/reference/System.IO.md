@@ -16,6 +16,8 @@ class ByteBuffer
     mut int Reserve(int count);
     /// Appends what one read of the stream gives and returns how many bytes that was; 0 is the end.
     mut int Fill<[Owned] S>(mut S from, int room = 16384) fails IoError where S : Stream;
+    /// Counts as data the `count` bytes that the caller wrote in `Data`, after the first `Length`.
+    mut void Advance(int count);
     mut void Add(byte value);
     mut void Add(byte[] data);
     mut void Add(byte[] data, int offset, int count);

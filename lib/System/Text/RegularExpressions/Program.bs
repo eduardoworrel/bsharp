@@ -44,11 +44,29 @@ internal sealed class Program
     internal string Prefix = "";
     /// Text every match contains somewhere, or empty when nothing better than `Prefix` is known.
     internal string Within = "";
-    /// Bytes a match can start with. Null when it can be empty or start with anything.
-    internal bool[]? First;
+    // The first `_window` bytes of a match: bit N of `_allowed[b]` says that `b` can be byte N of it. 0 when a match can be empty.
+    private int _window;
+    private byte[] _allowed = [];
+    // How far to move when the last byte of the window is this one: to the nearest place where the pattern allows it.
+    private byte[] _skip = [];
     /// Shortest and longest text of each look-behind, in characters, by the step that starts it.
     internal Dictionary<int, (int Min, int Max)> Widths = new();
     private int _marks;
+    // Writes sequences from the last item to the first, for the automaton that goes back from the end of a match.
+    private readonly bool _backwards;
+    /// The same pattern backwards, when automata can run it.
+    internal Program? Reverse;
+    private readonly Spare _any = new();
+    private readonly Spare _ends = new();
+    private readonly Spare _starts = new();
+
+    private Program(Node tree, PatternParser parser, List<CharSet> sets)
+    {
+        Sets = sets.Clone();
+        _backwards = true;
+        Write(tree, parser);
+        Emit(Op.Match, 0, 0);
+    }
 
     internal Program(Node tree, mut PatternParser parser)
     {
@@ -61,7 +79,9 @@ internal sealed class Program
         Emit(Op.Match, 0, 0);
         Slots = _marks;
         FindPrefix();
-        if (Prefix.Length == 0) FindFirst();
+        if (Prefix.Length == 0) FindWindow();
+        // `\G` depends on where the search began, which the states do not know.
+        if (!Backtracks && !TooLarge && !Steps.Iter().Any(static s => s.Op == Op.At && s.A == (int)Edge.SearchStart)) Reverse = new Program(tree, parser, Sets);
         var run = new StringBuilder();
         AddWithin(tree, mut run);
         KeepLonger(mut run);
@@ -69,6 +89,59 @@ internal sealed class Program
     }
 
     internal bool TooLarge => Steps.Count > MaxSteps;
+
+    // ---- searching without groups ----
+
+    /// Whether `Candidate` can pass over a part of the text.
+    internal bool Skips => _window > 0 || Prefix.Length > 0;
+
+    /// First position from `at` where a match could start, or -1.
+    internal unsafe int Candidate(string text, int at)
+    {
+        if (Prefix.Length > 0) return StringOps.IndexOf(text, Prefix, at);
+        if (_window == 0) return at;
+        byte* bytes = StringOps.Data(Utf8.View(text));
+        byte* skip = StringOps.Data(_skip);
+        byte* allowed = StringOps.Data(_allowed);
+        // The last byte of the window.
+        int last = _window - 1;
+        byte* p = bytes + at + last;
+        byte* end = bytes + text.Length;
+        while (p < end)
+        {
+            byte n = skip[(int)*p];
+            if (n != 0) { p += n; continue; }
+            int k = last;
+            while (k > 0 && ((int)allowed[(int)*(p - k)] >> (last - k) & 1) != 0) k--;
+            if (k == 0) return (int)(p - bytes) - last;
+            p++;
+        }
+        return -1;
+    }
+
+    /// Where a search for any match stopped, `Automaton.None`, or `Automaton.Unknown` when only a matcher can tell.
+    internal unsafe int FindAny(string text)
+    {
+        if (Reverse == null) return Automaton.Unknown;
+        Automaton* machine = _any.Take(Search.Any);
+        int end = (*machine).Forward(this, text, 0);
+        _any.Return(machine);
+        return end;
+    }
+
+    /// Start and end of the first match from a position on. The start is `None` when there is none and `Unknown` when only a matcher can tell.
+    internal unsafe (int Start, int End) FindSpan(string text, int from)
+    {
+        if (Reverse is not { } reverse) return (Automaton.Unknown, 0);
+        Automaton* machine = _ends.Take(Search.End);
+        int end = (*machine).Forward(this, text, from);
+        _ends.Return(machine);
+        if (end < 0) return (end, 0);
+        machine = _starts.Take(Search.Start);
+        int start = (*machine).Backward(reverse, text, from, end);
+        _starts.Return(machine);
+        return (start, end);
+    }
 
     private static bool NeedsBacktracking(Node node) => node switch
     {
@@ -97,7 +170,9 @@ internal sealed class Program
             case Node.Set(var set): Emit(Op.Set, set, 0); break;
             case Node.At(var edge): Emit(Op.At, (int)edge, 0); break;
             case Node.Again(var reference, var fold): Emit(Op.Again, parser.ReferencedGroup(reference), fold ? 1 : 0); break;
-            case Node.Cat(var items): foreach (var item in items) Write(item, parser); break;
+            case Node.Cat(var items):
+                for (int i = 0; i < items.Count; i++) Write(items[_backwards ? items.Count - 1 - i : i], parser);
+                break;
             case Node.Alt(var items):
                 var ends = new List<int>();
                 for (int i = 0; i < items.Count; i++)
@@ -120,6 +195,7 @@ internal sealed class Program
                     Emit(Op.Close, index, began);
                     break;
                 }
+                if (_backwards) { Write(inner, parser); break; }
                 Emit(Op.Save, index * 2, 0);
                 Write(inner, parser);
                 Emit(Op.Save, index * 2 + 1, 0);
@@ -226,35 +302,64 @@ internal sealed class Program
         run.Clear();
     }
 
-    private mut void FindFirst()
+    /// Which bytes can come first, second and so on in a match, while every way through the pattern still needs more.
+    private mut void FindWindow()
     {
         if (TooLarge) return;
-        var first = new bool[256];
-        var seen = new bool[Steps.Count];
-        var todo = new List<int> { 0 };
-        while (todo.Pop() is Some(var at))
+        var allowed = new byte[256];
+        int size = 0;
+        var seen = new int[Steps.Count + 1];
+        var now = new List<int> { 0 };
+        while (size < 8)
         {
-            if (seen[at]) continue;
-            seen[at] = true;
-            var step = Steps[at];
-            switch (step.Op)
+            int bit = 1 << size;
+            bool wide = false;
+            var next = new List<int>();
+            while (now.Pop() is Some(var at))
             {
-                case Op.Letter: first[LeadByte(step.A)] = true; break;
-                case Op.FoldLetter:
-                    for (int c = 0; c < 128; c++) if (CharSet.Fold(c) == step.A) first[c] = true;
-                    for (int c = 128; c < 256; c++) first[c] = true;
-                    break;
-                case Op.Set:
-                    for (int c = 0; c < 128; c++) if (Sets[step.A].Contains(c)) first[c] = true;
-                    for (int c = 128; c < 256; c++) first[c] = true;
-                    break;
-                case Op.Split: todo.Add(step.A); todo.Add(step.B); break;
-                case Op.Jump: todo.Add(step.A); break;
-                case Op.Save or Op.At or Op.Mark or Op.Close: todo.Add(at + 1); break;
-                default: return;
+                if (seen[at] == size + 1) continue;
+                seen[at] = size + 1;
+                var step = Steps[at];
+                switch (step.Op)
+                {
+                    case Op.Letter:
+                        allowed[LeadByte(step.A)] |= (byte)bit;
+                        wide |= step.A >= 128;
+                        next.Add(at + 1);
+                        break;
+                    case Op.FoldLetter or Op.Set:
+                        for (int c = 0; c < 128; c++) if (step.Op == Op.Set ? Sets[step.A].Contains(c) : CharSet.Fold(c) == step.A) allowed[c] |= (byte)bit;
+                        // Some letters of other alphabets are a `k`, an `s` or an `i` without case.
+                        if (step.Op == Op.Set ? Sets[step.A].OnlyAscii : step.A < 128 && step.A != 'k' && step.A != 's' && step.A != 'i') { next.Add(at + 1); break; }
+                        for (int c = 128; c < 256; c++) allowed[c] |= (byte)bit;
+                        wide = true;
+                        break;
+                    case Op.Split: now.Add(step.A); now.Add(step.B); break;
+                    case Op.Jump: now.Add(step.A); break;
+                    case Op.Save or Op.At or Op.Mark or Op.Close: now.Add(at + 1); break;
+                    default: Look(move allowed, size); return;
+                }
             }
+            size++;
+            // The next character begins at a byte that depends on this one.
+            if (wide) break;
+            now = move next;
         }
-        First = move first;
+        Look(move allowed, size);
+    }
+
+    private mut void Look(move byte[] allowed, int size)
+    {
+        if (size == 0) return;
+        _window = size;
+        _skip = new byte[256];
+        for (int c = 0; c < 256; c++)
+        {
+            int n = 0;
+            while (n < size && ((int)allowed[c] >> (size - 1 - n) & 1) == 0) n++;
+            _skip[c] = (byte)n;
+        }
+        _allowed = move allowed;
     }
     private static int LeadByte(int c) => c < 0x80 ? c : c < 0x800 ? 0xc0 | c >> 6 : c < 0x10000 ? 0xe0 | c >> 12 : 0xf0 | c >> 18;
 }

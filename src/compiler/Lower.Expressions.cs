@@ -38,7 +38,7 @@ public sealed partial class Lowering
         IDeclarationExpressionOperation d => IsPlace(d.Expression),
         IConversionOperation c => (PassThrough(c) || Unrefines(c)) && IsPlace(c.Operand),
         IDiscardOperation or IConditionalOperation { IsRef: true } => true,
-        _ => op.Kind == OperationKind.None && (op.ChildOperations.Count == 1 || op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2), // *p, p[i]
+        _ => op.Kind == OperationKind.None && (op.ChildOperations.Count == 1 && op.ChildOperations.First().Type is IPointerTypeSymbol || op.Syntax is ElementAccessExpressionSyntax && op.ChildOperations.Count == 2), // *p, p[i]
     };
 
     /// <summary>A refined text or list as its base type: it is the value inside, with the same owner.</summary>

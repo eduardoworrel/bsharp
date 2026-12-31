@@ -14,6 +14,8 @@ public shareable service Network
     Connection Connect(EndPoint to, TimeSpan? timeout) fails IoError;
     Listener Listen(EndPoint at, int backlog) fails IoError;
     UdpSocket Bind(EndPoint at) fails IoError;
+    /// Waits for many connections of this network at once.
+    Selector Select() fails IoError;
 
     Listener Listen(EndPoint at) fails IoError => Listen(at, 511)?;
 
@@ -49,6 +51,44 @@ public abstract class Connection : Stream
     /// Small writes go out at once (the default) or are gathered.
     public virtual mut void SetNoDelay(bool on) fails IoError { }
     public virtual mut void SetKeepAlive(bool on) fails IoError { }
+    /// Reads what is already here, without waiting: -1 when nothing is, 0 at the end.
+    public virtual mut int ReadNow(mut byte[] buffer, int offset, int count) fails IoError => fail new IoError(IoErrorKind.Unsupported, "read without waiting from", Remote.ToString());
+    /// Writes what fits without waiting and returns how many bytes that was.
+    public virtual mut int WriteNow(byte[] data, int offset, int count) fails IoError => fail new IoError(IoErrorKind.Unsupported, "write without waiting to", Remote.ToString());
+}
+
+/// What can be done with a connection without waiting. At the end, or after a failure, `CanRead` is true and reading tells.
+public readonly struct Ready
+{
+    /// The number given to `Selector.Add`.
+    public readonly long Key;
+    public readonly bool CanRead;
+    public readonly bool CanWrite;
+    public Ready(long key, bool canRead, bool canWrite) { Key = key; CanRead = canRead; CanWrite = canWrite; }
+}
+
+/// Waits for many connections at once, so that one task can serve them all with `ReadNow` and `WriteNow`.
+/// A connection that is closed leaves by itself.
+public abstract class Selector
+{
+    /// Starts telling when the connection has something to read. `key`, zero or more, says which one it is.
+    public abstract mut void Add(Connection connection, long key) fails IoError;
+    /// Changes what to tell about: something to read, room to write, both or none.
+    /// Ask for room only while something is waiting to go out, because there almost always is.
+    public abstract mut void Watch(Connection connection, long key, bool reads, bool writes) fails IoError;
+    public abstract mut void Remove(Connection connection) fails IoError;
+    /// Waits until something can be done and puts it in `ready`, which is emptied first.
+    /// `ready` is left empty when the time ran out or a `Waker` ended the wait.
+    public abstract mut void Wait(mut List<Ready> ready, TimeSpan? timeout = null) fails IoError;
+    /// Lets other tasks end the wait.
+    public abstract Waker Waker();
+}
+
+[Shareable]
+public abstract class Waker
+{
+    /// Ends the wait that is going on, or the next one. Several calls may end only one.
+    public abstract void Wake();
 }
 
 [Shareable]
@@ -127,6 +167,7 @@ public layer HostNetwork : Network
         if (s < 0) Sys.Check(s, "bind to", at.ToString())?;
         return new HostUdpSocket(s);
     }
+    public Selector Select() fails IoError => new HostSelector(Sys.Check(NetNative.SelectorNew(), "wait for connections", "")?);
 }
 
 internal sealed class HostConnection : Connection
@@ -160,6 +201,59 @@ internal sealed class HostConnection : Connection
     public override mut void CloseWrite() fails IoError { Check(NetNative.ShutdownWrite(Handle), "close")?; }
     public override mut void SetNoDelay(bool on) fails IoError { Check(NetNative.Option(Handle, 0, on ? 1 : 0), "configure")?; }
     public override mut void SetKeepAlive(bool on) fails IoError { Check(NetNative.Option(Handle, 1, on ? 1 : 0), "configure")?; }
+    public override mut int ReadNow(mut byte[] buffer, int offset, int count) fails IoError
+    {
+        long n = NetNative.ReceiveNow(Handle, mut buffer, offset, count);
+        if (n < -1L) Check(n, "read from")?;
+        return (int)n;
+    }
+    public override mut int WriteNow(byte[] data, int offset, int count) fails IoError
+    {
+        long n = NetNative.SendNow(Handle, data, offset, count);
+        if (n < -1L) Check(n, "write to")?;
+        return n < 0L ? 0 : (int)n;
+    }
+    internal long Socket => Handle;
+}
+
+[Shareable]
+internal sealed class SelectorHandle
+{
+    public readonly long Value;
+    public SelectorHandle(long value) { Value = value; }
+    ~SelectorHandle() { NetNative.SelectorFree(Value); }
+}
+
+internal sealed class HostSelector : Selector
+{
+    private readonly Shared<SelectorHandle> _handle;
+    private long[] _found = new long[256];
+    internal HostSelector(long handle) { _handle = new Shared<SelectorHandle>(new SelectorHandle(handle)); }
+
+    private void Set(Connection connection, long key, int events) fails IoError
+    {
+        if (key < 0L || key > long.MaxValue / 4L) Rt.Panic($"{key} cannot be the key of a connection");
+        if (connection is HostConnection c) Sys.Check(NetNative.SelectorWatch(_handle.Value.Value, c.Socket, key, events), "watch", "")?;
+        else fail new IoError(IoErrorKind.Unsupported, "watch", connection.Remote.ToString());
+    }
+    public override mut void Add(Connection connection, long key) fails IoError => Set(connection, key, 1)?;
+    public override mut void Watch(Connection connection, long key, bool reads, bool writes) fails IoError => Set(connection, key, (reads ? 1 : 0) | (writes ? 2 : 0))?;
+    public override mut void Remove(Connection connection) fails IoError => Set(connection, 0L, 0)?;
+    public override mut void Wait(mut List<Ready> ready, TimeSpan? timeout = null) fails IoError
+    {
+        ready.Clear();
+        int n = (int)Sys.Check(NetNative.SelectorWait(_handle.Value.Value, mut _found, Sys.Deadline(timeout)), "wait for connections", "")?;
+        for (int i = 0; i < n; i++) ready.Add(new Ready(_found[i] >> 2, (_found[i] & 1L) != 0L, (_found[i] & 2L) != 0L));
+    }
+    public override Waker Waker() => new HostWaker(_handle.Share());
+}
+
+[Shareable]
+internal sealed class HostWaker : Waker
+{
+    private readonly Shared<SelectorHandle> _handle;
+    internal HostWaker(move Shared<SelectorHandle> handle) { _handle = move handle; }
+    public override void Wake() => NetNative.SelectorWake(_handle.Value.Value);
 }
 
 [Shareable]
@@ -206,6 +300,13 @@ internal static class NetNative
     [Native("bsio_socket_name")] internal static extern long Name(long socket, bool peer, mut IpAddress address, mut int port);
     [Native("bsio_recv")] internal static extern long Receive(long socket, mut byte[] buffer, long offset, long count, long deadline);
     [Native("bsio_send")] internal static extern long Send(long socket, byte[] data, long offset, long count, long deadline);
+    [Native("bsio_recv_now")] internal static extern long ReceiveNow(long socket, mut byte[] buffer, long offset, long count);
+    [Native("bsio_send_now")] internal static extern long SendNow(long socket, byte[] data, long offset, long count);
+    [Native("bsio_selector_new")] internal static extern long SelectorNew();
+    [Native("bsio_selector_free")] internal static extern void SelectorFree(long selector);
+    [Native("bsio_selector_wake")] internal static extern void SelectorWake(long selector);
+    [Native("bsio_selector_watch")] internal static extern long SelectorWatch(long selector, long socket, long key, int events);
+    [Native("bsio_selector_wait")] internal static extern long SelectorWait(long selector, mut long[] found, long deadline);
     [Native("bsio_shutdown_write")] internal static extern long ShutdownWrite(long socket);
     [Native("bsio_set_option")] internal static extern long Option(long socket, int option, int value);
     [Native("bsio_udp")] internal static extern long Udp(mut IpAddress address, int port);

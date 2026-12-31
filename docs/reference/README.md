@@ -12,7 +12,7 @@ Everything public in the base library, taken from the sources in `lib/` by `dotn
 | [System.Diagnostics](System.Diagnostics.md) | `Debug`, `ExitStatus`, `HostProcesses`, `Process`, `ProcessResult`, `ProcessStart`, `Processes`, `ScriptedProcesses`, `StreamMode` |
 | [System.IO](System.IO.md) | `ByteBuffer`, `Directory`, `DirectoryEntry`, `File`, `FileInfo`, `FileKind`, `FileMode`, `FileStream`, `FileSystem`, `HostFileSystem`, `IoError`, `IoErrorKind`, `LineReader<S>`, `MemoryFileSystem`, `MemoryStream`, `Path`, `Stream` |
 | [System.Linq](System.Linq.md) | `Enumerable` |
-| [System.Net](System.Net.md) | `Connection`, `Datagram`, `EndPoint`, `HostNetwork`, `IpAddress`, `Listener`, `MemoryNetwork`, `Network`, `UdpSocket` |
+| [System.Net](System.Net.md) | `Connection`, `Datagram`, `EndPoint`, `HostNetwork`, `IpAddress`, `Listener`, `MemoryNetwork`, `Network`, `Ready`, `Selector`, `UdpSocket`, `Waker` |
 | [System.Net.Http](System.Net.Http.md) | `ApiError`, `BodyAttribute`, `BodySource`, `Cookie`, `DeleteAttribute`, `FallibleHandler<E>`, `FormData`, `GetAttribute`, `HeaderAttribute`, `Http`, `HttpApi`, `HttpApiServer<S>`, `HttpBody`, `HttpClient`, `HttpClientOptions`, `HttpHandler`, `HttpHeader`, `HttpHeaders`, `HttpOutput`, `HttpRequest`, `HttpResponse`, `HttpRouter`, `HttpServer`, `HttpServerOptions`, `HttpStatus`, `HttpStatusError`, `LoopbackHttp`, `PatchAttribute`, `PathPrefixAttribute`, `PostAttribute`, `PutAttribute`, `SameSite`, `Url` |
 | [System.Net.Security](System.Net.Security.md) | `ClientCertificates`, `TlsClient`, `TlsClientOptions`, `TlsConnection`, `TlsIdentity`, `TlsServer`, `TlsServerOptions`, `TlsVersion` |
 | [System.Numerics](System.Numerics.md) | `BitOperations` |

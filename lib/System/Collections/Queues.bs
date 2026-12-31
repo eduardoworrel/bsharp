@@ -29,12 +29,14 @@ public sealed unsafe class Queue<T> : IEnumerable<view T>, IEquatable<Queue<T>>,
         return _items + (at >= (long)_capacity ? at - (long)_capacity : at);
     }
 
+    private void Outside(int index) => Rt.Panic($"index {index} is outside a queue of {_count} items");
+
     /// Item by position, counted from the front.
     public ref T this[int index]
     {
         get
         {
-            if ((uint)index >= (uint)_count) Rt.Panic($"index {index} is outside a queue of {_count} items");
+            if (unchecked((uint)index) >= unchecked((uint)_count)) Outside(index);
             return ref *Slot(index);
         }
     }

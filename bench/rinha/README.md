@@ -16,7 +16,23 @@ It needs Docker with compose, git, and a `blood` compiler on the `PATH` for its 
 
 <!-- results -->
 
-No measurement of this version yet.
+Measured on 2026-12-31, Linux 6.18.44-fc-v5796 x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 processors. 3 runs of each entry; the median, with the lowest and highest in parentheses. Docker version 29.10.2, build 57d3ebd, k6 1.1.0, B# 5eec2eb.
+
+| | C# | B# | Blood |
+|---|---:|---:|---:|
+| Score of the challenge: profit with the p99 bonus | 1,840,461 (1,715,755 to 1,881,409) | 1,859,213 (1,844,609 to 1,886,973) | 1,870,797 (1,842,167 to 1,903,323) |
+| p99 that the challenge scores, ms | 3.97 (3.87 to 4.94) | 4.40 (3.73 to 5.03) | 4.24 (3.02 to 5.20) |
+| Inconsistencies found | 0 | 0 | 0 |
+| Payments asked for | 90,527 (90,496 to 90,532) | 90,522 (90,519 to 90,567) | 90,557 (90,539 to 90,565) |
+| Payments not processed | 0 (0 to 7,586) | 0 | 0 |
+| `POST /payments`, median, ms | 1.02 (0.99 to 1.04) | 0.82 (0.81 to 0.90) | 0.80 (0.67 to 0.86) |
+| p99, ms | 3.93 (3.82 to 4.87) | 4.36 (3.68 to 4.97) | 4.18 (2.98 to 5.15) |
+| p99.9, ms | 7.25 (6.89 to 10.93) | 8.89 (6.92 to 13.44) | 8.98 (6.95 to 9.67) |
+| slowest, ms | 47.9 (18.7 to 48.5) | 23.8 (13.3 to 31.7) | 24.0 (15.0 to 57.3) |
+| Memory of the three API containers, peak, MiB | 86.4 (82.2 to 87.9) | 64.1 (55.8 to 70.2) | 19.0 (18.7 to 21.3) |
+| at the end, MiB | 81.9 (81.1 to 86.9) | 62.3 (53.7 to 67.8) | 16.3 (16.1 to 18.8) |
+| Processor time of the three API containers, s | 89.3 (85.9 to 92.3) | 50.1 (46.0 to 50.5) | 48.7 (44.1 to 51.7) |
+| Processor time of everything, s | 113.4 (109.0 to 116.7) | 72.8 (66.9 to 73.3) | 72.0 (65.2 to 76.7) |
 
 <!-- end -->
 
@@ -29,3 +45,11 @@ No measurement of this version yet.
 - The B# entry speaks to Redis with a [small client](bsharp/redis.bs) of its own, because B# has none. C# uses StackExchange.Redis and Blood its `redis` package.
 - "Payments not processed" counts what the API accepted and no processor received by the end. The C# entry drops a payment when both processors are down, and so do the other two.
 - Memory is what the containers use, without the page cache, once a second.
+
+## Reading the numbers
+
+- **Score and p99 are a tie.** The three medians differ by less than the runs of one entry do. The test asks for about 600 payments a second at most and never looks for the limit of an entry, and each millisecond under 11 is worth 2% of the profit. It does not say which language is faster.
+- **The B# containers use 44% less processor time than the C# ones** for the same payments, and answer the median request a little sooner. In both measures every run of B# was better than every run of C#.
+- **They use a quarter less memory**, and here B# is far from the best: Blood needs less than a third of what B# does.
+- **C# failed to process payments in one of the three runs**: 7,586, which is why its lowest score is so far down. B# and Blood processed all of them in every run. We did not find out why, and three runs are too few to say how often it happens. In the official final the C# entry lost none.
+- The entries are not equal in everything. The C# one was written for the challenge before anyone knew its final test. The other two were written afterwards from its design, and use other HTTP servers and Redis clients.

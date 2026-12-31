@@ -341,3 +341,36 @@ test "string.Join over a query"
     Assert.Equal("1,2,3", string.Join(",", xs.OrderBy(x => x)));
     Assert.Equal("6 4", string.Join(" ", xs.Where(x => x > 1).Select(x => x * 2)));
 }
+
+test "fractional numbers are good keys"
+{
+    var d = new Dictionary<double, int>();
+    for (int i = 0; i < 50000; i++) d.Add((double)i / 4.0, i);
+    int found = 0;
+    for (int i = 0; i < 50000; i++) if (d.Get((double)i / 4.0) is Some(var v) && v == i) found++;
+    Assert.Equal(50000, found);
+    d.Set(-0.0, 7);
+    Assert.Equal(7, d[0.0]);
+    Assert.Equal(50000, d.Count);
+    var singles = new HashSet<float> { 0.5f, 0.25f, 0.5f, 0.0f, -0.0f };
+    Assert.Equal(3, singles.Count);
+}
+
+struct SameHash(int id) : IEquatable<SameHash>, IHashable
+{
+    public int Id = id;
+    public bool Equals(SameHash other) => Id == other.Id;
+    public ulong Hash() => 5UL;
+}
+
+test "keys with the same hash are told apart, and leave no trace when removed"
+{
+    var d = new Dictionary<SameHash, int>();
+    for (int i = 0; i < 200; i++) d.Add(new SameHash(i), i);
+    for (int i = 0; i < 200; i += 3) Assert.True(d.Remove(new SameHash(i)));
+    for (int i = 0; i < 200; i++) Assert.Equal(i % 3 != 0, d.ContainsKey(new SameHash(i)));
+    for (int i = 0; i < 200; i += 3) d.Add(new SameHash(i), -i);
+    int sum = 0;
+    foreach (var (k, v) in d) sum += v == (k.Id % 3 == 0 ? -k.Id : k.Id) ? 1 : 0;
+    Assert.Equal(200, sum);
+}

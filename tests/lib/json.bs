@@ -116,6 +116,7 @@ test "the steps of JSON for other readers"
     Assert.True(JsonText.AppendKey(mut sb, "a", true));
     Assert.True(JsonText.AppendQuoted(mut sb, "b"));
     Assert.False(JsonText.AppendQuoted(mut sb, "needs \n an escape"));
+    Assert.False(JsonText.AppendKey(mut sb, "\"", true));
     Assert.Equal(",\"a\":\"b\"", JsonText.Take(mut sb));
     Assert.Equal("", sb.ToString());
 }

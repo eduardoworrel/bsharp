@@ -95,7 +95,22 @@ its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `
 - Blocks up to 512 bytes come from an allocator in `bsrt.c`: spans of 64 KB of one size, a free list per thread, and batches shared between threads. Debug builds, sanitizers, the profiler and WebAssembly use malloc.
 - A generic virtual or interface method cannot have a slot in the type table, because its instances are not known there. A call goes through a function `any_*`, written last, that compares the type of the object with every type the program creates.
 - A class that no other extends is freed, and its virtual methods called, without its type table (`IsExact`).
+- A function that never returns is compiled as cold and out of line (`NeverReturns`). The indexers of the library therefore fail through a small function of their own (`Outside`, `Missing`), so that the check and the access fit in the caller. Index comparisons there are written `unchecked((uint)i)`: the plain cast is itself checked, and would test the same thing twice.
+- `Raw.IsCopy<T>()` and `Raw.EqualIsSame<T>()` are known at compile time. The first lets a list copy a block of memory instead of cloning items one by one. The second says that equal values cannot be told apart, so `Sort` may use `QuickSort.bs`, which has no branch that depends on the items, moves them in place and falls back to a heap sort on bad inputs. Everything else goes through the stable merge sort.
+- `Dictionary` and `HashSet` find an entry by the high bits of its hash times an odd constant, so an integer is its own hash. The key and its value are next to each other.
+- Regular expressions without groups run on automata whose states are built as the text needs them (`Automaton.bs`): one looks for an end, a second one, on the reversed pattern, for the start. Too many states, or a group to fill, and the search goes on with the simulation of `Matcher.bs`. Before that, `Candidate` passes over what no match can start with, by several bytes at a time.
 - `runtime/pow10.h`, written by `eng/pow10.py`, has the powers of ten that writing and reading floating-point numbers need.
+
+## Converting C#
+
+`src/compiler/Migrate`, behind `bsharp migrate`.
+
+- `CSharpInput` binds the C# with the same Roslyn, without the `bsharp` feature, against the .NET libraries that MSBuild names.
+- `Facts` works out what C# leaves unsaid: which methods change what, which errors leave each function, which services it uses. Versions of one virtual or interface member are a family and share their facts.
+- `Converter` walks the C# and makes small `Edits`. `Rendered` remembers where each part of the result came from.
+- `Migration` checks the result with `Analysis`, takes each diagnostic back to the C# behind it, learns a fact from it (this parameter is moved, this value is copied) and converts again from the C#. It stops when there is nothing more to learn. The errors left become decisions.
+- A repair may only say who owns something, or copy a value whose copy nobody can tell from it (`Shapes.Immutable`). Anything else that could change what a program does needs a `Decide` or a `Check`.
+- `Library` lists the .NET members that were compared with those of B#. To add one, put a call in a program of `tests/migrate` first.
 
 ## Reusing earlier work
 
@@ -126,7 +141,7 @@ Both are in `src/compiler/Tools` and use the compiler in-process; what they do f
 
 ## System services, cryptography and TLS
 
-- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both).
+- Files, clock, randomness, environment, network and processes are services (`lib/System`, `lib/System/IO`, `Net`, `Diagnostics`). The real layers are called `HostX` and marked `[Host]`; each has a double for tests (`MemoryFileSystem`, `ManualClock`, `SeededRandom`, `MemoryEnvironment`, `MemoryNetwork`, `ScriptedProcesses`). Their C side is `runtime/bsio.c` (POSIX and WASI), `bsio_win.c` (Windows) and `bsio_net.c` (sockets of both). A server with many connections and few tasks uses `Network.Select()`: a `Selector` waits for all of them at once (epoll, kqueue or WSAPoll), `ReadNow` and `WriteNow` do what can be done without waiting, and a `Waker` interrupts the wait from another task. `apps/cinnabar` is built on it.
 - Windows programs are built with the headers and libraries of MinGW-w64 and need nothing installed. `--windows` builds them from another system and runs them in Wine; `eng/test.sh` does so when both are there. `runtime/bswin.h` holds what that side of the runtime shares. A thread waits for sockets with `select` and for processes and pipes with kernel events (`bs_wait_fd` with no events), and either wait ends when the task is cancelled.
 - `runtime/bscrypto*.c` and `runtime/bstls.c` wrap Mbed TLS and Monocypher, vendored in `runtime/vendor`, the former with a patch that adds Ed25519. `src/compiler/Vendor.cs` compiles them once per platform into the user's cache (`BSHARP_CACHE`), and only programs that use them link them.
 - The C side has no source of randomness or time of its own: seeds come from `Random` and dates from `Clock`, so tests that provide doubles repeat exactly.
@@ -159,8 +174,10 @@ eng/run-testing.py [-w|-W]  tests/testing: what `bsharp test` prints, and which 
 eng/run-tests.sh -d tests/dotnet   programs that use .NET libraries; how the bridge works is in docs/dotnet.md
 eng/run-tools.sh [name]  tests/tools: the language server and the debugger, through their protocols
 eng/run-errors.py        tests/errors and examples/rejected: programs that must not compile
+eng/run-migrate.py       tests/migrate: C# programs, converted; both versions run and must print the same, or say where not
 eng/run-guide.py         examples/, and the code in docs/guide: it must compile and print what the page says
 bench/run.py             the benchmarks against C# and Blood
+apps/cinnabar            a rewrite of part of Microsoft's Garnet, with its own tests and benchmark
 dotnet run --project src/reference   writes docs/reference from the /// texts in lib/
 eng/regen.sh             regenerate Roslyn's derived sources
 ```

@@ -9,7 +9,7 @@ public abstract unsafe partial class Array
     public static T[] Empty<T>() => [];
 
     /// Smallest first. Equal items keep their order.
-    public static void Sort<T>(mut T[] array) { int count = array.Length; if (count > 1) MergeSort.Sort<T, ByValue<T>>(Raw.AddressOf(mut array[0]), count, new ByValue<T>()); }
+    public static void Sort<T>(mut T[] array) { int count = array.Length; if (count > 1) MergeSort.Sort(Raw.AddressOf(mut array[0]), count); }
     /// By a function that returns a negative number when the first item goes before the second.
     public static void Sort<T>(mut T[] array, Func<T, T, int> compare) { int count = array.Length; if (count > 1) MergeSort.Sort<T, ByFunction<T>>(Raw.AddressOf(mut array[0]), count, new ByFunction<T>(compare)); }
 

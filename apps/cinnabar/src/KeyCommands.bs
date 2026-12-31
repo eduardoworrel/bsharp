@@ -1,0 +1,195 @@
+namespace Cinnabar;
+
+/// What several commands answer.
+internal static class Say
+{
+    public const string WrongType = "WRONGTYPE Operation against a key holding the wrong kind of value";
+    public const string NotInteger = "ERR value is not an integer or out of range";
+    public const string NotFloat = "ERR value is not a valid float";
+    public const string Syntax = "ERR syntax error";
+    public const string NoKey = "ERR no such key";
+    public const string Overflow = "ERR increment or decrement would overflow";
+}
+
+/// Commands about keys of any kind.
+internal static class KeyCommands
+{
+    /// How many of the keys exist; DEL removes them too.
+    public static void Count(Call c, bool remove, mut Reply o)
+    {
+        long n = 0L;
+        for (int i = 1; i < c.Count; i++)
+        {
+            var g = c.Store.Lock(c[i]);
+            g.Value.Refresh(c[i], c.Now);
+            if (remove ? g.Value.Remove(c[i]) : g.Value.KindOf(c[i]) != Kind.None) n++;
+        }
+        o.Integer(n);
+    }
+
+    public static void Type(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        o.Simple(NameOf(g.Value.KindOf(c[1])));
+    }
+    private static string NameOf(Kind kind) => kind switch { Kind.None => "none", Kind.Text => "string", Kind.List => "list", Kind.Hash => "hash" };
+
+    /// The moment, in Unix milliseconds, that a time in a command stands for. False if it does not fit.
+    public static bool Moment(long amount, bool seconds, bool absolute, long now, mut long at)
+    {
+        if (seconds)
+        {
+            if (amount > long.MaxValue / 1000L || amount < long.MinValue / 1000L) return false;
+            amount *= 1000L;
+        }
+        if (!absolute)
+        {
+            if (amount > long.MaxValue - now) return false;
+            amount += now;
+        }
+        at = amount;
+        return true;
+    }
+
+    public static void Expire(Call c, string name, bool seconds, bool absolute, mut Reply o)
+    {
+        bool nx = false, xx = false, gt = false, lt = false;
+        long amount = 0L, at = 0L;
+        for (int i = 3; i < c.Count; i++)
+        {
+            if (c.Is(i, "NX")) nx = true;
+            else if (c.Is(i, "XX")) xx = true;
+            else if (c.Is(i, "GT")) gt = true;
+            else if (c.Is(i, "LT")) lt = true;
+            else { o.Error($"ERR Unsupported option {c.Text(i)}"); return; }
+        }
+        if (nx && (xx || gt || lt)) { o.Error("ERR NX and XX, GT or LT options at the same time are not compatible"); return; }
+        if (gt && lt) { o.Error("ERR GT and LT options at the same time are not compatible"); return; }
+        if (!c.Integer(2, mut amount)) { o.Error(Say.NotInteger); return; }
+        if (!Moment(amount, seconds, absolute, c.Now, mut at)) { o.Error($"ERR invalid expire time in '{name}' command"); return; }
+
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        long old = g.Value.Expires(c[1]);
+        // A key that never ends counts as ending after any other.
+        bool refused = old < 0L || nx && old > 0L || xx && old == 0L || gt && (old == 0L || at <= old) || lt && old > 0L && at >= old;
+        if (refused) { o.Integer(0L); return; }
+        if (at <= c.Now) g.Value.Remove(c[1]); else g.Value.SetExpires(c[1], at);
+        o.Integer(1L);
+    }
+
+    public static void Ttl(Call c, bool seconds, bool absolute, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        long at = g.Value.Expires(c[1]);
+        if (at <= 0L) { o.Integer(at < 0L ? -2L : -1L); return; }
+        long left = absolute ? at : at - c.Now;
+        o.Integer(seconds ? left / 1000L + (left % 1000L >= 500L ? 1L : 0L) : left);
+    }
+
+    public static void Persist(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        bool had = g.Value.Expires(c[1]) > 0L;
+        if (had) g.Value.SetExpires(c[1], 0L);
+        o.Flag(had);
+    }
+
+    /// Adds the keys of a part that live and fit.
+    private static void Collect(Store store, int part, long now, view byte[] pattern, bool all, Kind only, mut List<byte[]> found)
+    {
+        var g = store.LockPart(part);
+        if (only == Kind.None || only == Kind.Text)
+            for (int at = 0; at < g.Value.Texts.Size; at++)
+            {
+                if (!g.Value.Texts.IsUsed(at)) continue;
+                long time = g.Value.Texts.TimeAt(at);
+                var key = g.Value.Texts.KeyAt(at);
+                if ((time == 0L || time > now) && (all || Glob.Matches(pattern, key))) found.Add(Bytes.Clone(key));
+            }
+        if (only == Kind.Text) return;
+        foreach (var (key, item) in g.Value.Items)
+        {
+            if (item.Expires != 0L && item.Expires <= now || !all && !Glob.Matches(pattern, key)) continue;
+            if (only == Kind.None || (only == Kind.List) == (item.List != null)) found.Add(Bytes.Clone(key));
+        }
+    }
+    private static void Send(List<byte[]> found, mut Reply o) { o.Array(found.Count); foreach (var key in found) o.Bulk(key); }
+
+    public static void Keys(Call c, mut Reply o)
+    {
+        var found = new List<byte[]>();
+        bool all = c[1].Length == 1 && c[1][0] == 42;
+        for (int part = 0; part < Store.Parts; part++) Collect(c.Store, part, c.Now, c[1], all, Kind.None, mut found);
+        Send(found, mut o);
+    }
+
+    /// The cursor is the next part to look at, and a part is answered whole. So a key that stays is never missed.
+    public static void Scan(Call c, mut Reply o)
+    {
+        long cursor = 0L, count = 10L;
+        if (!c.Integer(1, mut cursor) || cursor < 0L) { o.Error("ERR invalid cursor"); return; }
+        view byte[] pattern = "*"u8;
+        bool all = true;
+        Kind only = Kind.None;
+        bool unknown = false;
+        for (int i = 2; i < c.Count; i += 2)
+        {
+            if (i + 1 == c.Count) { o.Error(Say.Syntax); return; }
+            if (c.Is(i, "MATCH")) { pattern = c[i + 1]; all = pattern.Length == 1 && pattern[0] == 42; }
+            else if (c.Is(i, "COUNT"))
+            {
+                if (!c.Integer(i + 1, mut count)) { o.Error(Say.NotInteger); return; }
+                if (count < 1L) { o.Error(Say.Syntax); return; }
+            }
+            else if (c.Is(i, "TYPE"))
+            {
+                if (c.Is(i + 1, "STRING")) only = Kind.Text;
+                else if (c.Is(i + 1, "LIST")) only = Kind.List;
+                else if (c.Is(i + 1, "HASH")) only = Kind.Hash;
+                else unknown = true;
+            }
+            else { o.Error(Say.Syntax); return; }
+        }
+        var found = new List<byte[]>();
+        int part = (int)Math.Min(cursor, (long)Store.Parts);
+        // Looking at parts that give nothing is work too, so that a rare pattern does not hold the server.
+        for (int seen = 0; part < Store.Parts && (long)found.Count < count && seen < 64; seen++) { if (!unknown) Collect(c.Store, part, c.Now, pattern, all, only, mut found); part++; }
+        o.Array(2);
+        o.Bulk(Decimals.ToBytes(part == Store.Parts ? 0L : (long)part));
+        Send(found, mut o);
+    }
+
+    /// Runs alone, so taking the value from one part and putting it in the other is one step for everybody else.
+    public static void Rename(Call c, bool onlyNew, mut Reply o)
+    {
+        Option<byte[]> text = Option.None<byte[]>();
+        long expires = 0L;
+        Option<Item> item = Option.None<Item>();
+        {
+            var g = c.Store.Lock(c[1]);
+            g.Value.Refresh(c[1], c.Now);
+            if (g.Value.KindOf(c[1]) == Kind.None) { o.Error(Say.NoKey); return; }
+        }
+        if (onlyNew)
+        {
+            var g = c.Store.Lock(c[2]);
+            g.Value.Refresh(c[2], c.Now);
+            if (g.Value.KindOf(c[2]) != Kind.None) { o.Integer(0L); return; }
+        }
+        {
+            var g = c.Store.Lock(c[1]);
+            int at = g.Value.Texts.Find(c[1]);
+            if (at >= 0) { text = Option.Some(Bytes.Clone(g.Value.Texts.TextAt(at))); expires = g.Value.Texts.TimeAt(at); g.Value.Texts.RemoveAt(at); }
+            item = g.Value.Items.Take(c[1]);
+        }
+        var to = c.Store.Lock(c[2]);
+        to.Value.Remove(c[2]);
+        if (text is Some(var t)) to.Value.SetText(c[2], t, expires);
+        if (move item is Some(var i)) { if (i.Expires > 0L) to.Value.HasTimes = true; to.Value.Items.Set(Bytes.Clone(c[2]), move i); }
+        if (onlyNew) o.Integer(1L); else o.Ok();
+    }
+}

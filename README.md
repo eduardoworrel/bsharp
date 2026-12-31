@@ -37,11 +37,14 @@ No version has been published yet, so these commands find nothing for now. Build
 - [Reference](docs/reference/README.md) of the base library.
 - [Benchmarks](bench/README.md) against C# and Blood.
 - [Jotter](packages/jotter/README.md): Newtonsoft.Json rewritten in B#, measured against the original and System.Text.Json.
+- [Cinnabar](apps/cinnabar/README.md): a cache server for Redis clients, rewritten from part of Microsoft's Garnet and measured against it.
 - [Differences from C#](docs/differences.md) on one page.
 
 ## Using it with .NET
 
 A B# program can call .NET, NuGet packages and C# projects without writing bindings. See [docs/dotnet.md](docs/dotnet.md).
+
+`bsharp migrate` converts a C# project to B# and reports what a person has to decide. See [From C# to B#](docs/guide/migrating.md).
 
 ## Editors and debugging
 

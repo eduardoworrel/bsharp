@@ -53,7 +53,7 @@ namespace System.Collections.Generic
         {
             get
             {
-                if ((uint)index >= (uint)_count) Bounds(index);
+                if (unchecked((uint)index) >= unchecked((uint)_count)) Bounds(index);
                 return ref _items[index];
             }
         }
@@ -79,7 +79,7 @@ namespace System.Collections.Generic
 
         public mut void Insert(int index, move T item)
         {
-            if ((uint)index > (uint)_count) Bounds(index);
+            if (unchecked((uint)index) > unchecked((uint)_count)) Bounds(index);
             if (_count == _capacity) Grow(_count + 1);
             Raw.Move(_items + index + 1, _items + index, _count - index);
             Raw.Put(_items + index, move item);
@@ -89,7 +89,7 @@ namespace System.Collections.Generic
         /// Takes the item out and returns it, with ownership.
         public mut T RemoveAt(int index)
         {
-            if ((uint)index >= (uint)_count) Bounds(index);
+            if (unchecked((uint)index) >= unchecked((uint)_count)) Bounds(index);
             T item = Raw.Take(_items + index);
             _count--;
             Raw.Move(_items + index, _items + index + 1, _count - index);
@@ -180,8 +180,8 @@ namespace System.Collections.Generic
 
         public mut void Swap(int i, int j)
         {
-            if ((uint)i >= (uint)_count) Bounds(i);
-            if ((uint)j >= (uint)_count) Bounds(j);
+            if (unchecked((uint)i) >= unchecked((uint)_count)) Bounds(i);
+            if (unchecked((uint)j) >= unchecked((uint)_count)) Bounds(j);
             if (i == j) return;
             T a = Raw.Take(_items + i);
             Raw.Put(_items + i, Raw.Take(_items + j));
@@ -189,7 +189,7 @@ namespace System.Collections.Generic
         }
 
         /// Sorts by the natural order. The sort is stable.
-        public mut void Sort() => MergeSort.Sort<T, ByValue<T>>(_items, _count, new ByValue<T>());
+        public mut void Sort() => MergeSort.Sort(_items, _count);
 
         /// Sorts by a function that returns a negative number when the first item comes before the second, and zero when either may. The sort is stable.
         public mut void Sort(Func<T, T, int> compare) => MergeSort.Sort<T, ByFunction<T>>(_items, _count, new ByFunction<T>(compare));
@@ -203,7 +203,7 @@ namespace System.Collections.Generic
         public move T[] ToArray()
         {
             var array = new T[_count];
-            for (int i = 0; i < _count; i++) Raw.Put(Raw.AddressOf(mut array[i]), Raw.Take(_items + i));
+            if (_count > 0) Raw.Move(Raw.AddressOf(mut array[0]), _items, _count);
             _count = 0;
             return array;
         }
@@ -219,7 +219,8 @@ namespace System.Collections.Generic
         public List<T> Clone()
         {
             var copy = new List<T>(_count);
-            for (int i = 0; i < _count; i++) copy.Add(Structural.Copy(_items + i));
+            if (Raw.IsCopy<T>()) { Raw.Move(copy._items, _items, _count); copy._count = _count; }
+            else for (int i = 0; i < _count; i++) copy.Add(Structural.Copy(_items + i));
             return copy;
         }
 

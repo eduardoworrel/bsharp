@@ -31,19 +31,13 @@ internal abstract class Matcher
     /// Finds the first match that starts at `start` or later.
     internal abstract mut bool Find(int start);
 
+    protected int Candidate(int at) => _program.Candidate(_text, at);
+
     /// False when the text that every match contains does not come from `start` on.
     protected mut bool Possible(int start)
     {
         if (_within < start) _within = _program.FindWithin(_text, start);
         return _within >= 0;
-    }
-
-    /// First position from `at` where a match could start, or -1.
-    protected int Candidate(int at)
-    {
-        if (_program.Prefix.Length > 0) return StringOps.IndexOf(_text, _program.Prefix, at);
-        if (_program.First is { } first) { int p = at; while (p < _text.Length && !first[(int)_text[p]]) p++; return p < _text.Length ? p : -1; }
-        return at;
     }
 
     /// Character at a position, or -1 at the end.
@@ -86,17 +80,21 @@ internal sealed class Simulation : Matcher
     // Threads in order of preference: the step each one is at, and its slots.
     private List<int> _now = new();
     private List<int> _next = new();
-    private int[] _nowSlots;
-    private int[] _nextSlots;
+    private int[] _nowSlots = [];
+    private int[] _nextSlots = [];
     // Search in which a step was last added, so each one is added once.
-    private long[] _added;
+    private long[] _added = [];
     private long _round;
     // Steps still to follow, or slots to restore (as ~slot, value).
     private List<(int Step, int Value)> _todo = new();
-    private int[] _slots;
+    private int[] _slots = [];
 
-    internal Simulation(view Program program, view string text) : base(program, text)
+    internal Simulation(view Program program, view string text) : base(program, text) { }
+
+    /// Many searches need only the automata, and never get here.
+    private mut void Prepare()
     {
+        view Program program = _program;
         _nowSlots = new int[program.Steps.Count * program.Slots];
         _nextSlots = new int[program.Steps.Count * program.Slots];
         _added = new long[program.Steps.Count];
@@ -106,7 +104,17 @@ internal sealed class Simulation : Matcher
     internal override mut bool Find(int start)
     {
         if (!Possible(start)) return false;
-        _origin = start;
+        int origin = start;
+        var (first, end) = _program.FindSpan(_text, start);
+        if (first == Automaton.None) return false;
+        if (first >= 0)
+        {
+            if (_program.Slots == 2) { Found[0] = first; Found[1] = end; return true; }
+            // Only the groups are missing, and the match is known to start here.
+            start = first;
+        }
+        if (_added.Length == 0) Prepare();
+        _origin = origin;
         int width = _program.Slots;
         bool found = false;
         int at = start;
