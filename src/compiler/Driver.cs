@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 namespace BSharp;
 
 /// <summary>What one build produces.</summary>
-public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, Measure Measure = Measure.None, bool Web = false, bool Windows = false, bool DebugMap = false)
+public sealed record BuildOptions(string Output, bool Release = false, bool Wasm = false, bool Tests = false, bool KeepC = false, string? Sanitize = null, Measure Measure = Measure.None, bool Web = false, bool Windows = false, bool DebugMap = false, string? Cpu = null)
 {
     /// <summary>Whether the program is for Windows, built there or from another system.</summary>
     public bool ForWindows => Windows || OperatingSystem.IsWindows() && !Wasm;

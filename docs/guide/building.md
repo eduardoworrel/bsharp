@@ -12,6 +12,7 @@ The result is one file that needs nothing but the C library: no runtime to insta
 |---|---|
 | `--release` | Optimizes, and leaves out the leak report. |
 | `--sanitize`, `--sanitize-threads` | Checks memory and data races while running. |
+| `--cpu NAME` | Uses everything that a processor has, such as `x86-64-v3` (AVX2, most x64 machines since 2015) or `native` (this machine). The program ends with an illegal instruction on older ones. Try it on code full of arithmetic over arrays: a matrix product gained 15%, and most programs gain nothing. |
 | `--keep-c` | Keeps the C code that the compiler generated, as `NAME.c`. |
 
 ## WebAssembly
