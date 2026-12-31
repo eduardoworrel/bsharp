@@ -1,0 +1,35 @@
+// Text made by one task and freed by another, in many sizes, so that whole lists of free blocks change hands.
+using System.Threading;
+
+const int Each = 40000;
+static string Text(int i) => $"{i}:{"abcdefgh"[..(i % 9)]}{"0123456789012345678901234567890123456789"[..(i % 41)]}";
+
+long want = 0;
+for (int t = 0; t < 3; t++) for (int i = 0; i < Each; i++) want += Text(i + t).Length;
+
+var work = new Channel<string>(capacity: 256);
+var got = new Atomic<long>(0);
+var left = new Atomic<int>(3);
+var wrong = new Atomic<int>(0);
+scope
+{
+    for (int t = 0; t < 3; t++)
+    {
+        int first = t;
+        fork { for (int i = 0; i < Each; i++) _ = work.Send(Text(i + first)); if (left.Add(-1) == 1) work.Close(); };
+    }
+    for (int w = 0; w < 3; w++) fork
+    {
+        var kept = new List<string>();
+        while (work.Receive() is Some(var text))
+        {
+            got.Add(text.Length);
+            // The number at the start gives the text again: nobody else wrote in this memory.
+            int number = int.Parse(text[..text.IndexOf(":")]) ?? -1;
+            if (text != Text(number)) wrong.Add(1);
+            kept.Add(text.Clone());
+            if (kept.Count == 7000) kept.Clear();
+        }
+    };
+}
+Console.WriteLine($"{got.Load() == want} {wrong.Load()}");

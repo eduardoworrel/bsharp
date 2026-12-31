@@ -135,8 +135,8 @@ static _Atomic int64_t s_live;
 #endif
 
 // Small blocks in optimised native programs come from here: spans of 64 KB, each cut into blocks of one size, inside one
-// reserved range of addresses. Freed blocks go to a list of the thread that frees them, and the lists that grow too much are
-// shared through a common one. Other builds use malloc, so that the sanitizers, the profiler and the leak count see everything.
+// reserved range of addresses. Freed blocks go to a list of the thread that frees them. A full list is set aside, and when there
+// is another one already, that one goes to a common list, without anyone walking through its blocks. Other builds use malloc, so that the sanitizers, the profiler and the leak count see everything.
 #if defined __has_feature
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
 #define SANITIZED 1
@@ -151,7 +151,7 @@ static _Atomic int64_t s_live;
 #endif
 enum { SMALL_MAX = 512, CLASSES = SMALL_MAX / 8 + 1, SPAN = 64 << 10, SPANS = 1 << 20 };
 typedef struct block { struct block *next, *batch; } block;
-typedef struct { block* free; char *at, *end; uint32_t count; } cache;
+typedef struct { block* free; char *at, *end; uint32_t count; block* spare; } cache; // spare: a full batch, or nothing
 static _Thread_local cache t_cache[CLASSES];
 #define NOWHERE ((char*)(1ull << 62)) // no pointer is in a range that starts here, null included
 static char* s_range = NOWHERE;     // SPANS spans
@@ -171,6 +171,7 @@ static bool is_small(const void* p) { return (uintptr_t)p - (uintptr_t)s_range <
 
 static __attribute__((noinline)) void* refill(uint32_t c) {
     cache* h = &t_cache[c];
+    if (h->spare) { block* own = h->spare; h->spare = 0; h->free = own->next; h->count = batch_size(c) - 1; return own; }
     lock_memory();
     block* b = s_shared[c];
     if (b) s_shared[c] = b->batch;
@@ -204,23 +205,22 @@ static inline void* small_alloc(uint32_t c) {
     cache* h = &t_cache[c];
     block* b = h->free;
     if (b) { h->free = b->next; h->count--; return b; }
-    if (h->at != h->end) { char* p = h->at; h->at = p + c * 8; return p; }
+    if (h->at != h->end && !h->spare) { char* p = h->at; h->at = p + c * 8; return p; }
     return refill(c);
 }
-static __attribute__((noinline)) void share_batch(uint32_t c) {
+static __attribute__((noinline)) void set_aside(uint32_t c) {
     cache* h = &t_cache[c];
-    block *first = h->free, *last = first;
-    for (uint32_t i = 1; i < batch_size(c); i++) last = last->next;
-    h->free = last->next; h->count -= batch_size(c);
-    last->next = 0;
+    block* full = h->spare;
+    h->spare = h->free; h->free = 0; h->count = 0;
+    if (!full) return;
     lock_memory();
-    first->batch = s_shared[c]; s_shared[c] = first;
+    full->batch = s_shared[c]; s_shared[c] = full;
     unlock_memory();
 }
 static inline void small_put(void* p, uint32_t c) {
     cache* h = &t_cache[c];
     ((block*)p)->next = h->free; h->free = p;
-    if (++h->count >= 2 * batch_size(c)) share_batch(c);
+    if (++h->count == batch_size(c)) set_aside(c);
 }
 static inline void small_free(void* p) { small_put(p, s_span_class[((uintptr_t)p - (uintptr_t)s_range) / SPAN]); }
 #endif
