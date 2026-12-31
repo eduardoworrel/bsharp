@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+abstract class A<T> { public abstract T Mk(); } class M<T> : A<T> { public override T Mk() => default!; } A<C> m = new M<C>(); Console.WriteLine(m.Mk().V);

@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+type Pos = int where value > 0; interface IM<T> { T Mk(); } class M<T> : IM<T> { public T Mk() => default!; } IM<Pos> m = new M<Pos>(); Console.WriteLine((int)m.Mk());

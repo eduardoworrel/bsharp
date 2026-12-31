@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+static class S<T> { public static T D() => default!; } static U W<U>() => S<U>.D(); Console.WriteLine(W<C>().V);

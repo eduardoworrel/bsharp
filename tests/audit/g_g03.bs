@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+static T D<T>() => default!; Func<C> f = D<C>; Console.WriteLine(f().V);

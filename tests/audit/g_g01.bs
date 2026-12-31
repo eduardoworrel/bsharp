@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+interface IM<T> { T Mk(); } class M<T> : IM<T> { public T Mk() => default!; } IM<C> m = new M<C>(); Console.WriteLine(m.Mk().V);

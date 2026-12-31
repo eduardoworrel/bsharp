@@ -1,0 +1,3 @@
+using System.Runtime.CompilerServices;
+class C { public int V = 1; }
+static T Mk<T>() { T[] a = new T[1]; return Memory.Replace(mut a[0], default!); } Console.WriteLine(Mk<C>().V);

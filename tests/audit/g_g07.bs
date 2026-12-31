@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+static Seq<T> It<T>() { yield return default!; } foreach (var x in It<C>()) Console.WriteLine(x.V);

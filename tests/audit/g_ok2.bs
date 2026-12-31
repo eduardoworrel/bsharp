@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+static T? D<T>() where T : class => null; Console.WriteLine(D<C>()?.V ?? 4); static T Z<T>() where T : struct => default; Console.WriteLine(Z<int>()); var l = new List<C>(8); l.Add(new C()); Console.WriteLine(l[0].V); var d = new Dictionary<string, C>(); d["a"] = new C(); Console.WriteLine(d.Get("a") is Some(var c) ? c.V : 0);

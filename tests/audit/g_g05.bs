@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+class St<T> { private T[] _a = new T[4]; public view T At(int i) => _a[i]; } Console.WriteLine(new St<C>().At(0).V);
