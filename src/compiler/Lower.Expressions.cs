@@ -58,6 +58,7 @@ public sealed partial class Lowering
     /// <summary>Place of an expression; values become temporaries.</summary>
     private Place PlaceOf(IOperation op, bool hoist = false)
     {
+        if (_early.TryGetValue(op, out var early)) return early;
         var p = PlaceCore(op, hoist);
         if (IsAsserted(op) && IsPlace(op)) CheckAsserted(op, p);
         return p;
@@ -217,6 +218,7 @@ public sealed partial class Lowering
     /// <summary>Borrowed value, with the same bits. Rvalues become temporaries of the current scope.</summary>
     private Operand Borrowed(IOperation op, Ty ty)
     {
+        if (_early.TryGetValue(op, out var early)) return Borrow(early);
         var saved = _wantMut;
         _wantMut = false;
         var at = _at;
@@ -252,6 +254,7 @@ public sealed partial class Lowering
     /// <summary>Owned value (or a copy, for Copy types).</summary>
     private Operand Eval(IOperation op, Ty ty, bool implicitMove = false)
     {
+        if (_early.TryGetValue(op, out var early)) return Take(early);
         var saved = _wantMut;
         _wantMut = false;
         var at = _at;
