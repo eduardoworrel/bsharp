@@ -183,6 +183,9 @@ public static partial class Cli
 
     internal static Target Select(Arguments a)
     {
+        // The parser goes on after a mistake, so a broken file of the library would only lose some of its members.
+        var broken = Frontend.Core.SyntaxTrees.AsParallel().AsOrdered().SelectMany(t => t.GetDiagnostics()).Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        if (broken.Count > 0) throw new CliError("the base library has errors\n" + string.Join("\n", broken), 1);
         var options = new PackageOptions(a.Has("--offline"), a.Has("--locked"));
         if (a.Positional.Count == 0) return FromProject(Environment.CurrentDirectory, null);
 
