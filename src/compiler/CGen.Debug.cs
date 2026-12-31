@@ -30,7 +30,7 @@ public sealed partial class CGen
             case TyKind.Enum: return Layout(Underlying(t));
             case TyKind.String or TyKind.Array: return (16, 8);
             case TyKind.View: return Layout(t.Elem!);
-            case TyKind.Struct or TyKind.Case: return t.OwnFields.IsEmpty ? (1, 1) : Sequence(t.OwnFields.Select(f => f.Type), 0).Total;
+            case TyKind.Struct or TyKind.Case: return Sequence(t.OwnFields.Select(f => f.Type), 0).Total;
             case TyKind.Sum:
                 if (t.IsRecursiveSum) return (16, 8);
                 var (size, align) = Payload(t);
