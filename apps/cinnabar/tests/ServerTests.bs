@@ -1,0 +1,223 @@
+using Cinnabar;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+/// Sends commands, one per line, together.
+static void Send(mut Connection to, string text) fails IoError
+{
+    var all = new StringBuilder();
+    foreach (var line in text.Split("\n"))
+    {
+        all.Append($"*{line.Split(" ").Count()}\r\n");
+        foreach (var w in line.Split(" ")) all.Append($"${w.Length}\r\n{w}\r\n");
+    }
+    to.Write(all.ToString())?;
+}
+
+static string Line(mut Connection from) fails IoError
+{
+    var text = new ByteBuffer();
+    var one = new byte[1];
+    while (one[0] != 10) { from.ReadExactly(mut one, 0, 1)?; text.Add(one); }
+    return Utf8.GetString(text.Data, 0, text.Length - 2);
+}
+
+/// One answer, as short text: `[1 "a" nil]`.
+static string Answer(mut Connection from) fails IoError
+{
+    string line = Line(mut from)?;
+    char kind = (char)line[0];
+    string rest = line[1..];
+    if (kind == '_') return "nil";
+    if (kind == ':' || kind == '+') return rest.ToString();
+    if (kind == '-') return $"error {rest}";
+    int n = int.Parse(rest) ?? 0;
+    if (n < 0) return "nil";
+    if (kind == '$' || kind == '=')
+    {
+        var data = new byte[n + 2];
+        from.ReadExactly(mut data, 0, n + 2)?;
+        return $"\"{Utf8.GetString(data, 0, n)}\"";
+    }
+    var items = new List<string>();
+    for (int i = 0; i < (kind == '%' ? n * 2 : n); i++) items.Add(Answer(mut from)?);
+    return kind == '%' ? $"{{{string.Join(" ", items)}}}" : kind == '>' ? $">[{string.Join(" ", items)}]" : $"[{string.Join(" ", items)}]";
+}
+static string Ask(mut Connection to, string text) fails IoError { Send(mut to, text)?; return Answer(mut to)?; }
+
+/// Runs `body` with a server on a network in memory, then stops the server and looks at how it ended.
+static void WithServer(Func<EndPoint, Result<Unit, IoError>> body) needs Network, Clock, FileSystem
+{
+    var stop = new CancelSource();
+    var ready = new Channel<EndPoint>();
+    var serving = fork stop.Run(() => Host.Serve(new EndPoint(IpAddress.Loopback, 0), 3, where => { _ = ready.Send(where); }).IsOk);
+    if (ready.Receive() is Some(var at)) { var r = body(at); if (r.IsError) Assert.Fail(r.Error.ToString()); }
+    stop.Cancel();
+    Assert.True((move serving).Join());
+}
+
+static Unit Conversation(EndPoint at) fails IoError needs Network
+{
+    var c = Network.Connect(at, null)?;
+    Assert.Equal("OK", Ask(mut c, "SET greeting hello")?);
+    Assert.Equal("\"hello\"", Ask(mut c, "get greeting")?);
+    Assert.Equal("error WRONGTYPE Operation against a key holding the wrong kind of value", Ask(mut c, "LPUSH greeting x")?);
+    Assert.Equal("3", Ask(mut c, "LPUSH l a b c")?);
+    Assert.Equal("[\"c\" \"b\"]", Ask(mut c, "LRANGE l 0 1")?);
+    Assert.Equal("2", Ask(mut c, "HSET h x 1 y 2")?);
+    Assert.Equal("[\"x\" \"1\" \"y\" \"2\"]", Ask(mut c, "HGETALL h")?);
+    Assert.Equal("nil", Ask(mut c, "GET nothing")?);
+    Assert.True(Ask(mut c, "HELLO 3")?.StartsWith("{\"server\" \"cinnabar\""));
+    Assert.Equal("{\"x\" \"1\" \"y\" \"2\"}", Ask(mut c, "HGETALL h")?);
+    // Many commands in one write, and one command in many.
+    Send(mut c, "INCR n\nINCR n\nRENAME n m\nINCR m\nDEL m")?;
+    var together = new List<string>();
+    for (int i = 0; i < 5; i++) together.Add(Answer(mut c)?);
+    Assert.Equal("1 2 OK 3 1", string.Join(" ", together));
+    foreach (var piece in new[] { "*", "2\r", "\n$4", "\r\nEC", "HO\r\n$1", "1\r\nhello", " world\r", "\n" }) { c.Write(piece)?; Task.Sleep(1); }
+    Assert.Equal("\"hello world\"", Answer(mut c)?);
+    c.Write("PING\r\n")?;
+    Assert.Equal("PONG", Answer(mut c)?);
+    // What is not the protocol ends the connection.
+    c.Write("*1\r\nGET\r\n")?;
+    Assert.Equal("error ERR Protocol error: expected '$', got 'G'", Answer(mut c)?);
+    var end = new byte[1];
+    Assert.Equal(0, c.Read(mut end, 0, 1)?);
+    return new Unit();
+}
+
+test "a client and the server, over a network in memory"
+{
+    provide (new MemoryNetwork(), new HostClock(), new MemoryFileSystem()) { WithServer(at => Conversation(at)); }
+}
+
+static Unit Channels(EndPoint at) fails IoError needs Network
+{
+    var listener = Network.Connect(at, null)?;
+    var modern = Network.Connect(at, null)?;
+    var speaker = Network.Connect(at, null)?;
+    Assert.Equal("0", Ask(mut speaker, "PUBLISH news early")?);
+    Assert.Equal("[\"subscribe\" \"news\" 1]", Ask(mut listener, "SUBSCRIBE news")?);
+    Assert.Equal("[\"psubscribe\" \"n*\" 2]", Ask(mut listener, "PSUBSCRIBE n*")?);
+    Assert.True(Ask(mut modern, "HELLO 3")?.StartsWith("{"));
+    Assert.Equal(">[\"subscribe\" \"news\" 1]", Ask(mut modern, "SUBSCRIBE news")?);
+    Assert.Equal("3", Ask(mut speaker, "PUBLISH news hi")?);
+    Assert.Equal("[\"message\" \"news\" \"hi\"]", Answer(mut listener)?);
+    Assert.Equal("[\"pmessage\" \"n*\" \"news\" \"hi\"]", Answer(mut listener)?);
+    Assert.Equal(">[\"message\" \"news\" \"hi\"]", Answer(mut modern)?);
+    Assert.True(Ask(mut listener, "GET x")?.StartsWith("error ERR Can't execute 'get'"));
+    Assert.Equal("nil", Ask(mut modern, "GET x")?);
+    Assert.Equal("[\"news\" 2]", Ask(mut speaker, "PUBSUB NUMSUB news")?);
+    Assert.Equal("[\"unsubscribe\" \"news\" 1]", Ask(mut listener, "UNSUBSCRIBE")?);
+    Assert.Equal("2", Ask(mut speaker, "PUBLISH news again")?);
+    Assert.Equal("[\"pmessage\" \"n*\" \"news\" \"again\"]", Answer(mut listener)?);
+    // Who leaves without a word is forgotten too.
+    listener.CloseWrite()?;
+    modern.CloseWrite()?;
+    Task.Sleep(50);
+    Assert.Equal("0", Ask(mut speaker, "PUBLISH news alone")?);
+    Assert.Equal("[]", Ask(mut speaker, "PUBSUB CHANNELS")?);
+    return new Unit();
+}
+test "messages reach those who asked for them, in the version each one speaks"
+{
+    provide (new MemoryNetwork(), new HostClock(), new MemoryFileSystem()) { WithServer(at => Channels(at)); }
+}
+
+/// Moves one coin from a to b, many times, and takes it back the same way.
+static bool Transfers(EndPoint at, string from, string to) needs Network
+{
+    try
+    {
+        var c = Network.Connect(at, null)?;
+        for (int i = 0; i < 20; i++)
+        {
+            Send(mut c, $"MULTI\nDECR {from}\nINCR {to}\nEXEC")?;
+            for (int k = 0; k < 4; k++) _ = Answer(mut c)?;
+        }
+        return true;
+    }
+    catch (IoError e) { return false; }
+}
+static Unit Transactions(EndPoint at) fails IoError needs Network
+{
+    var c = Network.Connect(at, null)?;
+    Assert.Equal("OK", Ask(mut c, "MSET a 100 b 100")?);
+    {
+        var one = fork Transfers(at, "a", "b");
+        var two = fork Transfers(at, "b", "a");
+        // Whoever looks inside a transaction sees all of another one, or nothing.
+        for (int i = 0; i < 20; i++)
+        {
+            Send(mut c, "MULTI\nGET a\nGET b\nEXEC")?;
+            for (int k = 0; k < 3; k++) _ = Answer(mut c)?;
+            long sum = 0L;
+            foreach (var n in Answer(mut c)?.Trim('[').Trim(']').Split(" ")) sum += long.Parse(n.Trim('"')) ?? 0L;
+            Assert.Equal(200L, sum);
+        }
+        Assert.True((move one).Join() && (move two).Join());
+    }
+    Assert.Equal("[\"100\" \"100\"]", Ask(mut c, "MGET a b")?);
+    Send(mut c, "MULTI\nNOPE\nEXEC")?;
+    Assert.Equal("OK", Answer(mut c)?);
+    Assert.True(Answer(mut c)?.StartsWith("error ERR unknown command 'NOPE'"));
+    Assert.Equal("error EXECABORT Transaction discarded because of previous errors.", Answer(mut c)?);
+    return new Unit();
+}
+test "a transaction is one step for everybody else"
+{
+    provide (new MemoryNetwork(), new HostClock(), new MemoryFileSystem()) { WithServer(at => Transactions(at)); }
+}
+
+static Unit Times(EndPoint at, ManualClock clock) fails IoError needs Network
+{
+    var c = Network.Connect(at, null)?;
+    Assert.Equal("OK", Ask(mut c, "SET short x PX 1500")?);
+    Assert.Equal("OK", Ask(mut c, "SET long x EX 100")?);
+    Assert.Equal("1500", Ask(mut c, "PTTL short")?);
+    clock.Advance(TimeSpan.FromMilliseconds(1499));
+    Assert.Equal("\"x\"", Ask(mut c, "GET short")?);
+    clock.Advance(TimeSpan.FromMilliseconds(1));
+    Assert.Equal("nil", Ask(mut c, "GET short")?);
+    Assert.Equal("-2", Ask(mut c, "TTL short")?);
+    Assert.Equal("1", Ask(mut c, "PERSIST long")?);
+    Assert.Equal("1", Ask(mut c, "RPUSH list x")?);
+    Assert.Equal("1", Ask(mut c, "EXPIRE list 10")?);
+    clock.Advance(TimeSpan.FromSeconds(1000.0));
+    // Nobody asks for the list, and it goes away all the same.
+    Task.Sleep(1500);
+    Assert.Equal("1", Ask(mut c, "DBSIZE")?);
+    return new Unit();
+}
+test "keys end when their time comes"
+{
+    var clock = new ManualClock(DateTime.FromUnixTimeSeconds(1800000000L));
+    provide (new MemoryNetwork(), clock, new MemoryFileSystem()) { WithServer(at => Times(at, clock)); }
+}
+
+/// Asks for much more than the network holds before reading any of it.
+static Unit Slow(EndPoint at) fails IoError needs Network
+{
+    var c = Network.Connect(at, null)?;
+    var other = Network.Connect(at, null)?;
+    string big = new string('x', 300000);
+    Assert.Equal("OK", Ask(mut c, $"SET big {big}")?);
+    var many = new List<string>();
+    for (int i = 0; i < 100; i++) many.Add($"GET big\nINCR n");
+    Send(mut c, string.Join("\n", many))?;
+    Task.Sleep(50);
+    Assert.Equal("PONG", Ask(mut other, "PING")?);
+    for (int i = 1; i <= 100; i++)
+    {
+        Assert.Equal(300002, Answer(mut c)?.Length);
+        Assert.Equal($"{i}", Answer(mut c)?);
+    }
+    return new Unit();
+}
+test "a client that does not read waits, and the others do not"
+{
+    provide (new MemoryNetwork(), new HostClock(), new MemoryFileSystem()) { WithServer(at => Slow(at)); }
+}

@@ -1,0 +1,86 @@
+using Cinnabar;
+using System.Text;
+
+test "numbers are written and read back" (long value)
+{
+    var text = Decimals.ToBytes(value);
+    long back = 0L;
+    Assert.Equal($"{value}", Utf8.GetString(text));
+    Assert.True(Decimals.Read(text, mut back) && back == value);
+}
+
+test "only one way to write a number is accepted"
+{
+    long value = 0L;
+    foreach (var bad in new[] { "", "-", "+1", "-0", "01", " 1", "1 ", "1.0", "9223372036854775808", "-9223372036854775809", "99999999999999999999" })
+        if (Decimals.Read(Utf8.View(bad), mut value)) Assert.Fail($"accepted {bad}");
+    Assert.True(Decimals.Read("-9223372036854775808"u8, mut value) && value == long.MinValue);
+}
+
+test "patterns"
+{
+    foreach (var (pattern, text, fits) in new[]
+    {
+        ("*", "", true), ("*", "abc", true), ("a*c", "abbc", true), ("a*c", "abcd", false), ("a?c", "abc", true), ("a?c", "ac", false), ("[a-c]x", "bx", true), ("[^a-c]x", "bx", false),
+        ("[^a-c]x", "dx", true), ("\\*", "*", true), ("\\*", "a", false), ("*a*b*c*", "xxaxxbxxcxx", true), ("[]", "a", false), ("[abc", "c", true), ("a**b", "ab", true), ("", "", true), ("", "a", false),
+        ("[c-a]", "b", true), ("a\\", "a\\", true), ("*ab", "aab", true),
+    })
+        if (Glob.Matches(Utf8.View(pattern), Utf8.View(text)) != fits) Assert.Fail($"{pattern} with {text}");
+}
+
+/// The table does what a dictionary does, whatever happens to it. Few keys, so that they meet; some are long, some have a time.
+test "the table agrees with a dictionary" (List<(byte Key, byte What, byte Size)> steps)
+{
+    var table = new TextTable();
+    var model = new Dictionary<string, (string Text, long Time)>();
+    foreach (var (k, what, size) in steps)
+    {
+        string key = k % 5 == 0 ? new string('k', 250 + k % 40) : $"key{k % 40}";
+        var bytes = Utf8.View(key);
+        switch (what % 4)
+        {
+            case 0: case 1:
+                string text = new string((char)(97 + size % 26), size % 50);
+                long time = size % 3 == 0 ? 1000L + (long)size : 0L;
+                table.Set(bytes, Utf8.View(text), time);
+                model.Set(key.Clone(), (text.Clone(), time));
+                break;
+            case 2: Assert.Equal(model.Remove(key), table.Remove(bytes)); break;
+            default:
+                int at = table.Find(bytes);
+                if (at >= 0) { table.SetTime(at, (long)size); model[key].Time = (long)size; }
+                break;
+        }
+        Assert.Equal(model.Count, table.Count);
+    }
+    foreach (var (key, value) in model)
+    {
+        int at = table.Find(Utf8.View(key));
+        Assert.True(at >= 0);
+        Assert.Equal(key, Utf8.GetString(table.KeyAt(at)));
+        Assert.Equal(value.Text, Utf8.GetString(table.TextAt(at)));
+        Assert.Equal(value.Time, table.TimeAt(at));
+    }
+    int used = 0;
+    for (int i = 0; i < table.Size; i++) if (table.IsUsed(i)) used++;
+    Assert.Equal(model.Count, used);
+}
+
+test "a command is read the same way however it is cut" (List<string> words, int cut)
+{
+    var input = new StringBuilder();
+    input.Append($"*{words.Count}\r\n");
+    foreach (var w in words) input.Append($"${w.Length}\r\n{w}\r\n");
+    string all = input.ToString();
+    var data = Utf8.View(all);
+    var found = new List<Word>();
+    int at = 0, need = 0;
+    string error = "";
+    int some = (int)(unchecked((uint)cut) % (uint)data.Length);
+    Assert.True(Resp.Read(data, mut at, some, mut found, mut need, mut error) == Reading.Incomplete && at == 0);
+    Assert.True(need <= data.Length);
+    Assert.True(Resp.Read(data, mut at, data.Length, mut found, mut need, mut error) == Reading.Command);
+    Assert.Equal(data.Length, at);
+    Assert.Equal(words.Count, found.Count);
+    for (int i = 0; i < words.Count; i++) Assert.Equal(words[i], Utf8.GetString(data[found[i].At..(found[i].At + found[i].Length)]));
+}
