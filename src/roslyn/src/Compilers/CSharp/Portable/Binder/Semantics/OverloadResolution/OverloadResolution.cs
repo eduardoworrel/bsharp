@@ -3018,6 +3018,14 @@ outerDefault:
                 return BetterResult.Right;
             }
 
+            // B#: what is lent by a `view T` is a `T`, before it is anything the operators of `T` give.
+            if (node.Type is { } lent && lent.IsView())
+            {
+                bool opens1 = Conversions.HasIdentityConversion(ConversionsBase.LentType(lent), t1);
+                bool opens2 = Conversions.HasIdentityConversion(ConversionsBase.LentType(lent), t2);
+                if (opens1 != opens2) return opens1 ? BetterResult.Left : BetterResult.Right;
+            }
+
             // - C1 is not a conditional expression conversion and C2 is a conditional expression conversion
             if (!conv1.IsConditionalExpression && conv2.IsConditionalExpression)
                 return BetterResult.Left;
