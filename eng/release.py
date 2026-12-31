@@ -16,6 +16,7 @@ a = a.parse_args()
 repository = "eduardoworrel/bsharp"
 version = re.search(r"<Version>(.*?)</Version>", (root / "src/compiler/BSharp.Compiler.csproj").read_text())[1]
 place = root / "out/release" / f"v{version}"
+notes = root / f"docs/releases/{version}.md"
 files = [f"bsharp-{version}-{s}" for s in ("linux-x64.tar.gz", "linux-arm64.tar.gz", "macos-arm64.tar.gz", "windows-x64.zip")] + ["bsharp.vsix"]
 inside = ["src", "lib", "runtime", "migrations", "eng/package.py", "editors/vscode", "LICENSE"] # what ends up in those files
 record = place.parent / f"v{version}.json"
@@ -40,7 +41,7 @@ def publish():
     def api(*args): return json.loads(output("gh", "api", *args))
     # A draft shows nothing until every file is there.
     release = api(f"repos/{repository}/releases", "-f", f"tag_name=v{version}", "-f", f"target_commitish={commit}", "-f", f"name=B# {version}",
-                  "-F", "draft=true", "-F", f"prerelease={'true' if '-' in version else 'false'}", "-F", "generate_release_notes=true")
+                  "-F", "draft=true", "-F", f"prerelease={'true' if '-' in version else 'false'}", "-F", f"body=@{notes}")
     for name in ready["files"]:
         api("-X", "POST", f"https://uploads.github.com/repos/{repository}/releases/{release['id']}/assets?name={name}", "-H", "Content-Type: application/octet-stream", "--input", str(place / name))
         print("sent", name, flush=True)
@@ -60,6 +61,7 @@ def install(folder):
 
 if a.publish: publish(); sys.exit()
 commit = clean()
+if not notes.exists(): sys.exit(f"write what is in this version in {notes.relative_to(root)}")
 record.unlink(missing_ok=True)
 if not a.no_build:
     run(sys.executable, "eng/package.py", "all")
