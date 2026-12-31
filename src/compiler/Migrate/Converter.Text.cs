@@ -86,7 +86,7 @@ internal sealed partial class Converter
         Edits.After(around, around is StatementSyntax ? " }" : ")");
     }
 
-    public override void VisitBinaryExpression(BinaryExpressionSyntax n)
+    private void Binary(BinaryExpressionSyntax n)
     {
         if (n.IsKind(SyntaxKind.AddExpression) && Type(n)?.SpecialType == SpecialType.System_String)
         {

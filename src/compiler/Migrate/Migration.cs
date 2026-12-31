@@ -138,15 +138,51 @@ public sealed class Migration
             case "BS1004" or "BS1005" when d.Notes is [var (from, _), ..]:
                 return Origin(from, outputs, trees) is { } began && ((began as ExpressionSyntax ?? (began as VariableDeclaratorSyntax)?.Initializer?.Value ?? (began as ArgumentSyntax)?.Expression) is { } b) && Own(b, copy: true);
             case "BS1001": return e != null && KeepBefore(e);
+            // Another name through which a field changes.
+            case "BS1009" when e != null && _facts.Model(e).GetSymbolInfo(Shapes.Bare(e)).Symbol is IFieldSymbol { IsReadOnly: true, IsStatic: false } kept && Shapes.InSource(kept): return _facts.Rewritten.Add(kept.OriginalDefinition);
+            // Programs older than `string?` do not say what may be null, so it shows in what they do.
+            case "CS8600" or "CS8601" or "CS8603" or "CS8604" or "CS8625": return e != null && _facts.SetNullable(Holder(e));
+            case "CS8618" when d.Message.Split('\'') is [_, var member, ..]:
+                return at.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().FirstOrDefault() is { } type && _facts.Model(type).GetDeclaredSymbol(type) is { } made0 && _facts.SetNullable(made0.GetMembers(member).FirstOrDefault(m => m is IFieldSymbol or IPropertySymbol));
+            case "CS8602":
+                if (e == null) return false;
+                // The copy that was added is what cannot be made of null.
+                if (_facts.Cloned.Contains(Shapes.Bare(e))) return _facts.Perhaps.Add(Shapes.Bare(e));
+                return Used(e) is { } used && _facts.Present.Add(used);
             case "BS1008": return Lift(at);
             // A collection that was lent is not taken for a sequence.
-            case "CS1503" or "CS0411" when d.Message.Contains("System.view"): return e != null && Items(_facts.Model(e).GetTypeInfo(e).Type) && _facts.Iterated.Add(e);
+            case "CS1503" or "CS0411" when d.Message.Contains("System.view"): return e != null && !Facts.IsNull(e) && Items(_facts.Model(e).GetTypeInfo(e).Type) && _facts.Iterated.Add(e);
             // A result that a type of the caller stands for may be a borrow, unless it is said that it is not.
             case "BS1014": return at.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { } made && _facts.Model(made).GetDeclaredSymbol(made) is { ReturnType: ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } } maker && _facts.OwnedType.Add(_facts.Family(maker));
             case "BS1016": return Property(at) is { } p && _facts.OwnedProperty.Add(_facts.Family(p));
             case "BS1017": return Property(at) is { } q && Getter(q) is { } value && Own(value, copy: true);
             default: return false;
         }
+    }
+
+    /// <summary>What holds the value of this expression from now on, if the program declares it.</summary>
+    private ISymbol? Holder(ExpressionSyntax e)
+    {
+        SyntaxNode n = e;
+        while (n.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax or SwitchExpressionArmSyntax or SwitchExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression }
+            || n.Parent is ConditionalExpressionSyntax c && c.Condition != n || n.Parent is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } b && b.Right == n) n = n.Parent;
+        var model = _facts.Model(n);
+        switch (n.Parent)
+        {
+            case EqualsValueClauseSyntax { Parent: { } declared }: return model.GetDeclaredSymbol(declared);
+            case AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression or (int)SyntaxKind.CoalesceAssignmentExpression } a when a.Right == n: return a.Left is ElementAccessExpressionSyntax ? null : model.GetSymbolInfo(a.Left).Symbol;
+            case ArgumentSyntax { Parent.Parent: { } call } when model.GetSymbolInfo(call).Symbol is IMethodSymbol m: return _facts.Arguments(call, m).FirstOrDefault(x => x.Argument == n).Parameter;
+            case ReturnStatementSyntax or ArrowExpressionClauseSyntax when _facts.Owner(n) is ({ } owner, false):
+                return n.Ancestors().OfType<LocalFunctionStatementSyntax>().FirstOrDefault() is { } local ? model.GetDeclaredSymbol(local) : owner is { MethodKind: MethodKind.PropertyGet, AssociatedSymbol: { } p } ? p : owner.IsAsync || Shapes.Awaited(owner.ReturnType, _input.Compilation) != null ? null : owner;
+            default: return null;
+        }
+    }
+    /// <summary>The expression that is asked for something, when it can take a `!`.</summary>
+    private static ExpressionSyntax? Used(ExpressionSyntax e)
+    {
+        if (e.Parent is MemberAccessExpressionSyntax m && m.Name == e) e = m;
+        if (e.Parent is ConditionalAccessExpressionSyntax) return null;
+        return e is IdentifierNameSyntax or MemberAccessExpressionSyntax or InvocationExpressionSyntax or ElementAccessExpressionSyntax or ParenthesizedExpressionSyntax ? e : null;
     }
 
     private IPropertySymbol? Property(SyntaxNode at) => at.AncestorsAndSelf().OfType<BasePropertyDeclarationSyntax>().FirstOrDefault() is { } p ? _facts.Model(p).GetDeclaredSymbol(p) as IPropertySymbol : null;
@@ -236,6 +272,9 @@ public sealed class Migration
     {
         used = Shapes.Bare(used);
         var symbol = _facts.Model(used).GetSymbolInfo(used).Symbol;
+        // The compiler names the whole expression that uses it.
+        if (symbol is not (ILocalSymbol or IParameterSymbol) && used.DescendantNodes().OfType<IdentifierNameSyntax>().FirstOrDefault(x => _facts.Model(x).GetSymbolInfo(x).Symbol is ILocalSymbol or IParameterSymbol
+            && _facts.Moved.Any(m => m.SyntaxTree == x.SyntaxTree && m != x && m.SpanStart < x.SpanStart && SymbolEqualityComparer.Default.Equals(_facts.Model(m).GetSymbolInfo(m).Symbol, _facts.Model(x).GetSymbolInfo(x).Symbol))) is { } inside) return KeepBefore(inside);
         if (symbol is null || !Shapes.Immutable(symbol switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, _ => null })) return false;
         bool any = false;
         foreach (var m in _facts.Moved.Where(m => m.SyntaxTree == used.SyntaxTree && SymbolEqualityComparer.Default.Equals(_facts.Model(m).GetSymbolInfo(m).Symbol, symbol)).ToList())

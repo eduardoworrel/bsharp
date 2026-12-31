@@ -38,12 +38,18 @@ public sealed class CSharpInput
     {
         file = Path.GetFullPath(file);
         var dir = Path.GetDirectoryName(file)!;
-        var (code, output, error) = Processes.Capture("dotnet", ["msbuild", file, "-restore", "-nologo", "-t:ResolveReferences;GenerateGlobalUsings",
-            "-getItem:Compile,ReferencePathWithRefAssemblies,ReferencePath,PackageReference,ProjectReference,Using", "-getProperty:AssemblyName,DefineConstants,CheckForOverflowUnderflow,NoWarn"],
-            new Dictionary<string, string> { ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1" });
-        int start = output.IndexOf('{');
-        if (code != 0 || start < 0) throw new CliError($"`dotnet` could not read {Projects.Display(file)}:\n{(output + error).Trim()}");
-        var json = JsonNode.Parse(output[start..])!;
+        JsonNode Ask(params string[] arguments)
+        {
+            var (code, output, error) = Processes.Capture("dotnet", ["msbuild", file, "-nologo", .. arguments], new Dictionary<string, string> { ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1" });
+            int start = output.IndexOf('{');
+            if (code != 0 || start < 0) throw new CliError($"`dotnet` could not read {Projects.Display(file)}:\n{(output + error).Trim()}");
+            return JsonNode.Parse(output[start..])!;
+        }
+        var frameworks = Ask("-getProperty:TargetFramework,TargetFrameworks,NETCoreAppMaximumVersion")["Properties"]!;
+        string[] target = (string?)frameworks["TargetFramework"] is { Length: > 0 } || (string?)frameworks["TargetFrameworks"] is not { Length: > 0 } several ? []
+            : Framework(several, (string?)frameworks["NETCoreAppMaximumVersion"]) is var one ? [$"-p:TargetFramework={one}", $"-p:TargetFrameworks={one}"] : [];
+        var json = Ask(["-restore", .. target, "-t:ResolveReferences;GenerateGlobalUsings",
+            "-getItem:Compile,ReferencePathWithRefAssemblies,ReferencePath,PackageReference,ProjectReference,Using", "-getProperty:AssemblyName,DefineConstants,CheckForOverflowUnderflow,NoWarn"]);
         IEnumerable<JsonNode> Items(string kind) => json["Items"]?[kind]?.AsArray().OfType<JsonNode>() ?? [];
         string Property(string name) => (string?)json["Properties"]?[name] ?? "";
 
@@ -58,6 +64,15 @@ public sealed class CSharpInput
         var references = Items("ReferencePathWithRefAssemblies").Concat(Items("ReferencePath")).Select(r => (string)r["FullPath"]!).Where(File.Exists).DistinctBy(Path.GetFileName).ToList();
         var packages = Items("PackageReference").Select(p => $"{p["Identity"]}@{p["Version"]}").Concat(Items("ProjectReference").Select(p => (string)p["Identity"]!)).ToList();
         return Bind(trees, usings, references, Property("AssemblyName") is { Length: > 0 } n ? n : Path.GetFileNameWithoutExtension(file), dir, packages, Property("CheckForOverflowUnderflow").Equals("true", StringComparison.OrdinalIgnoreCase), Property("NoWarn"));
+    }
+
+    /// <summary>A library may be built for several frameworks: the newest .NET that the installed SDK can build has the most of what B# offers.</summary>
+    private static string Framework(string several, string? newest)
+    {
+        var all = several.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var limit = Version.TryParse(newest, out var v) ? v : new Version(int.MaxValue, 0);
+        Version? Number(string f) => f.StartsWith("net") && f.Contains('.') && Version.TryParse(f.AsSpan(3), out var n) && n <= limit ? n : null;
+        return all.Where(f => Number(f) != null).MaxBy(Number) ?? all.FirstOrDefault(f => f.StartsWith("netstandard")) ?? all[0];
     }
 
     private static SyntaxTree Parse(string text, string path, CSharpParseOptions options) => CSharpSyntaxTree.ParseText(SourceText.From(text, System.Text.Encoding.UTF8), options, path);

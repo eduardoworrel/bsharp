@@ -1,0 +1,8 @@
+older.cs:34: check: this may be null: C# finds out with a `NullReferenceException`, and `!` ends the program
+older.cs:34: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+older.cs:39: check: of each `#if`, only the side that the C# build takes was converted
+older.cs:53: check: this can fail in 5 ways, and `fails` takes four: `Exception` stands for `ArgumentException`, `FormatException`, `InvalidOperationException`, `NotSupportedException`, `TimeoutException`
+older.cs:84: check: an index out of range, an overflow, a missing key and the like end the program in B#, and do not get here
+check: 3 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+10 of 10 functions ready, 0 decisions to make, 5 places to check. The result compiles.

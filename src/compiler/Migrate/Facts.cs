@@ -67,6 +67,7 @@ internal sealed class Facts
     {
         (_c, _trees, _library) = (c, trees, library);
         Exception = ((Compilation)c).GetTypeByMetadataName("System.Exception")!;
+        FindGuards();
         Families();
         Collect();
         Errors();
@@ -111,7 +112,67 @@ internal sealed class Facts
         return (s as IMethodSymbol, lambda);
     }
 
-    private IEnumerable<SyntaxNode> Nodes => _trees.SelectMany(t => t.GetRoot().DescendantNodes());
+    private IEnumerable<SyntaxNode> Nodes => _trees.SelectMany(t => t.GetRoot().DescendantNodes(n => !Guards.Contains(n))).Where(n => !Guards.Contains(n));
+
+    // ---- null ----
+
+    /// <summary>Tests for null of a parameter that cannot be null in B#: the statement, or the `throw` after `??`.</summary>
+    public readonly HashSet<SyntaxNode> Guards = [];
+    private readonly HashSet<ISymbol> _guarded = new(s_same);
+    /// <summary>Places that hold null somewhere in the program, though their type does not say so.</summary>
+    public readonly HashSet<ISymbol> Nullable = new(s_same);
+    /// <summary>What is used as if it could not be null, which C# only finds out while it runs.</summary>
+    public readonly HashSet<SyntaxNode> Present = [];
+    /// <summary>What is copied and may be null: the copy is null then.</summary>
+    public readonly HashSet<SyntaxNode> Perhaps = [];
+    /// <summary>Fields that change through another name, so they cannot be `readonly`.</summary>
+    public readonly HashSet<ISymbol> Rewritten = new(s_same);
+
+    public bool SetNullable(ISymbol? s)
+    {
+        if (s is null || !Shapes.InSource(s) || s is IParameterSymbol g && _guarded.Contains(g.OriginalDefinition)) return false;
+        var type = s switch { ILocalSymbol l => l.Type, IParameterSymbol p => p.Type, IFieldSymbol f => f.Type, IPropertySymbol p => p.Type, IMethodSymbol m => m.ReturnType, _ => null };
+        if (type is null || type.IsValueType || type.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated || IsSequence(type)) return false;
+        if (s is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.AnonymousFunction } }) return false;
+        return Nullable.Add(s is IParameterSymbol or ILocalSymbol ? s.OriginalDefinition : Family(s));
+    }
+    /// <summary>Whether the type of this place gets a `?`. Every version of a virtual member says the same.</summary>
+    public bool IsNullable(ISymbol s) => s is IParameterSymbol { ContainingSymbol: IMethodSymbol m } p
+        ? Nullable.Contains(p.OriginalDefinition) || Nullable.OfType<IParameterSymbol>().Any(x => x.Ordinal == p.Ordinal && x.ContainingSymbol is IMethodSymbol o && s_same.Equals(Family(o), Family(m)))
+        : Nullable.Contains(s is ILocalSymbol ? s : Family(s));
+
+    private void FindGuards()
+    {
+        foreach (var n in _trees.SelectMany(t => t.GetRoot().DescendantNodes()).ToList())
+            switch (n)
+            {
+                case IfStatementSyntax { Else: null } i when Tested(i.Condition) is { } p && Throws(i.Statement): Guards.Add(i); _guarded.Add(p); break;
+                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression, Right: ThrowExpressionSyntax t } b when Always(b.Left) is { } p && IsArgumentNull(t.Expression): Guards.Add(t); _guarded.Add(p); break;
+                case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax { ArgumentList.Arguments: [{ Expression: var x }, ..] } c } s
+                    when Model(c).GetSymbolInfo(c).Symbol is IMethodSymbol { Name: "ThrowIfNull" } m && m.ContainingType.Is("System.ArgumentNullException") && Always(x) is { } p: Guards.Add(s); _guarded.Add(p); break;
+            }
+
+        // A parameter whose type has no null in it.
+        IParameterSymbol? Always(ExpressionSyntax e) => Model(e).GetSymbolInfo(Shapes.Bare(e)).Symbol is IParameterSymbol { RefKind: RefKind.None, Type: { IsReferenceType: true, NullableAnnotation: not Microsoft.CodeAnalysis.NullableAnnotation.Annotated } } p && p.ContainingSymbol is IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } ? p.OriginalDefinition : null;
+        IParameterSymbol? Tested(ExpressionSyntax c) => Shapes.Bare(c) switch
+        {
+            BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression } b when IsNull(b.Right) => Always(b.Left),
+            BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression } b when IsNull(b.Left) => Always(b.Right),
+            IsPatternExpressionSyntax { Pattern: ConstantPatternSyntax { Expression: var k } } i when IsNull(k) => Always(i.Expression),
+            _ => null,
+        };
+        bool IsArgumentNull(ExpressionSyntax? e) => e != null && Model(e).GetTypeInfo(e).Type.Is("System.ArgumentNullException");
+        // The error itself, or a function that does nothing but give it.
+        bool Throws(StatementSyntax s) => s switch
+        {
+            BlockSyntax { Statements: [var only] } => Throws(only),
+            ThrowStatementSyntax t => IsArgumentNull(t.Expression),
+            ExpressionStatementSyntax { Expression: InvocationExpressionSyntax c } => Model(c).GetSymbolInfo(c).Symbol is IMethodSymbol { IsStatic: true, ReturnsVoid: true } m && m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax d
+                && (d.ExpressionBody?.Expression is ThrowExpressionSyntax x ? IsArgumentNull(x.Expression) : d.Body is { Statements: [ThrowStatementSyntax y] } && IsArgumentNull(y.Expression)),
+            _ => false,
+        };
+    }
+    public static bool IsNull(ExpressionSyntax e) => Shapes.Bare(e).IsKind(SyntaxKind.NullLiteralExpression);
 
     private void Families()
     {
@@ -124,7 +185,13 @@ internal sealed class Facts
                     foreach (var m in i.GetMembers())
                         if (t.FindImplementationForInterfaceMember(m) is { } own && Shapes.InSource(own)) Join(own, m);
             }
+        foreach (var s in _family.Keys.Where(s => !Shapes.InSource(s)).ToList()) _outside.TryAdd(Family(s), s);
     }
+    private readonly Dictionary<ISymbol, ISymbol> _outside = new(s_same);
+    /// <summary>The member of .NET that this one takes the place of, when B# has it too: what it may do was settled there.</summary>
+    public ISymbol? Outside(ISymbol s) => _outside.GetValueOrDefault(Family(s)) is { ContainingType: { } t } up && Library.Type(t) != null ? up : null;
+    /// <summary>The errors that this function gives and that nobody can receive.</summary>
+    public bool Closed(SyntaxNode n) => Owner(n) is ({ } m, false) && Outside(m) != null;
 
     private void Collect()
     {
@@ -199,13 +266,22 @@ internal sealed class Facts
         {
             var left = Escaping(at, set, ref more);
             if (left.Count == 0) return;
+            if (Outside(owner) != null) return;
             var key = Family(owner);
             if (!_fails.TryGetValue(key, out var all)) _fails[key] = all = new(s_same);
+            if (Many.TryGetValue(key, out var ways)) { foreach (var x in left) if (ways.Add(x.Name)) more = true; if (all.Contains(Exception)) return; }
             int before = all.Count;
             all.UnionWith(left);
             more |= all.Count != before;
+            // `fails` takes four: past that the function says that it gives any error.
+            if (all.Count <= 4) return;
+            Many[key] = new(all.Select(x => x.Name), StringComparer.Ordinal);
+            all.Clear(); all.Add(Exception);
         }
     }
+
+    /// <summary>What a function that `fails Exception` may give, when it was too much to write down.</summary>
+    public readonly Dictionary<ISymbol, SortedSet<string>> Many = new(s_same);
 
     /// <summary>The types a `throw` can throw.</summary>
     public IReadOnlyCollection<INamedTypeSymbol> Thrown(SyntaxNode at)
@@ -228,6 +304,7 @@ internal sealed class Facts
             {
                 var type = c.Declaration is { } d ? Model(d).GetTypeInfo(d.Type).Type : Exception;
                 var hit = left.Where(x => type != null && Shapes.Derives(x, type)).ToList();
+                if (hit.Count == 0 && type is INamedTypeSymbol narrow && left.Any(x => Shapes.Derives(narrow, x))) hit = [narrow];
                 if (hit.Count == 0) continue;
                 if (!Caught.TryGetValue(c, out var all)) Caught[c] = all = new(s_same);
                 foreach (var x in hit) more |= all.Add(x);
@@ -355,7 +432,8 @@ internal sealed class Facts
             if (s is IMethodSymbol { MethodKind: not (MethodKind.AnonymousFunction or MethodKind.LocalFunction) } m)
                 return m.MethodKind switch
                 {
-                    MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation => !m.IsStatic && MutThis.Add(Family(m)),
+                    // What `ToString` may do was settled by the one that this takes the place of.
+                    MethodKind.Ordinary or MethodKind.ExplicitInterfaceImplementation => !m.IsStatic && (Outside(m) is not IMethodSymbol up || Library.IsMut(up)) && MutThis.Add(Family(m)),
                     MethodKind.PropertyGet => MutGet.Add(Family(m.AssociatedSymbol!)),
                     _ => false,
                 };

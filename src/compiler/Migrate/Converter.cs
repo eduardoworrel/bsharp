@@ -28,9 +28,27 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
     {
         var root = tree.GetCompilationUnitRoot();
         Visit(root);
+        Branches(root);
         foreach (var (at, (reason, advice)) in facts.Unsolved) if (at.SyntaxTree == tree) Decide("compiler", at, reason, advice);
         Marks();
         return Edits.Render();
+    }
+
+    /// <summary>`#if` was settled when the C# was read: only what the C# build uses is converted, and what is left out would say nothing about itself.</summary>
+    private void Branches(SyntaxNode root)
+    {
+        if (!root.ContainsDirectives) return;
+        var text = tree.GetText();
+        SyntaxNode? first = null;
+        foreach (var t in root.DescendantTrivia())
+            if (t.IsKind(SyntaxKind.DisabledTextTrivia)) Edits.Replace(t.Span, "");
+            else if (t.Kind() is SyntaxKind.IfDirectiveTrivia or SyntaxKind.ElifDirectiveTrivia or SyntaxKind.ElseDirectiveTrivia or SyntaxKind.EndIfDirectiveTrivia or SyntaxKind.DefineDirectiveTrivia or SyntaxKind.UndefDirectiveTrivia)
+            {
+                var line = text.Lines.GetLineFromPosition(t.SpanStart);
+                Edits.Replace(line.SpanIncludingLineBreak, "");
+                first ??= t.IsKind(SyntaxKind.IfDirectiveTrivia) ? t.Token.Parent : null;
+            }
+        if (first != null) Check("condition", first, "of each `#if`, only the side that the C# build takes was converted", mark: false);
     }
 
     private void Decide(string code, SyntaxNode at, string reason, string? advice = null) => Findings.Add(new(FindingKind.Decision, code, at, reason, advice));
@@ -56,8 +74,9 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
         }
     }
 
-    private ISymbol? Symbol(SyntaxNode n) => model.GetSymbolInfo(n).Symbol;
-    private ITypeSymbol? Type(ExpressionSyntax e) => model.GetTypeInfo(e).Type;
+    // A question may go to a function of another file.
+    private ISymbol? Symbol(SyntaxNode n) => facts.Model(n).GetSymbolInfo(n).Symbol;
+    private ITypeSymbol? Type(ExpressionSyntax e) => facts.Model(e).GetTypeInfo(e).Type;
     private string Text(SyntaxNode n) => tree.GetText().ToString(n.Span);
 
     // ---- files, types and members ----
@@ -77,8 +96,41 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
     public override void VisitAttributeList(AttributeListSyntax n)
     {
         foreach (var a in n.Attributes)
-            if (Symbol(a)?.ContainingType is { } t && !Shapes.InSource(t) && Library.Type(t) is null)
-                Decide("attribute", a, $"B# has no attribute `{t.Name.Replace("Attribute", "")}`", "take it out if nothing reads it; what code reads through reflection is written by `@derive` or by hand");
+            if (a.Name.ToString() is "Obsolete" or "ObsoleteAttribute" or "System.Obsolete" && a.ArgumentList?.Arguments is not { Count: 1 }) Edits.Replace(a.ArgumentList?.Span ?? new(a.Span.End, 0), a.ArgumentList?.Arguments is [var why, ..] ? ["(", why.Span, ")"] : ["(\"\")"]);
+            else if (Symbol(a)?.ContainingType is not { } t || Shapes.InSource(t) || Library.Type(t) != null) { }
+            // Only for tools: the program does the same without it.
+            else if (s_notes.Contains(t.Name.Replace("Attribute", "")) && !Text(a).Contains("Synchronized"))
+            {
+                if (n.Attributes.All(x => x == a || Symbol(x)?.ContainingType is { } y && s_notes.Contains(y.Name.Replace("Attribute", "")))) { if (n.Attributes[0] == a) Take(n); }
+                else { int i = n.Attributes.IndexOf(a); Edits.Replace(i > 0 ? TextSpan.FromBounds(n.Attributes[i - 1].Span.End, a.Span.End) : TextSpan.FromBounds(a.SpanStart, n.Attributes[1].SpanStart), ""); }
+            }
+            else Decide("attribute", a, $"B# has no attribute `{t.Name.Replace("Attribute", "")}`", "take it out if nothing reads it; what code reads through reflection is written by `@derive` or by hand");
+    }
+
+    private static readonly HashSet<string> s_notes = ["MethodImpl", "DebuggerDisplay", "DebuggerNonUserCode", "DebuggerStepThrough", "DebuggerHidden", "DebuggerBrowsable", "DebuggerTypeProxy", "GeneratedCode", "CompilerGenerated", "SuppressMessage", "UnconditionalSuppressMessage",
+        "EditorBrowsable", "StringSyntax", "ExcludeFromCodeCoverage", "CLSCompliant", "DoesNotReturn", "NotNullWhen", "NotNull", "MaybeNull", "MaybeNullWhen", "AllowNull", "DisallowNull", "NotNullIfNotNull", "MemberNotNull", "MemberNotNullWhen", "SkipLocalsInit"];
+
+    /// <summary>Takes something out, with its line when nothing else is on it.</summary>
+    private void Take(SyntaxNode n)
+    {
+        var text = tree.GetText();
+        int from = text.Lines.GetLineFromPosition(n.SpanStart).Start, end = text.Lines.GetLineFromPosition(n.Span.End).End, to = text.Lines.GetLineFromPosition(n.Span.End).EndIncludingLineBreak;
+        bool alone = text.ToString(TextSpan.FromBounds(from, n.SpanStart)).Trim() == "" && text.ToString(TextSpan.FromBounds(n.Span.End, end)).Trim() == "";
+        Edits.Replace(alone ? TextSpan.FromBounds(from, to) : TextSpan.FromBounds(n.SpanStart, n.GetLastToken().GetNextToken().SpanStart), "");
+    }
+
+    /// <summary>A test for null of something that is never null in B#.</summary>
+    private bool Guard(StatementSyntax n)
+    {
+        if (!facts.Guards.Contains(n)) return false;
+        if (n.Parent is BlockSyntax or SwitchSectionSyntax) Take(n); else Edits.Replace(n, "{ }");
+        return true;
+    }
+
+    /// <summary>A `?` after the type of a place that holds null.</summary>
+    private void Null(ISymbol? s, TypeSyntax? type)
+    {
+        if (s != null && type is not null and not NullableTypeSyntax && !(type is IdentifierNameSyntax { IsVar: true }) && facts.IsNullable(s)) Edits.After(type, "?");
     }
 
     private void Unsafe(SyntaxTokenList modifiers, SyntaxNode at)
@@ -166,7 +218,16 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
             }
         }
         else if (facts.ViewResult.Contains(facts.Family(m))) Edits.Before(result, "view ");
+        if (end is null) Null(m, result);
         Clauses(m, parameters.CloseParenToken);
+    }
+
+    /// <summary>`Task F() => Task.CompletedTask;` does nothing.</summary>
+    public override void VisitArrowExpressionClause(ArrowExpressionClauseSyntax n)
+    {
+        if (n.Parent is MethodDeclarationSyntax { SemicolonToken: var end } && Shapes.Bare(n.Expression) is var e && Type(e) is { } t && IsTask(t) && (e is LiteralExpressionSyntax or DefaultExpressionSyntax || e is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "CompletedTask" })
+            && model.GetTypeInfo(e).ConvertedType is INamedTypeSymbol { Arity: 0 }) { Edits.Replace(TextSpan.FromBounds(n.SpanStart, end.Span.End), "{ }"); return; }
+        base.VisitArrowExpressionClause(n);
     }
 
     private static bool IsTask(ITypeSymbol t) => Shapes.Full(t) is "System.Threading.Tasks.Task" or "System.Threading.Tasks.ValueTask";
@@ -184,8 +245,8 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
         bool main = Facts.IsMain(m);
         var needs = main ? "" : string.Join(", ", facts.Needs(m));
         var fails = facts.Fails(m).OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
-        if (fails.Count > 4) Decide("errors", after.Parent!.Parent!, $"this can fail in {fails.Count} ways, and `fails` takes four", "make one error type with a case for each");
-        else if (needs + fails.Count != "0") Edits.After(after, (needs != "" ? $" needs {needs}" : "") + (fails.Count > 0 ? $" fails {string.Join(", ", fails.Select(NameOf))}" : ""));
+        if (facts.Many.TryGetValue(facts.Family(m), out var ways)) Check("errors", after.Parent!.Parent!, $"this can fail in {ways.Count} ways, and `fails` takes four: `Exception` stands for {string.Join(", ", ways.Select(w => $"`{w}`"))}");
+        if (needs + fails.Count != "0") Edits.After(after, (needs != "" ? $" needs {needs}" : "") + (fails.Count > 0 ? $" fails {string.Join(", ", fails.Select(NameOf))}" : ""));
     }
 
     private string NameOf(INamedTypeSymbol t) { Use(t); return t.ContainingType != null ? $"{NameOf(t.ContainingType)}.{t.Name}" : t.Name; }
@@ -228,6 +289,7 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
                 else if (m.IsKind(SyntaxKind.InKeyword)) Edits.Remove(m);
             if (facts.Mut(p) && p.RefKind == RefKind.None) Edits.Before(n.Type, "mut ");
             else if (facts.Move(p)) Edits.Before(n.Modifiers.Any() ? n.Modifiers[0].SpanStart < n.Type.SpanStart ? n.Modifiers[0].Parent! : n.Type : n.Type, "move ");
+            Null(p, n.Type);
             if (Sequence(p.Type) is { } item && n.Type is GenericNameSyntax g)
             {
                 bool stream = facts.IsStream(p);
@@ -315,6 +377,7 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
             if (facts.OwnedProperty.Contains(facts.Family(p)) && (p.IsAbstract || p.IsVirtual || p.ContainingType.TypeKind == TypeKind.Interface) && !p.IsOverride) Edits.Before(n, $"[{Owned}] ");
             Property(p, n.AccessorList, n.ExpressionBody, n);
             SharedState(p, n);
+            Null(p, n.Type);
         }
         base.VisitPropertyDeclaration(n);
     }
@@ -343,6 +406,9 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
     {
         Unsafe(n.Modifiers, n);
         foreach (var v in n.Declaration.Variables) if (model.GetDeclaredSymbol(v) is IFieldSymbol f) SharedState(f, n);
+        var fields = n.Declaration.Variables.Select(v => model.GetDeclaredSymbol(v)).OfType<IFieldSymbol>().ToList();
+        if (fields.Any(facts.IsNullable) && n.Declaration.Type is not NullableTypeSyntax) Edits.After(n.Declaration.Type, "?");
+        if (fields.Any(f => !f.IsStatic && facts.Rewritten.Contains(f.OriginalDefinition)) && n.Modifiers.FirstOrDefault(m => m.IsKind(SyntaxKind.ReadOnlyKeyword)) is { RawKind: not 0 } only) Edits.Remove(only);
         base.VisitFieldDeclaration(n);
     }
 
@@ -359,7 +425,22 @@ internal sealed partial class Converter(Facts facts, SyntaxTree tree, SemanticMo
     // ---- types ----
 
     public override void VisitIdentifierName(IdentifierNameSyntax n) { Name(n); }
-    public override void VisitGenericName(GenericNameSyntax n) { Name(n); base.VisitGenericName(n); }
+    public override void VisitGenericName(GenericNameSyntax n)
+    {
+        Name(n);
+        // A function that gives a task is an ordinary function: `Func<int, Task>` is `Action<int>`.
+        if (Symbol(n) is INamedTypeSymbol t && t.Is("System.Func") && n.TypeArgumentList.Arguments is [.., var last] all && facts.Model(n).GetTypeInfo(last).Type is { } result && IsTask(result))
+        {
+            if (last is GenericNameSyntax { TypeArgumentList.Arguments: [var inner] }) Edits.Replace(last, inner.Span);
+            else
+            {
+                Edits.Replace(n.Identifier, "Action");
+                Edits.Replace(all.Count == 1 ? n.TypeArgumentList.Span : TextSpan.FromBounds(all[^2].Span.End, last.Span.End), "");
+                if (all.Count == 1) return;
+            }
+        }
+        base.VisitGenericName(n);
+    }
 
     private void Name(SimpleNameSyntax n)
     {
