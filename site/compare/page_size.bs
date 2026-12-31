@@ -1,0 +1,17 @@
+using System.IO;
+
+static int PageSize() needs FileSystem
+{
+    var text = File.ReadAllText("size.txt")
+        ?? "";
+    return int.Parse(text.Trim()) ?? 25;
+}
+
+test "page size from a file"
+{
+    provide (new MemoryFileSystem())
+    {
+        File.WriteAllText("size.txt", "50\n")?;
+        Assert.Equal(50, PageSize());
+    }
+}

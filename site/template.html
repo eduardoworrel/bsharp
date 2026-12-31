@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>B# language experiment</title>
+<meta name="claude:search" content="Landing page of B#, an open experiment that gives C# the rules of the Blood language. Shows five bugs that C# compiles and B# refuses, the same function in C#, Blood and B#, a feature comparison, a converter from C#, the cache server Cinnabar against Garnet and Redis, benchmark bars for time, memory and size, two demos that run in the page (particles and a task board), and how to build it from source. Black, white and red, with a piano keyboard at the top.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..112,400..800&family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f3f3f3);--soft:light-dark(#555,#b4b4b4);--line:light-dark(#d5d5d5,#383838);--code:light-dark(#f4f4f4,#1a1a1a);--red:light-dark(#c8102e,#ff6b7d);--hit:light-dark(#fbd9de,#5a1220);--bar:light-dark(#8b8b8b,#7f7f7f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.band{padding:clamp(40px,6vw,84px) max(5vw,16px)}.band>*{max-width:1240px;margin-inline:auto}
+h1,h2{font-weight:800;font-stretch:112%;line-height:1.05;letter-spacing:-.015em;margin:0;text-wrap:balance}
+h1{font-size:clamp(36px,6vw,64px);max-width:15ch}h2{font-size:clamp(30px,4vw,44px);max-width:22ch;margin-inline:auto}
+.band>h2{max-width:1240px}h3{font-size:21px;line-height:1.2;margin:0 0 4px}
+p{margin:0 0 14px;max-width:68ch}.band>p{max-width:1240px}.band>p>span{display:block;max-width:68ch}
+h2+p{margin-top:16px}a{color:inherit;text-decoration-color:var(--red);text-underline-offset:3px;text-decoration-thickness:2px}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--red);outline-offset:3px}
+code{font:.88em "JetBrains Mono",Consolas,monospace;overflow-wrap:anywhere}
+header{background:#0b0b0b;color:#fff;--red:#ff6b7d}
+header nav{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:center;padding:14px max(5vw,16px)}
+header nav a{color:#fff;text-decoration:none;padding:10px 0;font-weight:500}header nav a:hover{text-decoration:underline}
+header nav a:first-child{font:800 26px Archivo;font-stretch:112%;margin-right:auto}
+.lead{padding:clamp(28px,5vw,64px) max(5vw,16px) clamp(32px,4vw,52px);display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px 56px;align-items:end;max-width:calc(1240px + 10vw);margin:auto}
+.lead p{font-size:18px;color:#e6e6e6}.go{display:flex;flex-wrap:wrap;gap:12px}
+.go a{background:#c8102e;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;min-height:44px}.go a+a{background:none;box-shadow:inset 0 0 0 2px #fff}
+.go a:hover{background:#e01535}.go a+a:hover{background:#fff;color:#0b0b0b}
+.keys{display:block;width:100%;height:clamp(230px,31vw,400px);border-top:12px solid #a80d26}
+.note{font-size:14.5px;color:var(--soft)}
+article{border-top:4px solid var(--ink);padding-top:16px;margin-top:44px!important}
+.three pre code{font-size:12px}.three pre span{padding:0 12px}.pair,.three{display:grid;gap:20px 28px;grid-template-columns:repeat(2,minmax(0,1fr))}.three{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:28px}
+figure{margin:0;display:flex;flex-direction:column}figcaption{font-weight:700;margin-bottom:6px}
+pre{margin:0;overflow-x:auto;background:var(--code);padding:14px 0;flex:1}
+pre code{font-size:13.5px;line-height:1.6;display:block;width:max-content;min-width:100%;overflow-wrap:normal;font-variant-ligatures:none}
+pre span,pre mark{display:block;white-space:pre;padding:0 16px;color:inherit}
+pre mark{background:var(--hit)}pre i{font-style:normal;color:var(--soft)}pre em{font-style:normal;font-weight:700}pre q{quotes:none;color:var(--soft)}pre b{color:var(--red)}pre mark :is(i,q,b){color:inherit}
+.ran,.refused{margin:0;padding:12px 16px;font-size:15px;max-width:none;border:2px solid var(--line);border-top:0}
+.refused{border-color:var(--red)}
+details{margin-top:14px}summary{cursor:pointer;font-weight:600;padding:10px 0;min-height:44px}details p{margin-top:10px}
+.gray{background:light-dark(#f1f1f1,#181818);--code:light-dark(#fff,#0e0e0e);--line:light-dark(#c4c4c4,#444)}
+table{border-collapse:collapse;width:100%;margin-top:28px}th,td{text-align:left;vertical-align:top;padding:12px 18px 12px 0;border-top:1px solid var(--line);font-size:15.5px}
+thead th{border-top:4px solid var(--ink)}tbody th{width:19%}td{width:27%}td:last-child,th:last-child{padding-right:0}td:nth-child(4){font-weight:500}
+.sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 40px;margin-block:32px}
+.sum strong{display:block;font:800 clamp(38px,5vw,60px)/1 Archivo;font-stretch:112%;margin-bottom:8px}.sum p{border-top:4px solid var(--ink);padding-top:14px}
+.pick{display:flex;flex-wrap:wrap;gap:0;margin-bottom:24px}.pick button{font:600 16px Archivo,sans-serif;padding:11px 18px;min-height:44px;border:2px solid var(--ink);background:none;color:var(--ink);margin-right:-2px;cursor:pointer}
+.pick button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.wide{grid-template-columns:repeat(3,minmax(0,1fr))!important}.small.wide .row{grid-template-columns:100px minmax(0,1fr)!important}.wide .row span{white-space:nowrap}.wide+.two{margin-top:36px}.row small{font-size:13px;color:var(--soft);font-weight:400;margin-left:-2px;white-space:nowrap}li em{font-style:normal;font-weight:600}.small{margin-top:20px}.small .row{grid-template-columns:62px minmax(0,1fr)}#charts,.small{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:30px 32px}
+#charts h3,.small h3{font-size:18px}#charts p,.small p{font-size:14px;line-height:1.4;color:var(--soft);margin:0 0 8px}
+.row{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;align-items:center;font-size:14px;height:25px}
+.row div{display:flex;align-items:center;gap:7px}.row u{display:block;height:13px;min-width:2px;background:var(--bar);border-radius:0 3px 3px 0;flex:none}
+.row.b{font-weight:700}.row.b u{background:var(--red)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 56px;margin-top:28px!important}ul{margin:0;padding-left:20px;max-width:66ch}li{margin-bottom:9px}
+
+img{display:block;max-width:100%;height:auto}#demos img{width:100%}#demos .two{align-items:center;margin-block:16px!important}.bars p{margin:0 0 2px;font-weight:600;font-size:15px}.bars .row{grid-template-columns:32px minmax(0,1fr)}.bars .row u{max-width:none}.bars .row+p{margin-top:12px}
+.run{font:700 16px Archivo,sans-serif;background:#c8102e;color:#fff;border:0;padding:12px 20px;min-height:44px;cursor:pointer;margin:14px 14px 0 0}.run:hover{background:#a80d26}#demos iframe{display:block;width:100%;height:min(1050px,88vh);border:2px solid var(--ink);margin-top:16px;background:#fff}#demos figcaption{margin:8px 0 0}
+footer{background:#0b0b0b;color:#e6e6e6}footer p{font-size:15px}
+.scroll{overflow-x:auto}
+.red{background:#9c1027;color:#fff;--red:#fff;--soft:#ffd9df;--bar:#e0798a;--ink:#fff}.red .row{grid-template-columns:70px minmax(0,1fr)!important}.red .two{border-top:1px solid #e0798a;padding-top:22px;margin-top:32px!important}
+@media(max-width:1180px){.three{grid-template-columns:minmax(0,1fr)}.three pre code{font-size:13.5px}}@media(max-width:1000px){.wide{grid-template-columns:repeat(2,minmax(0,1fr))!important}#charts,.small{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.lead,.pair,.two{grid-template-columns:minmax(0,1fr)}
+thead{display:none}tr{display:block;border-top:3px solid var(--ink);padding:12px 0}th,td{display:block;width:auto!important;border:0;padding:3px 0}tbody th{font-size:18px}td::before{content:attr(data-l) ": ";font-weight:700}}
+@media(max-width:660px){header nav a:not(:first-child):not(:last-child){display:none}}@media(max-width:600px){.wide{grid-template-columns:minmax(0,1fr)!important}}@media(max-width:460px){#charts,.small{grid-template-columns:minmax(0,1fr)}header nav a:not(:first-child):not(:last-child){display:none}}
+</style></head><body>
+<header>
+<nav><a href="#top" id="top">B#</a><a href="#refused">Bugs refused</a><a href="#migrate">Converter</a><a href="#cinnabar">Cinnabar</a><a href="#figures">Benchmarks</a><a href="#demos">Demos</a><a href="https://github.com/eduardoworrel/bsharp">GitHub</a></nav>
+<div class="lead"><h1>What if C# had Blood’s ideas?</h1>
+<div><p>B# is an open experiment: C#’s syntax with the rules of the <a href="https://github.com/anomalyco/blood">Blood</a> language. The compiler knows who owns each value, so there is no garbage collector, and a function’s signature lists its errors and the services it uses.</p>
+<div class="go"><a href="https://github.com/eduardoworrel/bsharp">Read the source</a><a href="#build">Build it yourself</a></div></div></div>
+<svg class="keys" id="keys" viewBox="0 0 1400 400" preserveAspectRatio="xMidYMin slice" role="img" aria-label="A piano keyboard. The keys B sharp and C sharp are marked: they are neighbours, one half step apart."></svg>
+</header>
+<main>
+<section class="band" id="refused"><h2>C# compiles it. B# refuses it.</h2>
+<p><span>Five small programs, each written the usual way in both languages. The C# compiler builds all five without a warning, nullable checks on. The outcomes and error messages below are what each one printed.</span></p>
+{{CASES}}
+<p class="note" style="margin-top:28px"><span>Run on .NET 10. The C# 15 compiler (5.13) also builds all five with no warning. Analyzers and tools outside the compiler can catch some of them. <a href="https://github.com/eduardoworrel/bsharp/tree/main/examples/rejected">More programs that B# rejects</a>.</span></p>
+</section>
+<section class="band gray" id="compared"><h2>One function, three languages</h2>
+<p><span>Read a page size from a file, or use 25. In Blood and B#, the signature says that the function needs files, so the test hands it a file system in memory. C# can do the same with an interface passed by hand, but nothing in the language asks for it.</span></p>
+<div class="three"><figure><figcaption>C#</figcaption>{{CODE_CS}}</figure><figure><figcaption>Blood</figcaption>{{CODE_BLOOD}}</figure><figure><figcaption>B#</figcaption>{{CODE_BS}}</figure></div>
+<table><thead><tr><th></th><th>C#</th><th>Blood</th><th>B#</th></tr></thead><tbody>
+<tr><th>Memory</th><td>Garbage collector</td><td>Freed when the owner’s scope ends</td><td>Freed when the owner’s scope ends</td></tr>
+<tr><th>Use after free, data races on a variable</th><td>No use after free in safe code; races compile</td><td>Checked while compiling, with known gaps</td><td>Checked while compiling; not formally proved</td></tr>
+<tr><th>Errors</th><td>Exceptions, absent from the signature</td><td><code>fails</code> in the signature</td><td><code>fails</code> in the signature</td></tr>
+<tr><th>Files, clock, network</th><td>Reachable from anywhere; injected by convention</td><td><code>needs</code> in the signature</td><td><code>needs</code> in the signature</td></tr>
+<tr><th>Concurrency</th><td><code>async</code>/<code>await</code>; a task can outlive its caller</td><td>Tasks end inside their scope</td><td>Tasks end inside their scope</td></tr>
+<tr><th>Sum types</th><td>Unions, since C# 15</td><td>Yes</td><td>Yes</td></tr>
+<tr><th>Types with a condition, such as a valid port</th><td>Written by hand</td><td>Checked while running</td><td>Constants and provable values checked while compiling, the rest while running</td></tr>
+<tr><th>Integer overflow</th><td>Wraps, unless asked to check</td><td>Stops the program</td><td>Stops the program</td></tr>
+<tr><th>Libraries</th><td>NuGet</td><td>Its own</td><td>Its own, and NuGet by loading .NET into the process</td></tr>
+<tr><th>State</th><td>In production since 2002</td><td>Early pre-alpha</td><td>Experiment, no release</td></tr>
+</tbody></table>
+</section>
+{{MIGRATE}}
+<section class="band red" id="cinnabar"><h2>A cache server that keeps up with Garnet</h2>
+<p><span>Cinnabar is a cache server that programs using Redis can use without a change. It is a rewrite of part of <a href="https://github.com/microsoft/garnet">Garnet</a>, Microsoft’s cache server in C#, and it is not a Microsoft product. Flat out, the two tie. At a moderate load Cinnabar uses less than half of Garnet’s processor time, holds texts in less than half the memory, and starts in 5 ms.</span></p>
+<div class="small">{{CINNABAR}}</div>
+<div class="two"><div><h3>Where it does not win</h3><ul>
+<li>Throughput is a tie with Garnet: the ranges overlap in every test. Garnet’s median answer is a little sooner.</li><li>The slowest 1% of answers is a tie too: Cinnabar is ahead in the run shown, but when we repeated it the ranges overlapped, 0.41 to 0.59 ms against 0.56 to 0.74.</li>
+<li>Flat out with 4,096 commands at a time, Garnet and Cinnabar use the same processor time.</li>
+<li>Redis uses less processor time one command at a time, has the best median, and holds hashes in a little more than half the memory.</li>
+<li>Garnet does far more. Cinnabar has about 90 commands and no disk, cluster, sets or TLS.</li></ul></div>
+<div><h3>How it was measured</h3><ul>
+<li>Garnet 2.2.14, as Microsoft publishes it, and Redis 8.12.2, both with default settings except that Redis saves nothing to disk. Medians of 5 rounds.</li>
+<li>The server had 2 processors and the load generator 2. Garnet is made for machines with many, and that was not measured.</li>
+<li>Program on disk: Cinnabar, {{CINNABAR_DISK}}.</li>
+<li><a href="https://github.com/eduardoworrel/bsharp/blob/main/apps/cinnabar/README.md">Every number, the commands and the source</a>.</li></ul></div></div>
+</section>
+<section class="band" id="figures"><h2>Faster than C# in {{AOT_WIN}} of {{TOTAL}} programs, level with Blood in {{BLOOD_TIE}}</h2>
+<p><span>The same {{TOTAL}} programs in each language, with the same algorithm and the same output. A difference smaller than the widest spread between runs counts as a tie, and the spread on this machine is large.</span></p>
+<div class="pick" role="group" aria-label="What the bars show"><button id="b-time" aria-pressed="true">Time, ms</button><button id="b-memory" aria-pressed="false">Peak memory, MiB</button><button id="b-size" aria-pressed="false">Program size, KiB</button></div>
+<div id="charts"></div>
+<p class="note" style="margin-top:20px"><span>Shorter is better. Each program has its own scale. Time is the median of whole runs, start included, so the JIT pays for its warm-up. “aot” is C# compiled ahead of time. The JIT has no size bar because it needs the .NET runtime, 70 MB or more.</span></p>
+<div class="two"><div><h3>Where B# does not win</h3><ul>
+<li>Time against C# aot is a tie in {{AOT_TIE}}.</li>
+<li>Time against Blood is a tie everywhere except {{BLOOD_WIN}}, where B# is faster. Blood’s median is lower in matmul and json.</li>
+{{MEM_MORE}}<li>More memory than Blood with many small objects: {{TREES}}.</li>
+<li>WebAssembly after gzip, B# against Blood: {{WASM}}.</li></ul></div>
+<div><h3>How to read them</h3><ul>
+<li>{{MEASURED}} An earlier run on .NET 11 gave the same wins and ties.</li>
+<li>B# and Blood check for overflow. C# does not unless asked, and these programs do not ask.</li>
+<li>Blood builds for processors with AVX2; B# and C# aot for any x86-64.</li>
+<li>C# keeps freed memory until the collector runs, so its peak is what it was allowed to use, not what it needs.</li>
+<li><a href="https://github.com/eduardoworrel/bsharp/tree/main/bench">The programs and the script that runs them</a>.</li></ul></div></div>
+</section>
+<section class="band gray" id="demos"><h2>Two demos to run right here</h2>
+<p><span>Both run in your browser, compiled to WebAssembly. Nothing is sent anywhere.</span></p>
+<article id="demo-particles"><h3>The same particles in B# and C#, side by side</h3>
+<p>Thousands of particles attract and repel each other. The two sources differ in seven lines, and after 80 steps every position is equal to the last bit. Speed is close to a tie. What differs is the download, because C# brings its runtime along.</p>
+<div class="two"><img src="particles.jpg" width="{{PW}}" height="{{PH}}" alt="Two dark panels of coloured particles, B# on the left and C# on the right, in the same pattern"><div class="bars">{{PARTICLES}}</div></div>
+<p class="note"><span>Chromium 159 on Linux, Xeon at 2.30 GHz, files on the same machine, three runs. C# is .NET 10 compiled ahead of time with SIMD and trimmed; B# has no SIMD and checks for overflow. The program allocates nothing while it runs, so it says nothing about the garbage collector. <a href="https://github.com/eduardoworrel/bsharp/tree/main/demos#particles">Method and source</a>. Particle Life was made popular by Hunar Ahmad, after Clusters by Jeffrey Ventrella.</span></p>
+<button class="run" id="open-particles">Run it and measure your machine (6.4 MB)</button></article>
+<article id="demo-board"><h3>One file, three places</h3>
+<p>A board of cards in one B# file of {{BOARD_LINES}} lines, tests included. The same file runs in a page, in a terminal and in a native window. There is no C# version to compare.</p>
+<div class="pair"><figure><img src="demos/board/window.png" alt="The board in a native window, with three lists of cards"><figcaption>Native window</figcaption></figure><figure><img src="demos/board/terminal.png" alt="The same board drawn with characters in a terminal"><figcaption>Terminal</figcaption></figure></div>
+<button class="run" id="open-board">Open the board here (231 KB)</button> <a href="https://github.com/eduardoworrel/bsharp/blob/main/demos/board/board.bs">Read its source</a></article>
+</section>
+<section class="band" id="projects"><h2>Bigger programs</h2>
+<p><span>Small benchmarks say little about real programs. So we also wrote <a href="#cinnabar">a cache server</a> and the three programs below, and show where each one loses.</span></p>
+<article id="log"><h3>Search in a 1 GB log: ahead of the usual C#, about level with tuned C#</h3>
+<p>For plain text, B# takes about a third of the time of the usual C# program, and {{LOG_B}} MiB of memory instead of {{LOG_CS}}. A C# program written by hand to stay in bytes is as fast or slightly faster, with {{LOG_BYTES}} MiB. With a regex B# is ahead of both forms of C#, and Blood is ahead of B# when the pattern has a fixed text. The first time we measured, B# took 9.10 seconds on digits only, almost four times as long as C#. The library’s matcher was rewritten after that.</p>
+<div class="small">{{LOG}}</div>
+<p class="note" style="margin-top:20px"><span>Median seconds; shorter is better, and each search has its own scale. “C# bytes” is the hand-tuned program, which has no regex. ripgrep shows what a tool made only for this does. {{LOG_MEASURED}} The file was already in memory. <a href="https://github.com/eduardoworrel/bsharp/tree/main/bench/grep">Programs, ranges and method</a>.</span></p></article>
+<article id="rinha"><h3>Rinha de Backend 2025: level with the best C# entry, on 45% less processor time</h3>
+<p>In this Brazilian contest by <a href="https://github.com/zanfranceschi/rinha-de-backend-2025">Zan Franceschi</a>, an API takes payments and passes them to two processors that keep failing, with 1.5 CPUs and 350 MB for everything. We ran its final load test on <a href="https://github.com/RuanPabloCR/Rinha-backend">Ruan Pablo’s entry</a>, the best in C# and second overall, and on the same design in B# and Blood. B# and C# tie in score and p99, and Blood is a little ahead. B# also uses 41% less memory than C#, but Blood uses less than half of what B# does.</p>
+<div class="small">{{RINHA}}</div>
+<p class="note" style="margin-top:20px"><span><strong>These are not official results.</strong> They come from our own machine: Xeon at 2.10 GHz, 4 processors, median of 3 runs. The C# entry ran unchanged, on .NET 9 compiled ahead of time. The B# and Blood entries were written by us afterwards, from its design. One B# run ended with 13,798 payments still in the queue: it had chosen the slow processor for the last stage, through a rule copied from the C# design. The other two entries also left payments behind in earlier runs, so this does not compare the languages. <a href="https://github.com/eduardoworrel/bsharp/tree/main/bench/rinha">Programs, ranges and method</a>.</span></p></article>
+<article id="jotter"><h3>Jotter, a JSON library: ahead of Newtonsoft.Json, not always ahead of .NET</h3>
+<p>Jotter is a rewrite of the most used part of <a href="https://github.com/JamesNK/Newtonsoft.Json">Newtonsoft.Json</a> in B#. The original is by James Newton-King, under the MIT license, and Jotter is not affiliated with it. Reading a tree is 7 to 8 times as fast as the original, or 3.5 to 6 times when .NET’s collector is tuned for it. A short program that changes one number takes 2.1 ms, against 9.0 ms for Newtonsoft.Json compiled ahead of time and 144 ms with the JIT.</p>
+<div class="small wide">{{JOTTER}}</div>
+<div class="two"><div><h3>Where it does not win</h3><ul>
+<li>.NET’s own System.Text.Json writes the coordinates in <em>countries</em> faster.</li>
+<li>JsonDocument, which cannot be changed, is level or slightly faster on <em>people</em> and <em>compat</em>, and reads <em>compat</em> in 95 MiB against Jotter’s 164.</li>
+<li>For typed objects, B#’s own System.Text.Json beats Jotter: 290 MB/s against 246 reading, 640 against 442 writing.</li>
+<li>Jotter leaves out XML, BSON, async and more; the README has the list.</li></ul></div>
+<div><h3>How to read them</h3><ul>
+<li>More is better. The small numbers are the slowest and fastest of 9 runs. “Tuned GC” is .NET with its collector set up for this job. The runs vary by up to twice, so differences under about 30% are not a result.</li>
+<li>Peak memory reading a tree, Jotter against Newtonsoft.Json: 36 MiB against 125, 164 against 535, 29 against 114.</li>
+<li>Shared Xeon at 2.80 GHz, 4 processors, .NET 10, Newtonsoft.Json 13.0.4. Not measured on .NET 11.</li>
+<li>Documents: Newtonsoft.Json’s own test file, MDN’s browser data and Natural Earth’s borders.</li>
+<li><a href="https://github.com/eduardoworrel/bsharp/tree/main/packages/jotter">Source, every number and the differences</a>.</li></ul></div></div></article>
+</section>
+<section class="band gray" id="build"><h2>Build it yourself</h2>
+<p><span>There is no release to install. With the .NET 10 SDK and Clang 16 or newer:</span></p>
+<pre><code><span>git clone https://github.com/eduardoworrel/bsharp</span><span>cd bsharp</span><span>eng/b.sh</span><span>./bsharp run examples/ownership.bs</span></code></pre>
+<div class="two"><div><h3>What you give up</h3><ul>
+<li>No <code>async</code>/<code>await</code>, exceptions, <code>dynamic</code> or reflection.</li>
+<li>Existing C# does not compile as it is: sharing an object between owners has to be written out. <a href="#migrate">The converter</a> does part of the work.</li>
+<li>The language and the library can change at any time. Do not put it in production.</li></ul></div>
+<div><h3>What was tested where</h3><ul>
+<li>Linux x64: the whole test suite.</li>
+<li>Windows and Linux on ARM: only emulated, with Wine and QEMU.</li>
+<li>macOS: built from source on one Mac with Apple silicon. The packaged version has never run on a Mac.</li></ul></div></div>
+<p style="margin-top:24px"><span>Then read the <a href="https://github.com/eduardoworrel/bsharp/blob/main/docs/guide/README.md">guide</a>, the <a href="https://github.com/eduardoworrel/bsharp/blob/main/examples/README.md">examples</a> or the <a href="https://github.com/eduardoworrel/bsharp/blob/main/docs/differences.md">differences from C#</a>.</span></p>
+</section></main>
+<footer class="band"><p><span>B# is a personal, open-source experiment. It is not a Microsoft product and is not affiliated with Microsoft or with the authors of Blood. The compiler is derived from <a href="https://github.com/dotnet/roslyn">Roslyn</a>, by the .NET Foundation and contributors, under the MIT license. The ideas come from <a href="https://github.com/anomalyco/blood">Blood</a>, by Anomaly. C# and .NET are names used by Microsoft.</span></p>
+<p><a href="https://github.com/eduardoworrel/bsharp">github.com/eduardoworrel/bsharp</a></p></footer>
+<script>{
+for(const c of document.querySelectorAll('#compared tbody td'))c.dataset.l=['','C#','Blood','B#'][c.cellIndex];
+// Keys: the seventh white one is C, which is also B sharp; the black one after it is C sharp.
+let w='',b='';
+for(let i=0;i<14;i++){const n=(i+1)%7,x=i*100,on=i===6;
+w+=`<path d="M${x+2} 0h96v374q0 12-12 12h-72q-12 0-12-12z" fill="${on?'#c8102e':'#fff'}"/><path d="M${x+2} 366h96v8q0 12-12 12h-72q-12 0-12-12z" fill="${on?'#8f0a20':'#d2d2d2'}"/>`;
+if([0,1,3,4,5].includes(n))b+=`<path d="M${x+72} 0h66v226h-66z" fill="#0b0b0b" opacity=".22"/><path d="M${x+69} 0h62v216q0 8-8 8h-46q-8 0-8-8z" fill="#0b0b0b"/><path d="M${x+76} 0h48v196q0 6-6 6h-36q-6 0-6-6z" fill="#2b2b2b"/>`}
+const t='text-anchor="middle" fill="#fff" font-family="Archivo,Arial,sans-serif" font-weight="800"';
+document.getElementById('keys').innerHTML=`<path d="M0 0h1400v400H0z" fill="#0b0b0b"/>${w}${b}<text x="650" y="330" font-size="46" ${t}>B#</text><text x="700" y="172" font-size="28" ${t}>C#</text>`;
+const D={{CHARTS}},B=['time','memory','size'];
+const draw=k=>{document.getElementById('charts').innerHTML=D.map(d=>{const r=Object.entries(d[k]),m=Math.max(...r.map(e=>e[1]));
+return `<div><h3>${d.name}</h3><p>${d.what}.${k==='time'?' '+d.note:''}</p>${r.map(([n,v])=>`<div class="row${n==='B#'?' b':''}"><span>${n}</span><div><u style="width:calc((100% - 52px)*${v/m})"></u>${v.toLocaleString('en-US')}</div></div>`).join('')}</div>`}).join('');
+for(const x of B)document.getElementById('b-'+x).setAttribute('aria-pressed',x===k)};
+for(const k of B)document.getElementById('b-'+k).addEventListener('click',()=>draw(k));
+draw('time');
+for(const k of ['particles','board'])document.getElementById('open-'+k).addEventListener('click',e=>{const f=document.createElement('iframe');f.src=`demos/${k}/index.html`;f.title=k==='board'?'The board, running':'The particles, running';e.target.replaceWith(f)})
+}</script></body></html>

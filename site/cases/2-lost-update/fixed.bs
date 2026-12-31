@@ -1,0 +1,11 @@
+using System.Threading;
+
+var sold = new Atomic<int>(0);
+
+scope
+{
+    fork { for (int i = 0; i < 1_000_000; i++) sold.Add(1); };
+    fork { for (int i = 0; i < 1_000_000; i++) sold.Add(1); };
+}
+
+Console.WriteLine(sold.Load());

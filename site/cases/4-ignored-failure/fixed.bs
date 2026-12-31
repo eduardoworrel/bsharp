@@ -1,0 +1,8 @@
+static int Total(string quantity, int price) fails FormatError
+{
+    int count = int.Parse(quantity)?;
+    return count * price;
+}
+
+try { Console.WriteLine(Total("3 units", 20)?); }
+catch (FormatError e) { Console.WriteLine($"not charged: {e}"); }

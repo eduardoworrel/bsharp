@@ -1,0 +1,204 @@
+{
+ "1-account": {
+  "compiles": true,
+  "functions": 3,
+  "ready": 3,
+  "notes": [],
+  "bsharp": "var account = new Account(\"Ann\");\naccount.Deposit(50m);\ntry\n{\n    account.Withdraw(80m)?;\n}\ncatch (RefusedException e)\n{\n    Console.WriteLine($\"Refused: {e.Message}\");\n}\nConsole.WriteLine($\"{account.Owner} has {account.Balance}\");\n\nclass RefusedException(move string message) : Exception(move message);\n\nclass Account\n{\n    public string Owner { get; }\n    public decimal Balance { get; private set; }\n\n    public Account(move string owner)\n    {\n        Owner = move owner;\n    }\n\n    public mut void Deposit(decimal amount) => Balance += amount;\n\n    public mut void Withdraw(decimal amount) fails RefusedException\n    {\n        if (amount > Balance) fail new RefusedException(\"not enough\");\n        Balance -= amount;\n    }\n}\n",
+  "output": [
+   "Refused: not enough",
+   "Ann has 50"
+  ]
+ },
+ "2-words": {
+  "compiles": true,
+  "functions": 0,
+  "ready": 0,
+  "notes": [
+   {
+    "kind": "check",
+    "code": "order",
+    "reason": "text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 9,
+    "to": "program.bs",
+    "toLine": 10
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 12,
+    "to": "program.bs",
+    "toLine": 14
+   }
+  ],
+  "bsharp": "var text = \"one fish two fish red fish blue fish\";\nvar counts = new Dictionary<string, int>();\nforeach (var word in text.Split(' '))\n{\n    if (counts.Get(word) is Some(var n)) counts[word] = n + 1;\n    else counts[word] = 1;\n}\n\n// CHECK(migrate): text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language\nforeach (var (word, n) in counts.OrderByDescending(p => p.Value).ThenBy(p => p.Key).Take(3))\n    Console.WriteLine($\"{word}: {n}\");\n\n// CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\nvar lengths = counts.Keys().Select(w => w.Length).ToList();\nConsole.WriteLine(lengths.Max().Expect());\n\n// What this program expects from .NET and B# does not have. Written by `bsharp migrate`.\n\npublic static class CSharp\n{\n    /// What a query found, where C# throws `InvalidOperationException` if there is nothing. Here it ends the program.\n    public static T Expect<T>(move this Option<T> found, string otherwise = \"Sequence contains no elements\") => (move found) ?? Stop<T>(otherwise);\n    private static T Stop<T>(string why) { System.Runtime.CompilerServices.Rt.Panic(why); while (true) { } }\n}\n",
+  "output": [
+   "fish: 4",
+   "blue: 1",
+   "one: 1",
+   "4"
+  ]
+ },
+ "3-levenshtein": {
+  "compiles": true,
+  "functions": 3,
+  "ready": 3,
+  "notes": [
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 24,
+    "to": "program.bs",
+    "toLine": 25
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 30,
+    "to": "program.bs",
+    "toLine": 32
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 45,
+    "to": "program.bs",
+    "toLine": 48
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 47,
+    "to": "program.bs",
+    "toLine": 51
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 56,
+    "to": "program.bs",
+    "toLine": 61
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 63,
+    "to": "program.bs",
+    "toLine": 69
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 65,
+    "to": "program.bs",
+    "toLine": 72
+   },
+   {
+    "kind": "check",
+    "code": "positions",
+    "reason": "positions and lengths of text count bytes, so letters outside ASCII count more than once",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 72,
+    "to": "program.bs",
+    "toLine": 80
+   }
+  ],
+  "bsharp": "namespace Fastenshtein\n{\n    /// <summary>\n    /// Measures the difference between two strings.\n    /// Uses the Levenshtein string difference algorithm.\n    /// </summary>\n    public partial class Levenshtein\n    {\n        /*\n         * WARNING this class is performance critical (Speed).\n         */\n\n        private readonly string _storedValue;\n        private int[] _costs;\n\n        /// <summary>\n        /// Creates a new instance with a value to test other values against\n        /// </summary>\n        /// <param Name=\"value\">Value to compare other values to.</param>\n        public Levenshtein(move string value)\n        {\n            _storedValue = value.Clone();\n            // Create matrix row\n            // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n            _costs = new int[value.Length];\n        }\n\n        /// <summary>\n        /// gets the length of the stored value that is tested against\n        /// </summary>\n        // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n        public int StoredLength => _storedValue.Length;\n\n        /// <summary>\n        /// Compares a value to the stored value. \n        /// Not thread safe.\n        /// </summary>\n       /// <returns>The distance between the stored value and <paramref name=\"value\"/>. Never negative. Zero is an exact match. The higher value the greater the difference.</returns>\n        public mut int DistanceFrom(string value)\n        {\n            // copying to local variables allows JIT to remove bounds checks, as it understands they can not change\n            mut var costs = mut _costs;\n            var storedValue = _storedValue;\n\n            // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n            if (costs.Length == 0\n                // this will never be ture, however it allows the JIT to remove a bounds check\n                || costs.Length != storedValue.Length) \n            {\n                // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n                return value.Length;\n            }\n\n            // Add indexing for insertion to first row\n            for (int i = 0; i < costs.Length;)\n            {\n                costs[i] = ++i;\n            }\n\n            // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n            for (int i = 0; i < value.Length; i++)\n            {\n                // cost of the first index\n                int cost = i;\n                int previousCost = i;\n\n                // cache value for inner loop to avoid index lookup and bonds checking, profiled this is quicker\n                // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n                char value1Char = (char)value[i];\n\n                // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n                for (int j = 0; j < storedValue.Length; j++)\n                {\n                    int currentCost = cost;\n\n                    // assigning this here reduces the array reads we do, improvement of the old version\n                    cost = costs[j];\n\n                    // CHECK(migrate): positions and lengths of text count bytes, so letters outside ASCII count more than once\n                    if (value1Char != (char)storedValue[j])\n                    {\n                        if (previousCost < currentCost)\n                        {\n                            currentCost = previousCost;\n                        }\n\n                        if (cost < currentCost)\n                        {\n                            currentCost = cost;\n                        }\n\n                        ++currentCost;\n                    }\n\n                    /* \n                     * Improvement on the older versions.\n                     * Swapping the variables here results in a performance improvement for modern intel CPU’s, but I have no idea why?\n                     */\n                    costs[j] = currentCost;\n                    previousCost = currentCost;\n                }\n            }\n\n            return costs[costs.Length - 1];\n        }\n    }\n}\n",
+  "output": [
+   "153520"
+  ]
+ },
+ "4-tree": {
+  "compiles": false,
+  "functions": 3,
+  "ready": 2,
+  "notes": [
+   {
+    "kind": "decision",
+    "code": "compiler",
+    "reason": "`this` would have two owners",
+    "advice": "decide who keeps it: `move` it here, lend it with `view`, copy it with `.Clone()`, or share it with `Shared<T>`",
+    "from": "program.cs",
+    "fromLine": 11,
+    "to": "program.bs",
+    "toLine": 12
+   }
+  ],
+  "bsharp": "class Folder\n{\n    public string Name { get; }\n    public Folder? Parent { get; private set; }\n    public List<Folder> Children { get; } = new();\n\n    public Folder(move string name) { Name = move name; }\n\n    public mut void Add(move Folder child)\n    {\n        // TODO(migrate): `this` would have two owners\n        child.Parent = this;\n        Children.Add(move child);\n    }\n\n    public string Path() => Parent == null ? Name.Clone() : Parent.Path() + \"/\" + Name;\n}\n"
+ },
+ "5-counter": {
+  "compiles": false,
+  "functions": 2,
+  "ready": 1,
+  "notes": [
+   {
+    "kind": "decision",
+    "code": "static",
+    "reason": "`_total` is static and can change, so any task could change it",
+    "advice": "use `static readonly Atomic<T>` or `Mutex<T>`, or keep it in an object that is passed along",
+    "from": "program.cs",
+    "fromLine": 3,
+    "to": "program.bs",
+    "toLine": 4
+   },
+   {
+    "kind": "decision",
+    "code": "event",
+    "reason": "B# has no events",
+    "advice": "keep a `List<Action<T>>` and call each one",
+    "from": "program.cs",
+    "fromLine": 7,
+    "to": "program.bs",
+    "toLine": 9
+   },
+   {
+    "kind": "decision",
+    "code": "threads",
+    "reason": "B# has no `lock`: the data itself belongs to a lock",
+    "advice": "keep what it protects in a `Mutex<T>`, and `var data = _mutex.Lock();`",
+    "from": "program.cs",
+    "fromLine": 12,
+    "to": "program.bs",
+    "toLine": 15
+   },
+   {
+    "kind": "decision",
+    "code": "compiler",
+    "reason": "`Seen` is still to be decided about, where it is declared",
+    "advice": null,
+    "from": "program.cs",
+    "fromLine": 16,
+    "to": "program.bs",
+    "toLine": 20
+   }
+  ],
+  "bsharp": "class Visits\n{\n    // TODO(migrate): `_total` is static and can change, so any task could change it\n    private static int _total;\n    private readonly object _gate = new();\n    private readonly Dictionary<string, int> _pages = new();\n\n    // TODO(migrate): B# has no events\n    public event Action<string>? Seen;\n\n    public mut void Add(string page)\n    {\n        _total++;\n        // TODO(migrate): B# has no `lock`: the data itself belongs to a lock\n        lock (_gate)\n        {\n            _pages[page] = (_pages.Get(page) ?? default) + 1;\n        }\n        // TODO(migrate): `Seen` is still to be decided about, where it is declared\n        Seen?.Invoke(page);\n    }\n\n    public int Of(string page) => _pages.Get(page) ?? default;\n}\n"
+ }
+}

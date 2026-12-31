@@ -1,0 +1,14 @@
+class Connection
+{
+    public string Query(string sql) => "42 rows";
+    ~Connection() { Console.WriteLine("closed"); }
+}
+
+static void Finish(move Connection connection)
+{
+    Console.WriteLine(connection.Query("commit"));
+}
+
+var connection = new Connection();
+Console.WriteLine(connection.Query("select"));
+Finish(move connection);
