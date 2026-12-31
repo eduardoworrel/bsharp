@@ -33,3 +33,10 @@ Most memory in use, in MiB:
 
 <!-- end -->
 
+## Reading the numbers
+
+- **Plain text**: B# takes about a third of the time of the usual C# program and 2 MB of memory instead of 135 MB or more. Its lines are views into the buffer that was read. C# decodes every line to UTF-16 and makes a string of it, which the collector takes back later.
+- **C# can avoid that**: [grep_bytes.cs](grep_bytes.cs) stays in bytes, and is a little faster than B# with almost as little memory. It takes twice as many lines and handles the buffer by hand. .NET has no regular expressions over bytes, so that program has only the plain text search.
+- **B# loses with regular expressions.** When the pattern has a fixed text that every match contains (` /api/orders/`), B# looks for that first and ties with C# compiled ahead of time, but the C# JIT and Blood are faster. With digits only there is nothing to look for, and B# takes almost four times as long as C# and three times as long as Blood: its matcher follows every alternative step by step, while .NET compiles the pattern and Blood builds an automaton as it goes.
+- ripgrep is there to show what a tool made only for this does. It maps the whole file, and those pages count as its memory.
+- The file is in the memory of the system before the runs start, so the disk does not count.

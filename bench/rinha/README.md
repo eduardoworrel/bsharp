@@ -15,6 +15,9 @@ bench/rinha/run.py --write                  puts the table in this file and the 
 It needs Docker with compose, git, and a `blood` compiler on the `PATH` for its entry.
 
 <!-- results -->
+
+No measurement of this version yet.
+
 <!-- end -->
 
 ## What runs
