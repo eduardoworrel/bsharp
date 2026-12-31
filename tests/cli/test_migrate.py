@@ -32,3 +32,9 @@ def test_migrate_writes_a_package(b):
     has(b.read("out/MIGRATION.md"), "# From C# to B#: in"); has(b.read("out/src/CSharp.bs"), "class ArgumentException")
     has(b.bsharp("migrate", "in", "-o", "out", code=2), "is not empty", "--force")
     b.bsharp("migrate", "in", "-o", "out", "--force")
+
+def test_migrate_reads_a_library_for_several_frameworks(b):
+    b.write("lib/Lib.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>netstandard2.0;net10.0;net99.0</TargetFrameworks></PropertyGroup></Project>')
+    b.write("lib/A.cs", "public class A\n{\n#if NET10_0_OR_GREATER\n    public int N() { return 1; }\n#else\n    public int N() { return 2; }\n#endif\n}\n")
+    has(b.bsharp("migrate", "lib", "-o", "out"), "1 of 1 function ready", "of each `#if`")
+    out = b.read("out/src/A.bs"); has(out, "return 1;"); lacks(out, "return 2;", "#if", "#endif")

@@ -10,7 +10,7 @@ bsharp migrate - < Program.cs          # the same, from text
 bsharp migrate - --json < Program.cs   # the B# and the report as one JSON object
 ```
 
-It needs the .NET 10 SDK, and the C# has to compile. For a project, MSBuild runs its build files, as `dotnet build` does.
+It needs the .NET 10 SDK, and the C# has to compile. For a project, MSBuild runs its build files, as `dotnet build` does. A library made for several frameworks is read as the newest .NET that your SDK builds, and of each `#if` only the side of that build is converted.
 
 The exit code is 0 when the result compiles and nothing is left to decide, 2 when something is, and 1 when the C# has errors.
 
@@ -65,6 +65,10 @@ class Account
 | `TryGetValue(key, out var x)`, `First()`, `Pop()` | `Get(key) is Some(var x)`, and `.Expect()` where C# would throw |
 | `async`, `await` | an ordinary call, which waits |
 | `DateTime.UtcNow`, `Random.Shared` | `needs Clock`, `needs Random` |
+| A place without `?` in its type gets null | `string?`, and `!` where the program uses it without asking |
+| `if (x == null) throw new ArgumentNullException(…)` | nothing: a `string` is never null, so whoever calls has to have one |
+| More than four kinds of exception leave a function | `fails Exception` |
+| `Func<int, Task>` | `Action<int>` |
 | Unsigned arithmetic, hashes and casts that cut numbers off | `unchecked` |
 
 What a program expects from .NET and B# leaves out, such as `ArgumentException` or the message of an exception that nobody catches, is written in `CSharp.bs`, or at the end of a single file. Only what is used is there.
@@ -80,6 +84,8 @@ A copy is written only of values that nobody can tell from the original, because
 
 - objects that point to each other, such as a child with its parent
 - static fields that change, `lock`, `volatile`
+- a lambda in which something can fail, when the type of the function does not say so
+- `Span<T>`, whose place is taken by `view T[]`
 - events, `dynamic`, reflection, attributes that a library reads
 - tasks that start in one place and are waited for in another
 - `==` between lists or arrays, which compares the objects in C# and the items in B#
