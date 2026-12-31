@@ -457,3 +457,156 @@ test "stopping waits for the request being answered"
 }
 static string SlowText() needs Http fails IoError => Http.Get("http://127.0.0.1/slow")?.ReadText()?;
 static string Repeat(char c, int n) { var sb = new StringBuilder(); for (int i = 0; i < n; i++) sb.Append(c); return sb.ToString(); }
+
+// More connections than the server gives a task each: those that wait for a request are parked, on systems with sockets.
+
+/// Asks for a path on a connection that stays open and returns the body, or what went wrong.
+static string AskOn(mut Connection c, string path) fails IoError
+{
+    c.Write($"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n")?;
+    return AnswerOn(mut c)?;
+}
+static string AnswerOn(mut Connection c) fails IoError
+{
+    c.ReadTimeout = TimeSpan.FromSeconds(30.0);
+    var got = new ByteBuffer();
+    while (true)
+    {
+        if (got.Fill(mut c, 1000)? == 0) return $"ended after {got.Length} bytes";
+        var text = Utf8.GetString(Bytes.Slice(got.Data, 0, got.Length));
+        int body = text.IndexOf("\r\n\r\n");
+        // Every body here is one digit or letter.
+        if (body >= 0 && text.Length > body + 4) return text.Substring(body + 4).Clone();
+    }
+}
+static List<Connection> OpenMany(EndPoint at, int count) needs Network fails IoError
+{
+    var all = new List<Connection>();
+    for (int i = 0; i < count; i++) all.Add(Network.Connect(at, null)?);
+    return all;
+}
+static bool HasSockets() { provide (new HostEnvironment()) { return Environment.Platform() != Platform.WebAssembly; } }
+
+test "many connections wait at once"
+{
+    provide (new HostNetwork(), new HostClock())
+    {
+        if (!HasSockets()) return;
+        var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+        var gate = new Semaphore(0);
+        var held = new Atomic<int>(0);
+        scope
+        {
+            fork server.Run(r =>
+            {
+                if (r.Url.Path == "/slow") { held.Add(1); gate.Acquire(); }
+                return HttpResponse.Text(r.Url.Path == "/slow" ? "s" : "q");
+            });
+            defer server.Stop();
+            var all = OpenMany(server.Local, 200)?;
+            for (int round = 0; round < 3; round++)
+                for (int i = 0; i < all.Count; i++) Assert.Equal("q", AskOn(mut all[i], "/")?);
+
+            // Two requests at once on a connection: the second is already here when the first is answered.
+            all[0].Write("GET / HTTP/1.1\r\nHost: a\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")?;
+            var both = all[0].ReadTextToEnd()?;
+            Assert.Equal(3, both.Split("HTTP/1.1 200 OK").Count);
+            _ = all.RemoveAt(0);
+
+            // Answers that wait hold up nobody else, however many they are.
+            for (int i = 0; i < 100; i++) all[i].Write("GET /slow HTTP/1.1\r\nHost: a\r\n\r\n")?;
+            for (int i = 100; i < all.Count; i++) Assert.Equal("q", AskOn(mut all[i], "/")?);
+            while (held.Load() < 100) Task.Sleep(1);
+            gate.Release(100);
+            for (int i = 0; i < 100; i++) Assert.Equal("s", AnswerOn(mut all[i])?);
+
+            // When most have left, the others go on.
+            while (all.Count > 3) _ = all.RemoveAt(all.Count - 1);
+            for (int i = 0; i < all.Count; i++) Assert.Equal("q", AskOn(mut all[i], "/")?);
+        }
+    }
+}
+test "connections that wait too long are closed, and stopping closes the rest"
+{
+    provide (new HostNetwork(), new HostClock())
+    {
+        if (!HasSockets()) return;
+        var options = new HttpServerOptions();
+        options.IdleTimeout = TimeSpan.FromMilliseconds(400);
+        var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0), move options)?;
+        var patient = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0))?;
+        scope
+        {
+            fork server.Run(r => HttpResponse.Text("q"));
+            var running = fork patient.Run(r => HttpResponse.Text("p"));
+            defer server.Stop();
+            var all = OpenMany(server.Local, 150)?;
+            Assert.Equal("q", AskOn(mut all[149], "/")?);
+            for (int i = 0; i < all.Count; i++) Assert.Equal("ended after 0 bytes", AnswerOn(mut all[i])?);
+            Assert.Equal("q", AskOn(mut OpenMany(server.Local, 1)?[0], "/")?);
+
+            var others = OpenMany(patient.Local, 150)?;
+            for (int i = 0; i < others.Count; i++) Assert.Equal("p", AskOn(mut others[i], "/")?);
+            patient.Stop();
+            (move running).Join();
+            for (int i = 0; i < others.Count; i++) Assert.Equal("ended after 0 bytes", AnswerOn(mut others[i])?);
+        }
+    }
+}
+test "a full server lets others in as connections end"
+{
+    provide (new HostNetwork(), new HostClock())
+    {
+        if (!HasSockets()) return;
+        foreach (int limit in new[] { 2, 140 })
+        {
+            var options = new HttpServerOptions();
+            options.MaxConnections = limit;
+            var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0), move options)?;
+            scope
+            {
+                fork server.Run(r => HttpResponse.Text("q"));
+                defer server.Stop();
+                var all = OpenMany(server.Local, limit)?;
+                for (int i = 0; i < all.Count; i++) Assert.Equal("q", AskOn(mut all[i], "/")?);
+                var late = OpenMany(server.Local, 1)?;
+                late[0].Write("GET / HTTP/1.1\r\nHost: a\r\n\r\n")?;
+                late[0].ReadTimeout = TimeSpan.FromMilliseconds(100);
+                var none = new byte[10];
+                Assert.Equal("TimedOut", HttpKind(late[0].Read(mut none, 0, 10)));
+                _ = all.RemoveAt(0);
+                Assert.Equal("q", AnswerOn(mut late[0])?);
+            }
+        }
+    }
+}
+test "many connections wait at once over TLS"
+{
+    provide (new HostNetwork(), new HostClock(), new HostRandom())
+    {
+        if (!HasSockets()) return;
+        var key = PrivateKey.Generate(KeyAlgorithm.P256);
+        var wanted = CertificateRequest.For("CN=a", TimeSpan.FromHours(10.0));
+        wanted.AddDnsName("a");
+        var chain = new List<Certificate>();
+        chain.Add(wanted.SignSelf(key)?);
+        var secure = new HttpServerOptions();
+        secure.Tls = new TlsServerOptions(TlsIdentity.Create(chain, key)?);
+        var server = HttpServer.Listen(new EndPoint(IpAddress.Loopback, 0), move secure)?;
+        var roots = new TrustStore();
+        roots.Add(chain[0]);
+        var client = new TlsClient(new TlsClientOptions(move roots));
+        scope
+        {
+            fork server.Run(r => HttpResponse.Text("q"));
+            defer server.Stop();
+            var all = new List<Connection>();
+            for (int i = 0; i < 140; i++) all.Add(client.Connect(Network.Connect(server.Local, null)?, "a")?);
+            for (int round = 0; round < 2; round++)
+                for (int i = 0; i < all.Count; i++) Assert.Equal("q", AskOn(mut all[i], "/")?);
+            // One piece of data with two requests
+            all[139].Write("GET / HTTP/1.1\r\nHost: a\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")?;
+            Assert.Equal(3, all[139].ReadTextToEnd()?.Split("HTTP/1.1 200 OK").Count);
+        }
+    }
+}

@@ -442,6 +442,7 @@ int64_t bsio_selector_new(void) { NO; }
 void bsio_selector_free(int64_t h) { }
 void bsio_selector_wake(int64_t h) { }
 int64_t bsio_selector_watch(int64_t h, int64_t fd, int64_t key, int32_t events) { NO; }
+int64_t bsio_selector_once(int64_t h, int64_t fd, int64_t key) { NO; }
 int64_t bsio_selector_wait(int64_t h, void* found, int64_t deadline) { NO; }
 int64_t bsio_send(int64_t fd, bsio_bytes b, int64_t off, int64_t n, int64_t deadline) { NO; }
 int64_t bsio_shutdown_write(int64_t fd) { NO; }

@@ -41,6 +41,8 @@ internal sealed class HttpWire
         Link.ReadTimeout = limit;
         return Fill()? > 0;
     }
+    /// What tells when the next message arrives; below zero when part of it is already here, or when nothing can tell.
+    public long WatchHandle => _in.Length > 0 ? -1 : Link.WatchHandle;
     /// Whether an idle connection still works: nothing should have arrived on it, not even its end.
     public mut bool IsQuiet()
     {

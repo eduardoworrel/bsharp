@@ -26,7 +26,173 @@ public sealed class HttpServerOptions
     public HttpServerOptions() { }
 }
 
-/// HTTP/1.1 server. `Run` answers requests with a function, each connection in its own task.
+/// A connection of the server between two requests.
+internal sealed class HttpLink
+{
+    public HttpOutput Output;
+    public Shared<Mutex<HttpWire>> Wire;
+    public TimeSpan Since;
+    public HttpLink(move Connection link)
+    {
+        Output = new HttpOutput(link.Share());
+        Wire = new Shared<Mutex<HttpWire>>(new Mutex<HttpWire>(new HttpWire(move link)));
+    }
+}
+/// What the tasks of a server share, behind a lock.
+internal sealed class HttpFloor
+{
+    /// Connections that wait for a request without a task, by the key that the selector gives when one arrives.
+    public Dictionary<long, HttpLink> Parked = new();
+    /// Zero is the listener.
+    public long Next = 1;
+    /// Those whose request arrived and that no task has taken yet.
+    public Queue<HttpLink> Ready = new();
+    /// One of them waits in the selector.
+    public bool Watching;
+    /// Requests that arrived in the selector, to know whether anything moves.
+    public long Arrived;
+    /// The selector will tell about the listener.
+    public bool Listening;
+    /// Someone connected.
+    public bool Knock;
+    /// The task that runs the server sleeps until it is called.
+    public bool Resting;
+    public bool Called;
+    public bool Closed;
+}
+
+/// Lets a few tasks serve many connections. A worker takes a connection whose request arrived, answers, parks it and looks for the next;
+/// when there is none, one worker waits in the selector for all of them and the others end. The task that runs the server accepts, and
+/// while requests arrive it looks every millisecond whether there are workers enough: those there are may be held up by what they answer.
+[Shareable]
+internal sealed class HttpHall
+{
+    private readonly Mutex<HttpFloor> _floor = new(new HttpFloor());
+    private readonly Semaphore _call = new(0);
+    /// Of the worker that watches.
+    private readonly Mutex<long[]> _found = new(new long[256]);
+    private readonly SharedSelector _selector;
+    /// Connections open: parked, ready, or in the hands of a task.
+    private readonly Atomic<int> _open = new(0);
+    /// Tasks that serve, or look for something to serve.
+    private readonly Atomic<int> _workers = new(0);
+    private readonly int _limit;
+    private readonly int _seats;
+    private readonly int _width;
+    public HttpHall(move SharedSelector selector, int limit, int seats) { _selector = move selector; _limit = limit; _seats = seats; _width = Sched.Width(); }
+
+    private void Call(mut HttpFloor floor) { if (!floor.Called) { floor.Called = true; _call.Release(); } }
+
+    public void Leave() { if (_open.Add(-1) == _limit) { var g = _floor.Lock(); Call(mut g.Value); } }
+    /// So few connections that each may wait in a task of its own, which is less work.
+    public bool IsQuiet => _open.Load() <= _seats;
+    /// Leaves a connection until its next request. Gives it back when that cannot be.
+    public HttpLink? Park(move HttpLink link)
+    {
+        long handle = link.Wire.Value.Lock().Value.WatchHandle;
+        if (handle < 0) return link;
+        var g = _floor.Lock();
+        if (g.Value.Closed) return link;
+        long key = g.Value.Next++;
+        link.Since = Task.Elapsed;
+        g.Value.Parked.Add(key, move link);
+        // Still under the lock: once it is watched, another task may serve it and close it.
+        if (_selector.Once(handle, key).IsOk) return null;
+        return g.Value.Parked.Take(key) is Some(var back) ? move back : null;
+    }
+
+    public void Hire() => _workers.Add(1);
+    public void Dismiss() => _workers.Add(-1);
+    /// The next connection to serve; null when the worker is not needed any more.
+    public HttpLink? Next(CancelSource stop)
+    {
+        while (true)
+        {
+            {
+                var g = _floor.Lock();
+                if (g.Value.Ready.Dequeue() is Some(var link)) return move link;
+                if (g.Value.Watching || g.Value.Closed) return null;
+                g.Value.Watching = true;
+            }
+            var got = stop.Run(() => _selector.Wait(mut _found.Lock().Value, null));
+            {
+                var found = _found.Lock();
+                var g = _floor.Lock();
+                g.Value.Watching = false;
+                if (got.IsError) { Call(mut g.Value); return null; }
+                for (int i = 0; i < got.Value; i++)
+                {
+                    long key = found.Value[i] >> 2;
+                    if (key == 0) { g.Value.Listening = false; g.Value.Knock = true; }
+                    else if (g.Value.Parked.Take(key) is Some(var link)) { g.Value.Ready.Enqueue(move link); g.Value.Arrived++; }
+                }
+                // From here on nobody watches, so the server's own task has to keep an eye on this one.
+                if (g.Value.Resting || g.Value.Knock || g.Value.Ready.Count > 1 && _workers.Load() < _width) Call(mut g.Value);
+            }
+        }
+    }
+
+    /// Whether someone may be waiting to connect. Has the selector tell about the next one if there is room.
+    public int Door(Listener listener) fails IoError
+    {
+        var g = _floor.Lock();
+        int room = _limit - _open.Load();
+        if (g.Value.Knock) { g.Value.Knock = false; return room; }
+        if (!g.Value.Listening && room > 0) { _selector.Once(listener.WatchHandle, 0)?; g.Value.Listening = true; }
+        return 0;
+    }
+    public void Enter() { _open.Add(1); Hire(); }
+
+    /// How many workers to add, and whether to look again soon.
+    public int Missing(mut long seen, out bool soon)
+    {
+        var g = _floor.Lock();
+        bool moved = g.Value.Arrived != seen;
+        seen = g.Value.Arrived;
+        int more = Math.Min(g.Value.Ready.Count, moved ? _width : 64);
+        if (more == 0 && !g.Value.Watching && !moved) more = 1;
+        soon = moved || more > 0 || g.Value.Knock;
+        g.Value.Resting = !soon;
+        _workers.Add(more);
+        return more;
+    }
+    public void Wait(TimeSpan limit)
+    {
+        _ = _call.Acquire(limit);
+        var g = _floor.Lock();
+        g.Value.Resting = false;
+        g.Value.Called = false;
+    }
+
+    /// Takes those that waited too long, and tells when to look again.
+    public List<HttpLink> TakeOld(TimeSpan limit, out TimeSpan next)
+    {
+        var old = new List<HttpLink>();
+        var now = Task.Elapsed;
+        next = now + limit;
+        var g = _floor.Lock();
+        var keys = new List<long>();
+        foreach (var (key, link) in g.Value.Parked)
+        {
+            var end = link.Since + limit;
+            if (end <= now) keys.Add(key);
+            else if (end < next) next = end;
+        }
+        foreach (var key in keys) if (g.Value.Parked.Take(key) is Some(var link)) old.Add(move link);
+        // Those that end at about the same time leave together.
+        next = next + new TimeSpan(limit.Nanoseconds / 64);
+        return old;
+    }
+    /// Lets go of those that are parked, and of those that would come later.
+    public Dictionary<long, HttpLink> Close()
+    {
+        var g = _floor.Lock();
+        g.Value.Closed = true;
+        return Memory.Replace(mut g.Value.Parked, new Dictionary<long, HttpLink>());
+    }
+}
+
+/// HTTP/1.1 server. `Run` answers requests with a function, those of different connections in different tasks.
 [Shareable]
 public sealed class HttpServer
 {
@@ -63,6 +229,7 @@ public sealed class HttpServer
     /// Serves until `Stop` or until the task is cancelled. The function runs in several tasks at once.
     public void Run([Concurrent] HttpHandler handler) needs Clock
     {
+        if (_options.MaxConnections > 0 && _listener.Select() is SharedSelector selector) { RunInHall(move selector, handler); return; }
         scope (_options.MaxConnections)
         {
             while (true)
@@ -70,17 +237,104 @@ public sealed class HttpServer
                 try
                 {
                     var c = Next()?;
-                    fork Serve(move c, handler);
+                    fork ServeAlone(move c, handler);
                 }
                 catch (IoError e)
                 {
-                    if (_stop.IsCancelled || Task.IsCancelled || e.Kind is IoErrorKind.Closed or IoErrorKind.Cancelled) break;
+                    if (IsOver(e)) break;
                     // Out of descriptors or a connection that died while waiting: others may still work.
                     Task.Sleep(20);
                 }
             }
         }
     }
+    private bool IsOver(IoError e) => _stop.IsCancelled || Task.IsCancelled || e.Kind is IoErrorKind.Closed or IoErrorKind.Cancelled;
+
+    /// Same, with connections that wait for a request in a selector instead of in a task.
+    private void RunInHall(move SharedSelector selector, [Concurrent] HttpHandler handler) needs Clock
+    {
+        var hall = new HttpHall(move selector, _options.MaxConnections, Seats);
+        var sweep = Task.Elapsed + _options.IdleTimeout;
+        long seen = 0;
+        scope
+        {
+            while (!_stop.IsCancelled && !Task.IsCancelled)
+            {
+                try
+                {
+                    // Some at a time, so that the others are not left waiting.
+                    for (int i = Math.Min(hall.Door(_listener)?, 64); i > 0; i--)
+                    {
+                        var c = _listener.Accept(TimeSpan.Zero);
+                        if (c.IsError && c.Error.Kind == IoErrorKind.TimedOut) break;
+                        var link = (move c)?;
+                        hall.Enter();
+                        fork Welcome(move link, hall, handler);
+                    }
+                    _ = hall.Door(_listener)?;
+                }
+                catch (IoError e)
+                {
+                    if (IsOver(e)) break;
+                    // Out of descriptors or a connection that died while waiting: others may still work.
+                    Task.Sleep(20);
+                }
+                if (Task.Elapsed >= sweep)
+                {
+                    var old = hall.TakeOld(_options.IdleTimeout, out sweep);
+                    while (old.Count > 0) { var link = old.RemoveAt(old.Count - 1); fork Forget(move link, hall); }
+                }
+                int more = hall.Missing(mut seen, out bool soon);
+                for (int i = 0; i < more; i++) fork Work(hall, handler);
+                var left = sweep - Task.Elapsed;
+                if (soon) left = TimeSpan.FromMilliseconds(1);
+                _ = _stop.Run(() => { hall.Wait(left); return true; });
+            }
+            _ = hall.Close();
+        }
+    }
+    private const int Seats = 128;
+    /// Closing may take a while with TLS.
+    private static void Forget(move HttpLink link, HttpHall hall) { { var gone = move link; } hall.Leave(); }
+    private void Welcome(move Connection link, HttpHall hall, [Concurrent] HttpHandler handler) needs Clock
+    {
+        if (Prepare(move link) is not HttpLink ready) hall.Leave();
+        else Settle(move ready, hall, handler);
+        Work(hall, handler);
+    }
+    private void Work(HttpHall hall, [Concurrent] HttpHandler handler) needs Clock
+    {
+        while (hall.Next(_stop) is HttpLink link)
+        {
+            if (Answer(link.Wire, mut link.Output, handler)) Settle(move link, hall, handler);
+            else Forget(move link, hall);
+        }
+        hall.Dismiss();
+    }
+    /// Serves a connection until it ends or is parked.
+    private void Settle(move HttpLink link, HttpHall hall, [Concurrent] HttpHandler handler) needs Clock
+    {
+        while (true)
+        {
+            if (hall.IsQuiet)
+            {
+                hall.Dismiss();
+                bool more = Await(link);
+                hall.Hire();
+                if (!more) break;
+            }
+            else
+            {
+                if (hall.Park(move link) is HttpLink back) link = move back; else return;
+                if (_stop.IsCancelled) break;
+            }
+            if (!Answer(link.Wire, mut link.Output, handler)) break;
+        }
+        Forget(move link, hall);
+    }
+    /// Waits for a request. Stopping ends the wait, but not a request that has started.
+    private bool Await(HttpLink link) => _stop.Run(() => link.Wire.Value.Lock().Value.WaitForData(_options.IdleTimeout)) ?? false;
+
     private Connection Next() fails IoError => _stop.Run(() => _listener.Accept())?;
 
     /// Same, for a function that may fail. Its errors become an answer with status 500, without their text.
@@ -93,37 +347,42 @@ public sealed class HttpServer
         });
     }
 
-    private void Serve(move Connection link, [Concurrent] HttpHandler handler) needs Clock
+    private HttpLink? Prepare(move Connection link) needs Clock
     {
         link.WriteTimeout = _options.BodyTimeout;
         if (_tls != null)
         {
-            try { provide (_random) { link = _tls.Accept(move link)?; } } catch (IoError) { return; }
+            try { provide (_random) { link = _tls.Accept(move link)?; } } catch (IoError) { return null; }
         }
-        var output = new HttpOutput(link.Share());
-        var wire = new Shared<Mutex<HttpWire>>(new Mutex<HttpWire>(new HttpWire(move link)));
-        while (true)
+        return new HttpLink(move link);
+    }
+    private void ServeAlone(move Connection link, [Concurrent] HttpHandler handler) needs Clock { if (Prepare(move link) is HttpLink ready) Serve(move ready, handler); }
+    /// Answers requests until the connection ends.
+    private void Serve(move HttpLink link, [Concurrent] HttpHandler handler) needs Clock
+    {
+        while (Await(link)) if (!Answer(link.Wire, mut link.Output, handler)) return;
+    }
+    /// Serves one request. False when the connection has to end.
+    private bool Answer(Shared<Mutex<HttpWire>> wire, mut HttpOutput output, [Concurrent] HttpHandler handler) needs Clock
+    {
+        var read = ReadRequest(wire, out int problem, out bool old, out bool keep);
+        if (read == null)
         {
-            // Stopping ends the wait for another request, but not one that has started.
-            if (!(_stop.Run(() => wire.Value.Lock().Value.WaitForData(_options.IdleTimeout)) ?? false)) return;
-            var read = ReadRequest(wire, out int problem, out bool old, out bool keep);
-            if (read == null)
-            {
-                if (problem > 0) { _ = Respond(mut output, HttpResponse.Error(problem), false, false, false); Linger(wire, mut output); }
-                return;
-            }
-            bool head = read.Method == "HEAD";
-            var response = handler(move read);
-            if (_stop.IsCancelled || response.Headers.HasItem("Connection", "close")) keep = false;
-            // A body that arrives while the answer is sent needs the go-ahead first.
-            if (!response.Body.InMemory) GoAhead(wire);
-            if (wire.Value.Lock().Value.Expects) keep = false;
-            // The answer has to say whether the connection goes on, so what is left of the request is read first.
-            if (keep && response.Body.InMemory && !SkipBody(wire)) keep = false;
-            if (Respond(mut output, move response, head, old, keep).IsError) return;
-            if (!keep) { Linger(wire, mut output); return; }
-            if (!SkipBody(wire)) { Linger(wire, mut output); return; }
+            if (problem > 0) { _ = Respond(mut output, HttpResponse.Error(problem), false, false, false); Linger(wire, mut output); }
+            return false;
         }
+        bool head = read.Method == "HEAD";
+        var response = handler(move read);
+        if (_stop.IsCancelled || response.Headers.HasItem("Connection", "close")) keep = false;
+        // A body that arrives while the answer is sent needs the go-ahead first.
+        if (!response.Body.InMemory) GoAhead(wire);
+        if (wire.Value.Lock().Value.Expects) keep = false;
+        // The answer has to say whether the connection goes on, so what is left of the request is read first.
+        if (keep && response.Body.InMemory && !SkipBody(wire)) keep = false;
+        if (Respond(mut output, move response, head, old, keep).IsError) return false;
+        if (keep && SkipBody(wire)) return true;
+        Linger(wire, mut output);
+        return false;
     }
     private static void GoAhead(Shared<Mutex<HttpWire>> wire)
     {

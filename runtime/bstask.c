@@ -1,6 +1,7 @@
 // Structured concurrency: tasks on OS threads, cancellation, waiting, and a deterministic scheduler.
 //
-// Normal mode: every running task has a thread; finished threads are kept for reuse.
+// Normal mode: a task waits in a queue until one of a few threads, about as many as processors, runs it to its end. A task that has
+// to wait halfway keeps its thread, which stops counting, so another one takes the next task. See "the queue" below.
 // Deterministic mode (tests): the same threads pass a baton, so one task runs at a time. Every blocking or
 // synchronising call is a scheduling point, the next task comes from a seed or an explored prefix, and time is virtual.
 // WebAssembly: one thread, and a fiber for each task. The same scheduler picks who runs, in turns, on real time outside
@@ -89,7 +90,7 @@ typedef struct thr thr;
 // Cancellation tree: tasks and scopes. Links are protected by `tree`.
 struct bs_node {
     bs_node *parent, *child, *next, *prev;
-    thr* owner;               // who may be waiting inside this node
+    thr* _Atomic owner;       // who may be waiting inside this node
     _Atomic int cancelled;
     _Atomic int winner;       // race: 1 + index of the first to finish
     int live, limit;          // statement forks still running, and the maximum allowed
@@ -127,6 +128,7 @@ struct thr {
     int64_t wake, out_real, out_clock;
     thr *next, *prev;
     int id;
+    char* base;               // where its stack begins, about
     struct bs_task* _Atomic job;
     thr* idle;
 };
@@ -137,7 +139,8 @@ typedef struct bs_task {
     _Atomic int done;
     thr* joiner;
     bs_node* scope;           // statement fork: the scope that counts it
-    thr* on;
+    struct bs_task *ahead, *behind; // in the queue
+    bool queued;
 } bs_task;
 
 #ifdef THREADS
@@ -151,7 +154,7 @@ static thr* t_me;
 static bs_node s_root;
 
 static thr* self(void) {
-    if (!t_me) { t_me = &s_main; s_main.node = &s_root; s_root.owner = &s_main; }
+    if (!t_me) { char here; t_me = &s_main; s_main.base = &here; s_main.node = &s_root; s_root.owner = &s_main; }
     return t_me;
 }
 
@@ -298,10 +301,14 @@ void bs_task_yield(void) {
 #endif
 }
 
+#ifdef THREADS
+static void rest(void);
+static void go_on(void);
+#endif
 /// Around a blocking system call, so other tasks may run meanwhile.
 void bs_block_enter(void) {
 #ifdef THREADS
-    if (!s_det) return;
+    if (!s_det) { rest(); return; }
     thr* me = self();
     LOCK(sched);
     me->state = OUTSIDE; s_outside++;
@@ -312,7 +319,7 @@ void bs_block_enter(void) {
 }
 void bs_block_exit(void) {
 #ifdef THREADS
-    if (!s_det) return;
+    if (!s_det) { go_on(); return; }
     thr* me = self();
     int e = errno;
 #ifdef _WIN32
@@ -337,6 +344,7 @@ void bs_block_exit(void) {
 // ---- parking ----
 
 #ifdef THREADS
+static _Atomic int s_queued;  // tasks that nobody runs yet
 static inline void relax(void) {
 #if defined __x86_64__ || defined __i386__
     __builtin_ia32_pause();
@@ -349,7 +357,7 @@ static inline void relax(void) {
 enum { SPIN_NS = 5000 };
 static void look_ahead(thr* me, _Atomic int* s) {
     static _Atomic int spinning;
-    if (*s || (me->misses > 8 && me->misses++ % 16)) return;
+    if (*s || s_queued || (me->misses > 8 && me->misses++ % 16)) return;
     if (spinning++ < bs_width() / 2) {
         int64_t end = real_now() + SPIN_NS;
         do for (int i = 0; i < 16 && !*s; i++) relax(); while (!*s && real_now() < end);
@@ -361,6 +369,8 @@ static void park_on(thr* me, _Atomic int* s, int64_t ns, bool ahead) {
     if (ahead) look_ahead(me, s);
     int called = 1, none = 0;
     if (atomic_compare_exchange_strong(s, &called, 0)) return;
+    bool counts = s == &me->token;
+    if (counts) rest();
     LOCK(me->m);
     if (atomic_compare_exchange_strong(s, &none, 2)) {
         if (ns == FOREVER) while (*s == 2) cond_wait(&me->c, &me->m);
@@ -371,6 +381,7 @@ static void park_on(thr* me, _Atomic int* s, int64_t ns, bool ahead) {
     }
     *s = 0;
     UNLOCK(me->m);
+    if (counts) go_on();
 }
 static void unpark_on(thr* t, _Atomic int* s) {
     if (atomic_exchange(s, 1) != 2) return;
@@ -583,8 +594,10 @@ void bs_scope_cancel(int64_t h) {
     cancel((bs_node*)(intptr_t)h);
     UNLOCK(tree);
 }
+static bool run_here(bs_task* t, bs_node* scope);
 static void wait_live(bs_node* n, int max) {
     thr* me = self();
+    if (max == 0) while (run_here(0, n)) { }
     for (;;) {
         LOCK(tree);
         bool ok = n->live <= max;
@@ -675,71 +688,244 @@ static void run_task(bs_task* t, thr* me) {
 }
 
 #ifdef THREADS
-static thr* s_idle;
-#ifdef _WIN32
-static unsigned __stdcall worker(void* p) {
-#else
+static void start_thread(void* (*body)(void*), void* arg);
+static thr* new_thr(void) {
+    thr* w = calloc(1, sizeof *w);
+    if (!w) bs_fail("out of memory");
+    mutex_new(&w->m);
+    cond_new(&w->c);
+    return w;
+}
+
+// ---- the queue ----
+//
+// At most `s_width + s_extra` threads run tasks at a time, the main one included. A thread that waits (`rest`) does not count, and if
+// there is something in the queue it calls another in its place. A thread without work looks for some for a moment before it sleeps:
+// while one is looking (`s_seeking`), new tasks call nobody, and when it finds one it calls the next. All of this is decided with
+// `pool` locked, except that `rest` first stops counting and then reads `s_queued`, and `launch` does the opposite.
+//
+// Threads can be busy for long with a computation or with foreign code that waits. When nobody has taken a task for 2 ms, a watcher
+// allows more threads (`s_extra`), so that every task starts sooner or later whatever the others do.
+
+static bs_task *s_first, *s_last;
+static thr* s_idle;           // threads that sleep
+static _Atomic int s_running = 1;
+static int s_seeking, s_extra;
+static unsigned s_taken;
+static enum { NO_WATCHER, WATCHING, WATCHER_SLEEPS } s_watcher;
+static cond s_watch = COND_INIT;
+
+static void* worker(void* p);
+static void* watcher(void* p);
+
+static void enqueue(bs_task* t) {
+    t->ahead = s_last;
+    if (s_last) s_last->behind = t; else s_first = t;
+    s_last = t;
+    t->queued = true;
+    s_queued++;
+}
+static void dequeue(bs_task* t) {
+    if (t->ahead) t->ahead->behind = t->behind; else s_first = t->behind;
+    if (t->behind) t->behind->ahead = t->ahead; else s_last = t->ahead;
+    t->queued = false;
+    s_queued--;
+    s_taken++;
+}
+
+typedef struct { thr* thread; bool fresh, watcher; } call;
+/// Whom to call for what is in the queue. With `pool` locked; `make` comes after unlocking it.
+static call choose_call(void) {
+    call c = { 0, false, false };
+    if (!s_queued || s_seeking) return c;
+    if (s_running < bs_width() + s_extra) {
+        s_seeking++; // on behalf of the one called
+        c.thread = s_idle;
+        if (s_idle) s_idle = s_idle->idle; else c.fresh = true;
+    } else if (s_watcher == NO_WATCHER) { s_watcher = WATCHING; c.watcher = true; }
+    else if (s_watcher == WATCHER_SLEEPS) { s_watcher = WATCHING; cond_signal(&s_watch); }
+    return c;
+}
+static void make(call c) {
+    if (c.thread) unpark_on(c.thread, &c.thread->gate);
+    else if (c.fresh) start_thread(worker, new_thr());
+    else if (c.watcher) start_thread(watcher, 0);
+}
+static void call_another(void) {
+    LOCK(pool);
+    call c = choose_call();
+    UNLOCK(pool);
+    make(c);
+}
+static void rest(void) {
+    int e = errno;
+    s_running--;
+    if (s_queued) call_another();
+    errno = e;
+}
+static void go_on(void) { s_running++; }
+
+static void* watcher(void* p) {
+    (void)p;
+    unsigned seen = 0;
+    int quiet = 0;
+    LOCK(pool);
+    for (;;) {
+        if (!s_queued) {
+            if (s_extra) s_extra--;
+            else if (++quiet > 50) { s_watcher = WATCHER_SLEEPS; while (s_watcher == WATCHER_SLEEPS) cond_wait(&s_watch, &pool); }
+        } else if (s_taken == seen && !s_seeking) {
+            quiet = 0;
+            for (int n = 1 + s_extra / 2; n > 0 && s_queued; n--) {
+                int over = s_running - bs_width();
+                s_extra = (over > s_extra ? over : s_extra) + 1;
+                call c = choose_call();
+                if (!c.thread && !c.fresh) break;
+                UNLOCK(pool);
+                make(c);
+                LOCK(pool);
+            }
+        } else quiet = 0;
+        seen = s_taken;
+        cond_wait_for(&s_watch, &pool, 2000000);
+    }
+    return 0;
+}
+
 static void* worker(void* p) {
-#endif
+    thr* me = p;
+    char here;
+    t_me = me;
+    me->base = &here;
+    bs_guard_thread(8 << 20);
+    bool seeking = true, looked = true; // whoever called this thread counted it in `s_seeking`
+    LOCK(pool);
+    for (;;) {
+        bs_task* t = s_first;
+        // Threads that waited go on whether or not others took their place, so there can be too many.
+        if (t && (seeking || s_running <= bs_width() + s_extra)) {
+            dequeue(t);
+            if (seeking) { seeking = false; s_seeking--; s_running++; }
+            call c = choose_call();
+            UNLOCK(pool);
+            make(c);
+            t->node.owner = me;
+            run_task(t, me);
+            looked = false;
+            LOCK(pool);
+            continue;
+        }
+        if (!seeking) s_running--;
+        if (!looked && !t && !s_seeking) {
+            if (!seeking) { seeking = true; s_seeking++; }
+            UNLOCK(pool);
+            look_ahead(me, &s_queued);
+            looked = true;
+            LOCK(pool);
+            continue;
+        }
+        if (seeking) { seeking = false; s_seeking--; }
+        call c = choose_call(); // it may have stopped being too many
+        me->idle = s_idle; s_idle = me;
+        UNLOCK(pool);
+        make(c);
+        park_on(me, &me->gate, FOREVER, false);
+        seeking = true;
+        LOCK(pool);
+    }
+    return 0;
+}
+
+/// Runs a task that nobody has started in the thread that waits for it: `t`, or the newest one of `scope`.
+static bool run_here(bs_task* t, bs_node* scope) {
+    char here;
+    if (s_det || !s_queued) return false;
+    thr* me = self();
+    // Not when many of these are inside one another, because a thread of its own has a whole stack.
+    int64_t used = me->base - &here;
+    if (used > 256 << 10 || used < -(256 << 10)) return false;
+    LOCK(pool);
+    if (scope) t = s_last && s_last->scope == scope ? s_last : 0;
+    bool mine = t && t->queued;
+    if (mine) dequeue(t);
+    UNLOCK(pool);
+    if (!mine) return false;
+    bs_node* before = me->node;
+    t->node.owner = me;
+    run_task(t, me);
+    me->node = before;
+    return true;
+}
+
+// ---- a thread for each task, for the deterministic mode ----
+
+static thr* s_spare;
+static void* turn_worker(void* p) {
     thr* me = p;
     t_me = me;
     bs_guard_thread(8 << 20);
     for (;;) {
-        if (s_det) { LOCK(sched); hand_over(me); UNLOCK(sched); }
+        LOCK(sched); hand_over(me); UNLOCK(sched);
         run_task(me->job, me);
-        if (s_det) {
-            LOCK(sched);
-            det_remove(me);
-            me->state = BLOCKED; me->token = false;
-            pick_next(0);
-            UNLOCK(sched);
-        }
+        LOCK(sched);
+        det_remove(me);
+        me->state = BLOCKED; me->token = 0;
+        pick_next(0);
+        UNLOCK(sched);
         LOCK(pool);
         me->job = 0;
-        me->idle = s_idle; s_idle = me;
+        me->idle = s_spare; s_spare = me;
         UNLOCK(pool);
         while (!me->job) park_on(me, &me->gate, FOREVER, true);
     }
     return 0;
 }
-static void launch(bs_task* t) {
+static void launch_in_turns(bs_task* t) {
     LOCK(pool);
-    thr* w = s_idle;
-    if (w) s_idle = w->idle;
+    thr* w = s_spare;
+    if (w) s_spare = w->idle;
     UNLOCK(pool);
     bool fresh = !w;
-    if (fresh) {
-        w = calloc(1, sizeof *w);
-        if (!w) bs_fail("out of memory");
-        mutex_new(&w->m);
-        cond_new(&w->c);
-    }
-    w->token = false;
-    LOCK(tree);
-    t->on = t->node.owner = w;
-    UNLOCK(tree);
-    if (s_det) { LOCK(sched); det_add(w); UNLOCK(sched); }
-    if (fresh) {
-        w->job = t;
-#ifdef _WIN32
-        uintptr_t id = _beginthreadex(0, 8 << 20, worker, w, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
-        if (!id) bs_fail("cannot create a thread");
-        CloseHandle((HANDLE)id);
-#else
-        pthread_attr_t a;
-        pthread_attr_init(&a);
-        pthread_attr_setstacksize(&a, 8 << 20);
-        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-        pthread_t id;
-        if (pthread_create(&id, &a, worker, w)) bs_fail("cannot create a thread");
-        pthread_attr_destroy(&a);
-#endif
-    } else {
-        w->job = t;
-        unpark_on(w, &w->gate);
-    }
+    if (fresh) w = new_thr();
+    w->token = 0;
+    t->node.owner = w;
+    LOCK(sched); det_add(w); UNLOCK(sched);
+    w->job = t;
+    if (fresh) start_thread(turn_worker, w); else unpark_on(w, &w->gate);
     bs_yield();
 }
+
+static void launch(bs_task* t) {
+    if (s_det) { launch_in_turns(t); return; }
+    LOCK(pool);
+    enqueue(t);
+    call c = choose_call();
+    UNLOCK(pool);
+    make(c);
+}
+
+#ifdef _WIN32
+typedef struct { void* (*body)(void*); void* arg; } start;
+static unsigned __stdcall started(void* p) { start s = *(start*)p; free(p); s.body(s.arg); return 0; }
+static void start_thread(void* (*body)(void*), void* arg) {
+    start* s = malloc(sizeof *s);
+    if (!s) bs_fail("out of memory");
+    *s = (start){ body, arg };
+    uintptr_t id = _beginthreadex(0, 8 << 20, started, s, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
+    if (!id) bs_fail("cannot create a thread");
+    CloseHandle((HANDLE)id);
+}
+#else
+static void start_thread(void* (*body)(void*), void* arg) {
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 8 << 20);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_t id;
+    if (pthread_create(&id, &a, body, arg)) bs_fail("cannot create a thread");
+    pthread_attr_destroy(&a);
+}
+#endif
 #elif defined BS_FIBERS
 #define ASYNCIFY(name) __attribute__((import_module("asyncify"), import_name(#name))) extern void asyncify_##name
 ASYNCIFY(start_unwind)(void*);
@@ -894,6 +1080,7 @@ bool bs_task_join(int64_t h, int64_t ns) {
     thr* me = self();
     int64_t end = ns == FOREVER ? FOREVER : bs_now() + ns;
     bs_yield();
+    if (ns == FOREVER) run_here(t, 0);
     for (;;) {
         LOCK(tree);
         bool done = t->done;

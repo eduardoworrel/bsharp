@@ -334,6 +334,8 @@ int32_t bstls_write(int64_t h, bsio_bytes data, int32_t at, int32_t n) {
     leave(k);
     return e < 0 ? outcome(k, e) : DONE;
 }
+// Whether something that already arrived is still to be read.
+bool bstls_pending(int64_t h) { conn* k = enter(h); bool r = k->in.at < k->in.len || mbedtls_ssl_check_pending(&k->ssl); leave(k); return r; }
 void bstls_close(int64_t h) { conn* k = enter(h); mbedtls_ssl_close_notify(&k->ssl); leave(k); }
 
 // True when the last failure was the connection ending without a goodbye.

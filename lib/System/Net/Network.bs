@@ -51,6 +51,8 @@ public abstract class Connection : Stream
     /// Small writes go out at once (the default) or are gathered.
     public virtual mut void SetNoDelay(bool on) fails IoError { }
     public virtual mut void SetKeepAlive(bool on) fails IoError { }
+    /// The system's name for what tells that something arrived; below zero when there is none or when something is already here.
+    internal virtual long WatchHandle => -1;
     /// Reads what is already here, without waiting: -1 when nothing is, 0 at the end.
     public virtual mut int ReadNow(mut byte[] buffer, int offset, int count) fails IoError => fail new IoError(IoErrorKind.Unsupported, "read without waiting from", Remote.ToString());
     /// Writes what fits without waiting and returns how many bytes that was.
@@ -97,6 +99,9 @@ public abstract class Listener
     public abstract EndPoint Local { get; }
     /// Waits for the next connection. Several tasks may accept from one listener.
     public abstract Connection Accept(TimeSpan? timeout = null) fails IoError;
+    /// A selector for this listener and its connections, by their `WatchHandle`; null when they have none.
+    internal virtual SharedSelector? Select() => null;
+    internal virtual long WatchHandle => -1;
 }
 
 /// A message received by a `UdpSocket`.
@@ -214,6 +219,7 @@ internal sealed class HostConnection : Connection
         return n < 0L ? 0 : (int)n;
     }
     internal long Socket => Handle;
+    internal override long WatchHandle => Handle;
 }
 
 [Shareable]
@@ -248,6 +254,25 @@ internal sealed class HostSelector : Selector
     public override Waker Waker() => new HostWaker(_handle.Share());
 }
 
+/// A selector for several tasks: any of them may ask to be told, also while another one waits. One at a time waits.
+[Shareable]
+internal abstract class SharedSelector
+{
+    /// Tells once that something arrived at what has this `WatchHandle`.
+    public abstract void Once(long handle, long key) fails IoError;
+    /// Fills `found` with keys times four, plus what can be done.
+    public abstract int Wait(mut long[] found, TimeSpan? timeout) fails IoError;
+}
+
+[Shareable]
+internal sealed class HostSharedSelector : SharedSelector
+{
+    private readonly SelectorHandle _handle;
+    internal HostSharedSelector(long handle) { _handle = new SelectorHandle(handle); }
+    public override void Once(long handle, long key) fails IoError { Sys.Check(NetNative.SelectorOnce(_handle.Value, handle, key), "watch", "")?; }
+    public override int Wait(mut long[] found, TimeSpan? timeout) fails IoError => (int)Sys.Check(NetNative.SelectorWait(_handle.Value, mut found, Sys.Deadline(timeout)), "wait for connections", "")?;
+}
+
 [Shareable]
 internal sealed class HostWaker : Waker
 {
@@ -263,6 +288,12 @@ internal sealed class HostListener : Listener
     private readonly EndPoint _local;
     internal HostListener(long handle) { _socket = new Socket(handle); _local = _socket.Name(false); }
     public override EndPoint Local => _local;
+    internal override long WatchHandle => _socket.Handle;
+    internal override SharedSelector? Select()
+    {
+        long s = NetNative.SelectorNew();
+        return s < 0 ? null : new HostSharedSelector(s);
+    }
     public override Connection Accept(TimeSpan? timeout = null) fails IoError
         => HostConnection.Open(Sys.Check(NetNative.Accept(_socket.Handle, Sys.Deadline(timeout)), "accept", "")?);
 }
@@ -306,6 +337,7 @@ internal static class NetNative
     [Native("bsio_selector_free")] internal static extern void SelectorFree(long selector);
     [Native("bsio_selector_wake")] internal static extern void SelectorWake(long selector);
     [Native("bsio_selector_watch")] internal static extern long SelectorWatch(long selector, long socket, long key, int events);
+    [Native("bsio_selector_once")] internal static extern long SelectorOnce(long selector, long socket, long key);
     [Native("bsio_selector_wait")] internal static extern long SelectorWait(long selector, mut long[] found, long deadline);
     [Native("bsio_shutdown_write")] internal static extern long ShutdownWrite(long socket);
     [Native("bsio_set_option")] internal static extern long Option(long socket, int option, int value);
