@@ -2,7 +2,7 @@
 
 ## Dictionary<K, V>
 
-Hash table that keeps insertion order. Keys and values sit in two dense arrays; a separate index finds them.
+Hash table that keeps insertion order. The pairs sit in a dense array; a separate index finds them.
 
 ```csharp
 class Dictionary<K, V> : IEnumerable<(view K Key, view V Value)>, IEquatable<Dictionary<K, V>>, IHashable, ICloneable<Dictionary<K, V>>, IShaped<Dictionary<K, V>>

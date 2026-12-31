@@ -42,6 +42,8 @@ internal sealed class Program
     internal bool Backtracks;
     /// Text every match starts with, or empty.
     internal string Prefix = "";
+    /// Text every match contains somewhere, or empty when nothing better than `Prefix` is known.
+    internal string Within = "";
     // The first `_window` bytes of a match: bit N of `_allowed[b]` says that `b` can be byte N of it. 0 when a match can be empty.
     private int _window;
     private byte[] _allowed = [];
@@ -80,6 +82,10 @@ internal sealed class Program
         if (Prefix.Length == 0) FindWindow();
         // `\G` depends on where the search began, which the states do not know.
         if (!Backtracks && !TooLarge && !Steps.Iter().Any(static s => s.Op == Op.At && s.A == (int)Edge.SearchStart)) Reverse = new Program(tree, parser, Sets);
+        var run = new StringBuilder();
+        AddWithin(tree, mut run);
+        KeepLonger(mut run);
+        if (Within.Length <= Prefix.Length) Within = "";
     }
 
     internal bool TooLarge => Steps.Count > MaxSteps;
@@ -273,6 +279,27 @@ internal sealed class Program
             text.Append((char)Steps[i].A);
         }
         Prefix = text.ToString();
+    }
+
+    /// Where the text that every match contains comes next, or -1. A pattern without one gives `start`.
+    internal int FindWithin(string text, int start) => Within.Length == 0 ? start : StringOps.IndexOf(text, Within, start);
+
+    /// Keeps the longest run of letters that every way through the pattern takes one after the other.
+    private mut void AddWithin(Node node, mut StringBuilder run)
+    {
+        switch (node)
+        {
+            case Node.Empty or Node.At: break;
+            case Node.Letter(var code, false): run.Append((char)code); break;
+            case Node.Cat(var items): foreach (var item in items) AddWithin(item, mut run); break;
+            case Node.Group(_, var body): AddWithin(body, mut run); break;
+            default: KeepLonger(mut run); break;
+        }
+    }
+    private mut void KeepLonger(mut StringBuilder run)
+    {
+        if (run.Length > Within.Length) Within = run.ToString();
+        run.Clear();
     }
 
     /// Which bytes can come first, second and so on in a match, while every way through the pattern still needs more.

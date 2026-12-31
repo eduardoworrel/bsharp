@@ -541,7 +541,7 @@ struct Decimal : IEquatable<decimal>, IHashable, IComparable<decimal>, INumber<d
 ## Double
 
 ```csharp
-struct Double : IEquatable<double>, IComparable<double>, INumber<double>, IFormattable
+struct Double : IEquatable<double>, IHashable, IComparable<double>, INumber<double>, IFormattable
 {
     const double MaxValue = 1.7976931348623157E+308;
     const double MinValue = -1.7976931348623157E+308;
@@ -551,6 +551,8 @@ struct Double : IEquatable<double>, IComparable<double>, INumber<double>, IForma
     string ToString();
     string ToString(string format);
     bool Equals(double other);
+    /// Zeros of both signs are equal, so they have the same hash.
+    ulong Hash();
     int CompareTo(double other);
     double Plus(double other);
     double ToDouble();
@@ -1465,7 +1467,7 @@ enum ShapeKind { Bool, Int, UInt, Float, Char, Text, Optional, Sequence, Map, Tu
 ## Single
 
 ```csharp
-struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IFormattable
+struct Single : IEquatable<float>, IHashable, IComparable<float>, INumber<float>, IFormattable
 {
     const float MaxValue = 3.40282347E+38F;
     const float MinValue = -3.40282347E+38F;
@@ -1475,6 +1477,8 @@ struct Single : IEquatable<float>, IComparable<float>, INumber<float>, IFormatta
     string ToString();
     string ToString(string format);
     bool Equals(float other);
+    /// Zeros of both signs are equal, so they have the same hash.
+    ulong Hash();
     int CompareTo(float other);
     float Plus(float other);
     double ToDouble();

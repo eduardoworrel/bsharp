@@ -75,7 +75,7 @@ public sealed class Regex
 
     // ---- searching ----
 
-    public bool IsMatch(string text) => _program.FindAny(text) is var end && end != Automaton.Unknown ? end >= 0 : Matcher.Create(_program, text).Find(0);
+    public bool IsMatch(string text) => _program.FindWithin(text, 0) >= 0 && (_program.FindAny(text) is var end && end != Automaton.Unknown ? end >= 0 : Matcher.Create(_program, text).Find(0));
 
     /// The first match, starting the search at a position of the text.
     public Option<Match> Match(string text, int start = 0)

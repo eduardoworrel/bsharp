@@ -1,0 +1,12 @@
+// What a method lends converts through the operators of its type, as what a property lends does.
+class Tok { public int N = 3; public static explicit operator int(Tok t) => t.N; public static implicit operator long(Tok t) => t.N; public static implicit operator string?(Tok? t) => t == null ? null : "s"; }
+class Sub : Tok { }
+class Box { private Tok _t = new(); private Sub _s = new(); public view Tok Get() => _t; public view Tok? Maybe() => _t; public view Sub Sub() => _s; }
+static long Take(long n) => n;
+var b = new Box();
+Console.WriteLine(Take(b.Get()) + Take(b.Sub()) + (long)b.Sub());
+Console.WriteLine((int)b.Get());
+string? s = b.Maybe();
+Console.WriteLine(s);
+if (b.Maybe() is { } v) Console.WriteLine((int)v);
+foreach (var t in new List<Tok> { new Tok(), new Sub { N = 5 } }) Console.WriteLine((int)t);

@@ -183,6 +183,19 @@ test "patterns that make other engines explode stay fast"
     Assert.Equal(1, new Regex("(a?){500}a*").Count(many) - 1);
 }
 
+test "the text that every match contains does not change what matches"
+{
+    Assert.True(new Regex("\\d+ items? in (the )?cart").IsMatch("there are 3 items in cart"));
+    Assert.False(new Regex("\\d+ items? in (the )?cart").IsMatch("items in cart"));
+    Assert.True(new Regex("(a|b)long(er)?").IsMatch("blong"));
+    Assert.True(new Regex("x*(?:abc)*d").IsMatch("d"));
+    Assert.True(new Regex("(?i)x+abc").IsMatch("xABC"));
+    Assert.True(new Regex("a+(?!abc)d").IsMatch("aad"));
+    Assert.True(new Regex("\\w^end").IsMatch("end") == false);
+    Assert.Equal(3, new Regex("\\w+=ação").Count("a=ação b=ação c=acao d=ação e="));
+    Assert.Equal(20000, new Regex("\\d+;end").Count("7;end ".Repeat(20000)));
+}
+
 test "many tasks can share one pattern"
 {
     var re = new Regex("(\\w)(\\d)");

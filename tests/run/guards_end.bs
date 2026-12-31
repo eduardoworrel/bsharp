@@ -1,0 +1,100 @@
+// A guard, and any other new value of a condition, ends when the condition is decided: the body can lock again.
+using System.Threading;
+class Link(int n) { public int N => n; public int M = n; }
+class Box { public List<Link> L = [new Link(5), new Link(6)]; public int? Q = 4; public string? S = "s"; public int K = 3; }
+static void CaseTernary(Mutex<Box> m)
+{
+    var l = m.Lock().Value.L.Pop() is Some(var g) ? move g : new Link(1); m.Lock().Value.L.Add(move l);
+}
+static void CaseIf(Mutex<Box> m)
+{
+    if (m.Lock().Value.L.Pop() is Some(var g)) { m.Lock().Value.L.Add(move g); } m.Lock().Value.K = 1;
+}
+static void CaseIfnot(Mutex<Box> m)
+{
+    if (m.Lock().Value.L.Pop() is not Some(var g)) return; m.Lock().Value.L.Add(move g);
+}
+static void CaseWhile(Mutex<Box> m)
+{
+    int n = 0; while (m.Lock().Value.L.Pop() is Some(var g)) { m.Lock().Value.K = g.N; n++; } Console.WriteLine(n);
+}
+static void CaseSwitchst(Mutex<Box> m)
+{
+    switch (m.Lock().Value.L.Pop()) { case Some(var g): m.Lock().Value.K = g.N; break; case None: break; }
+}
+static void CaseSwitchex(Mutex<Box> m)
+{
+    int r = m.Lock().Value.L.Pop() switch { Some(var g) => g.N, None => 0 }; m.Lock().Value.K = r;
+}
+static void CaseCopyplace(Mutex<Box> m)
+{
+    if (m.Lock().Value.K is > 2) m.Lock().Value.K = 9;
+}
+static void CaseCopynull(Mutex<Box> m)
+{
+    if (m.Lock().Value.Q is { } q) m.Lock().Value.K = q;
+}
+static void CaseSwitchk(Mutex<Box> m)
+{
+    switch (m.Lock().Value.K) { case 3: m.Lock().Value.K = 9; break; default: break; }
+}
+static void CaseCount(Mutex<Box> m)
+{
+    if (m.Lock().Value.L.Count is > 1 and var c) m.Lock().Value.K = c;
+}
+static void CasePlain(Mutex<Box> m)
+{
+    if (m.Lock().Value.L.Count > 1) m.Lock().Value.K = 7;
+}
+static void CaseCoalesce(Mutex<Box> m)
+{
+    int v = m.Lock().Value.Q ?? 0; m.Lock().Value.K = v;
+}
+static void CaseViewheld(Mutex<Box> m)
+{
+    if (m.Lock().Value.S is { } s) { Console.WriteLine(s); }
+}
+static void CaseLetcond(Mutex<Box> m)
+{
+    bool b = m.Lock().Value.L.Pop() is Some(var g) && g.N > 1; m.Lock().Value.K = b ? 1 : 0;
+}
+static void CaseAnd(Mutex<Box> m)
+{
+    if (m.Lock().Value.L.Pop() is Some(var g) && m.Lock().Value.K == 3) Console.WriteLine(g.N);
+}
+static void CaseTry(Mutex<Box> m)
+{
+    if (m.TryLock() is Some(var g)) g.Value.K = 2;
+}
+// What borrows from its own guard keeps it, to the end of the statement.
+static void Held(Mutex<int> m)
+{
+    if (m.TryLock() is Some(var g)) { g.Value += 2; Console.WriteLine(m.TryLock() is Some(_)); }
+    if (m.TryLock() is Some(var h)) h.Value += 5;
+}
+static void Show(string name, Action<Mutex<Box>> run)
+{
+    var m = new Mutex<Box>(new Box());
+    run(m);
+    var left = m.Lock();
+    Console.WriteLine($"{name} {left.Value.K} {left.Value.L.Count}");
+}
+Show("ternary", CaseTernary);
+Show("if", CaseIf);
+Show("ifnot", CaseIfnot);
+Show("while", CaseWhile);
+Show("switchst", CaseSwitchst);
+Show("switchex", CaseSwitchex);
+Show("copyplace", CaseCopyplace);
+Show("copynull", CaseCopynull);
+Show("switchk", CaseSwitchk);
+Show("count", CaseCount);
+Show("plain", CasePlain);
+Show("coalesce", CaseCoalesce);
+Show("viewheld", CaseViewheld);
+Show("letcond", CaseLetcond);
+Show("and", CaseAnd);
+Show("try", CaseTry);
+var number = new Mutex<int>(1);
+Held(number);
+Console.WriteLine(number.Lock().Value);

@@ -574,6 +574,7 @@ public sealed partial class CGen
     /// <summary>`Clone` exists for the type. A generic container of something else keeps its other methods.</summary>
     private bool CanClone(Ty t)
     {
+        if (t.Kind == TyKind.View) return !t.Mut; // the borrow is copied, not what it points to
         t = t.Bare;
         if (t.IsCopy || t.Kind == TyKind.String) return true;
         if (_canClone.TryGetValue(t, out var known)) return known;
@@ -588,6 +589,9 @@ public sealed partial class CGen
             _ => false,
         };
     }
+
+    /// <summary>A part of a cloned value. What is lent stays lent.</summary>
+    private string ClonePart(Ty t, string a) => t.Kind == TyKind.View ? a : Clone(t, a);
 
     private string Clone(Ty t, string a)
     {
@@ -606,16 +610,16 @@ public sealed partial class CGen
         {
             switch (t.Kind)
             {
-                case TyKind.Array: return $"  if (!a->p) return *a;\n  {C(t)} r = {{ bs_alloc(a->len * (int64_t)sizeof *a->p), a->len }};\n  for (int64_t i = 0; i < a->len; i++) r.p[i] = {Clone(t.Elem!, "a->p[i]")};\n  return r;\n";
+                case TyKind.Array: return $"  if (!a->p) return *a;\n  {C(t)} r = {{ bs_alloc(a->len * (int64_t)sizeof *a->p), a->len }};\n  for (int64_t i = 0; i < a->len; i++) r.p[i] = {ClonePart(t.Elem!, "a->p[i]")};\n  return r;\n";
                 case TyKind.Sum:
                     return $"  {C(t)} r = {{0}}; r.tag = a->tag;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => t.IsRecursiveSum
                         ? $"    case {i}: if (a->box) {{ r.box = bs_alloc(sizeof({C(c)})); *({C(c)}*)r.box = {Clone(c, CaseAt(t, "(*a)", i))}; }} break;\n"
                         : $"    case {i}: r.u.c{i} = {Clone(c, "a->u.c" + i)}; break;\n"))}  }}\n  return r;\n";
                 case TyKind.Class:
                     var o = ObjectStruct(t);
-                    return $"  if (!*a) return 0;\n  bs_obj* r = bs_new({TypeInfo(t)});\n{string.Concat(Fields(t).Select(f => $"  (({o}*)r)->{f.Name} = {Clone(f.Type, $"(({o}*)*a)->{f.Name}")};\n"))}  return r;\n";
+                    return $"  if (!*a) return 0;\n  bs_obj* r = bs_new({TypeInfo(t)});\n{string.Concat(Fields(t).Select(f => $"  (({o}*)r)->{f.Name} = {ClonePart(f.Type, $"(({o}*)*a)->{f.Name}")};\n"))}  return r;\n";
             }
-            return $"  {C(t)} r = {{0}};\n{string.Concat(t.OwnFields.Select(f => $"  r.{f.Name} = {(f.Type.Kind == TyKind.View ? "a->" + f.Name : Clone(f.Type, "a->" + f.Name))};\n"))}  return r;\n";
+            return $"  {C(t)} r = {{0}};\n{string.Concat(t.OwnFields.Select(f => $"  r.{f.Name} = {ClonePart(f.Type, "a->" + f.Name)};\n"))}  return r;\n";
         }) + $"(&{a})";
     }
 

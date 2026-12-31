@@ -1,0 +1,7 @@
+// A property is read only when the patterns before it fit.
+if (int.Parse("x") is { IsOk: true, Value: var n }) Console.WriteLine(n); else Console.WriteLine("refused");
+if (int.Parse("4") is { IsOk: true, Value: var n2 }) Console.WriteLine(n2);
+class Tale { public int N = 1; public string Loud { get { Console.WriteLine("read"); return "x"; } } }
+Console.WriteLine(new Tale() is { N: 2, Loud: "x" });
+Console.WriteLine(new Tale() is { N: 1, Loud: "x" });
+Console.WriteLine(int.Parse("y") switch { { IsOk: true, Value: > 3 } => "big", { IsOk: true } => "small", _ => "none" });

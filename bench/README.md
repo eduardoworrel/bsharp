@@ -8,50 +8,50 @@ bench/run.py nbody json --runs 5      some of them
 bench/run.py --blood ~/.blood/bin/blood --wasm --write     with Blood and WebAssembly, and puts the tables in this file
 ```
 
-It needs the .NET 10 SDK with ahead-of-time compilation, `clang`, and a Blood compiler for its column. A program that prints something else than the others stops the run.
+It needs the .NET SDK, 10 or later, with ahead-of-time compilation, `clang`, and a Blood compiler for its column. A program that prints something else than the others stops the run.
 
 <!-- results -->
 
-Measured on 2026-12-31, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 processors, 9 runs. B# 5c215c2, clang version 18.1.3 (1ubuntu1), .NET 10.0.116, Blood 0.0.28.
+Measured on 2026-12-31, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 processors, B# 4dc46cf, clang version 18.1.3 (1ubuntu1), .NET 11.0.101, Blood 0.0.28, 9 runs.
 
 Median time of a whole run, in ms:
 
 |  | B# | C# aot | C# jit | Blood | widest spread |
 |---|---:|---:|---:|---:|---:|
-| [hello](hello/): start and print a line | 1.5 | 2.9 | 32.8 | 1.4 | 52% |
-| [nbody](nbody/): floating point | 318 | 347 | 520 | 301 | 50% |
-| [matmul](matmul/): checked array loops | 76.2 | 219 | 273 | 66.5 | 38% |
-| [trees](trees/): allocation | 341 | 616 | 644 | 347 | 33% |
-| [words](words/): strings and hash table | 71.6 | 235 | 305 | 73.2 | 51% |
-| [sort](sort/): library sort | 257 | 415 | 423 | 625 | 54% |
-| [json](json/): JSON of a derived type | 94.4 | 424 | 990 | 87.7 | 62% |
-| [mandelbrot](mandelbrot/): every processor | 271 | 304 | 340 | 273 | 13% |
+| [hello](hello/): start and print a line | 1.6 | 3.2 | 28.9 | 1.4 | 54% |
+| [nbody](nbody/): floating point | 323 | 343 | 529 | 307 | 55% |
+| [matmul](matmul/): checked array loops | 92.3 | 239 | 301 | 79.9 | 74% |
+| [trees](trees/): allocation | 365 | 740 | 750 | 383 | 32% |
+| [words](words/): strings and hash table | 80.7 | 251 | 301 | 91.6 | 71% |
+| [sort](sort/): library sort | 268 | 423 | 333 | 663 | 29% |
+| [json](json/): JSON of a derived type | 108 | 439 | 976 | 90.7 | 79% |
+| [mandelbrot](mandelbrot/): every processor | 281 | 289 | 330 | 287 | 12% |
 
 Most memory in use, in MiB:
 
 |  | B# | C# aot | C# jit | Blood |
 |---|---:|---:|---:|---:|
-| hello | 1.9 | 3.3 | 24.1 | 1.4 |
-| nbody | 1.9 | 3.3 | 25.1 | 1.7 |
-| matmul | 10.1 | 11.7 | 33.2 | 10.0 |
-| trees | 17.0 | 161.0 | 185.8 | 11.9 |
-| words | 39.1 | 168.2 | 196.3 | 51.8 |
-| sort | 47.7 | 26.2 | 49.4 | 47.6 |
-| json | 25.8 | 157.6 | 201.1 | 25.2 |
-| mandelbrot | 2.2 | 3.6 | 27.7 | 2.4 |
+| hello | 1.8 | 3.4 | 22.2 | 1.4 |
+| nbody | 1.9 | 3.4 | 23.1 | 1.7 |
+| matmul | 10.1 | 11.7 | 31.2 | 10.0 |
+| trees | 17.0 | 161.0 | 181.2 | 11.9 |
+| words | 39.2 | 168.0 | 192.4 | 51.8 |
+| sort | 47.6 | 26.3 | 47.3 | 47.6 |
+| json | 25.7 | 165.5 | 196.9 | 25.2 |
+| mandelbrot | 2.3 | 3.7 | 24.4 | 2.3 |
 
 Size of the program, in KiB (the JIT needs the .NET runtime, 70 MB or more):
 
 |  | B# | C# aot | Blood |
 |---|---:|---:|---:|
-| hello | 12 | 1121 | 81 |
-| nbody | 56 | 1141 | 128 |
-| matmul | 57 | 1141 | 127 |
-| trees | 56 | 1125 | 125 |
-| words | 78 | 1435 | 177 |
-| sort | 62 | 1129 | 137 |
-| json | 127 | 2358 | 251 |
-| mandelbrot | 69 | 1344 | 390 |
+| hello | 12 | 1165 | 81 |
+| nbody | 56 | 1173 | 128 |
+| matmul | 57 | 1173 | 127 |
+| trees | 57 | 1173 | 125 |
+| words | 78 | 1403 | 177 |
+| sort | 63 | 1177 | 137 |
+| json | 126 | 2370 | 251 |
+| mandelbrot | 69 | 1376 | 390 |
 
 Size of the WebAssembly module, in KiB (compressed with gzip):
 
@@ -62,6 +62,11 @@ Size of the WebAssembly module, in KiB (compressed with gzip):
 | json | 106 (50) | 155 (68) |
 
 <!-- end -->
+
+## Larger programs
+
+- [rinha](rinha/): an API under the final load test of the Rinha de Backend 2025, against the best C# entry of that edition.
+- [grep](grep/): a search in a log of 1 GB.
 
 ## Reading the numbers
 

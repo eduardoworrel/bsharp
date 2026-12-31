@@ -20,3 +20,14 @@ static void Refined() { Port p = 70000; } //! BS4001
 static void RefinedOk() { Port p = 443; }
 static int Nulls(string? s) => s.Length; //! CS8602
 static int NullsOk(string? s) => s == null ? 0 : s.Length;
+class Base : Exception { public Base(move string m) : base(move m) { } }
+class Late : Base { public Late() : base("late") { } }
+static int Lates() fails Late => fail new Late();
+static int Wider() fails Base => Lates()?;
+static int Narrower() fails Late => Wider()?; //! BS3001
+static int CaughtAsBase() { try { return Lates()?; } catch (Base) { return 1; } }
+static int SaysNo() { try { return Lates()?; } catch (Base e) when (e.Message == "") { return 1; } } //! BS3001
+static int GoesOn() { try { return Lates()?; } catch (Base) { throw; } } //! BS3001
+static int OnlySome() { try { return Wider()?; } catch (Late) { return 1; } } //! BS3001
+static void Keep(move Base b) { }
+static int Gone() fails Late { try { return Lates()?; } catch (Base e) { Keep(move e); throw; } } //! BS1001

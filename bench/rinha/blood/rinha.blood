@@ -1,0 +1,232 @@
+/// An entry for the Rinha de Backend 2025 with the design of the C# entry of Ruan Pablo: https://github.com/RuanPabloCR/Rinha-backend
+/// Requests go to a queue in memory, eight tasks send them to a payment processor, and Redis keeps what was paid and the health of the processors.
+namespace rinha
+
+const DEFAULT_URL: str = "http://payment-processor-default:8080"
+const FALLBACK_URL: str = "http://payment-processor-fallback:8080"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Payment { correlation_id: str, amount: decimal.Decimal }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct PaymentLog { correlation_id: str, amount: decimal.Decimal, requested_at: str, source: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ServiceHealth { failing: bool, min_response_time: f64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Health { is_healthy: bool, last_check: i64, response_time_ms: f64 }
+/// `amount` as a number: a Decimal is written as text.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Total { total_requests: u64 = 0, @std.Json(raw) total_amount: str = "0" }
+@derive(std.Json)
+struct Summary { default: Total, fallback: Total }
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+/// Redis may still be starting.
+fn connect() -> redis.Client
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+    fails { redis.Error }
+{
+    for _ in 0..50 {
+        let client: Option<redis.Client> = try { redis.Client.connect(redis.Config { host: "redis" })? }
+        match move client {
+            .Some(ready) => return ready,
+            .None => std.time.sleep(std.time.millis(100)),
+        }
+    }
+    redis.Client.connect(redis.Config { host: "redis" })?
+}
+
+// ---- health: one instance asks the processors every five seconds and the others read it from Redis ----
+
+fn watch_health()
+    needs { http.Client, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+    fails { redis.Error }
+{
+    let db = connect()?
+    defer db.close()
+    loop {
+        let start = std.time.Timer.start()
+        for url in [DEFAULT_URL, FALLBACK_URL] {
+            let asked = std.time.Timer.start()
+            let answer: Option<f64> = try { ask_health(url)? } catch { _ => .None }
+            let took = asked.elapsed_ns().to_f64() / 1_000_000.0
+            let health = Health {
+                is_healthy: answer is .Some(_),
+                last_check: now_ms(),
+                response_time_ms: std.f64.max(took, answer ?? 0.0),
+            }
+            db.set_ex("health:$url", std.json.encode(health), 20)?
+        }
+        let left = 5_000 - start.elapsed_ms().to_i64()
+        if left > 0 { std.time.sleep(std.time.millis(left)) }
+    }
+}
+
+fn ask_health(url: str) -> Option<f64> needs { http.Client } fails { http.ClientError } {
+    let answer = http.Client.execute(request(http.ClientRequest.get("$url/payments/service-health")))?.filter_status_ok()?
+    .Some(answer.json<ServiceHealth>()?.min_response_time)
+}
+
+fn request(move r: http.ClientRequest) -> http.ClientRequest {
+    r.with_timeout(http.ClientTimeout { connect_ms: 3_000, headers_ms: 3_000, total_ms: 3_000, idle_ms: 3_000 })
+}
+
+/// The time a processor takes, or none when it is not known to be well.
+fn health_of(mut db: redis.Client, url: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    try {
+        let .Some(text) = db.get_str("health:$url")? else { return .None }
+        let health = std.json.decode<Health>(text)?
+        if health.is_healthy && now_ms() - health.last_check < 15_000 { .Some(health.response_time_ms) } else { .None }
+    } catch { _ => .None }
+}
+
+// ---- paying ----
+
+fn pay(mut db: redis.Client, payment: Payment) -> bool
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+{
+    let main = health_of(mut db, DEFAULT_URL)
+    let other = health_of(mut db, FALLBACK_URL)
+    let use_main = match (main, other) {
+        (.None, .None) => return false,
+        (.Some(fast), .Some(slow)) => fast - slow <= 300.0,
+        (.Some(_), .None) => true,
+        (.None, .Some(_)) => false,
+    }
+    if send(mut db, payment, use_main) { return true }
+    let next = if use_main { FALLBACK_URL } else { DEFAULT_URL }
+    health_of(mut db, next) is .Some(_) && send(mut db, payment, !use_main)
+}
+
+fn send(mut db: redis.Client, payment: Payment, main: bool) -> bool
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+{
+    // The processors keep milliseconds, so the log has to say the same moment.
+    let at = now_ms()
+    let when = std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000 })
+    let url = if main { DEFAULT_URL } else { FALLBACK_URL }
+    let body = "{\"correlationId\":\"${payment.correlation_id}\",\"amount\":${payment.amount.encode_json_number()},\"requestedAt\":\"$when\"}"
+    let sent = try { http.Client.execute(request(http.ClientRequest.post("$url/payments").with_json_body(body)))?.filter_status_ok()? }
+    if sent is .Err(_) { return false }
+    let log = PaymentLog {
+        correlation_id: payment.correlation_id.clone(),
+        amount: payment.amount,
+        requested_at: when,
+        source: if main { "default" } else { "fallback" },
+    }
+    let _ = try { db.zadd("payments:logs", at.to_f64(), std.json.encode(log))? }
+    true
+}
+
+fn work(queue: std.sync.Channel<Payment>)
+    needs { http.Client, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+    fails { redis.Error }
+{
+    let db = connect()?
+    defer db.close()
+    loop {
+        let payment = queue.recv() catch { std.sync.ChannelClosed {} => return }
+        if !pay(mut db, payment) { std.sys.Stdio.eprintln("failed to process payment ${payment.correlation_id}") }
+    }
+}
+
+// ---- the API ----
+
+fn close(move db: std.sync.Mutex<redis.Client>) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let client = std.sync.Mutex.into_inner(move db)
+    client.close()
+}
+
+layer Api(queue: std.sync.Sink<Payment>, move client: redis.Client): http.App
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+{
+    let db: std.sync.Mutex<redis.Client> = std.sync.Mutex.new(move client)
+    defer close(move db)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/payments", 0)?
+        b.add(.Get, "/payments-summary", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if req.route_id() == 0 { accept(req, queue) } else {
+            db.with(|mut c: redis.Client| -> http.Response { summarize(mut c, req) })
+        }
+    }
+}
+
+fn accept(req: http.Request, queue: std.sync.Sink<Payment>) -> http.Response {
+    try {
+        let payment = std.json.decode_bytes<Payment>(req.body_bytes())?
+        let _ = std.Uuid.parse(payment.correlation_id)?
+        // As in the original, what does not fit in the queue is dropped.
+        let _ = queue.try_send(move payment)
+        http.Response.empty(200)
+    } catch { _ => http.Response.empty(400) }
+}
+
+fn summarize(mut db: redis.Client, req: http.Request) -> http.Response needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let from = "0"
+    let to = "+inf"
+    try {
+        for (key, value) in http.parse_query_pairs(std.bytes.to_str(req.query())?)? {
+            let ms = std.text.show(std.time.parse_rfc3339(value)?.ns / 1_000_000)
+            if key == "from" { from = ms } else if key == "to" { to = ms }
+        }
+    } catch { _ => return http.Response.empty(400) }
+    try {
+        let counts = [0u64, 0u64]
+        let sums = [decimal.Decimal.ZERO, decimal.Decimal.ZERO]
+        if db.cmd_strs(["ZRANGEBYSCORE", "payments:logs", from, to])? is .Array(rows) {
+            for row in rows {
+                let .Bulk(text) = row else { continue }
+                let log = std.json.decode_bytes<PaymentLog>(text)?
+                let i: u64 = if log.source == "default" { 0 } else { 1 }
+                counts[i] += 1
+                sums[i] = sums[i].checked_add(log.amount)?
+            }
+        }
+        http.Response.json(200, Summary {
+            default: Total { total_requests: counts[0], total_amount: sums[0].encode_json_number() },
+            fallback: Total { total_requests: counts[1], total_amount: sums[1].encode_json_number() },
+        })
+    } catch { _ => http.Response.empty(500) }
+}
+
+struct Closed {}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { http.DnsLookup, std.tasks.PoolTasks, tls.Disabled } {
+        let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+        let queue: std.sync.Channel<Payment> = std.sync.Channel.new<Payment>(8000)
+        defer std.sync.Channel.release(move queue)
+        let sink = queue.sink()
+        defer std.sync.Sink.release(move sink)
+        try {
+            let db = connect()?
+            provide { http.Client.Reactor(config), Api(sink, move db) } {
+                scope {
+                    let tasks: Vec<std.tasks.Task<(), redis.Error>> = []
+                    if std.sys.Env.var("IS_HEALTH_CHECK_MASTER") is .Some("true") { tasks.push_linear(fork { watch_health()? }) }
+                    for _ in 0..8 { tasks.push_linear(fork { work(queue)? }) }
+                    let served: Option<()> = try { http.serve_with(9999, http.ServeOptions { addr: http.ANY_ADDR }, |_ms: u64| -> http.TickAction { .Continue })? }
+                    queue.close()
+                    for task in move tasks { let _ = std.tasks.Task.join(move task) }
+                    if served is .None { fail Closed {} }
+                }
+            }
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("error: Redis is not answering or the port is taken")
+                1
+            }
+        }
+    }
+}

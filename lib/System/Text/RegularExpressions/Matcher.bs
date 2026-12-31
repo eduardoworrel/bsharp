@@ -10,6 +10,8 @@ internal abstract class Matcher
     protected view string _text;
     /// Where the search began, for `\G`.
     protected int _origin;
+    // Where the text that every match contains was last seen.
+    private int _within = -1;
     /// Slots of the last match: start and end of each group, -1 for a group that did not take part.
     internal int[] Found;
 
@@ -30,6 +32,13 @@ internal abstract class Matcher
     internal abstract mut bool Find(int start);
 
     protected int Candidate(int at) => _program.Candidate(_text, at);
+
+    /// False when the text that every match contains does not come from `start` on.
+    protected mut bool Possible(int start)
+    {
+        if (_within < start) _within = _program.FindWithin(_text, start);
+        return _within >= 0;
+    }
 
     /// Character at a position, or -1 at the end.
     protected int CharAt(int at)
@@ -94,6 +103,7 @@ internal sealed class Simulation : Matcher
 
     internal override mut bool Find(int start)
     {
+        if (!Possible(start)) return false;
         int origin = start;
         var (first, end) = _program.FindSpan(_text, start);
         if (first == Automaton.None) return false;
@@ -201,6 +211,7 @@ internal sealed class Backtracker : Matcher
 
     internal override mut bool Find(int start)
     {
+        if (!Possible(start)) return false;
         _origin = start;
         int at = start;
         while (true)

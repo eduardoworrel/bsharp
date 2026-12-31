@@ -95,6 +95,10 @@ its own form implements `IShaped<T>` and says its kind with `[Shape(...)]`, as `
 - Blocks up to 512 bytes come from an allocator in `bsrt.c`: spans of 64 KB of one size, a free list per thread, and batches shared between threads. Debug builds, sanitizers, the profiler and WebAssembly use malloc.
 - A generic virtual or interface method cannot have a slot in the type table, because its instances are not known there. A call goes through a function `any_*`, written last, that compares the type of the object with every type the program creates.
 - A class that no other extends is freed, and its virtual methods called, without its type table (`IsExact`).
+- A function that never returns is compiled as cold and out of line (`NeverReturns`). The indexers of the library therefore fail through a small function of their own (`Outside`, `Missing`), so that the check and the access fit in the caller. Index comparisons there are written `unchecked((uint)i)`: the plain cast is itself checked, and would test the same thing twice.
+- `Raw.IsCopy<T>()` and `Raw.EqualIsSame<T>()` are known at compile time. The first lets a list copy a block of memory instead of cloning items one by one. The second says that equal values cannot be told apart, so `Sort` may use `QuickSort.bs`, which has no branch that depends on the items, moves them in place and falls back to a heap sort on bad inputs. Everything else goes through the stable merge sort.
+- `Dictionary` and `HashSet` find an entry by the high bits of its hash times an odd constant, so an integer is its own hash. The key and its value are next to each other.
+- Regular expressions without groups run on automata whose states are built as the text needs them (`Automaton.bs`): one looks for an end, a second one, on the reversed pattern, for the start. Too many states, or a group to fill, and the search goes on with the simulation of `Matcher.bs`. Before that, `Candidate` passes over what no match can start with, by several bytes at a time.
 - `runtime/pow10.h`, written by `eng/pow10.py`, has the powers of ten that writing and reading floating-point numbers need.
 
 ## Reusing earlier work

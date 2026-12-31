@@ -1,0 +1,21 @@
+ternary 3 2
+if 1 2
+ifnot 3 2
+2
+while 5 0
+switchst 6 1
+switchex 6 1
+copyplace 9 2
+copynull 4 2
+switchk 9 2
+count 2 2
+plain 7 2
+coalesce 4 2
+s
+viewheld 3 2
+letcond 1 1
+6
+and 3 1
+try 2 2
+false
+3
