@@ -1,0 +1,10 @@
+graph.cs:35: check: items of the same priority may come out in another order
+graph.cs:42: check: items of the same priority may come out in another order
+graph.cs:65: check: text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language
+graph.cs:71: check: after a `Remove`, a new item goes to the end of a B# `Dictionary`, and in .NET to the freed place: a walk gives them in another order
+graph.cs:76: check: positions and lengths of text count bytes, so letters outside ASCII count more than once
+graph.cs:77: check: text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language
+graph.cs:78: check: text is compared by the code of each character: `Z` comes before `a`; C# follows the rules of a language
+check: 13 operations on whole numbers: one that does not fit ends the program, where C# would go on with a wrong number. Where wrapping around looked intended, `unchecked` was written.
+
+23 of 23 functions ready, 0 decisions to make, 7 places to check. The result compiles.

@@ -54,6 +54,9 @@ internal static class Hints
         ["ElapsedMilliseconds"] = "`watch.Elapsed().TotalMilliseconds`",
     };
 
+    /// <summary>What to write for this name.</summary>
+    public static string? Name(string name) => s_names.GetValueOrDefault(name);
+
     /// <summary>The text of a C# error with the words of B#: `view T` and `mut`.</summary>
     public static string InWords(string text)
     {
