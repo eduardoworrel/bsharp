@@ -119,6 +119,7 @@ public sealed partial class Lowering
         _cur = _exit;
         Terminate(new TReturn());
         if (_method.MethodKind == MethodKind.Constructor && !_method.IsStatic && !(syntax is ConstructorDeclarationSyntax { Initializer: { } first } && first.IsKind(SyntaxKind.ThisConstructorInitializer))) SetsMembers();
+        if (_method.ContainingAssembly?.Name != "bsharp.core") LeavesNothingEmpty();
         return true;
     }
 
