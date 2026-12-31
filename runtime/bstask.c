@@ -6,6 +6,9 @@
 // WebAssembly: one thread, and a fiber for each task. The same scheduler picks who runs, in turns, on real time outside
 // tests. Fibers switch by unwinding the stack to `run_fibers` and rewinding another one: the Asyncify pass of wasm-opt.
 // Programs that never create a task are built without fibers (no BS_FIBERS) and pay nothing.
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
 #include "bsrt.h"
 #include "bswin.h"
 #include <errno.h>
@@ -16,6 +19,7 @@
 
 #ifdef _WIN32
 #include <process.h>
+#include <stdatomic.h>
 typedef SRWLOCK mutex;
 typedef CONDITION_VARIABLE cond;
 #define MUTEX_INIT SRWLOCK_INIT
@@ -25,6 +29,7 @@ typedef CONDITION_VARIABLE cond;
 #define cond_new(c) InitializeConditionVariable(c)
 #define LOCK(x) AcquireSRWLockExclusive(&(x))
 #define UNLOCK(x) ReleaseSRWLockExclusive(&(x))
+#define TRY_LOCK(x) TryAcquireSRWLockExclusive(&(x))
 #define cond_signal(c) WakeConditionVariable(c)
 #define cond_wait(c, m) SleepConditionVariableSRW(c, m, INFINITE, 0)
 static void cond_wait_for(cond* c, mutex* m, int64_t ns) {
@@ -45,6 +50,8 @@ static int64_t real_now(void) {
 static int64_t real_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
 #ifdef THREADS
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 typedef pthread_mutex_t mutex;
 typedef pthread_cond_t cond;
 #define MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
@@ -54,6 +61,7 @@ typedef pthread_cond_t cond;
 #define cond_new(c) pthread_cond_init(c, 0)
 #define LOCK(x) pthread_mutex_lock(&(x))
 #define UNLOCK(x) pthread_mutex_unlock(&(x))
+#define TRY_LOCK(x) (pthread_mutex_trylock(&(x)) == 0)
 #define cond_signal(c) pthread_cond_signal(c)
 #define cond_wait(c, m) pthread_cond_wait(c, m)
 static void cond_wait_for(cond* c, mutex* m, int64_t ns) {
@@ -87,7 +95,7 @@ struct bs_node {
     int live, limit;          // statement forks still running, and the maximum allowed
     thr* waiter;              // waiting for `live` to go down
     bs_node* linked;          // next node cancelled by the same source
-    bs_node** source;         // head of that list
+    bs_node** source;         // what points to this node in that list
 };
 
 enum { RUNNABLE, BLOCKED, OUTSIDE };
@@ -101,20 +109,25 @@ struct thr {
     char *memory, *sp;
     bool started;
 #endif
-    bool token;
+    _Atomic int token;        // `unpark` was called: 1. Outside the deterministic mode, 2 says that the thread sleeps
+#ifdef THREADS
+    _Atomic int gate;         // the same, for a worker that waits for its next task
+    unsigned misses;          // times in a row that waiting without sleeping was not enough
+#endif
     _Atomic int polling;      // waiting on the system: `unpark` must interrupt it
 #ifdef _WIN32
     SOCKET wake_socket;       // sends to itself; interrupts `select`
     HANDLE wake_event;        // interrupts waiting for a kernel object
 #else
     int pipe[2];
+    bool woken;               // there is something in `pipe`
 #endif
     bs_node* node;            // innermost node of the running task
     int state;                // deterministic mode
     int64_t wake, out_real, out_clock;
     thr *next, *prev;
     int id;
-    struct bs_task* job;
+    struct bs_task* _Atomic job;
     thr* idle;
 };
 
@@ -145,7 +158,7 @@ static thr* self(void) {
 // ---- deterministic scheduler ----
 
 static bool s_det;
-static int64_t s_clock;       // virtual time
+static _Atomic int64_t s_clock; // read without `sched` too. Virtual time
 #ifdef SCHEDULER
 static thr* s_all;            // tasks known to the scheduler, in creation order
 static thr* s_current;
@@ -323,8 +336,58 @@ void bs_block_exit(void) {
 
 // ---- parking ----
 
+#ifdef THREADS
+static inline void relax(void) {
+#if defined __x86_64__ || defined __i386__
+    __builtin_ia32_pause();
+#elif defined __aarch64__
+    __asm__ volatile("yield");
+#endif
+}
+// Putting a thread to sleep and waking it takes some microseconds, and the answer of another processor often comes sooner. So a thread
+// looks for that long before it sleeps. At most half of the processors do this, and a thread for which it does not pay off tries less.
+enum { SPIN_NS = 5000 };
+static void look_ahead(thr* me, _Atomic int* s) {
+    static _Atomic int spinning;
+    if (*s || (me->misses > 8 && me->misses++ % 16)) return;
+    if (spinning++ < bs_width() / 2) {
+        int64_t end = real_now() + SPIN_NS;
+        do for (int i = 0; i < 16 && !*s; i++) relax(); while (!*s && real_now() < end);
+        me->misses = *s ? 0 : me->misses + 1;
+    }
+    spinning--;
+}
+static void park_on(thr* me, _Atomic int* s, int64_t ns, bool ahead) {
+    if (ahead) look_ahead(me, s);
+    int called = 1, none = 0;
+    if (atomic_compare_exchange_strong(s, &called, 0)) return;
+    LOCK(me->m);
+    if (atomic_compare_exchange_strong(s, &none, 2)) {
+        if (ns == FOREVER) while (*s == 2) cond_wait(&me->c, &me->m);
+        else {
+            if (ns > 1000000000ll * 86400 * 365) ns = 1000000000ll * 86400 * 365;
+            for (int64_t end = real_now() + ns, left = ns; *s == 2 && left > 0; left = end - real_now()) cond_wait_for(&me->c, &me->m, left);
+        }
+    }
+    *s = 0;
+    UNLOCK(me->m);
+}
+static void unpark_on(thr* t, _Atomic int* s) {
+    if (atomic_exchange(s, 1) != 2) return;
+    LOCK(t->m); // it decided to sleep; now it does
+    UNLOCK(t->m);
+    cond_signal(&t->c);
+}
+/// For a mutex that whoever woke this thread is about to release.
+static void lock_soon(mutex* m) {
+    for (int i = 0; i < 50; i++) { if (TRY_LOCK(*m)) return; relax(); }
+    LOCK(*m);
+}
+#endif
+
 /// Waits for an `unpark` or the time limit. May wake up for no reason: callers check their condition in a loop.
-static void park(thr* me, int64_t ns) {
+static void park_until(thr* me, int64_t ns, bool ahead) {
+    (void)ahead;
 #ifdef SCHEDULER
     if (TURNS) {
         LOCK(sched);
@@ -340,19 +403,13 @@ static void park(thr* me, int64_t ns) {
     }
 #endif
 #ifdef THREADS
-    LOCK(me->m);
-    if (ns == FOREVER) while (!me->token) cond_wait(&me->c, &me->m);
-    else {
-        if (ns > 1000000000ll * 86400 * 365) ns = 1000000000ll * 86400 * 365;
-        for (int64_t end = real_now() + ns, left = ns; !me->token && left > 0; left = end - real_now()) cond_wait_for(&me->c, &me->m, left);
-    }
-    me->token = false;
-    UNLOCK(me->m);
+    park_on(me, &me->token, ns, ahead);
 #elif !defined SCHEDULER
     if (ns == FOREVER) bs_fail("deadlock: every task is waiting");
     if (s_det) s_clock += ns; else real_sleep(ns);
 #endif
 }
+static void park(thr* me, int64_t ns) { park_until(me, ns, true); }
 #ifdef THREADS
 #ifdef _WIN32
 static void wake_poll(thr* t) {
@@ -379,10 +436,7 @@ static void unpark(thr* t) {
     }
 #endif
 #ifdef THREADS
-    LOCK(t->m);
-    t->token = true;
-    cond_signal(&t->c);
-    UNLOCK(t->m);
+    unpark_on(t, &t->token);
     wake_poll(t);
 #endif
 }
@@ -437,15 +491,16 @@ static int look(thr* me, int fd, int events, int ms) {
     if (ms) p[n++] = (struct pollfd){ me->pipe[0], POLLIN, 0 };
 #endif
     int got = poll(p, n, ms);
+    me->woken = p[1].revents != 0;
     return got < 0 ? (errno == EINTR ? 0 : -1) : p[0].revents != 0;
 }
 #ifdef THREADS
 static bool can_wake(thr* me, int events) { (void)events; return me->pipe[1] || !pipe(me->pipe); }
 static void drain(thr* me, int events) {
     (void)events;
-    struct pollfd q = { me->pipe[0], POLLIN, 0 };
     char b[16];
-    if (poll(&q, 1, 0) > 0 && read(me->pipe[0], b, sizeof b) < 0) { }
+    if (me->woken && read(me->pipe[0], b, sizeof b) < 0) { }
+    me->woken = false;
 }
 #endif
 #endif
@@ -464,8 +519,8 @@ int32_t bs_wait_fd(int32_t fd, int32_t events, int64_t deadline) {
             int64_t left = deadline == FOREVER ? -1 : deadline - bs_now();
             int ms = left < 0 ? (deadline == FOREVER ? -1 : 0) : left > 1000000000ll * 3600 ? 3600000 : (int)((left + 999999) / 1000000);
 #ifdef THREADS
-            // A look without waiting first: under the deterministic scheduler, leaving it costs the fixed order.
-            int got = look(me, fd, events, 0);
+            // The caller has already tried, so it waits at once. The deterministic scheduler looks first, because leaving it costs the fixed order.
+            int got = s_det || ms == 0 ? look(me, fd, events, 0) : 0;
             // In turns there, so that the sleep of another task can end meanwhile.
             if (s_det && (ms < 0 || ms > 5)) ms = 5;
             if (got == 0 && ms != 0) { bs_block_enter(); got = look(me, fd, events, ms); bs_block_exit(); }
@@ -567,7 +622,7 @@ void bs_scope_exit(int64_t h) {
     wait_live(n, 0);
     LOCK(tree);
     unlink_node(n);
-    if (n->source) for (bs_node** p = n->source; *p; p = &(*p)->linked) if (*p == n) { *p = n->linked; break; }
+    if (n->source) { *n->source = n->linked; if (n->linked) n->linked->source = n->source; }
     UNLOCK(tree);
     self()->node = n->parent;
     bs_free(n);
@@ -588,7 +643,8 @@ void bs_source_link(int64_t h) {
     source* s = (source*)(intptr_t)h;
     bs_node* n = self()->node;
     LOCK(tree);
-    n->linked = s->nodes; s->nodes = n; n->source = &s->nodes;
+    n->linked = s->nodes; if (n->linked) n->linked->source = &n->linked;
+    s->nodes = n; n->source = &s->nodes;
     if (s->cancelled) cancel(n);
     UNLOCK(tree);
 }
@@ -641,8 +697,8 @@ static void* worker(void* p) {
         LOCK(pool);
         me->job = 0;
         me->idle = s_idle; s_idle = me;
-        while (!me->job) cond_wait(&me->c, &pool);
         UNLOCK(pool);
+        while (!me->job) park_on(me, &me->gate, FOREVER, true);
     }
     return 0;
 }
@@ -679,10 +735,8 @@ static void launch(bs_task* t) {
         pthread_attr_destroy(&a);
 #endif
     } else {
-        LOCK(pool);
         w->job = t;
-        cond_signal(&w->c);
-        UNLOCK(pool);
+        unpark_on(w, &w->gate);
     }
     bs_yield();
 }
@@ -862,7 +916,7 @@ bool bs_sleep(int64_t ns) {
         if (me->node->cancelled) return false;
         int64_t left = end - bs_now();
         if (left <= 0) return true;
-        park(me, left);
+        park_until(me, left, false);
     }
 }
 
@@ -871,12 +925,18 @@ int32_t bs_width(void) {
     if (s_det) return 3;
 #endif
 #ifdef THREADS
+    static _Atomic int s_width; // asking the system takes longer than starting a task
+    if (s_width) return s_width;
 #ifdef _WIN32
     long n = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 #else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __linux__
+    cpu_set_t mine; // what `taskset` or a container left to this program
+    if (!sched_getaffinity(0, sizeof mine, &mine)) n = CPU_COUNT(&mine);
 #endif
-    return n < 1 ? 1 : n > 256 ? 256 : (int32_t)n;
+#endif
+    return s_width = n < 1 ? 1 : n > 256 ? 256 : (int32_t)n;
 #else
     return 1;
 #endif
@@ -923,7 +983,9 @@ int32_t bs_mon_wait(int64_t h, int64_t deadline, bool cancellable) {
         if (left <= 0) { r = 1; break; }
         UNLOCK(m->m);
         park(me, left);
-        LOCK(m->m);
+#ifdef THREADS
+        lock_soon(&m->m);
+#endif
     }
     if (w.in) {
         waiter *p = 0, *q = m->first;

@@ -98,7 +98,7 @@ public sealed partial class CGen
                     break;
                 case TyKind.Struct or TyKind.Case:
                     foreach (var f in t.OwnFields) { C(f.Type); Need(f.Type); }
-                    sb.Append($"struct t{t.Stamp} {{ {(t.OwnFields.IsEmpty ? "char _;" : string.Concat(t.OwnFields.Select(f => C(f.Type) + " " + f.Name + "; ")))}}}; // {t}\n");
+                    sb.Append($"struct t{t.Stamp} {{ {(t.OwnFields.IsEmpty ? "" : string.Concat(t.OwnFields.Select(f => C(f.Type) + " " + f.Name + "; ")))}}}; // {t}\n");
                     break;
                 case TyKind.Sum:
                     if (t.IsRecursiveSum) sb.Append($"struct t{t.Stamp} {{ int32_t tag; void* box; }}; // {t}\n");
@@ -612,14 +612,14 @@ public sealed partial class CGen
             {
                 case TyKind.Array: return $"  if (!a->p) return *a;\n  {C(t)} r = {{ bs_alloc(a->len * (int64_t)sizeof *a->p), a->len }};\n  for (int64_t i = 0; i < a->len; i++) r.p[i] = {ClonePart(t.Elem!, "a->p[i]")};\n  return r;\n";
                 case TyKind.Sum:
-                    return $"  {C(t)} r = {{0}}; r.tag = a->tag;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => t.IsRecursiveSum
+                    return $"  {C(t)} r = {{}}; r.tag = a->tag;\n  switch (a->tag) {{\n{string.Concat(t.Cases.Select((c, i) => t.IsRecursiveSum
                         ? $"    case {i}: if (a->box) {{ r.box = bs_alloc(sizeof({C(c)})); *({C(c)}*)r.box = {Clone(c, CaseAt(t, "(*a)", i))}; }} break;\n"
                         : $"    case {i}: r.u.c{i} = {Clone(c, "a->u.c" + i)}; break;\n"))}  }}\n  return r;\n";
                 case TyKind.Class:
                     var o = ObjectStruct(t);
                     return $"  if (!*a) return 0;\n  bs_obj* r = bs_new({TypeInfo(t)});\n{string.Concat(Fields(t).Select(f => $"  (({o}*)r)->{f.Name} = {ClonePart(f.Type, $"(({o}*)*a)->{f.Name}")};\n"))}  return r;\n";
             }
-            return $"  {C(t)} r = {{0}};\n{string.Concat(t.OwnFields.Select(f => $"  r.{f.Name} = {ClonePart(f.Type, "a->" + f.Name)};\n"))}  return r;\n";
+            return $"  {C(t)} r = {{}};\n{string.Concat(t.OwnFields.Select(f => $"  r.{f.Name} = {ClonePart(f.Type, "a->" + f.Name)};\n"))}  return r;\n";
         }) + $"(&{a})";
     }
 

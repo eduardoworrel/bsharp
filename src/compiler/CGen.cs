@@ -472,11 +472,11 @@ public sealed partial class CGen
         public static string Zero(Ty t) => t.Kind switch
         {
             TyKind.View => Zero(t.Elem!),
-            TyKind.String or TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum => "{0}",
+            TyKind.String or TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum => "{}",
             _ => "0",
         };
 
-        private string ZeroValue(Ty t) => Zero(t) == "0" ? "0" : $"(({g.C(t)}){{0}})";
+        private string ZeroValue(Ty t) => Zero(t) == "0" ? "0" : $"(({g.C(t)}){{}})";
 
         // ---- places and operands ----
 
@@ -674,7 +674,7 @@ public sealed partial class CGen
                 bool maybe = to.Kind == TyKind.Struct && to.Def!.IsSystem("Nullable", 1);
                 var inside = maybe ? T(to.Args[0]).Bare : to;
                 var got = Try(inside);
-                _sb.Append($"  bs_obj* {o} = {got}; {g.C(to)} {o}v = {{0}}; ");
+                _sb.Append($"  bs_obj* {o} = {got}; {g.C(to)} {o}v = {{}}; ");
                 if (maybe) _sb.Append($"if ({o}) {{ {o}v.f_hasValue = true; {o}v.f_value = (({g.Box(inside)}*){o})->v; }}\n");
                 else if (c.Checked && inside.Kind is not (TyKind.String or TyKind.Array)) _sb.Append($"if (!{o}) bs_fail(\"cannot cast `null` to `{to}`\"); {o}v = (({g.Box(inside)}*){o})->v;\n");
                 else _sb.Append($"if ({o}) {o}v = (({g.Box(inside)}*){o})->v;\n");
@@ -685,7 +685,7 @@ public sealed partial class CGen
             {
                 var f = Lvalue(c.A);
                 var r = "k" + _tmp++;
-                _sb.Append($"  {g.C(to)} {r} = {{0}}; switch ({f}.tag) {{\n");
+                _sb.Append($"  {g.C(to)} {r} = {{}}; switch ({f}.tag) {{\n");
                 for (int i = 0; i < from.Cases.Length; i++)
                 {
                     int j = to.Cases.IndexOf(from.Cases[i]);
@@ -945,7 +945,7 @@ public sealed partial class CGen
         }
     }
 
-    private string ZeroOf(Ty t) => t.Kind is TyKind.String or TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum ? $"(({C(t)}){{0}})" : "0";
+    private string ZeroOf(Ty t) => t.Kind is TyKind.String or TyKind.Array or TyKind.Struct or TyKind.Case or TyKind.Sum ? $"(({C(t)}){{}})" : "0";
 
     private string Constant(object? v, Ty t)
     {

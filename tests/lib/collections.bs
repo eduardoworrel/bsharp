@@ -374,3 +374,44 @@ test "keys with the same hash are told apart, and leave no trace when removed"
     foreach (var (k, v) in d) sum += v == (k.Id % 3 == 0 ? -k.Id : k.Id) ? 1 : 0;
     Assert.Equal(200, sum);
 }
+
+struct Nothing() : IEquatable<Nothing>, IHashable
+{
+    public bool Equals(Nothing other) => true;
+    public ulong Hash() => 3UL;
+    public int Seven() => 7;
+}
+
+struct AroundNothing(int before, int after)
+{
+    public Nothing First = new Nothing();
+    public int Before = before;
+    public Nothing Middle = new Nothing();
+    public int After = after;
+}
+
+test "values without fields take no space and work everywhere"
+{
+    var array = new Nothing[5];
+    Assert.Equal(7, array[4].Seven());
+    var list = new List<Nothing>();
+    for (int i = 0; i < 100; i++) list.Add(new Nothing());
+    list.Insert(3, new Nothing());
+    _ = list.RemoveAt(50);
+    int sum = 0;
+    foreach (var x in list.Clone()) sum += x.Seven();
+    Assert.Equal(700, sum);
+    Assert.True(list.Pop() is Some(var last) && last.Seven() == 7);
+    Assert.Equal(99, list.Count);
+    list.Clear();
+    Assert.True(list.Pop() is None);
+    var around = new List<AroundNothing>();
+    for (int i = 0; i < 20; i++) around.Add(new AroundNothing(i, -i));
+    foreach (var x in around) Assert.Equal(0, x.Before + x.After);
+    (int, Nothing) pair = (3, new Nothing());
+    Assert.Equal(3, pair.Item1);
+    var set = new HashSet<Nothing> { new Nothing(), new Nothing() };
+    Assert.Equal(1, set.Count);
+    Func<Nothing, Nothing> same = x => x;
+    Assert.Equal(7, same(array[0]).Seven());
+}
