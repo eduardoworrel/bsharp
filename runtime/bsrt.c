@@ -355,7 +355,9 @@ int32_t bs_plain_end(bs_str s, int32_t start) {
     for (uint64_t w; i + 8 <= s.len; i += 8) {
         memcpy(&w, s.p + i, 8);
         uint64_t quote = w ^ ones * '"', slash = w ^ ones * '\\';
-        if (((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & high) break;
+        uint64_t found = ((w - ones * 32) & ~w | (quote - ones) & ~quote | (slash - ones) & ~slash) & high;
+        // A borrow can only mark bytes after the first one found, which in memory order is the lowest.
+        if (found) return i + (__builtin_ctzll(found) >> 3);
     }
     while (i < s.len && (uint8_t)s.p[i] >= 32 && s.p[i] != '"' && s.p[i] != '\\') i++;
     return i;
@@ -869,7 +871,7 @@ int bs_finish(int code) {
 
 const bs_shape_member* bs_shape_at(void* s, int32_t i) { return &((const bs_shape*)s)->members[bs_index(i, ((const bs_shape*)s)->count)]; }
 
-bs_str bs_shape_attribute(const bs_shape* s, int32_t member, bs_str name, bs_str argument) {
+bs_str bs_shape_find_attribute(const bs_shape* s, int32_t member, bs_str name, bs_str argument) {
     int32_t n = member < 0 ? s->attr_count : bs_shape_at((void*)s, member)->attr_count;
     const bs_shape_attr* a = member < 0 ? s->attrs : s->members[member].attrs;
     for (int32_t i = 0; i < n; i++)
