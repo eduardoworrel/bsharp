@@ -112,8 +112,9 @@ def measure(entry, where, vus=VUS):
         times.sort(); first, last = watch.samples[0][1], watch.samples[-1][1]
         apis = [s["container_name"] for n, s in services.items() if "api" in n]
         def memory(sample, names): return sum(sample[n][0] for n in names)
+        logs = sh(*compose, "logs", "--no-log-prefix", cwd=where, check=False)
         return {
-            "entry": ENTRIES[entry], "official_p99_ms": float(official["p99"]["valor"][:-2]), "profit": official["total_liquido"], "inconsistencies": official["multa"]["composicao"]["num_inconsistencias"],
+            "entry": ENTRIES[entry], "given_up": len(re.findall(r"failed to process payment", logs, re.I)), "official_p99_ms": float(official["p99"]["valor"][:-2]), "profit": official["total_liquido"], "inconsistencies": official["multa"]["composicao"]["num_inconsistencias"],
             "requested": official["lag"]["num_pagamentos_solicitados"], "processed": official["lag"]["num_pagamentos_total"], "failed_requests": official["pagamentos_solicitados"]["qtd_falha"],
             "default": official["pagamentos_realizados_default"]["num_pagamentos"], "fallback": official["pagamentos_realizados_fallback"]["num_pagamentos"],
             "post_ms": {"p50": percentile(times, .5), "p99": percentile(times, .99), "p99.9": percentile(times, .999), "max": times[-1]},
