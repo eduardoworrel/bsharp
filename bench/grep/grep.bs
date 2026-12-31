@@ -1,0 +1,29 @@
+// Prints the lines of a file that contain a text, or that match a regular expression with -e, and then how many.
+using System.IO;
+using System.Text.RegularExpressions;
+
+static void Search(string path, Func<string, bool> wanted) needs FileSystem fails IoError
+{
+    var lines = new LineReader<FileStream>(File.Open(path)?);
+    long found = 0;
+    while (lines.Read()?)
+        if (wanted(lines.Line)) { Console.WriteLine(lines.Line); found++; }
+    Console.WriteLine(found);
+}
+
+try
+{
+    provide (new HostFileSystem(), new HostEnvironment())
+    {
+        var given = Environment.Arguments();
+        if (given.Count == 3 && given[0] == "-e")
+        {
+            var regex = Regex.Parse(given[1])?;
+            Search(given[2], line => regex.IsMatch(line))?;
+        }
+        else if (given.Count == 2) Search(given[1], line => line.Contains(given[0]))?;
+        else Console.WriteLine("usage: grep [-e] PATTERN FILE");
+    }
+}
+catch (RegexError e) { Console.WriteLine(e); }
+catch (IoError e) { Console.WriteLine(e); }

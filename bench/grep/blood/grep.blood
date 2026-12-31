@@ -1,0 +1,32 @@
+/// Prints the lines of a file that contain a text, or that match a regular expression with -e, and then how many.
+namespace lgrep
+
+fn search(path: str, wanted: str -> bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let lines = std.io.FdLineReader.new(std.sys.Fs.open(path, .Read)?, path, buffer_bytes: 65536)
+    defer { std.io.FdLineReader.close_quiet(move lines) }
+    let out = std.io.StdoutWriter.new()
+    let found: u64 = 0
+    while lines.next_line()? is .Some(line) {
+        if wanted(line) {
+            out.write_str(line)?
+            out.write_byte(10)?
+            found += 1
+        }
+    }
+    out.write_str("$found\n")?
+    std.io.StdoutWriter.finish(move out)?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.io.TooLong, regex.Refused } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 3 && args[0] == "-e" {
+            let matcher = regex.Matcher.compile(args[1], .{})?
+            search(args[2], { line => regex.is_match(matcher, line) })?
+        } else if args.len() == 2 {
+            search(args[1], { line => line.contains(args[0]) })?
+        } else {
+            std.sys.Stdio.eprintln("usage: grep [-e] PATTERN FILE")
+        }
+    }
+}
