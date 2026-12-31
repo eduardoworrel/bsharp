@@ -1,0 +1,61 @@
+namespace System;
+
+using System.Runtime.CompilerServices;
+
+/// The functions of `Math` for `float`, without going through `double`.
+public static class MathF
+{
+    public const float PI = 3.14159265f;
+    public const float E = 2.71828183f;
+    public const float Tau = 6.28318531f;
+
+    public static float Min(float a, float b) => Math.Min(a, b);
+    public static float Max(float a, float b) => Math.Max(a, b);
+    [Native("fabsf")] public static extern float Abs(float v);
+    /// Ends the program if the number is NaN.
+    public static int Sign(float v) => Math.Sign((double)v);
+    [Native("copysignf")] public static extern float CopySign(float size, float sign);
+
+    [Native("floorf")] public static extern float Floor(float v);
+    [Native("ceilf")] public static extern float Ceiling(float v);
+    [Native("truncf")] public static extern float Truncate(float v);
+    [Native("rintf")] private static extern float Even(float v);
+    [Native("roundf")] private static extern float Away(float v);
+    /// The nearest whole number. Halves go to the even one, unless another way is given.
+    public static float Round(float v, MidpointRounding mode = MidpointRounding.ToEven) => mode switch
+    {
+        MidpointRounding.AwayFromZero => Away(v),
+        MidpointRounding.ToZero => Truncate(v),
+        MidpointRounding.ToNegativeInfinity => Floor(v),
+        MidpointRounding.ToPositiveInfinity => Ceiling(v),
+        _ => Even(v),
+    };
+
+    [Native("sqrtf")] public static extern float Sqrt(float v);
+    [Native("cbrtf")] public static extern float Cbrt(float v);
+    [Native("expf")] public static extern float Exp(float v);
+    [Native("logf")] public static extern float Log(float v);
+    [Native("log2f")] public static extern float Log2(float v);
+    [Native("log10f")] public static extern float Log10(float v);
+    public static float Log(float v, float newBase) => Log(v) / Log(newBase);
+    [Native("powf")] public static extern float Pow(float a, float b);
+    /// a * b + c, rounded once.
+    [Native("fmaf")] public static extern float FusedMultiplyAdd(float a, float b, float c);
+
+    // Angles in radians.
+    [Native("sinf")] public static extern float Sin(float v);
+    [Native("cosf")] public static extern float Cos(float v);
+    [Native("tanf")] public static extern float Tan(float v);
+    [Native("asinf")] public static extern float Asin(float v);
+    [Native("acosf")] public static extern float Acos(float v);
+    [Native("atanf")] public static extern float Atan(float v);
+    [Native("sinhf")] public static extern float Sinh(float v);
+    [Native("coshf")] public static extern float Cosh(float v);
+    [Native("tanhf")] public static extern float Tanh(float v);
+    [Native("asinhf")] public static extern float Asinh(float v);
+    [Native("acoshf")] public static extern float Acosh(float v);
+    [Native("atanhf")] public static extern float Atanh(float v);
+    /// Angle of the point (x, y), from -PI to PI.
+    [Native("atan2f")] public static extern float Atan2(float y, float x);
+    public static (float Sin, float Cos) SinCos(float v) => (Sin(v), Cos(v));
+}

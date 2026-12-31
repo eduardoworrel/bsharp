@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board: one B# file for browser, terminal and window</title>
+<meta name="description" content="A board of cards written once in B#. The same file runs in a browser, in a terminal and in a native window.">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <h1>One file, three places</h1>
+  <p>This board is one B# file of <span id="lines">about 330</span> lines, tests included. Here it runs in your browser. The same file, with nothing changed, also runs in a terminal and in a native window. Drag the cards, or select one and use the buttons or the keys <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>.</p>
+</header>
+<main>
+  <div id="app"></div>
+  <p id="facts" role="status"></p>
+  <section class="places">
+    <figure>
+      <img src="terminal.png" alt="The same board in a terminal, drawn with characters" loading="lazy">
+      <figcaption>In a terminal, with the mouse too<code>bsharp run board.bs</code></figcaption>
+    </figure>
+    <figure>
+      <img src="window.png" alt="The same board in a native window on Linux" loading="lazy">
+      <figcaption>In a native window, drawn by the library of B#<code>bsharp run board.bs -- --window</code></figcaption>
+    </figure>
+  </section>
+  <section>
+    <h2>The whole program</h2>
+    <pre tabindex="0"><code id="source"></code></pre>
+  </section>
+  <p class="notes">What you do here stays in this page and is gone when you close it. B# is an open experiment: C# changed to take the ideas of the language Blood. <a href="https://github.com/eduardoworrel/bsharp">Source</a></p>
+</main>
+<script type="module">
+import { start } from './app.js';
+const from = performance.now();
+await start('app.wasm', document.getElementById('app'));
+requestAnimationFrame(() => setTimeout(() => {
+  const files = performance.getEntriesByType('resource').filter(e => /\/(app\.(wasm|js)|wasi\.js)$/.test(new URL(e.name).pathname));
+  const bytes = files.reduce((n, f) => n + f.encodedBodySize, 0);
+  document.getElementById('facts').textContent = `Program and library: ${Math.round(bytes / 1e3)} KB from this server, running after ${Math.round(performance.now() - from)} ms on your machine.`;
+}));
+const source = await (await fetch('board.bs.txt')).text();
+document.getElementById('source').textContent = source;
+document.getElementById('lines').textContent = source.trimEnd().split('\n').length;
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+// A program without an interface, called by the script of tests/web/module.html.
+using System.UI;
+
+sealed class Sums : PageModule
+{
+    private float[] _numbers = [1f, 2f];
+    private int _calls;
+    public float[] Numbers => _numbers;
+    public mut double Call(string name, double[] a)
+    {
+        _calls++;
+        switch (name)
+        {
+            case "calls": return (double)_calls;
+            case "sum": { double sum = 0.0; foreach (var x in a) sum += x; return sum; }
+            case "resize": _numbers = new float[(int)a[0]]; _numbers[_numbers.Length - 1] = 7f; return 0.0;
+            default: return -1.0;
+        }
+    }
+}
+
+PageModule.Run(new Sums());

@@ -3,7 +3,7 @@
 
 A ```csharp block must compile on its own, and its tests must pass. With an ```output block right after it, it runs and must print that.
 Lines that end in `//! CODE` must give exactly that error, as in tests/errors. `<!-- part -->` before a block says that it is not a whole program.
-Programs in examples/ (except rejected/, see run-errors.py) must pass their tests, and print examples/expected/NAME.out where that file exists.
+Programs in examples/ (except rejected/, see run-errors.py) and demos/ must pass their tests, and print examples/expected/NAME.out where that file exists.
 The tests of examples/failing/ must fail, with the report in examples/expected/NAME.out.
 Every diagnostic of the compiler must be explained in docs/guide/diagnostics.md. Arguments choose files: eng/run-guide.py ownership.md services.bs
 """
@@ -40,8 +40,8 @@ def check(name, code, expected, folder):
     return None if (status, out) == (0, expected) else f"exit {status}, printed\n{out}{err}\ninstead of\n{expected}"
 
 
-def example(file):
-    status, out, err = call("test", file)
+def example(file, *more):
+    status, out, err = call("test", file, *more)
     if status: return out + err
     want = f"{ROOT}/examples/expected/{os.path.basename(file)[:-3]}.out"
     if not os.path.exists(want): return None
@@ -67,6 +67,8 @@ def main():
                 if not m[1]: jobs.append((name, pool.submit(check, name, m[2], m[3], folder)))
         for f in filter(chosen, sorted(set(glob.glob(ROOT + "/examples/**/*.bs", recursive=True)) - set(glob.glob(ROOT + "/examples/rejected/*.bs")))):
             jobs.append((os.path.basename(f), pool.submit(failing if os.path.basename(os.path.dirname(f)) == "failing" else example, f)))
+        for f, *more in (["board/board.bs"], ["particles/bsharp/particles.bs", "particles/bsharp/world.bs"]):
+            if chosen(f): jobs.append((f, pool.submit(example, *(f"{ROOT}/demos/{x}" for x in (f, *more)))))
         bad = 0
         for name, job in jobs:
             if problem := job.result(): bad += 1; print(f"FAIL {name}\n" + "\n".join("     " + l for l in problem.strip().split("\n")[:25]))

@@ -1,0 +1,313 @@
+// A board of cards. The same file runs in a browser, in a terminal and in a window:
+//   bsharp build demos/board/board.bs --web --release -o site
+//   bsharp run demos/board/board.bs
+//   bsharp run demos/board/board.bs -- --window
+using System.Runtime.CompilerServices;
+using System.UI;
+
+enum Label { None, Idea, Bug, Design, Docs }
+
+struct Card { public int Id; public string Title; public Label Label; }
+
+enum Msg
+{
+    // Pointer: a card is picked up and left on a list, or on another card to go before it.
+    Take(int Card), LeaveOnList(int List), LeaveOnCard(int Card),
+    // Buttons and keys do the same.
+    Select(int Card), Step(int Lists), Shift(int Places),
+    Ask(int List), Draft(string Text), Edit, Paint(Label Label), Save, Delete, Cancel,
+    Search(string Text), Find, Undo
+}
+
+/// What the dialog is about.
+enum Editing { Nothing, New(int List), Old(int Card) }
+
+@derive(Clone)
+struct Cards
+{
+    public List<Card>[] Lists;
+
+    /// List and place of a card.
+    public Option<(int List, int At)> Find(int id)
+    {
+        for (int l = 0; l < Lists.Length; l++)
+            for (int i = 0; i < Lists[l].Count; i++) if (Lists[l][i].Id == id) return Option<(int List, int At)>.Some((l, i));
+        return Option<(int List, int At)>.None;
+    }
+
+    public mut void Move(int id, int list, int at)
+    {
+        if (Find(id) is not Some(var from)) return;
+        var card = Lists[from.List].RemoveAt(from.At);
+        Lists[list].Insert(Math.Clamp(at, 0, Lists[list].Count), move card);
+    }
+}
+
+class Board : App<Msg>
+{
+    private static readonly string[] s_names = ["To do", "Doing", "Done"];
+    private static readonly Label[] s_labels = [Label.None, Label.Idea, Label.Bug, Label.Design, Label.Docs];
+
+    private Cards _cards = new Cards { Lists = [[], [], []] };
+    private List<Cards> _past = new();
+    private int _nextId = 1;
+    private int _selected;
+    private int _held;
+    private Editing _editing = Editing.Nothing;
+    private string _draft = "";
+    private Label _label;
+    private string _search = "";
+
+    public Board()
+    {
+        Put(0, "Drag this card to another list", Label.Idea);
+        Put(0, "Write a card of your own", Label.None);
+        Put(0, "Undo what you did", Label.None);
+        Put(1, "Run the same file in a terminal", Label.Docs);
+        Put(1, "Open it in a window", Label.Design);
+        Put(2, "Publish it as a static page", Label.None);
+    }
+
+    private mut int Put(int list, string title, Label label)
+    {
+        _cards.Lists[list].Add(new Card { Id = _nextId, Title = title.Clone(), Label = label });
+        return _nextId++;
+    }
+
+    // ---- what is on screen ----
+
+    private static Color ColorOf(Label label) => label switch
+    {
+        Label.Idea => Color.Warning, Label.Bug => Color.Danger, Label.Design => Color.Accent, Label.Docs => Color.Success, _ => Color.Muted,
+    };
+
+    public void View(mut Ui<Msg> ui)
+    {
+        bool wide = ui.Width >= 70;
+        ui.Column((mut ui) =>
+        {
+            ui.Row((mut ui) =>
+            {
+                ui.Heading("Board");
+                ui.Spacer();
+                ui.Input("search", _search, text => Msg.Search(move text), "Search", focus: false, new Style { Width = wide ? 28 : 18 });
+                ui.Button("Undo", Msg.Undo, default, _past.IsEmpty);
+            }, new Style { Gap = 1, Align = Align.Center });
+
+            if (wide) ui.Row((mut ui) => Lists(mut ui), new Style { Gap = 1, Grow = 1, Align = Align.Stretch });
+            else ui.Scroll("lists", (mut ui) => Lists(mut ui), new Style { Gap = 1, Grow = 1 });
+
+            Selection(mut ui);
+        }, new Style { Padding = new Edges(1, wide ? 2 : 1), Gap = 1, Grow = 1 });
+
+        if (_editing is not Nothing) Dialog(mut ui);
+        else
+        {
+            ui.Shortcut(Key.Of('n'), Msg.Ask(0));
+            ui.Shortcut(Key.Of('/'), Msg.Find);
+            ui.Shortcut(Key.Of('u'), Msg.Undo);
+            if (_selected != 0)
+            {
+                ui.Shortcut(Key.Of('h'), Msg.Step(-1));
+                ui.Shortcut(Key.Of('l'), Msg.Step(1));
+                ui.Shortcut(Key.Of('k'), Msg.Shift(-1));
+                ui.Shortcut(Key.Of('j'), Msg.Shift(1));
+                ui.Shortcut(Key.Of('e'), Msg.Edit);
+                ui.Shortcut(Key.Escape, Msg.Select(0));
+            }
+        }
+    }
+
+    private void Lists(mut Ui<Msg> ui)
+    {
+        for (int l = 0; l < _cards.Lists.Length; l++)
+            ui.Panel($"{s_names[l]} ({_cards.Lists[l].Count})", (mut ui) =>
+            {
+                ui.OnDrop(Msg.LeaveOnList(l));
+                ui.Scroll($"cards{l}", (mut ui) =>
+                {
+                    foreach (var card in _cards.Lists[l]) if (Matches(card)) Show(mut ui, card);
+                }, new Style { Grow = 1, Gap = 1 });
+                ui.Button("Add a card", Msg.Ask(l), default, false, $"add{l}");
+            }, new Style { Grow = 1, Padding = 1, Gap = 1, Bg = Color.Raised }, $"list{l}");
+    }
+
+    private bool Matches(Card card) => _search.Length == 0 || card.Title.ToLower().Contains(_search.ToLower());
+
+    private void Show(mut Ui<Msg> ui, Card card)
+    {
+        bool selected = card.Id == _selected;
+        ui.Column((mut ui) =>
+        {
+            ui.OnDrag(Msg.Take(card.Id));
+            ui.OnDrop(Msg.LeaveOnCard(card.Id));
+            ui.Item(card.Title, false, Msg.Select(selected ? 0 : card.Id));
+            if (card.Label != Label.None) ui.Text($"● {card.Label}", new Style { Fg = ColorOf(card.Label), Padding = new Edges(0, 1) });
+        }, new Style { Border = BorderKind.Rounded, BorderColor = selected ? Color.Accent : Color.Default, Bg = Color.Surface, Padding = new Edges(0, 1) }, $"card{card.Id}");
+    }
+
+    /// The buttons that move the selected card, for keyboards and small screens.
+    private void Selection(mut Ui<Msg> ui)
+    {
+        ui.Row((mut ui) =>
+        {
+            if (_cards.Find(_selected) is not Some(var place)) { ui.Muted("Drag a card, or select one to move it with buttons."); return; }
+            ui.Button("←", Msg.Step(-1), default, place.List == 0, "left");
+            ui.Button("→", Msg.Step(1), default, place.List == _cards.Lists.Length - 1, "right");
+            ui.Button("↑", Msg.Shift(-1), default, place.At == 0, "up");
+            ui.Button("↓", Msg.Shift(1), default, place.At == _cards.Lists[place.List].Count - 1, "down");
+            ui.PrimaryButton("Edit", Msg.Edit);
+        }, new Style { Gap = 1, Align = Align.Center });
+    }
+
+    private void Dialog(mut Ui<Msg> ui)
+    {
+        ui.Dialog(_editing is New ? "New card" : "Card", (mut ui) =>
+        {
+            ui.Input("title", _draft, text => Msg.Draft(move text), "Title", focus: true);
+            ui.OnEnter(Msg.Save);
+            ui.Row((mut ui) =>
+            {
+                foreach (var label in s_labels) ui.Item(label.ToString(), label == _label, Msg.Paint(label));
+            }, new Style { Gap = 1 });
+            ui.Row((mut ui) =>
+            {
+                ui.PrimaryButton("Save", Msg.Save, disabled: _draft.Length == 0);
+                ui.Button("Cancel", Msg.Cancel);
+                if (_editing is Old) { ui.Spacer(); ui.Button("Delete", Msg.Delete, new Style { Fg = Color.Danger }); }
+            }, new Style { Gap = 1 });
+        }, new Style { Width = Math.Min(46, ui.Width - 2) });
+        ui.Shortcut(Key.Escape, Msg.Cancel);
+    }
+
+    // ---- what happens ----
+
+    private mut void Remember()
+    {
+        _past.Add(_cards.Clone());
+        if (_past.Count > 50) _past.RemoveAt(0);
+    }
+
+    private mut void Open(move Editing editing, string title, Label label)
+    {
+        _editing = move editing;
+        _draft = title.Clone();
+        _label = label;
+    }
+
+    public mut void On(move Msg message, mut Commands<Msg> commands)
+    {
+        switch (move message)
+        {
+            case Take(var id): _held = id; break;
+            case LeaveOnList(var list):
+                if (_cards.Find(_held) is Some(var was) && was.List == list && was.At == _cards.Lists[list].Count - 1) break;
+                Remember();
+                _cards.Move(_held, list, int.MaxValue);
+                break;
+            case LeaveOnCard(var other):
+                if (other == _held || _cards.Find(other) is not Some(var target) || _cards.Find(_held) is not Some(var from)) break;
+                Remember();
+                _cards.Move(_held, target.List, target.At);
+                break;
+            case Select(var id): _selected = id; break;
+            case Step(var lists):
+            {
+                if (_cards.Find(_selected) is not Some(var place)) break;
+                int list = place.List + lists;
+                if (list < 0 || list >= _cards.Lists.Length) break;
+                Remember();
+                _cards.Move(_selected, list, int.MaxValue);
+                break;
+            }
+            case Shift(var places):
+            {
+                if (_cards.Find(_selected) is not Some(var place)) break;
+                int at = place.At + places;
+                if (at < 0 || at >= _cards.Lists[place.List].Count) break;
+                Remember();
+                _cards.Move(_selected, place.List, at);
+                break;
+            }
+            case Ask(var list): Open(Editing.New(list), "", Label.None); break;
+            case Edit:
+            {
+                if (_cards.Find(_selected) is not Some(var place)) break;
+                string title = _cards.Lists[place.List][place.At].Title.Clone();
+                Open(Editing.Old(_selected), title, _cards.Lists[place.List][place.At].Label);
+                break;
+            }
+            case Draft(var text): _draft = move text; break;
+            case Paint(var label): _label = label; break;
+            case Save: Save(); break;
+            case Delete:
+            {
+                if (_cards.Find(_selected) is not Some(var place)) break;
+                Remember();
+                _cards.Lists[place.List].RemoveAt(place.At);
+                _selected = 0;
+                _editing = Editing.Nothing;
+                break;
+            }
+            case Cancel: _editing = Editing.Nothing; break;
+            case Search(var text): _search = move text; break;
+            case Find: commands.Focus("search"); break;
+            case Undo: if (!_past.IsEmpty) _cards = _past.RemoveAt(_past.Count - 1); break;
+        }
+    }
+
+    private mut void Save()
+    {
+        if (_draft.Length == 0) return;
+        Remember();
+        switch (_editing)
+        {
+            case New(var list): { string title = _draft.Clone(); _selected = Put(list, title, _label); break; }
+            case Old(var id):
+                if (_cards.Find(id) is Some(var place)) { _cards.Lists[place.List][place.At].Title = _draft.Clone(); _cards.Lists[place.List][place.At].Label = _label; }
+                break;
+            case Nothing: break;
+        }
+        _editing = Editing.Nothing;
+    }
+}
+
+test "a card is written, dragged, edited and brought back"
+{
+    var app = new AppTester<Msg>(new Board(), 100, 40);
+    app.Press(Key.Of('n'));
+    app.Type("Buy milk");
+    app.Press(Key.Enter);
+    Assert.True(app.Shows("To do (4)"));
+    app.Drag("Buy milk", "list2");
+    Assert.True(app.Shows("To do (3)") && app.Shows("Done (2)"));
+    app.Click("left");
+    Assert.True(app.Shows("Doing (3)") && app.Shows("Done (1)"));
+    app.Click("Edit");
+    app.Type(" and bread");
+    app.Click("Bug");
+    app.Click("Save");
+    Assert.True(app.Shows("Buy milk and bread") && app.Shows("● Bug"));
+    app.Click("Undo");
+    app.Click("Undo");
+    app.Click("Undo");
+    Assert.True(app.Shows("To do (4)") && !app.Shows("Bug"));
+}
+
+test "a card dropped on another goes before it"
+{
+    var app = new AppTester<Msg>(new Board(), 100, 40);
+    app.Drag("Undo what you did", "Open it in a window");
+    var screen = app.Screen();
+    Assert.True(screen.IndexOf("Run the same") < screen.IndexOf("Undo what") && screen.IndexOf("Undo what") < screen.IndexOf("Open it"));
+}
+
+test "search hides the other cards"
+{
+    var app = new AppTester<Msg>(new Board(), 100, 40);
+    app.Press(Key.Of('/'));
+    app.Type("window");
+    Assert.True(app.Shows("Open it in a window") && !app.Shows("Undo what you did"));
+}
+
+UiApp.Run(new Board(), "Board", 1000, 640);

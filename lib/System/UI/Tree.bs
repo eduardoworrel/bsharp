@@ -50,6 +50,8 @@ public sealed class Node
     public int Message = -1;
     public int Change = -1;
     public int Submit = -1;
+    public int Drag = -1;
+    public int Drop = -1;
 
     // ---- filled by the layout, in the backend's own coordinates ----
     public int X;

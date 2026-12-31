@@ -36,7 +36,7 @@ bsharp build counter.bs --web -o site   # page to publish: static files
 
 `View` only reads the state (`this` is a read-only borrow there), so describing the screen can never change the app. `On` gets each message once, by `move`. After every message the app is asked for a new view and only what is different is drawn.
 
-Complete programs: [counter](../examples/ui/counter.bs), [task list](../examples/ui/tasks.bs), [gallery of controls](../examples/ui/gallery.bs).
+Complete programs: [counter](../examples/ui/counter.bs), [task list](../examples/ui/tasks.bs), [gallery of controls](../examples/ui/gallery.bs), [board of cards](../demos/board/board.bs).
 
 ## Where it runs
 
@@ -78,6 +78,8 @@ All of them are methods of `Ui<M>`. Messages are values of the app's own type; c
 
 `OnEnter(message)` after an `Input` sends a message when Enter is pressed there.
 
+`OnDrag(message)` and `OnDrop(message)` are called inside a container, about that container. The first lets the pointer pick it up and says when that begins; the second is sent to the place where it is left. The app remembers what is being carried. A finger picks up after resting for a moment. Offer buttons too, for those who use a keyboard: [board.bs](../demos/board/board.bs) does.
+
 Two calls belong to no element: `Shortcut(key, message)`, for keys that nothing focused uses, and `Every(name, milliseconds, message)`, a timer that lives while the view declares it.
 
 `double x = ui.Motion("name", target, milliseconds)` gives a number that moves smoothly to `target` each time the target changes. Use it for a size, a colour (`Color.Mix`) or a drawing.
@@ -109,6 +111,23 @@ Pages are plain HTML, which browsers already explain to screen readers. Terminal
 Names come from what is written on a control. A field takes its placeholder, or its key when it has none; so do `Slider` and its key. While a dialog is open, only the dialog can be reached. A password shows only how long it is.
 
 Nothing is prepared or sent while no assistive program runs. In tests, `FakeWindow.Reader` plays one: `Parts` is what it was told, and `Ask` acts in its name.
+
+## Pages that draw by themselves
+
+A page can also use a B# program without `App`, as a part that computes. The program implements `PageModule`: `Call(name, numbers)` answers the scripts, and `Numbers` is an array that they read in place.
+
+```csharp
+PageModule.Run(new Particles());
+```
+
+```js
+import { load } from './module.js';
+const program = await load('app.wasm');   // also in a worker
+program.call('advance', x, y);
+draw(program.numbers());                  // a Float32Array over the program's memory, valid until the next call
+```
+
+Build it with `--web` in a folder that has your own `index.html`: the build does not replace it. [demos/particles](../demos/particles) is a whole page.
 
 ## Commands
 
@@ -142,6 +161,7 @@ test "counts"
 ```
 
 - `Click(name)` finds a control by text or key and fails when it is not there or something covers it.
+- `Drag(name, onto)` carries an element to another, both known by key, text or title.
 - `Advance(milliseconds)` lets timers, tasks and movements run.
 - `Requests` lists what the app asked for with `Fetch`, and `Reply(status, body)` answers. Tests never use the network.
 - `new AppTester<Msg>(app, 600, 400, scale: 1.0)` tests the app as a window: sizes are pixels, and `Draw()` gives the picture.
@@ -158,7 +178,7 @@ test "counts"
 
 `Ui` records a flat `Tree` of nodes. `Tree.Layout` places them with a few rules of flexbox, measuring text with the backend (`TextMetrics`). `Scene` keeps focus, scrolling and text editing for terminals and windows. `TerminalPainter` and `WindowPainter` draw the scene; `WebApp` turns the same tree into changes to the page. `Host` turns input into messages and keeps timers, tasks and movements.
 
-In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning, with `southeast.h` for Khmer and Burmese and `universal.h` for the scripts of the Universal Shaping Engine) and `runtime/gfx/color.h` (emoji: PNG pictures and COLR outlines), `runtime/win.c` with one file for each system in `runtime/win/` (Linux: the X11 protocol in `x11.h`, input methods in `ibus.h` and screen readers in `atspi.h`, both over D-Bus in `dbus.h`), and `runtime/web.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
+In C: `runtime/tty.c` (terminal), `runtime/gfx.c` (shapes, TrueType and CFF fonts) with `runtime/gfx/bidi.h` (the order of mixed directions, UAX #9) and `runtime/gfx/shape.h` (OpenType substitution and positioning, with `southeast.h` for Khmer and Burmese and `universal.h` for the scripts of the Universal Shaping Engine) and `runtime/gfx/color.h` (emoji: PNG pictures and COLR outlines), `runtime/win.c` with one file for each system in `runtime/win/` (Linux: the X11 protocol in `x11.h`, input methods in `ibus.h` and screen readers in `atspi.h`, both over D-Bus in `dbus.h`), and `runtime/web.c` and `runtime/bsmodule.c` with the page in `runtime/web/`. A file is linked only when the program uses it. `eng/fonts.py` made the fonts in `runtime/fonts/`, and `eng/chars.py` the table of characters.
 
 Checks that need more than `bsharp test`: `eng/run-tty.py` (a real terminal), `eng/run-window.py` (a virtual screen), `eng/run-uia.py` (UI Automation, in Wine), `eng/run-cocoa.py` (the window of macOS, on a Mac or with GNUstep), `eng/run-text.py` (compares shaping with HarfBuzz and order with ICU) and `eng/run-web.mjs` (Chromium).
 
