@@ -1,0 +1,28 @@
+using System.IO;
+using System.Net;
+
+/// Cinnabar, a cache server that speaks the protocol of Redis. It is a rewrite in B# of part of Microsoft's Garnet.
+@derive(Args)
+class Options
+{
+    /// Address to listen on; 0.0.0.0 is every address of the machine.
+    public string Bind = "127.0.0.1";
+    [Arg(Short = "p")] public int Port = 6379;
+    /// Tasks that serve clients; 0 is one for each processor.
+    public int Threads = 0;
+    public Options() { }
+}
+
+provide (new HostEnvironment(), new HostNetwork(), new HostClock(), new HostFileSystem())
+{
+    try
+    {
+        var options = Args.Parse<Options>("cinnabar", Environment.Arguments())?;
+        int threads = options.Threads > 0 ? options.Threads : Math.Max(1, Environment.ProcessorCount());
+        var at = new EndPoint(IpAddress.Parse(options.Bind)?, options.Port);
+        Cinnabar.Host.Serve(at, threads, where => Console.WriteLine($"cinnabar is ready on {where}, with {threads} workers"))?;
+    }
+    catch (ArgsError e) { Console.WriteLine(e); }
+    catch (FormatError e) { Console.WriteLine($"--bind needs an address such as 127.0.0.1: {e}"); }
+    catch (IoError e) { Console.WriteLine(e); }
+}

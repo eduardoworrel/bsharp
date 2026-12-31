@@ -1,0 +1,126 @@
+namespace Cinnabar;
+
+using System.Net;
+using System.Threading;
+
+/// Where a worker finds what others left for it: new connections, and clients with messages waiting.
+[Shareable]
+public sealed class Post
+{
+    private readonly Mutex<List<Connection>> _arrivals = new(new List<Connection>());
+    private readonly Mutex<List<long>> _mail = new(new List<long>());
+    private readonly Waker _waker;
+    public Post(move Waker waker) { _waker = move waker; }
+
+    public void Arrive(move Connection connection) { { var g = _arrivals.Lock(); g.Value.Add(move connection); } _waker.Wake(); }
+    public void Notify(long client)
+    {
+        bool first = false;
+        { var g = _mail.Lock(); first = g.Value.Count == 0; g.Value.Add(client); }
+        if (first) _waker.Wake();
+    }
+    /// Empties both into the lists given, which must be empty.
+    public void Take(mut List<Connection> arrivals, mut List<long> mail)
+    {
+        { var g = _arrivals.Lock(); if (g.Value.Count > 0) System.Runtime.CompilerServices.Memory.Swap(mut arrivals, mut g.Value); }
+        { var g = _mail.Lock(); if (g.Value.Count > 0) System.Runtime.CompilerServices.Memory.Swap(mut mail, mut g.Value); }
+    }
+}
+
+/// Messages waiting to be sent to one client.
+[Shareable]
+public sealed class Mailbox
+{
+    /// A client that lets this much pile up is disconnected, as Redis does.
+    private const int Limit = 32 * 1024 * 1024;
+    public readonly long Client;
+    private readonly Shared<Post> _post;
+    private readonly Mutex<Reply> _waiting = new(new Reply(Limit));
+
+    public Mailbox(long client, move Shared<Post> post) { Client = client; _post = move post; }
+
+    public void SetVersion(int version) { var g = _waiting.Lock(); g.Value.Version = version; }
+    public void Send(byte[] channel, Option<view byte[]> pattern, byte[] message)
+    {
+        bool first = false;
+        {
+            var g = _waiting.Lock();
+            first = g.Value.Length == 0 && !g.Value.Overflowed;
+            if (pattern is Some(var p)) { g.Value.Push(4); g.Value.Bulk("pmessage"u8); g.Value.Bulk(p); }
+            else { g.Value.Push(3); g.Value.Bulk("message"u8); }
+            g.Value.Bulk(channel);
+            g.Value.Bulk(message);
+        }
+        if (first) _post.Value.Notify(Client);
+    }
+    /// Exchanges what is waiting for an empty answer.
+    public void Take(mut Reply empty)
+    {
+        var g = _waiting.Lock();
+        if (g.Value.Length == 0 && !g.Value.Overflowed) return;
+        empty.Version = g.Value.Version;
+        System.Runtime.CompilerServices.Memory.Swap(mut empty, mut g.Value);
+    }
+}
+
+/// Who listens to which channel. Like Garnet's `SubscribeBroker`, it is shared, and a message goes straight to those who asked for it.
+[Shareable]
+public sealed class Broker
+{
+    private sealed class State
+    {
+        public Dictionary<byte[], List<Shared<Mailbox>>> Channels = new();
+        public Dictionary<byte[], List<Shared<Mailbox>>> Patterns = new();
+        public State() { }
+    }
+    private readonly Mutex<State> _state = new(new State());
+    /// Lets PUBLISH answer at once while nobody listens to anything.
+    private readonly Atomic<int> _listeners = new(0);
+    public Broker() { }
+
+    private static void Add(mut Dictionary<byte[], List<Shared<Mailbox>>> table, byte[] name, Shared<Mailbox> who)
+        => table.GetOrAddClone(name, new List<Shared<Mailbox>>()).Add(who.Share());
+    private static void Drop(mut Dictionary<byte[], List<Shared<Mailbox>>> table, byte[] name, long client)
+    {
+        if (!table.ContainsKey(name)) return;
+        ref var all = ref table[name];
+        all.RemoveAll(m => m.Value.Client == client);
+        if (all.Count == 0) table.Remove(name);
+    }
+
+    public void Subscribe(byte[] name, bool pattern, Shared<Mailbox> who)
+    {
+        var g = _state.Lock();
+        if (pattern) Add(mut g.Value.Patterns, name, who); else Add(mut g.Value.Channels, name, who);
+        _listeners.Add(1);
+    }
+    public void Unsubscribe(byte[] name, bool pattern, long client)
+    {
+        var g = _state.Lock();
+        if (pattern) Drop(mut g.Value.Patterns, name, client); else Drop(mut g.Value.Channels, name, client);
+        _listeners.Add(-1);
+    }
+
+    /// Hands the message to everyone who asked for it and returns how many deliveries that was.
+    public long Publish(byte[] channel, byte[] message)
+    {
+        if (_listeners.Load() == 0) return 0L;
+        var g = _state.Lock();
+        long n = 0L;
+        if (g.Value.Channels.Get(channel) is Some(var all))
+            foreach (var m in all) { m.Value.Send(channel, Option<view byte[]>.None, message); n++; }
+        foreach (var (pattern, some) in g.Value.Patterns)
+            if (Glob.Matches(pattern, channel)) foreach (var m in some) { m.Value.Send(channel, Option<view byte[]>.Some(pattern), message); n++; }
+        return n;
+    }
+
+    public List<byte[]> Channels(Option<view byte[]> pattern)
+    {
+        var g = _state.Lock();
+        var names = new List<byte[]>();
+        foreach (var name in g.Value.Channels.Keys()) if (pattern is not Some(var p) || Glob.Matches(p, name)) names.Add(Bytes.Clone(name));
+        return names;
+    }
+    public int Listeners(byte[] channel) { var g = _state.Lock(); return g.Value.Channels.Get(channel) is Some(var all) ? all.Count : 0; }
+    public int Patterns { get { var g = _state.Lock(); return g.Value.Patterns.Count; } }
+}
