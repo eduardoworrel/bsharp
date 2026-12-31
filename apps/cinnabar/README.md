@@ -83,7 +83,7 @@ Program on disk: Cinnabar 0.7 MB, Redis 5.6 MB, Garnet 27.6 MB and the .NET runt
 What this says:
 
 - **Throughput: no difference from Garnet that these runs can show.** The ranges overlap in every row. Both are ahead of Redis, by a little one command at a time and by 1.4 to 2.4 times with many, because Redis runs commands on one thread.
-- **Under the same moderate load, Cinnabar uses less than half of Garnet's processor time** and its slowest answers come sooner (p99 and p99.9). Garnet's median is a little better.
+- **Under the same moderate load, Cinnabar uses less than half of Garnet's processor time.** Its slowest answers (p99 and p99.9) came sooner in this comparison, but in a second one the ranges overlapped, so take that as a tie. The medians are close.
 - **Memory, start and size are where it is far ahead of Garnet**: about half the memory for the same texts, a fifth for the same hashes, and ready in 5 ms instead of 690.
 - **Redis is better at some things**: less processor time per command one at a time, the best median, and hashes in a little more than half the memory.
 
@@ -96,4 +96,4 @@ bench/setup.sh ~/peers     # once: fetches Garnet, Redis and the load generators
 bench/run.py ~/peers       # about 20 minutes; every sample goes to results.json
 ```
 
-The samples behind the table are in [bench/results.json](bench/results.json).
+The samples behind the table are in [bench/results.json](bench/results.json). A second comparison of five rounds, with Cinnabar at 23b4393, is in [bench/results-repeat.json](bench/results-repeat.json). The machine was less steady then, and Garnet and Redis, which had not changed, were slower too. Throughput, processor time, memory and start time lead to the same conclusions.
