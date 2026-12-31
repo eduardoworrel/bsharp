@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Runs tests/run/*.bs (or the given names) and compares what they print.
--w runs them on WebAssembly, -W on Windows, through Wine, and -s with the sanitizers of Clang; -d DIR takes the programs of another directory. BSHARP chooses the compiler."""
+-w runs them on WebAssembly, -W on Windows, through Wine, -s with the sanitizers of Clang, and -r optimised; -d DIR takes the programs of another directory. BSHARP chooses the compiler."""
 import argparse, concurrent.futures as futures, difflib, os, pathlib, subprocess, sys
 root = pathlib.Path(__file__).resolve().parent.parent
-a = argparse.ArgumentParser(); a.add_argument("-w", action="store_true"); a.add_argument("-W", action="store_true"); a.add_argument("-s", action="store_true"); a.add_argument("-d", default="tests/run"); a.add_argument("names", nargs="*")
+a = argparse.ArgumentParser(); a.add_argument("-w", action="store_true"); a.add_argument("-W", action="store_true"); a.add_argument("-s", action="store_true"); a.add_argument("-r", action="store_true"); a.add_argument("-d", default="tests/run"); a.add_argument("names", nargs="*")
 a = a.parse_args()
 bsharp = os.environ.get("BSHARP") or str(root / "bsharp")
 
@@ -15,7 +15,7 @@ def one(name):
     want, code = base.with_suffix(".out").read_text(encoding="utf-8").rstrip("\n"), 0
     if base.with_suffix(".code").exists(): code = int(base.with_suffix(".code").read_text())
     try:
-        r = subprocess.run([bsharp, "run", str(base) + ".bs", *["--wasm"] * a.w, *["--windows"] * a.W, *["--sanitize"] * a.s], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
+        r = subprocess.run([bsharp, "run", str(base) + ".bs", *["--wasm"] * a.w, *["--windows"] * a.W, *["--sanitize"] * a.s, *["--release"] * a.r], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
         got, exit = r.stdout.decode("utf-8", "replace").replace(str(root) + os.sep, "").rstrip("\n"), r.returncode
     except subprocess.TimeoutExpired as e: got, exit = (e.stdout or b"").decode("utf-8", "replace") + "\ntook more than 4 minutes", None
     if got == want and exit == code: return f"ok   {name}"

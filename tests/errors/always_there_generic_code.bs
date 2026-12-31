@@ -33,3 +33,20 @@ Func<int, int> fib = null!; //! BS4005
 fib = n => n < 2 ? n : fib(n - 1) + fib(n - 2);
 C? q = null;
 C r = q ?? null!; //! BS4005
+
+struct Pack<T> { public T X; public int N; }
+struct Full<T> { public T X; public Full(move T x) { X = move x; } }
+static Pack<T> Packed<T>() => new Pack<T>();
+static Pack<T> Half<T>() => new Pack<T> { N = 2 };
+static Pack<T> Whole<T>(move T x) => new Pack<T> { X = move x };
+var s = Packed<C>(); //! BS4005
+var t = Half<C>(); //! BS4005
+var u = Whole<C>(new C());
+var v = Packed<int>();
+
+// Who calls a method through an interface or a base class does not see its code.
+interface IGo { R Go<R>(R x); R? Try<R>(R x); }
+class First : IGo { public R Go<R>(R x) => default!; public R? Try<R>(R x) => default; } //! BS4005
+class Second : IGo { R IGo.Go<R>(R x) => Made<R>(); R? IGo.Try<R>(R x) where R : default => default; } //! BS4005
+abstract class Root { public abstract R Go<R>(); public virtual R[] Many<R>() => new R[2]; } //! BS4005
+class Leaf : Root { public override R Go<R>() => default!; public R Alone<R>() => default!; } //! BS4005

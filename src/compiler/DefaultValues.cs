@@ -77,6 +77,16 @@ public sealed partial class Lowering
             }
     }
 
+    /// <summary>Who calls a method through an interface or a base class cannot be told what its code leaves empty, so it leaves nothing empty.</summary>
+    private void LeavesNothingEmpty()
+    {
+        if (_method is not { TypeParameters.IsEmpty: false, ContainingType: { } type } || SymbolFacts.Syntax(_method) is not { } syntax) return;
+        if (!(_method.IsVirtual || _method.IsOverride || !_method.ExplicitInterfaceImplementations.IsEmpty || type.TypeKind == TypeKind.Interface
+            || type.AllInterfaces.SelectMany(i => i.GetMembers(_method.Name)).Any(m => SymbolEqualityComparer.Default.Equals(type.FindImplementationForInterfaceMember(m), _method)))) return;
+        var empty = Empties(_method.OriginalDefinition);
+        if (_method.OriginalDefinition.TypeParameters.FirstOrDefault(empty.Contains) is { } p) _diags.Add(Diag.Create("BS4005", (syntax is MethodDeclarationSyntax d ? d.Identifier.GetLocation() : syntax.GetLocation()), $"what `{_method.Name}` leaves empty", p.Name));
+    }
+
     private static IEnumerable<(ISymbol, ITypeSymbol)> Given(IMethodSymbol m)
         => (m.ContainingType is { } c ? c.OriginalDefinition.TypeParameters.Zip(c.TypeArguments) : []).Concat(m.OriginalDefinition.TypeParameters.Zip(m.TypeArguments)).Select(x => ((ISymbol)x.First, x.Second));
 
@@ -114,6 +124,11 @@ public sealed partial class Lowering
                         case IDefaultValueOperation: Parameters(op.Type, 0); break;
                         case IArrayCreationOperation { Initializer: null, Type: IArrayTypeSymbol a } made when !made.DimensionSizes.Any(d => d.ConstantValue is { HasValue: true, Value: 0 }): Parameters(a.ElementType, 0); break;
                         case IInvocationOperation i: Through(i.TargetMethod, i.TargetMethod); break;
+                        // A struct that nobody wrote a constructor for starts with what its initializer does not set.
+                        case IObjectCreationOperation { Constructor: { IsImplicitlyDeclared: true, Parameters.IsEmpty: true }, Type: INamedTypeSymbol { TypeKind: TypeKind.Struct } made } o:
+                            var set = o.Initializer?.Initializers.OfType<ISimpleAssignmentOperation>().Select(a => a.Target is IMemberReferenceOperation m ? m.Member.Name : null).ToHashSet() ?? [];
+                            foreach (var f in made.GetMembers().OfType<IFieldSymbol>()) if (!f.IsStatic && !set.Contains((f.AssociatedSymbol ?? f).Name)) Parameters(f.Type, 0);
+                            break;
                         case IObjectCreationOperation { Constructor: { } c }: Through(c, c.ContainingType); break;
                     }
         }
