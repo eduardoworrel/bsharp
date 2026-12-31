@@ -41,7 +41,7 @@ requestAnimationFrame(() => setTimeout(() => {
   const bytes = files.reduce((n, f) => n + f.encodedBodySize, 0);
   document.getElementById('facts').textContent = `Program and library: ${Math.round(bytes / 1e3)} KB from this server, running after ${Math.round(performance.now() - from)} ms on your machine.`;
 }));
-const source = await (await fetch('board.bs')).text();
+const source = await (await fetch('board.bs.txt')).text();
 document.getElementById('source').textContent = source;
 document.getElementById('lines').textContent = source.trimEnd().split('\n').length;
 </script>
