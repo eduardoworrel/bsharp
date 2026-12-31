@@ -33,6 +33,12 @@ Console.WriteLine(body.ToString());
 
 What is not there is a null value, so a path never fails. Whole numbers of up to 64 bits are kept exactly. `To<T>()` and `JsonValue.From(value)` go between a value and a type.
 
+## Newtonsoft.Json
+
+[Jotter](../packages/jotter/README.md) is a package with the API of Newtonsoft.Json (`JsonConvert`, `JObject`, JSONPath, merging), rewritten in B#. It also reads what is not strictly JSON, such as comments and names without quotes.
+
+A reader or writer of another format can use the fast steps of this library through `JsonText`: finding the end of a text, reading a number, quoting.
+
 ## In HTTP
 
 `HttpResponse.Json(value)`, `HttpRequest.Json("POST", url, value)` and `ReadJson<T>()` on requests and responses.

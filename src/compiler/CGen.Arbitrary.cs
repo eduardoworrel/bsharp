@@ -83,7 +83,7 @@ public sealed partial class CGen
             case TyKind.Float: return $"(({C(t)})bs_test_draw_double())";
             case TyKind.Int: return Number(t, null, null);
         }
-        if (Cannot(t) is { } why) { Errors.Add($"`{t}` cannot be drawn by a property test: {why}"); return C(t).EndsWith('*') ? "0" : $"({C(t)}){{0}}"; }
+        if (Cannot(t) is { } why) { Errors.Add($"`{t}` cannot be drawn by a property test: {why}"); return C(t).EndsWith('*') ? "0" : $"({C(t)}){{}}"; }
         return Fn("arb", t, $"{C(t)} $(void)", () =>
         {
             int kind = SpanKind(t) * (t.Kind == TyKind.Sum ? -1 : 1);

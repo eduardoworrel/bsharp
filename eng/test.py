@@ -69,6 +69,7 @@ suites = {
     "cinnabar": (["BSHARP", "test", "apps/cinnabar", "--all"], None),
     "release": ([python, "eng/run-tests.py", "-r"], None), # optimised programs have an allocator of their own
     "release-library": (["BSHARP", "test", "tests/lib", "--release", "--all"], None),
+    "packages": (["BSHARP", "test", "packages/jotter", "--all"], None),
     "testing": ([python, "eng/run-testing.py"], None),
     "postgres": (["bash", "eng/postgres-tests.sh"], postgres),
     "cli": ([python, "tests/cli/run.py"], None),

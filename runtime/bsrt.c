@@ -18,6 +18,7 @@
 #else
 #ifndef __wasm__
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #endif
 #include <unistd.h>
@@ -78,13 +79,15 @@ static void fault(uintptr_t at, uintptr_t stack_top, uintptr_t stack_size) {
 void bs_guard_thread(int64_t stack_size) { (void)stack_size; (void)fault; }
 #elif defined _WIN32
 static _Thread_local uintptr_t t_top, t_size;
-static _Thread_local _Alignas(16) char t_stack[64 << 10];
+// Asked from the system, because the C library would write zeros over a variable of this size when each thread starts.
+enum { FAULT_STACK = 64 << 10 };
+static _Thread_local char* t_stack;
 static void stack_is_full(void) { fault(t_top - 1, t_top, t_size); }
 static LONG CALLBACK on_fault(EXCEPTION_POINTERS* e) {
     EXCEPTION_RECORD* r = e->ExceptionRecord;
-    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW && t_stack) {
         // Too little is left here to print a message, so the thread goes on in a function with a stack of its own, aligned as after a call.
-        e->ContextRecord->Rsp = (DWORD64)(t_stack + sizeof t_stack - 40);
+        e->ContextRecord->Rsp = (DWORD64)(t_stack + FAULT_STACK - 40);
         e->ContextRecord->Rip = (DWORD64)stack_is_full;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
@@ -96,11 +99,13 @@ void bs_guard_thread(int64_t stack_size) {
     char here;
     t_top = (uintptr_t)&here;
     t_size = (uintptr_t)stack_size;
+    if (!t_stack) t_stack = VirtualAlloc(0, FAULT_STACK, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!installed) { installed = true; AddVectoredExceptionHandler(1, on_fault); }
 }
 #else
 static _Thread_local uintptr_t t_top, t_size;
-static _Thread_local _Alignas(16) char t_stack[64 << 10];
+// Asked from the system, because the C library would write zeros over a variable of this size when each thread starts.
+enum { FAULT_STACK = 64 << 10 };
 static void on_fault(int sig, siginfo_t* info, void* context) {
     (void)context;
     signal(sig, SIG_DFL);
@@ -116,8 +121,9 @@ void bs_guard_thread(int64_t stack_size) {
     }
     t_top = (uintptr_t)&here;
     t_size = (uintptr_t)stack_size;
-    stack_t s = { .ss_sp = t_stack, .ss_size = sizeof t_stack };
-    sigaltstack(&s, 0);
+    void* own = mmap(0, FAULT_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    stack_t s = { .ss_sp = own, .ss_size = FAULT_STACK };
+    if (own != MAP_FAILED) sigaltstack(&s, 0);
     if (installed) return;
     installed = true;
     struct sigaction a = { .sa_sigaction = on_fault, .sa_flags = SA_SIGINFO | SA_ONSTACK };
@@ -142,7 +148,8 @@ static _Atomic int64_t s_live;
 
 // Small blocks in optimised native programs come from here: spans of 64 KB, each cut into blocks of one size, inside one
 // reserved range of addresses. Freed blocks go to a list of the thread that frees them. A full list is set aside, and when there
-// is another one already, that one goes to a common list, without anyone walking through its blocks. Other builds use malloc, so that the sanitizers, the profiler and the leak count see everything.
+// is another one already, that one goes to a common list, without anyone walking through its blocks. New blocks come from the span in
+// pieces: small at first, since a program may have a thread for each connection, and twice as large each time. Other builds use malloc, so that the sanitizers, the profiler and the leak count see everything.
 #if defined __has_feature
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
 #define SANITIZED 1
@@ -157,7 +164,7 @@ static _Atomic int64_t s_live;
 #endif
 enum { SMALL_MAX = 512, CLASSES = SMALL_MAX / 8 + 1, SPAN = 64 << 10, SPANS = 1 << 20 };
 typedef struct block { struct block *next, *batch; } block;
-typedef struct { block* free; char *at, *end; uint32_t count; block* spare; } cache; // spare: a full batch, or nothing
+typedef struct { block* free; char *at, *end; uint32_t count; uint32_t piece; block* spare; } cache; // spare: a full batch, or nothing
 static _Thread_local cache t_cache[CLASSES];
 #define NOWHERE ((char*)(1ull << 62)) // no pointer is in a range that starts here, null included
 static char* s_range = NOWHERE;     // SPANS spans
@@ -165,6 +172,7 @@ static bool s_reserved;
 static uint32_t s_spans;
 static uint8_t s_span_class[SPANS];
 static block* s_shared[CLASSES];    // batches of free blocks
+static struct { char *at, *end; } s_open[CLASSES]; // what is left of the newest span
 static bool s_memory_lock;
 
 static void lock_memory(void) { while (__atomic_test_and_set(&s_memory_lock, __ATOMIC_ACQUIRE)) { } }
@@ -195,16 +203,27 @@ static __attribute__((noinline)) void* refill(uint32_t c) {
         if (r != MAP_FAILED) s_range = r;
 #endif
     }
-    uint32_t n = b ? 0 : s_range == NOWHERE || s_spans == SPANS ? SPANS : s_spans++;
+    size_t size = c * 8;
+    char *p = 0, *end = 0;
+    if (!b) {
+        if (s_open[c].at == s_open[c].end && s_range != NOWHERE && s_spans < SPANS) {
+            char* q = s_range + (size_t)s_spans * SPAN;
+#ifdef _WIN32
+            if (!VirtualAlloc(q, SPAN, MEM_COMMIT, PAGE_READWRITE)) { unlock_memory(); return 0; }
+#endif
+            s_span_class[s_spans++] = (uint8_t)c;
+            s_open[c].at = q; s_open[c].end = q + SPAN - SPAN % size;
+        }
+        p = s_open[c].at;
+        size_t left = (size_t)(s_open[c].end - p), want = (h->piece ? h->piece : 8) * size;
+        end = p + (want < left ? want : left);
+        s_open[c].at = end;
+        h->piece = want < SPAN ? (h->piece ? h->piece : 8) * 2 : h->piece;
+    }
     unlock_memory();
     if (b) { h->free = b->next; h->count = batch_size(c) - 1; return b; }
-    if (n == SPANS) return malloc(c * 8); // outside the range, so `free` takes it
-    char* p = s_range + (size_t)n * SPAN;
-#ifdef _WIN32
-    if (!VirtualAlloc(p, SPAN, MEM_COMMIT, PAGE_READWRITE)) return 0;
-#endif
-    s_span_class[n] = (uint8_t)c;
-    h->at = p + c * 8; h->end = p + SPAN - SPAN % (c * 8);
+    if (p == end) return malloc(size); // outside the range, so `free` takes it
+    h->at = p + size; h->end = end;
     return p;
 }
 static inline void* small_alloc(uint32_t c) {

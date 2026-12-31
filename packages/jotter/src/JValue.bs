@@ -1,0 +1,204 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter.Linq;
+
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+/// A value without children: text, number, `true`, `null`, and what a program can put there and JSON writes as text, such as a date.
+[Shape(ShapeKind.Record)]
+public sealed class JValue : JToken, IShaped<JValue>, IComparable<JValue>
+{
+    // What cannot be kept in `_whole` or `_real` is text: the digits of a decimal or of a long integer, base64, a date.
+    private enum Kept { Text, Whole, Real, Digits }
+
+    private readonly JTokenType _type = JTokenType.Null;
+    private readonly Kept _kept;
+    private readonly long _whole;
+    private readonly double _real;
+    private readonly string _text = "";
+
+    public JValue() { }
+    private JValue(JTokenType type, Kept kept, long whole, double real, move string text) { _type = type; _kept = kept; _whole = whole; _real = real; _text = move text; }
+    public JValue(bool value) : this(JTokenType.Boolean, Kept.Whole, value ? 1L : 0L, 0.0, "") { }
+    public JValue(long value) : this(JTokenType.Integer, Kept.Whole, value, 0.0, "") { }
+    public JValue(ulong value) : this(JTokenType.Integer, value <= (ulong)long.MaxValue ? Kept.Whole : Kept.Digits, unchecked((long)value), 0.0, value <= (ulong)long.MaxValue ? "" : value.ToString()) { }
+    public JValue(double value) : this(JTokenType.Float, Kept.Real, 0L, value, "") { }
+    public JValue(decimal value) : this(JTokenType.Float, Kept.Digits, 0L, value.ToDouble(), value.ToString()) { }
+    public JValue(string value) : this(JTokenType.String, Kept.Text, 0L, 0.0, value.Clone()) { }
+    public JValue(char value) : this(JTokenType.String, Kept.Text, 0L, 0.0, value.ToString()) { }
+    public JValue(DateTime value) : this(JTokenType.Date, Kept.Text, 0L, 0.0, value.ToString()) { }
+    public JValue(TimeSpan value) : this(JTokenType.TimeSpan, Kept.Whole, value.Nanoseconds, 0.0, value.ToString("c")) { }
+    public JValue(Guid value) : this(JTokenType.Guid, Kept.Text, 0L, 0.0, value.ToString()) { }
+    public JValue(byte[] value) : this(JTokenType.Bytes, Kept.Text, 0L, 0.0, Base64.Encode(value)) { }
+
+    /// An integer of any length, from its digits.
+    internal static JValue BigInteger(string digits) => new JValue(JTokenType.Integer, Kept.Digits, 0L, double.Parse(digits) ?? 0.0, digits.Clone());
+    /// The same value with its text in the document.
+    internal static JValue Written(JValue v, string text) => new JValue(v._type, v._kept, v._whole, v._real, text.Clone());
+    internal static JValue Own(move string text) => new JValue(JTokenType.String, Kept.Text, 0L, 0.0, move text);
+    public static JValue CreateNull() => new JValue();
+    public static JValue CreateUndefined() => new JValue(JTokenType.Undefined, Kept.Text, 0L, 0.0, "");
+    public static JValue CreateString(string value) => new JValue(value);
+    public static JValue CreateComment(string text) => new JValue(JTokenType.Comment, Kept.Text, 0L, 0.0, text.Clone());
+    /// JSON that is already text. It is written as it is.
+    public static JValue CreateRaw(string json) => new JValue(JTokenType.Raw, Kept.Text, 0L, 0.0, json.Clone());
+
+    public override JTokenType Type => _type;
+
+    // ---- as a type ----
+
+    private double Number => _type == JTokenType.Integer && _kept == Kept.Whole ? (double)_whole : _real;
+    private bool IsNumber => _type is JTokenType.Integer or JTokenType.Float;
+
+    internal bool? AsBool() => _type switch
+    {
+        JTokenType.Boolean => _whole != 0,
+        JTokenType.Integer => _kept == Kept.Digits || _whole != 0,
+        JTokenType.Float => _real != 0.0,
+        JTokenType.String => Lexer.Truth(_text),
+        _ => null,
+    };
+    internal long? AsInt64()
+    {
+        switch (_type)
+        {
+            case JTokenType.Boolean: return _whole;
+            case JTokenType.Integer: return _kept == Kept.Whole ? _whole : null;
+            case JTokenType.Float:
+                // To the nearest, and to the even one in the middle, as `Convert.ToInt64` does.
+                double r = Math.Round(_real);
+                return r >= -9223372036854775808.0 && r < 9223372036854775808.0 ? (long)r : null;
+            case JTokenType.String:
+                var p = long.Parse(_text.Trim());
+                return p.IsOk ? p.Value : null;
+            default: return null;
+        }
+    }
+    internal int? AsInt32() => AsInt64() is long v && v >= int.MinValue && v <= int.MaxValue ? (int)v : null;
+    internal ulong? AsUInt64()
+    {
+        if (AsInt64() is long v) return v >= 0 ? (ulong)v : null;
+        if (_type is not (JTokenType.Integer or JTokenType.String)) return null;
+        var p = ulong.Parse(_text.Trim());
+        return p.IsOk ? p.Value : null;
+    }
+    internal double? AsDouble()
+    {
+        if (IsNumber) return Number;
+        if (_type == JTokenType.Boolean) return (double)_whole;
+        if (_type != JTokenType.String) return null;
+        var p = double.Parse(_text.Trim());
+        return p.IsOk ? p.Value : null;
+    }
+    internal decimal? AsDecimal()
+    {
+        if (_type is JTokenType.Boolean or JTokenType.Integer && _kept == Kept.Whole) return (decimal)_whole;
+        if (_kept == Kept.Digits || _type == JTokenType.String) { var p = decimal.Parse(_text.Trim()); return p.IsOk ? p.Value : null; }
+        return _type == JTokenType.Float && _real > -7.9e28 && _real < 7.9e28 ? (decimal)_real : null;
+    }
+    internal DateTime? AsDateTime()
+    {
+        if (_type is not (JTokenType.Date or JTokenType.String)) return null;
+        var p = DateTime.Parse(_text);
+        return p.IsOk ? p.Value : null;
+    }
+    internal TimeSpan? AsTimeSpan()
+    {
+        if (_type == JTokenType.TimeSpan) return new TimeSpan(_whole);
+        if (_type != JTokenType.String) return null;
+        var p = TimeSpan.Parse(_text);
+        return p.IsOk ? p.Value : null;
+    }
+    internal Guid? AsGuid()
+    {
+        if (_type is not (JTokenType.Guid or JTokenType.String)) return null;
+        var p = Guid.Parse(_text);
+        return p.IsOk ? p.Value : null;
+    }
+    internal byte[]? AsBytes()
+    {
+        if (_type is not (JTokenType.Bytes or JTokenType.String)) return null;
+        try { return Base64.Decode(_text)?; } catch (FormatError) { return null; }
+    }
+    internal string AsText() => ToString();
+    /// What is kept as text, without copying it.
+    internal view string Raw => _text;
+    internal bool IsWhole => _kept == Kept.Whole;
+
+    /// The value itself: text without quotes, and nothing for `null`.
+    public override string ToString() => _type switch
+    {
+        JTokenType.Boolean => _whole != 0 ? "True" : "False",
+        JTokenType.Integer => _kept == Kept.Whole ? _whole.ToString() : _text.Clone(),
+        JTokenType.Float => _kept == Kept.Real ? _real.ToString() : _text.Clone(),
+        _ => _text.Clone(),
+    };
+
+    public override void WriteTo(mut JsonTextWriter writer)
+    {
+        switch (_type)
+        {
+            case JTokenType.Boolean: writer.WriteValue(_whole != 0); break;
+            case JTokenType.Integer: if (_kept == Kept.Whole) writer.WriteValue(_whole); else writer.WriteRawValue(_text); break;
+            case JTokenType.Float: if (_kept == Kept.Real) writer.WriteValue(_real); else writer.WriteRawValue(_text.Contains(".") ? _text : _text + ".0"); break;
+            case JTokenType.Null: writer.WriteNull(); break;
+            case JTokenType.Undefined: writer.WriteUndefined(); break;
+            case JTokenType.Comment: writer.WriteComment(_text); break;
+            case JTokenType.Raw: writer.WriteRawValue(_text); break;
+            default: writer.WriteValue(_text); break;
+        }
+    }
+
+    // ---- copies and comparisons ----
+
+    internal JValue Same() => new JValue(_type, _kept, _whole, _real, _text.Clone());
+    public override JToken DeepClone() => Same();
+    internal override bool DeepEquals(JToken other) => other is JValue v && _type == v._type && Compare(v) == 0;
+
+    /// Order of two values. Text that holds a number is compared as text; a number and anything else, as numbers when it can be one.
+    public int CompareTo(JValue other) => Compare(other);
+    internal int Compare(JValue other)
+    {
+        if (_type is JTokenType.Null or JTokenType.Undefined) return other._type is JTokenType.Null or JTokenType.Undefined ? 0 : -1;
+        if (other._type is JTokenType.Null or JTokenType.Undefined) return 1;
+        // Text on one side only: the other side decides what is compared.
+        var type = _type == JTokenType.String && other._type != JTokenType.String ? other._type : _type;
+        switch (type)
+        {
+            case JTokenType.Integer or JTokenType.Float:
+                if (_type == JTokenType.Integer && other._type == JTokenType.Integer && IsWhole && other.IsWhole) return _whole.CompareTo(other._whole);
+                if (_kept == Kept.Digits || other._kept == Kept.Digits)
+                    if (AsDecimal() is decimal x && other.AsDecimal() is decimal y) return x.CompareTo(y);
+                if (AsDouble() is double a && other.AsDouble() is double b) return ApproxEquals(a, b) ? 0 : a.CompareTo(b);
+                break;
+            case JTokenType.Boolean:
+                if (AsBool() is bool p && other.AsBool() is bool q) return p == q ? 0 : p ? 1 : -1;
+                break;
+            case JTokenType.Date:
+                if (AsDateTime() is DateTime d && other.AsDateTime() is DateTime e) return d.CompareTo(e);
+                break;
+            case JTokenType.TimeSpan:
+                if (AsTimeSpan() is TimeSpan s && other.AsTimeSpan() is TimeSpan t) return s.CompareTo(t);
+                break;
+        }
+        return ToString().CompareTo(other.ToString());
+    }
+
+    // Errors of the last digits do not make two numbers different.
+    private static bool ApproxEquals(double a, double b)
+    {
+        if (a == b || a != a && b != b) return true;
+        double epsilon = (Math.Abs(a) + Math.Abs(b) + 10.0) * 2.2204460492503131e-016;
+        double delta = a - b;
+        return -epsilon < delta && epsilon > delta;
+    }
+
+    void IShaped<JValue>.WriteShape<W>(mut W writer) => ShapeOfTree.Write(this, mut writer);
+    static JValue IShaped<JValue>.ReadShape<R, E>(mut R reader) fails E
+    {
+        JToken t = ShapeOfTree.Read<R, E>(mut reader)?;
+        if (t is JValue v) return v.Same();
+        fail reader.Invalid(Shape.Of<JValue>(), "expected a single value");
+    }
+}

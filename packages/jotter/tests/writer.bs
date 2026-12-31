@@ -1,0 +1,93 @@
+// Ported from the tests of Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+// Each test keeps the names of the original ones that it covers.
+using System.Text;
+using Jotter;
+using Jotter.Linq;
+
+test "writer: values"
+{
+    // ValueFormatting, NullableValueFormatting
+    var w = new JsonTextWriter();
+    w.WriteStartArray();
+    w.WriteValue('@');
+    w.WriteValue("\r\n\t\f\b?{\\r\\n\"\'");
+    w.WriteValue(true);
+    w.WriteValue(10);
+    w.WriteValue(10.99);
+    w.WriteValue(0.99);
+    w.WriteValue(0.000000000000000001);
+    w.WriteValue(0.000000000000000001m);
+    w.WriteValue((string?)null);
+    w.WriteValue((int?)null);
+    w.WriteValue((double?)1.1);
+    w.WriteNull();
+    w.WriteUndefined();
+    w.WriteEndArray();
+    Assert.Equal("[\"@\",\"\\r\\n\\t\\f\\b?{\\\\r\\\\n\\\"'\",true,10,10.99,0.99,1E-18,0.000000000000000001,null,null,1.1,null,undefined]", w.ToString());
+}
+
+test "writer: indenting"
+{
+    // Indenting, CloseWithRemainingContent
+    var w = new JsonTextWriter { Formatting = Formatting.Indented };
+    w.WriteStartObject();
+    w.WritePropertyName("CPU"); w.WriteValue("Intel");
+    w.WritePropertyName("PSU"); w.WriteValue("500W");
+    w.WritePropertyName("Drives");
+    w.WriteStartArray();
+    w.WriteValue("DVD read/writer");
+    w.WriteComment("(broken)");
+    w.WriteValue("500 gigabyte hard drive");
+    w.WriteValue("200 gigabyte hard drive");
+    w.Close();
+    Assert.Equal("{\n  \"CPU\": \"Intel\",\n  \"PSU\": \"500W\",\n  \"Drives\": [\n    \"DVD read/writer\"\n    /*(broken)*/,\n    \"500 gigabyte hard drive\",\n    \"200 gigabyte hard drive\"\n  ]\n}", w.ToString());
+    // Indentation, QuoteNameAndStrings
+    var c = new JsonTextWriter { Formatting = Formatting.Indented, Indentation = 5, IndentChar = '_', QuoteChar = '\'', QuoteName = false };
+    c.WriteStartObject();
+    c.WritePropertyName("propertyName"); c.WriteValue("it's");
+    c.WriteEndObject();
+    Assert.Equal("{\n_____propertyName: 'it\\'s'\n}", c.ToString());
+}
+
+test "writer: numbers that are not finite"
+{
+    // FloatingPointNonFiniteNumbers_*
+    var handling = new[] { FloatFormatHandling.Symbol, FloatFormatHandling.DefaultValue, FloatFormatHandling.String };
+    var want = new[] { "[NaN,Infinity,-Infinity]", "[0.0,0.0,0.0]", "[\"NaN\",\"Infinity\",\"-Infinity\"]" };
+    for (int i = 0; i < 3; i++)
+    {
+        var w = new JsonTextWriter { FloatFormatHandling = handling[i] };
+        w.WriteStartArray();
+        w.WriteValue(double.NaN); w.WriteValue(double.PositiveInfinity); w.WriteValue(double.NegativeInfinity);
+        w.WriteEndArray();
+        Assert.Equal(want[i], w.ToString());
+    }
+}
+
+test "writer: raw text, tokens and escapes"
+{
+    // WriteRawInObject, WriteRawValue
+    var w = new JsonTextWriter();
+    w.WriteStartObject();
+    w.WriteRaw("\"PropertyName\":[1,2,3,4,5]");
+    w.WriteEndObject();
+    Assert.Equal("{\"PropertyName\":[1,2,3,4,5]}", w.ToString());
+    var v = new JsonTextWriter();
+    v.WriteStartArray();
+    for (int i = 0; i < 3; i++) v.WriteRawValue("[1,2]");
+    v.WriteEndArray();
+    Assert.Equal("[[1,2],[1,2],[1,2]]", v.ToString());
+    // WriteToken
+    var r = new JsonTextReader("[1,2,{a:'b'},5.0]");
+    r.Read()?; r.Read()?;
+    var t = new JsonTextWriter();
+    t.WriteToken(mut r)?;
+    Assert.Equal("1", t.ToString());
+    // HtmlStringEscapeHandling, NonAsciiStringEscapeHandling
+    var h = new JsonTextWriter { StringEscapeHandling = StringEscapeHandling.EscapeHtml };
+    h.WriteValue("<script type=\"text/javascript\">alert('hi');</script>");
+    Assert.Equal("\"\\u003cscript type=\\u0022text/javascript\\u0022\\u003ealert(\\u0027hi\\u0027);\\u003c/script\\u003e\"", h.ToString());
+    var a = new JsonTextWriter { StringEscapeHandling = StringEscapeHandling.EscapeNonAscii };
+    a.WriteValue("\u5f20 é 😀");
+    Assert.Equal("\"\\u5f20 \\u00e9 \\ud83d\\ude00\"", a.ToString());
+}

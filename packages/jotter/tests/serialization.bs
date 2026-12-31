@@ -1,0 +1,124 @@
+// Ported from the tests of Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+// Each test keeps the names of the original ones that it covers.
+using System.Collections.Generic;
+using System.Text;
+using Jotter;
+using Jotter.Linq;
+
+test "naming strategies"
+{
+    // StringUtilsTests.ToCamelCaseTest, ToSnakeCaseTest, ToKebabCaseTest
+    string[] names = ["URLValue", "URL", "ID", "I", "", "Person", "iPhone", "IPhone", "I Phone", "I  Phone", " IPhone", " IPhone ", "IsCIA", "VmQ", "Xml2Json", "SnAkEcAsE", "SnA__kEcAsE", "SnA__ kEcAsE", "already_snake_case_ ", "IsJSONProperty", "SHOUTING_CASE", "Hi!! This is text. Time to test."];
+    string[] camel = ["urlValue", "url", "id", "i", "", "person", "iPhone", "iPhone", "i Phone", "i  Phone", " IPhone", " IPhone ", "isCIA", "vmQ", "xml2Json", "snAkEcAsE", "snA__kEcAsE", "snA__ kEcAsE", "already_snake_case_ ", "isJSONProperty", "shoutinG_CASE", "hi!! This is text. Time to test."];
+    string[] snake = ["url_value", "url", "id", "i", "", "person", "i_phone", "i_phone", "i_phone", "i_phone", "i_phone", "i_phone", "is_cia", "vm_q", "xml2_json", "sn_ak_ec_as_e", "sn_a__k_ec_as_e", "sn_a__k_ec_as_e", "already_snake_case_", "is_json_property", "shouting_case", "hi!!_this_is_text._time_to_test."];
+    for (int i = 0; i < names.Length; i++)
+    {
+        Assert.Equal(camel[i], NamingStrategies.Apply(names[i], NamingStrategy.CamelCase));
+        Assert.Equal(snake[i], NamingStrategies.Apply(names[i], NamingStrategy.SnakeCase));
+    }
+    Assert.Equal("url-value", NamingStrategies.Apply("URLValue", NamingStrategy.KebabCase));
+    Assert.Equal("is-json-property", NamingStrategies.Apply("IsJSONProperty", NamingStrategy.KebabCase));
+}
+
+@derive(Json) record PersonInternetId(string FirstName, [JsonProperty("lastName2")] string LastName, int PersonAge = 5);
+
+test "naming strategies in types"
+{
+    var p = new PersonInternetId("A", "B", 3);
+    var camel = new JsonSerializerSettings { NamingStrategy = NamingStrategy.CamelCase };
+    var snake = new JsonSerializerSettings { NamingStrategy = NamingStrategy.SnakeCase };
+    Assert.Equal("{\"firstName\":\"A\",\"lastName2\":\"B\",\"personAge\":3}", JsonConvert.SerializeObject(p, camel));
+    string text = JsonConvert.SerializeObject(p, snake);
+    Assert.Equal("{\"first_name\":\"A\",\"lastName2\":\"B\",\"person_age\":3}", text);
+    Assert.Equal(p, JsonConvert.DeserializeObject<PersonInternetId>(text, snake)?);
+}
+
+@derive(Json)
+class Movie
+{
+    public string? Name;
+    public string? Description;
+    public string? Classification;
+    public string? Studio;
+    public DateTime? ReleaseDate;
+    public List<string> ReleaseCountries = new();
+}
+
+test "null values"
+{
+    // NullValueHandlingSerialization
+    var m = new Movie { Name = "Bad Boys III", Description = "It's no Bad Boys" };
+    Assert.Equal("{\n  \"Name\": \"Bad Boys III\",\n  \"Description\": \"It's no Bad Boys\",\n  \"Classification\": null,\n  \"Studio\": null,\n  \"ReleaseDate\": null,\n  \"ReleaseCountries\": []\n}", JsonConvert.SerializeObject(m, Formatting.Indented));
+    var ignore = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore };
+    Assert.Equal("{\"Name\":\"Bad Boys III\",\"Description\":\"It's no Bad Boys\",\"ReleaseCountries\":[]}", JsonConvert.SerializeObject(m, ignore));
+    var back = JsonConvert.DeserializeObject<Movie>("{Name:null,Studio:'x',ReleaseCountries:null}", ignore)?;
+    Assert.Equal(0, back.ReleaseCountries.Count);
+}
+
+@derive(Json) enum FollowUp { None, Call }
+@derive(Json)
+class Invoice
+{
+    public string? Company;
+    public decimal Amount = 0m;
+    public bool Paid = false;
+    public DateTime? PaidDate;
+    [DefaultValue("30")] public int FollowUpDays = 30;
+    [DefaultValue("")] public string FollowUpEmailAddress = "";
+    public FollowUp Kind = FollowUp.None;
+}
+
+test "default values"
+{
+    // SerializeInvoice
+    var i = new Invoice { Company = "Acme Ltd.", Amount = 50.0m };
+    Assert.Equal("{\"Company\":\"Acme Ltd.\",\"Amount\":50.0,\"Paid\":false,\"PaidDate\":null,\"FollowUpDays\":30,\"FollowUpEmailAddress\":\"\",\"Kind\":0}", JsonConvert.SerializeObject(i));
+    var ignore = new JsonSerializerSettings { DefaultValueHandling = DefaultValueHandling.Ignore };
+    Assert.Equal("{\"Company\":\"Acme Ltd.\",\"Amount\":50.0}", JsonConvert.SerializeObject(i, ignore));
+}
+
+@derive(Json) record ProductShort(string Name, int Price = 0);
+
+test "members that the type does not have"
+{
+    // MissingMemberDeserialize, MissingMemberIgnoreComplexValue, CaseInsensitive
+    var error = new JsonSerializerSettings { MissingMemberHandling = MissingMemberHandling.Error };
+    var r = JsonConvert.DeserializeObject<ProductShort>("{\n  \"Name\": \"Apple\",\n  \"Other\": 3\n}", error);
+    Assert.Equal("Could not find member 'Other' on object of type 'ProductShort'. Path 'Other', line 3, position 10.", r.IsError ? r.Error.Message.Clone() : "");
+    Assert.Equal(new ProductShort("Apple", 3), JsonConvert.DeserializeObject<ProductShort>("{Other:{a:[1,{b:2}]},Name:'Apple',Price:3}")?);
+    Assert.Equal(new ProductShort("Apple", 3), JsonConvert.DeserializeObject<ProductShort>("{\"nAmE\":\"Apple\",\"price\":3}", error)?);
+}
+
+@derive(Json) class Pet { public string Name = ""; public List<int> Ages = new(); public ProductShort? Toy; }
+
+test "populate"
+{
+    // PopulatePerson, PopulateArray, PopulateWithBadJson
+    var p = new Pet { Name = "Rex", Ages = [1, 2], Toy = new ProductShort("ball", 3) };
+    JsonConvert.PopulateObject("{Ages:[3],Toy:{Price:4}}", mut p)?;
+    Assert.Equal("{\"Name\":\"Rex\",\"Ages\":[1,2,3],\"Toy\":{\"Name\":\"ball\",\"Price\":4}}", JsonConvert.SerializeObject(p));
+    var bad = JsonConvert.PopulateObject("1", mut p);
+    Assert.True(bad.IsError || p.Name == "Rex");
+}
+
+@derive(Json) enum Colour { [EnumMember(Value = "light red")] Pink, Blue }
+@derive(Json) [JsonTag("type")] enum Figure { Circle(double Radius), Rect(double Width, double Height), Empty }
+@derive(Json) enum Event { Quit, Key(char Code), Move(int X, int Y) }
+@derive(Json) record Mixed(Colour Paint, List<Figure> Figures, List<Event> Events, JToken Extra, byte[] Data, (int, string) Pair, Dictionary<int, string> Names, TimeSpan Took, ulong Big, DateTime? When = null);
+
+test "types that the original writes with converters or with type names"
+{
+    var m = new Mixed(Colour.Pink, [Figure.Circle(1.5), Figure.Rect(1, 2), Figure.Empty], [Event.Quit, Event.Key('x'), Event.Move(1, 2)], JToken.Parse("{a:[1,null]}")?, [1, 2], (1, "x"), new() { [7] = "seven" }, TimeSpan.FromSeconds(90), ulong.MaxValue, new DateTime(2026, 1, 2));
+    var strings = new JsonSerializerSettings { StringEnums = true };
+    string text = JsonConvert.SerializeObject(m, strings);
+    Assert.True(text.Contains("\"Paint\":\"light red\",\"Figures\":[{\"type\":\"Circle\",\"Radius\":1.5},{\"type\":\"Rect\",\"Width\":1.0,\"Height\":2.0},{\"type\":\"Empty\"}]"));
+    foreach (var s in new[] { text.Clone(), JsonConvert.SerializeObject(m), JsonConvert.SerializeObject(m, Formatting.Indented), text + "// and slowly" })
+    {
+        var back = JsonConvert.DeserializeObject<Mixed>(s)?;
+        Assert.Equal(text, JsonConvert.SerializeObject(back, strings));
+        Assert.Equal(text, JsonConvert.SerializeObject(JToken.Parse(s)?.ToObject<Mixed>()?, strings));
+    }
+    Assert.Equal(text, JToken.FromObject(m, strings).ToString(Formatting.None));
+    // The tag may come last.
+    Assert.Equal("{\"type\":\"Rect\",\"Width\":3.0,\"Height\":4.0}", JsonConvert.SerializeObject(JsonConvert.DeserializeObject<Figure>("{\"Width\":3,\"Height\":4,\"type\":\"Rect\"}")?));
+}

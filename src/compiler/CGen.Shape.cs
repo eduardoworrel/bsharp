@@ -225,7 +225,7 @@ public sealed partial class CGen
             string Read(Ty x) => Try($"{ShapeReader(x, reader, error)}(w)", x);
             string Var(Ty x, string v)
             {
-                sb.Insert(0, $"  {C(x)} {v} = {(C(x) is var c && ZeroOf(x) == "0" ? "0" : "{0}")};\n");
+                sb.Insert(0, $"  {C(x)} {v} = {(C(x) is var c && ZeroOf(x) == "0" ? "0" : "{}")};\n");
                 if (x.NeedsDrop) drops.Add($"  {Drop(x, "&" + v)};\n");
                 return v;
             }
@@ -363,7 +363,7 @@ public sealed partial class CGen
                     });
                     break;
             }
-            _code.Append($"{head} {{ // {t}\n  {C(ret)} ret = {{0}};\n{sb}done:;\n{string.Concat(drops)}  return ret;\n}}\n");
+            _code.Append($"{head} {{ // {t}\n  {C(ret)} ret = {{}};\n{sb}done:;\n{string.Concat(drops)}  return ret;\n}}\n");
         });
         return name;
     }
@@ -408,7 +408,7 @@ public sealed partial class CGen
                 }
                 sb.Append($"  {(args.NeedsDrop ? Drop(args, "&a.f_value") + ";" : "")} break; }}\n");
             }
-            _code.Append($"{head} {{ // {service}\n  {C(ret)} ret = {{0}};\n  switch (method) {{\n{sb}  default: bs_index_fail(method, {methods.Count});\n  }}\n  return ret;\n}}\n");
+            _code.Append($"{head} {{ // {service}\n  {C(ret)} ret = {{}};\n  switch (method) {{\n{sb}  default: bs_index_fail(method, {methods.Count});\n  }}\n  return ret;\n}}\n");
         });
         return name;
     }
@@ -444,8 +444,8 @@ public sealed partial class CGen
                 var call = Function(new MethodRef(target.Def.OriginalDefinition, [.. target.Args.Take(target.Args.Length - 2), value ?? UnitTy, args]));
                 var failed = fails ? "{ ret.f_failed = true; ret.f_error = r.f_error; return ret; }" : $"bs_unhandled({Show(error, "r.f_error")});";
                 var sb = new StringBuilder($"static {C(result)} {fn}({string.Join(", ", args.OwnFields.Select(f => C(f.Type) + " " + f.Name).Prepend("bs_obj* o"))}) {{ // {service}.{x.Name}\n");
-                if (result.Kind != TyKind.Void) sb.Append($"  {C(result)} ret = {{0}};\n");
-                sb.Append($"  {C(args)} a = {{0}};{string.Concat(args.OwnFields.Select(f => $" a.{f.Name} = {f.Name};"))}\n");
+                if (result.Kind != TyKind.Void) sb.Append($"  {C(result)} ret = {{}};\n");
+                sb.Append($"  {C(args)} a = {{}};{string.Concat(args.OwnFields.Select(f => $" a.{f.Name} = {f.Name};"))}\n");
                 sb.Append($"  {C(Fallible(value ?? UnitTy, error))} r = {call}({Self(target, $"((struct {name}_o*)o)->p")}, {i}, a);\n");
                 if (args.NeedsDrop) sb.Append($"  {Drop(args, "&a")};\n");
                 sb.Append($"  if (r.f_failed) {failed}\n");

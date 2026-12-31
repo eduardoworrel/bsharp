@@ -1,0 +1,84 @@
+// The same work as `dotnet/Program.cs`, with Jotter and with the JSON of the B# library.
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Jotter;
+using Jotter.Linq;
+
+@derive(Json) record Friend(int id, string name);
+@derive(Json) record Person(string _id, int index, string guid, bool isActive, string balance, string picture, int age, string eyeColor, string name, string gender,
+    string company, string email, string phone, string address, string about, string registered, double latitude, double longitude,
+    List<string> tags, List<Friend> friends, string greeting, string favoriteFruit);
+
+// Goes through every value, so that no library gains by leaving work for later.
+static long Visit(JToken t)
+{
+    long n = 1;
+    switch (t)
+    {
+        case JObject o: foreach (var p in o) n += p.Name.Length > 0 ? Visit(p.Value) : 0; break;
+        case JArray a: foreach (var x in a) n += Visit(x); break;
+        case JValue v: if (v.Type == JTokenType.Integer) n += (long)(JToken)v & 1; else if (v.Type == JTokenType.Float) n += (double)(JToken)v > 0.0 ? 1 : 0; break;
+    }
+    return n;
+}
+static long Visit(JsonValue t)
+{
+    long n = 1;
+    if (t.Kind == JsonKind.Object) foreach (var p in t.Members) n += p.Key.Length > 0 ? Visit(p.Value) : 0;
+    else if (t.Kind == JsonKind.Array) foreach (var x in t.Items) n += Visit(x);
+    else if (t.AsInt() is long i) n += i & 1;
+    else if (t.AsFloat() is double d) n += d > 0.0 ? 1 : 0;
+    return n;
+}
+static long Visit(List<Person> all) { long n = 0; foreach (var p in all) n += p.age + p.tags.Count + p.friends.Count + (p.latitude > 0.0 ? 1 : 0); return n; }
+
+static void Measure(string label, double seconds, bool once, Func<long> work) needs Clock
+{
+    long check = 0;
+    if (once) { check = work(); Console.WriteLine($"{label} {check}"); return; }
+    var times = new List<long>();
+    var all = Stopwatch.StartNew();
+    while (all.Elapsed().TotalSeconds < seconds || times.Count < 5)
+    {
+        var one = Stopwatch.StartNew();
+        check = work();
+        times.Add(one.Elapsed().Nanoseconds);
+    }
+    // The first half warms up.
+    var kept = new List<long>();
+    for (int i = times.Count / 2; i < times.Count; i++) kept.Add(times[i]);
+    kept.Sort();
+    Console.WriteLine($"{kept[kept.Count / 2]} {check}");
+}
+
+static void Main(string library, string op, string path, double seconds, string? save) needs FileSystem, Clock fails IoError, JsonException, JsonError
+{
+    string text = File.ReadAllText(path)?;
+    bool once = seconds == 0.0;
+    string written = "";
+    switch (library + " " + op)
+    {
+        case "jotter small":
+            JObject o = JObject.Parse(text)?;
+            o["retries"] = (int)o["retries"]! + 1;
+            written = o.ToString();
+            Console.WriteLine(written.Length);
+            break;
+        case "jotter tree-read": Measure(op, seconds, once, () => { var r = JToken.Parse(text); return r.IsOk ? Visit(r.Value) : -1; }); break;
+        case "jotter tree-write": { JToken t = JToken.Parse(text)?; Measure(op, seconds, once, () => { written = t.ToString(Formatting.None); return written.Length; }); break; }
+        case "jotter typed-read": Measure(op, seconds, once, () => { var r = JsonConvert.DeserializeObject<List<Person>>(text); return r.IsOk ? Visit(r.Value) : -1; }); break;
+        case "jotter typed-write": { var t = JsonConvert.DeserializeObject<List<Person>>(text)?; Measure(op, seconds, once, () => { written = JsonConvert.SerializeObject(t); return written.Length; }); break; }
+        case "library tree-read": Measure(op, seconds, once, () => { var r = Json.Parse<JsonValue>(text); return r.IsOk ? Visit(r.Value) : -1; }); break;
+        case "library tree-write": { var t = Json.Parse<JsonValue>(text)?; Measure(op, seconds, once, () => { written = t.ToString(); return written.Length; }); break; }
+        case "library typed-read": Measure(op, seconds, once, () => { var r = Json.Parse<List<Person>>(text); return r.IsOk ? Visit(r.Value) : -1; }); break;
+        case "library typed-write": { var t = Json.Parse<List<Person>>(text)?; Measure(op, seconds, once, () => { written = Json.Write(t); return written.Length; }); break; }
+    }
+    if (save is { } s) File.WriteAllText(s, written)?;
+}
+
+provide (new HostEnvironment(), new HostFileSystem(), new HostClock())
+{
+    var r = Main(args[0], args[1], args[2], double.Parse(args[3]) ?? 0.0, args.Length > 4 ? args[4] : null);
+    if (r.IsError) Console.WriteLine($"{r.Error}");
+}

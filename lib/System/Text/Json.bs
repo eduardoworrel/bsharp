@@ -648,3 +648,40 @@ public struct JsonReader : IShapeReader<JsonError>
         if (sum.Attribute("JsonTag") == null && sum.MemberShape(index).Count > 0 && Next(125)?) fail Error($"a `{sum.Name}` holds a single case", _at);
     }
 }
+
+/// The fast steps of `Json`, for other readers and writers of JSON. Positions count bytes, and one outside the text ends the program.
+public static class JsonText
+{
+    private static void Inside(string text, int start) { if (start < 0 || start > text.Length) Rt.Panic($"position {start} is outside a text of {text.Length} bytes"); }
+
+    /// First byte from `start` on that JSON does not write as it is (a quote, a backslash or a control character), or the length of the text.
+    public static int PlainEnd(string text, int start) { Inside(text, start); return Rt.PlainEnd(text, start); }
+    /// The position after `wanted` between quotes, if that is what the text has at `start`; otherwise -1. Also -1 when `wanted` needs an escape.
+    public static int QuotedEnd(string text, int start, string wanted) { Inside(text, start); return Rt.QuotedEnd(text, start, wanted); }
+    /// Reads a number without an exponent, of up to 19 digits, and gives the position after it; -1 for what has to be read in another way.
+    public static int ReadDouble(string text, int start, mut double value) { Inside(text, start); return Rt.ReadDouble(text, start, mut value); }
+    /// Adds the text between quotes and returns true, or changes nothing when a part of it needs an escape.
+    public static bool AppendQuoted(mut StringBuilder to, string text)
+    {
+        int at = to.Length;
+        to.AppendQuoted(text);
+        return Exact(mut to, at, text.Length + 2);
+    }
+    /// As `AppendQuoted`, with a colon after the text and, if `comma`, a comma before it.
+    public static bool AppendKey(mut StringBuilder to, string text, bool comma)
+    {
+        int at = to.Length;
+        to.AppendKey(text, comma);
+        return Exact(mut to, at, text.Length + (comma ? 4 : 3));
+    }
+    /// True when what was added has the expected length. A longer one has an escape: it is taken out again.
+    private static bool Exact(mut StringBuilder to, int at, int expected)
+    {
+        int added = to.Length - at;
+        if (added == expected) return true;
+        to.Remove(at, added);
+        return false;
+    }
+    /// The text of the builder, leaving it empty. A long text is not copied.
+    public static string Take(mut StringBuilder from) => from.Take();
+}

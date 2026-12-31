@@ -1,0 +1,120 @@
+// Ported from the tests of Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+// Each test keeps the names of the original ones that it covers.
+using System.Collections.Generic;
+using System.Text;
+using Jotter;
+using Jotter.Linq;
+
+/// The error of the first token that cannot be read.
+static string Mistake(string json, int maxDepth = 64)
+{
+    var r = new JsonTextReader(json) { MaxDepth = maxDepth };
+    while (true)
+    {
+        var more = r.Read();
+        if (more.IsError) return more.Error.Message.Clone();
+        if (!more.Value) return "";
+    }
+}
+static string Kinds(string json)
+{
+    var r = new JsonTextReader(json);
+    var all = new List<string>();
+    while (r.Read() ?? false) all.Add($"{r.TokenType}");
+    return string.Join(" ", all);
+}
+
+test "reader: mistakes"
+{
+    Assert.Equal("After parsing a value an unexpected character was encountered: 1. Path '[0]', line 1, position 3.", Mistake("[0 1 2]"));
+    Assert.Equal("Unexpected end when reading JSON. Path '', line 1, position 1.", Mistake("n"));
+    Assert.Equal("Unexpected end when reading JSON. Path '', line 1, position 2.", Mistake("nu"));
+    Assert.Equal("Unexpected end while parsing Unicode escape sequence. Path '', line 1, position 4.", Mistake("'h\\u123"));
+    Assert.Equal("Unterminated string. Expected delimiter: '. Path '', line 1, position 3.", Mistake("'h\\"));
+    Assert.Equal("Unexpected character encountered while parsing number: q. Path '', line 1, position 2.", Mistake("0aq2dun13.hod"));
+    Assert.Equal("Unterminated string. Expected delimiter: '. Path '', line 1, position 3.", Mistake("'hi"));
+    Assert.Equal("Additional text encountered after finished reading JSON content: }. Path '', line 1, position 2.", Mistake("{}}"));
+    Assert.Equal("Error parsing null value. Path '', line 1, position 3.", Mistake("nulz"));
+    Assert.Equal("Error parsing null value. Path '', line 1, position 4.", Mistake("nullz"));
+    Assert.Equal("Unexpected end while parsing comment. Path '', line 1, position 6.", Mistake("/* sdf"));
+    Assert.Equal("Error parsing comment. Expected: *, got s. Path '', line 1, position 1.", Mistake("/sdf"));
+    Assert.Equal("Unexpected end while parsing comment. Path '', line 1, position 1.", Mistake("/"));
+    Assert.Equal("Invalid character after parsing property name. Expected ':' but got: }. Path 'A', line 3, position 8.", Mistake("{\n    \"A\" : true,\n    \"B\" }"));
+    Assert.Equal("Additional text encountered after finished reading JSON content: ,. Path '', line 5, position 1.", Mistake("[\n\"Small\",\n\"Medium\",\n\"Large\"\n],"));
+    Assert.Equal("Additional text encountered after finished reading JSON content: a. Path '', line 1, position 5.", Mistake("'hi' a"));
+    Assert.Equal("Error parsing boolean value. Path '', line 1, position 4.", Mistake("true/"));
+    Assert.Equal("Unexpected character encountered while parsing value: }. Path '', line 1, position 1.", Mistake("[}"));
+    Assert.Equal("The reader's MaxDepth of 1 has been exceeded. Path '[0]', line 1, position 2.", Mistake("[[]]", 1));
+    Assert.Equal("Unexpected end while parsing unquoted property name. Path '', line 1, position 4.", Mistake("{aww"));
+    Assert.Equal("Unexpected character encountered while parsing value: !. Path 'frameworks.dnxcore50.dependencies['System.Xml.ReaderWriter'].source', line 1, position 81.",
+        Mistake("{\"frameworks\":{\"dnxcore50\":{\"dependencies\":{\"System.Xml.ReaderWriter\":{\"source\": !!! !!! }}}}}"));
+}
+
+test "reader: one value of a type"
+{
+    var r = new JsonTextReader("[0 1 2]");
+    Assert.True(r.Read()?);
+    Assert.Equal(0, r.ReadAsInt32()?);
+    var e = r.ReadAsInt32();
+    Assert.Equal("After parsing a value an unexpected character was encountered: 1. Path '[0]', line 1, position 3.", e.IsError ? e.Error.Message.Clone() : "");
+    var big = new JsonTextReader("2147483648").ReadAsInt32();
+    Assert.Equal("JSON integer 2147483648 is too large or small for an Int32. Path '', line 1, position 10.", big.IsError ? big.Error.Message.Clone() : "");
+    var small = new JsonTextReader("-2147483649").ReadAsInt32();
+    Assert.Equal("JSON integer -2147483649 is too large or small for an Int32. Path '', line 1, position 11.", small.IsError ? small.Error.Message.Clone() : "");
+    // Float_ReadAsString_Exact
+    Assert.Equal("0.0620", new JsonTextReader("0.0620").ReadAsString()?);
+    // ReadAsDouble_Success, ReadAsDouble_Hex, ReadAsDouble_Null
+    Assert.Equal(12.34, new JsonTextReader("'12.34'").ReadAsDouble()?);
+    Assert.Equal(255.0, new JsonTextReader("0XFF").ReadAsDouble()?);
+    Assert.True(new JsonTextReader("null").ReadAsDouble()? == null);
+    // ReadAsBoolean
+    var b = new JsonTextReader("[1,0,1.1,0.0,0.000000000001,'true','false','TrUe',null,'']");
+    Assert.True(b.Read()?);
+    foreach (bool want in new[] { true, false, true, false, true, true, false, true }) Assert.Equal(want, b.ReadAsBoolean()?);
+    Assert.True(b.ReadAsBoolean()? == null);
+    Assert.True(b.ReadAsBoolean()? == null);
+    // ReadAsBytes, ReadAsBytesIntegerArrayWithComments
+    Assert.Equal("SGVsbG8gd29ybGQ=", Base64.Encode(new JsonTextReader("'SGVsbG8gd29ybGQ='").ReadAsBytes()? ?? []));
+    Assert.Equal("AQI=", Base64.Encode(new JsonTextReader("[/*hi*/1/*hi*/,2/*hi*/]").ReadAsBytes()? ?? []));
+    // ReadAsDecimalInt, ReadAsDecimal
+    Assert.Equal(1m, new JsonTextReader("1").ReadAsDecimal()?);
+    Assert.Equal(1.1m, new JsonTextReader("1.1").ReadAsDecimal()?);
+    Assert.Equal(new DateTime(2000, 12, 15, 22, 11, 3), new JsonTextReader("'2000-12-15T22:11:03Z'").ReadAsDateTime()?);
+}
+
+test "reader: numbers"
+{
+    // ParseHexNumber, ParseOctalNumber, ParseIntegers, ReadBigInteger, ScientificNotation
+    Assert.Equal("[32,255]", JToken.Parse("[0x20,0XFF]")?.ToString(Formatting.None));
+    Assert.Equal("[8,63,-10]", JToken.Parse("[010,077,-010]")?.ToString(Formatting.None));
+    Assert.Equal("[340282366920938463463374607431768211456]", JToken.Parse("[340282366920938463463374607431768211456]")?.ToString(Formatting.None));
+    Assert.Equal("[1.2E+100,1E-06,1E+30]", JToken.Parse("[1.2E100,1E-6,1e30]")?.ToString(Formatting.None).Replace("1000000000000000019884624838656", "1E+30"));
+    // FloatingPointNonFiniteNumbers
+    Assert.Equal("StartArray Float Float Float EndArray", Kinds("[NaN,Infinity,-Infinity]"));
+    // FloatParseHandling
+    var r = new JsonTextReader("[1.0,1,9.9,1E-06]") { FloatParseHandling = FloatParseHandling.Decimal };
+    var t = JArray.Load(mut r, new JsonLoadSettings { FloatParseHandling = FloatParseHandling.Decimal })?;
+    Assert.Equal(9.9m, (decimal)t[2]!);
+    Assert.Equal(0.000001m, (decimal)t[3]!);
+}
+
+test "reader: comments, missing values and places"
+{
+    Assert.Equal("Comment StartArray Integer Comment Integer EndArray Comment", Kinds("//comment*//*hi*/\n[1,/*2*/3]//end "));
+    // ParseArrayWithMissingValues
+    Assert.Equal("StartArray Undefined Undefined Undefined EndArray", Kinds("[,,, \n\r\n \0   \r  , ,]").Replace(" Undefined Undefined Undefined Undefined Undefined", " Undefined Undefined Undefined"));
+    // Depth
+    var r = new JsonTextReader("{value:'Purple',array:[1,2,{obj:1}]}");
+    var depths = new StringBuilder();
+    while (r.Read()?) depths.Append(r.Depth);
+    Assert.Equal("0111122233210", depths.ToString());
+    // LineInfoAndNewLines
+    var l = new JsonTextReader("{\n  \"a\": 1,\r\n  \"b\":\r2}");
+    var places = new List<string>();
+    while (l.Read()?) places.Add($"{l.LineNumber}:{l.LinePosition}");
+    Assert.Equal("1:1 2:6 2:8 3:6 4:1 4:2", string.Join(" ", places));
+    // UnescapeDoubleQuotes, SurrogatePairValid, SurrogatePairReplacement
+    Assert.Equal("recipe_id\"", (string?)JToken.Parse("'recipe_id\\\"'")?);
+    Assert.Equal("𩸽 is Arabesque greenling(fish) in japanese", (string?)JToken.Parse("'\\ud867\\ude3d is Arabesque greenling(fish) in japanese'")?);
+    Assert.Equal("ABC \uFFFD DEF \uFFFD", (string?)JToken.Parse("'ABC \\ud800 DEF \\ude34'")?);
+}

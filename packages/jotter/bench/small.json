@@ -1,0 +1,13 @@
+{
+  "name": "nightly-report",
+  "enabled": true,
+  "retries": 3,
+  "timeout": 12.5,
+  "schedule": { "hour": 2, "minute": 30, "days": ["mon", "tue", "wed", "thu", "fri"] },
+  "sources": [
+    { "id": 1, "path": "/srv/data/orders.csv", "columns": ["id", "customer", "total"], "header": true },
+    { "id": 2, "path": "/srv/data/refunds.csv", "columns": ["id", "order", "amount"], "header": false }
+  ],
+  "notify": { "email": ["ops@example.com", "sales@example.com"], "onSuccess": false, "onFailure": true },
+  "note": null
+}

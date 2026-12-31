@@ -1,0 +1,527 @@
+// Derived from Newtonsoft.Json, copyright (c) 2007 James Newton-King, MIT license. See LICENSE.
+namespace Jotter.Linq.JsonPath;
+
+using System.Collections.Generic;
+using System.Text;
+using System.Text.RegularExpressions;
+
+internal enum QueryOperator { None, Equals, NotEquals, Exists, LessThan, LessThanOrEquals, GreaterThan, GreaterThanOrEquals, RegexEquals, StrictEquals, StrictNotEquals }
+
+/// One step of a path: it turns each token into the ones it leads to. `Name` null is `*`.
+internal enum PathFilter
+{
+    Root,
+    Field(string? Name),
+    Fields(List<string> Names),
+    Scan(string? Name),
+    ScanFields(List<string> Names),
+    Index(int? At),
+    Indexes(List<int> At),
+    Slice(int? Start, int? End, int? Step),
+    Query(QueryExpression Condition),
+    QueryScan(QueryExpression Condition),
+}
+
+/// Condition of a `?( )`.
+internal enum QueryExpression
+{
+    All(List<QueryExpression> Parts),
+    Any(List<QueryExpression> Parts),
+    Test(QueryOperator Operator, QuerySide Left, QuerySide Right),
+}
+
+internal enum QuerySide { Nothing, Path(List<PathFilter> Filters), Constant(JValue Of), Pattern(Regex Expression) }
+
+/// A JSONPath, read once.
+internal sealed class JPath
+{
+    internal List<PathFilter> Filters = new();
+    private JPath() { }
+
+    internal static JPath Parse(string expression) fails JsonException
+    {
+        var parser = new PathParser(expression);
+        var path = new JPath();
+        path.Filters = parser.Main()?;
+        return path;
+    }
+
+    internal List<view JToken> Evaluate(view JToken root, view JToken t, JsonSelectSettings settings) fails JsonException => Evaluate(Filters, root, t, settings.ErrorWhenNoMatch)?;
+
+    internal static List<view JToken> Evaluate(List<PathFilter> filters, view JToken root, view JToken t, bool strict) fails JsonException
+    {
+        var current = new List<view JToken> { t };
+        foreach (var f in filters)
+        {
+            if (f is Slice(_, _, 0)) fail new JsonException("Step cannot be zero.");
+            var next = new List<view JToken>();
+            for (int i = 0; i < current.Count; i++) { view JToken x = current[i]; Step(f, root, x, strict, mut next)?; }
+            current = move next;
+        }
+        return current;
+    }
+
+    private static void Step(PathFilter filter, view JToken root, view JToken t, bool strict, mut List<view JToken> to) fails JsonException
+    {
+        switch (filter)
+        {
+            case Root: if (to.Count == 0) to.Add(root); break;
+            case Field(var name):
+                if (t is not JObject o) { if (strict) fail new JsonException($"Property '{name ?? "*"}' not valid on {t.KindName}."); }
+                else if (name == null) { foreach (var p in o) to.Add(p.Value); }
+                else if (o.GetValue(name) is { } v) to.Add(v);
+                else if (strict) fail new JsonException($"Property '{name}' does not exist on JObject.");
+                break;
+            case Fields(var names):
+                if (t is not JObject many) { if (strict) fail new JsonException($"Properties '{string.Join("', '", names)}' not valid on {t.KindName}."); break; }
+                foreach (var n in names)
+                {
+                    if (many.GetValue(n) is { } v) to.Add(v);
+                    else if (strict) fail new JsonException($"Property '{n}' does not exist on JObject.");
+                }
+                break;
+            case Scan(var name): if (name == null) to.Add(t); ScanFor(t, name, mut to); break;
+            case ScanFields(var names): ScanForAny(t, names, mut to); break;
+            case Index(var at):
+                if (at is int i) { if (Item(t, i, strict)? is { } v) to.Add(v); }
+                else if (t is JArray) { foreach (var v in t.Children()) to.Add(v); }
+                else if (strict) fail new JsonException($"Index * not valid on {t.KindName}.");
+                break;
+            case Indexes(var list): foreach (var one in list) if (Item(t, one, strict)? is { } v) to.Add(v); break;
+            case Slice(var start, var end, var step): Range(t, start, end, step, strict, mut to)?; break;
+            case Query(var condition): foreach (var v in t.Children()) if (Matches(condition, root, v)?) to.Add(v); break;
+            case QueryScan(var condition): foreach (var v in t.DescendantsAndSelf()) if (Matches(condition, root, v)?) to.Add(v); break;
+        }
+    }
+
+    private static view JToken? Item(view JToken t, int index, bool strict) fails JsonException
+    {
+        if (t is JArray)
+        {
+            if (index >= 0 && index < t.Count) { view JToken? item = t[index]; return item; }
+            if (strict) fail new JsonException($"Index {index} outside the bounds of JArray.");
+        }
+        else if (strict) fail new JsonException($"Index {index} not valid on {t.KindName}.");
+        view JToken? none = null;
+        return none;
+    }
+
+    private static void ScanFor(view JToken t, string? name, mut List<view JToken> to)
+    {
+        if (t is JObject o)
+            foreach (var p in o) { if (name == null || p.Name == name) to.Add(p.Value); ScanFor(p.Value, name, mut to); }
+        else if (t is JArray a)
+            foreach (var item in a) { if (name == null) to.Add(item); ScanFor(item, name, mut to); }
+    }
+    private static void ScanForAny(view JToken t, List<string> names, mut List<view JToken> to)
+    {
+        if (t is JObject o)
+            foreach (var p in o) { foreach (var n in names) if (p.Name == n) to.Add(p.Value); ScanForAny(p.Value, names, mut to); }
+        else if (t is JArray a)
+            foreach (var item in a) ScanForAny(item, names, mut to);
+    }
+
+    private static void Range(view JToken t, int? start, int? end, int? step, bool strict, mut List<view JToken> to) fails JsonException
+    {
+        int by = step ?? 1;
+        if (t is not JArray) { if (strict) fail new JsonException($"Array slice is not valid on {t.KindName}."); return; }
+        int count = t.Count;
+        // Wide numbers, so that no index in the path can overflow.
+        long from = start ?? (by > 0 ? 0 : count - 1);
+        long until = end ?? (by > 0 ? count : -1);
+        if (start < 0) from += count;
+        if (end < 0) until += count;
+        if (by > 0) from = Math.Max(from, 0L);
+        from = Math.Min(from, by > 0 ? count : count - 1);
+        until = Math.Min(Math.Max(until, -1L), count);
+        bool any = false;
+        for (long i = from; by > 0 ? i < until : i > until; i += by) if (t[(int)i] is { } v) { to.Add(v); any = true; }
+        if (!any && strict) fail new JsonException($"Array slice of {(start is int s ? s.ToString() : "*")} to {(end is int e ? e.ToString() : "*")} returned no results.");
+    }
+
+    // ---- conditions ----
+
+    private static bool Matches(QueryExpression condition, view JToken root, view JToken t) fails JsonException
+    {
+        switch (condition)
+        {
+            case All(var parts): foreach (var p in parts) if (!Matches(p, root, t)?) return false; return true;
+            case Any(var parts): foreach (var p in parts) if (Matches(p, root, t)?) return true; return false;
+            case Test(var op, var left, var right):
+                var a = Side(left, root, t)?;
+                if (op == QueryOperator.Exists) return a.Count > 0;
+                if (right is Pattern(var regex))
+                {
+                    foreach (var x in a) if (x is JValue { Type: JTokenType.String } s && regex.IsMatch(s.Raw)) return true;
+                    return false;
+                }
+                if (a.Count == 0) return false;
+                var b = Side(right, root, t)?;
+                foreach (var x in a) foreach (var y in b) if (Holds(op, x, y)) return true;
+                return false;
+        }
+        return false;
+    }
+
+    private static List<view JToken> Side(QuerySide side, view JToken root, view JToken t) fails JsonException
+    {
+        switch (side)
+        {
+            case Path(var filters): return Evaluate(filters, root, t, false)?;
+            case Constant(var v): return new List<view JToken> { v };
+            default: return new List<view JToken>();
+        }
+    }
+
+    internal static bool Holds(QueryOperator op, JToken a, JToken b)
+    {
+        // Only single values are compared; anything else is just different.
+        if (a is not JValue x || b is not JValue y) return op == QueryOperator.NotEquals;
+        return op switch
+        {
+            QueryOperator.Equals => Same(x, y),
+            QueryOperator.NotEquals => !Same(x, y),
+            QueryOperator.StrictEquals => SameKind(x, y),
+            QueryOperator.StrictNotEquals => !SameKind(x, y),
+            QueryOperator.LessThan => x.Compare(y) < 0,
+            QueryOperator.LessThanOrEquals => x.Compare(y) <= 0,
+            QueryOperator.GreaterThan => x.Compare(y) > 0,
+            QueryOperator.GreaterThanOrEquals => x.Compare(y) >= 0,
+            _ => false,
+        };
+    }
+
+    private static bool Numbers(JValue a, JValue b) => a.Type is JTokenType.Integer or JTokenType.Float && b.Type is JTokenType.Integer or JTokenType.Float;
+    internal static bool SameKind(JValue value, JValue query) => (Numbers(value, query) || value.Type == query.Type) && value.Compare(query) == 0;
+    /// What a program put in the tree and JSON writes as text, such as a date, is also equal to that text.
+    internal static bool Same(JValue value, JValue query)
+        => SameKind(value, query) || query.Type == JTokenType.String && value.Type is JTokenType.Date or JTokenType.Bytes or JTokenType.Guid or JTokenType.TimeSpan && value.Raw == query.Raw;
+}
+
+internal struct PathParser
+{
+    private view string _text;
+    private int _at;
+
+    internal PathParser(view string text) { _text = text; }
+
+    private static JsonException Bad(move string message) => new JsonException(move message);
+    private bool Ended => _at >= _text.Length;
+    private char Current() => Lexer.CharAt(_text, _at);
+    private mut void Spaces() { while (_at < _text.Length && _text[_at] == ' ') _at++; }
+    private void More(string message) fails JsonException { if (Ended) fail Bad(message.Clone()); }
+    private const string OpenIndexer = "Path ended with open indexer.";
+    private const string OpenQuery = "Path ended with open query.";
+
+    internal mut List<PathFilter> Main() fails JsonException
+    {
+        var filters = new List<PathFilter>();
+        int start = _at;
+        Spaces();
+        if (Ended) return filters;
+        if (_text[_at] == '$')
+        {
+            if (_text.Length == 1) return filters;
+            // Otherwise it is the start of a name.
+            if (_at + 1 < _text.Length && _text[_at + 1] is 46 or 91) { _at++; start = _at; }
+        }
+        if (!Steps(mut filters, start, false)?)
+        {
+            int last = _at;
+            Spaces();
+            if (!Ended) fail Bad($"Unexpected character while parsing path: {Lexer.CharAt(_text, last)}");
+        }
+        return filters;
+    }
+
+    private static PathFilter Named(move string? name, bool scan) => scan ? PathFilter.Scan(move name) : PathFilter.Field(move name);
+    private string? Name(int from) { view string name = _text.Slice(from, _at - from); return name == "*" ? null : name.Clone(); }
+
+    /// True when the path went to the end of the text.
+    private mut bool Steps(mut List<PathFilter> filters, int start, bool query) fails JsonException
+    {
+        bool scan = false;
+        bool afterIndexer = false;
+        bool afterDot = false;
+        bool ended = false;
+        while (!Ended && !ended)
+        {
+            byte c = _text[_at];
+            switch ((char)c)
+            {
+                case '[' or '(':
+                    if (_at > start) { filters.Add(Named(Name(start), scan)); scan = false; }
+                    filters.Add(Indexer(c == '[' ? (byte)']' : (byte)')', scan)?);
+                    scan = false;
+                    _at++;
+                    start = _at;
+                    afterIndexer = true;
+                    afterDot = false;
+                    break;
+                case ']' or ')' or ' ': ended = true; break;
+                case '.':
+                    if (_at > start) { filters.Add(Named(Name(start), scan)); scan = false; }
+                    if (_at + 1 < _text.Length && _text[_at + 1] == '.') { scan = true; _at++; }
+                    _at++;
+                    start = _at;
+                    afterIndexer = false;
+                    afterDot = true;
+                    break;
+                default:
+                    if (query && c is 61 or 60 or 33 or 62 or 124 or 38) ended = true;
+                    else if (afterIndexer) fail Bad($"Unexpected character following indexer: {Current()}");
+                    else _at++;
+                    break;
+            }
+        }
+        bool atEnd = Ended;
+        if (_at > start) filters.Add(Named(Name(start), scan));
+        else if (afterDot && (atEnd || query)) fail Bad("Unexpected end while parsing path.");
+        return atEnd;
+    }
+
+    private mut PathFilter Indexer(byte close, bool scan) fails JsonException
+    {
+        _at++;
+        More(OpenIndexer)?;
+        Spaces();
+        More(OpenIndexer)?;
+        if (_text[_at] == '\'') return Quoted(close, scan)?;
+        if (_text[_at] == '?') return Query(close, scan)?;
+        return Numbers(close)?;
+    }
+
+    private mut PathFilter Quoted(byte close, bool scan) fails JsonException
+    {
+        var names = new List<string>();
+        while (!Ended)
+        {
+            names.Add(QuotedText()?);
+            Spaces();
+            More(OpenIndexer)?;
+            if (_text[_at] == close)
+            {
+                if (names.Count > 1) return scan ? PathFilter.ScanFields(move names) : PathFilter.Fields(move names);
+                return Named(names.RemoveAt(0), scan);
+            }
+            if (_text[_at] != ',') fail Unexpected("path indexer");
+            _at++;
+            Spaces();
+        }
+        fail Bad(OpenIndexer);
+    }
+
+    private JsonException Unexpected(string where) => Bad($"Unexpected character while parsing {where}: {Current()}");
+
+    private mut PathFilter Numbers(byte close) fails JsonException
+    {
+        // The numbers so far, one for each part that has any, and the signs between them.
+        var parts = new List<int?>();
+        int colons = 0;
+        int commas = 0;
+        while (true)
+        {
+            Spaces();
+            More(OpenIndexer)?;
+            if (_text[_at] == '*')
+            {
+                _at++;
+                More(OpenIndexer)?;
+                Spaces();
+                More(OpenIndexer)?;
+                if (_text[_at] != close || parts.Count > 0) fail Bad("Unexpected character while parsing path indexer: *");
+                return PathFilter.Index(null);
+            }
+            int from = _at;
+            while (!Ended && (_text[_at] >= 48 && _text[_at] <= 57 || _text[_at] == 45)) _at++;
+            view string digits = _text.Slice(from, _at - from);
+            Spaces();
+            More(OpenIndexer)?;
+            byte c = _text[_at];
+            if (c != ':' && c != ',' && c != close) fail Unexpected("path indexer");
+            if (digits.Length == 0) parts.Add(null);
+            else if (int.Parse(digits) is { IsOk: true } n) parts.Add(n.Value);
+            else fail Bad($"Array index is not a number: {digits}");
+            if (c == ':' && commas == 0 && colons < 2) { colons++; _at++; continue; }
+            if (c == ',' && colons == 0) { if (parts[parts.Count - 1] == null) fail Bad("Array index expected."); commas++; _at++; continue; }
+            if (c != close) fail Unexpected("path indexer");
+            break;
+        }
+        if (colons > 0) return PathFilter.Slice(parts[0], parts[1], parts.Count > 2 ? parts[2] : null);
+        if (parts[parts.Count - 1] == null) fail Bad("Array index expected.");
+        if (commas == 0) return PathFilter.Index(parts[0]);
+        var all = new List<int>();
+        foreach (var p in parts) if (p is int n) all.Add(n);
+        return PathFilter.Indexes(move all);
+    }
+
+    private mut PathFilter Query(byte close, bool scan) fails JsonException
+    {
+        _at++;
+        More(OpenIndexer)?;
+        if (_text[_at] != '(') fail Unexpected("path indexer");
+        _at++;
+        QueryExpression condition = Condition()?;
+        _at++;
+        More(OpenIndexer)?;
+        Spaces();
+        More(OpenIndexer)?;
+        if (_text[_at] != close) fail Unexpected("path indexer");
+        return scan ? PathFilter.QueryScan(move condition) : PathFilter.Query(move condition);
+    }
+
+    /// Up to the closing parenthesis. The operators have no precedence: each change between `&&` and `||` puts what follows inside, as in the original.
+    private mut QueryExpression Condition() fails JsonException
+    {
+        var parts = new List<QueryExpression>();
+        bool? and = null;
+        while (!Ended)
+        {
+            int before = _at;
+            QueryExpression test = Test()?;
+            byte c = _text[_at];
+            if (c == ')')
+            {
+                if (and == null) return test;
+                parts.Add(move test);
+                return and == true ? QueryExpression.All(move parts) : QueryExpression.Any(move parts);
+            }
+            bool isAnd = c == '&';
+            if (!Match(isAnd ? "&&" : "||")) fail Unexpected("path query");
+            if (and is bool same && same != isAnd)
+            {
+                // The rest, which starts with this test, is one part of what came before.
+                _at = before;
+                parts.Add(Condition()?);
+                return same ? QueryExpression.All(move parts) : QueryExpression.Any(move parts);
+            }
+            and = isAnd;
+            parts.Add(move test);
+        }
+        fail Bad(OpenQuery);
+    }
+
+    private mut QueryExpression Test() fails JsonException
+    {
+        QuerySide left = Side()?;
+        if (_text[_at] is 41 or 124 or 38) return QueryExpression.Test(QueryOperator.Exists, move left, QuerySide.Nothing);
+        var op = Operator()?;
+        QuerySide right = Side()?;
+        if (right is Pattern && op != QueryOperator.RegexEquals) fail Bad("A regular expression goes with =~.");
+        return QueryExpression.Test(op, move left, move right);
+    }
+
+    private mut QuerySide Side() fails JsonException
+    {
+        Spaces();
+        More(OpenQuery)?;
+        QuerySide side = SideOnly()?;
+        Spaces();
+        More(OpenQuery)?;
+        return side;
+    }
+
+    private mut QuerySide SideOnly() fails JsonException
+    {
+        byte c = _text[_at];
+        if (c == '$' || c == '@')
+        {
+            var filters = new List<PathFilter>();
+            if (c == '$') filters.Add(PathFilter.Root);
+            _at++;
+            if (Steps(mut filters, _at, true)?) fail Bad(OpenQuery);
+            return QuerySide.Path(move filters);
+        }
+        if (c == '\'') return QuerySide.Constant(JValue.Own(QuotedText()?));
+        if (c == '/') return QuerySide.Pattern(Expression()?);
+        if (c >= 48 && c <= 57 || c == '-')
+        {
+            int from = _at;
+            while (!Ended && _text[_at] != ' ' && _text[_at] != ')') _at++;
+            More(OpenQuery)?;
+            view string number = _text.Slice(from, _at - from);
+            if (long.Parse(number) is { IsOk: true } whole) return QuerySide.Constant(new JValue(whole.Value));
+            if (double.Parse(number) is { IsOk: true } real) return QuerySide.Constant(new JValue(real.Value));
+        }
+        else if (Match("true")) return QuerySide.Constant(new JValue(true));
+        else if (Match("false")) return QuerySide.Constant(new JValue(false));
+        else if (Match("null")) return QuerySide.Constant(new JValue());
+        fail Unexpected("path query");
+    }
+
+    private mut bool Match(string word)
+    {
+        if (_text.Length - _at < word.Length || _text.Slice(_at, word.Length) != word) return false;
+        _at += word.Length;
+        return true;
+    }
+
+    private mut QueryOperator Operator() fails JsonException
+    {
+        if (_at + 1 >= _text.Length) fail Bad(OpenQuery);
+        if (Match("===")) return QueryOperator.StrictEquals;
+        if (Match("==")) return QueryOperator.Equals;
+        if (Match("=~")) return QueryOperator.RegexEquals;
+        if (Match("!==")) return QueryOperator.StrictNotEquals;
+        if (Match("!=") || Match("<>")) return QueryOperator.NotEquals;
+        if (Match("<=")) return QueryOperator.LessThanOrEquals;
+        if (Match("<")) return QueryOperator.LessThan;
+        if (Match(">=")) return QueryOperator.GreaterThanOrEquals;
+        if (Match(">")) return QueryOperator.GreaterThan;
+        fail Bad("Could not read query operator.");
+    }
+
+    private mut string QuotedText() fails JsonException
+    {
+        if (_text[_at] != '\'') fail Unexpected("path indexer");
+        var sb = new StringBuilder();
+        _at++;
+        while (!Ended)
+        {
+            byte c = _text[_at];
+            if (c == '\'') { _at++; return sb.ToString(); }
+            if (c == '\\' && _at + 1 < _text.Length)
+            {
+                _at++;
+                switch ((char)_text[_at])
+                {
+                    case 'b': sb.Append('\b'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case '\\' or '"' or '\'' or '/': sb.Append((char)_text[_at]); break;
+                    default: fail Bad($"Unknown escape character: \\{Current()}");
+                }
+            }
+            else sb.AppendByte(c);
+            _at++;
+        }
+        fail Bad("Path ended with an open string.");
+    }
+
+    /// `/pattern/options`, with the options `i`, `m`, `s` and `x`.
+    private mut Regex Expression() fails JsonException
+    {
+        _at++;
+        int from = _at;
+        while (!Ended && _text[_at] != '/') _at += _text[_at] == '\\' ? 2 : 1;
+        if (Ended) fail Bad("Path ended with an open regex.");
+        view string pattern = _text.Slice(from, _at - from);
+        _at++;
+        var options = RegexOptions.None;
+        while (!Ended && (_text[_at] | 32) is >= 97 and <= 122)
+        {
+            switch ((char)_text[_at])
+            {
+                case 'i': options |= RegexOptions.IgnoreCase; break;
+                case 'm': options |= RegexOptions.Multiline; break;
+                case 's': options |= RegexOptions.Singleline; break;
+                case 'x': options |= RegexOptions.ExplicitCapture; break;
+                default: break;
+            }
+            _at++;
+        }
+        try { return Regex.Parse(pattern, options)?; } catch (RegexError e) { fail Bad($"Bad regular expression in path: {e}"); }
+    }
+}
