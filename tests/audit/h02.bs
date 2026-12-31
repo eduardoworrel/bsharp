@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+struct P<T> { public T X; public int N; } static P<T> Mk<T>() => new P<T> { N = 1 }; Console.WriteLine(Mk<C>().X.V);

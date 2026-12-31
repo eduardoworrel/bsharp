@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+interface IV { R Go<R>(); } class I : IV { static R D<R>() => default!; public R Go<R>() => D<R>(); } IV v = new I(); Console.WriteLine(v.Go<C>().V);

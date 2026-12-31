@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+abstract class A { public abstract R Go<R>(); } class I : A { public override R Go<R>() { R[] a = new R[1]; return System.Runtime.CompilerServices.Memory.Replace(mut a[0], default!); } } A v = new I(); Console.WriteLine(v.Go<C>().V);

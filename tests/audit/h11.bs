@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+struct P<T> { public T X; } static P<T> Mk<T>(T x) => new P<T> { X = x.Clone2() }; static class E2 { public static T Clone2<T>(this T x) => default!; } Console.WriteLine(Mk(new C()).X.V);

@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+struct P<T> { public T X; } class K<T> { public P<T> F = new P<T>(); } Console.WriteLine(new K<C>().F.X.V);

@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+static (T, int) Mk<T>() => default; Console.WriteLine(Mk<C>().Item1.V);

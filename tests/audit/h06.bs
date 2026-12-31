@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+record struct R<T>(T X); static R<T> Mk<T>() => new R<T>(); Console.WriteLine(Mk<C>().X.V);

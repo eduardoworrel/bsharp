@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+interface IV { R Go<R>() => default!; } class I : IV { } IV v = new I(); Console.WriteLine(v.Go<C>().V);

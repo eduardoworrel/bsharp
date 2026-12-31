@@ -1,0 +1,2 @@
+class C { public int V = 1; }
+struct P<T> { public T X; public int N; } static P<T> Mk<T>(move T x) => new P<T> { X = move x }; Console.WriteLine(Mk(new C()).X.V); static P<T> Z<T>() where T : struct => new P<T>(); Console.WriteLine(Z<int>().N); interface IV { R Go<R>(move R x); } class I : IV { public R Go<R>(move R x) => x; } IV v = new I(); Console.WriteLine(v.Go<C>(new C()).V);
