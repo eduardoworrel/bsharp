@@ -2,21 +2,6 @@ namespace Cinnabar;
 
 using System.Threading;
 
-/// Text under a key. `Expires` is when it ends, in Unix milliseconds, or 0 if it does not.
-public struct Text
-{
-    public byte[] Data;
-    public long Expires;
-    public Text(move byte[] data, long expires) { Data = move data; Expires = expires; }
-
-    /// Changes the contents in place when they have the same length, as counters and sessions often do.
-    public mut void Put(byte[] value)
-    {
-        if (Data.Length == value.Length) Bytes.Copy(value, 0, mut Data, 0, value.Length);
-        else Data = Bytes.Clone(value);
-    }
-}
-
 /// A list or a hash under a key: one of the two is there.
 public struct Item
 {
@@ -33,7 +18,7 @@ public enum Kind { None, Text, List, Hash }
 /// A key is in one of the two tables at most.
 public sealed class Shard
 {
-    public Dictionary<byte[], Text> Texts = new();
+    public TextTable Texts = new();
     public Dictionary<byte[], Item> Items = new();
     /// Some key may have a time to end. While none does, nobody looks at times.
     public bool HasTimes;
@@ -41,7 +26,7 @@ public sealed class Shard
 
     public Kind KindOf(byte[] key)
     {
-        if (Texts.ContainsKey(key)) return Kind.Text;
+        if (Texts.Contains(key)) return Kind.Text;
         if (Items.Count > 0 && Items.Get(key) is Some(var item)) return item.List != null ? Kind.List : Kind.Hash;
         return Kind.None;
     }
@@ -57,7 +42,8 @@ public sealed class Shard
     /// When the key ends; 0 if it does not, and -1 if there is no such key.
     public long Expires(byte[] key)
     {
-        if (Texts.Get(key) is Some(var text)) return text.Expires;
+        int at = Texts.Find(key);
+        if (at >= 0) return Texts.TimeAt(at);
         if (Items.Count > 0 && Items.Get(key) is Some(var item)) return item.Expires;
         return -1L;
     }
@@ -66,7 +52,8 @@ public sealed class Shard
     public mut void SetExpires(byte[] key, long at)
     {
         if (at > 0L) HasTimes = true;
-        if (Texts.ContainsKey(key)) Texts[key].Expires = at; else Items[key].Expires = at;
+        int place = Texts.Find(key);
+        if (place >= 0) Texts.SetTime(place, at); else Items[key].Expires = at;
     }
 
     public mut bool Remove(byte[] key) => Texts.Remove(key) || Items.Count > 0 && Items.Remove(key);
@@ -76,9 +63,7 @@ public sealed class Shard
     {
         if (Items.Count > 0) Items.Remove(key);
         if (expires > 0L) HasTimes = true;
-        ref var text = ref Texts.GetOrAddClone(key, new Text(new byte[0], 0L));
-        text.Put(value);
-        text.Expires = expires;
+        Texts.Set(key, value, expires);
     }
 
     /// Frees the keys whose time has passed.
@@ -86,7 +71,14 @@ public sealed class Shard
     {
         if (!HasTimes) return;
         bool left = false;
-        Texts.RemoveAll((key, text) => { if (text.Expires == 0L) return false; if (text.Expires <= now) return true; left = true; return false; });
+        // Removing a key moves others back, so the same place is looked at again.
+        for (int at = 0; at < Texts.Size; )
+        {
+            long time = Texts.IsUsed(at) ? Texts.TimeAt(at) : 0L;
+            if (time > 0L && time <= now) { int size = Texts.Size; Texts.RemoveAt(at); if (Texts.Size != size) at = 0; continue; }
+            if (time > 0L) left = true;
+            at++;
+        }
         Items.RemoveAll((key, item) => { if (item.Expires == 0L) return false; if (item.Expires <= now) return true; left = true; return false; });
         HasTimes = left;
     }

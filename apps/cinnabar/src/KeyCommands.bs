@@ -103,8 +103,13 @@ internal static class KeyCommands
     {
         var g = store.LockPart(part);
         if (only == Kind.None || only == Kind.Text)
-            foreach (var (key, text) in g.Value.Texts)
-                if ((text.Expires == 0L || text.Expires > now) && (all || Glob.Matches(pattern, key))) found.Add(Bytes.Clone(key));
+            for (int at = 0; at < g.Value.Texts.Size; at++)
+            {
+                if (!g.Value.Texts.IsUsed(at)) continue;
+                long time = g.Value.Texts.TimeAt(at);
+                var key = g.Value.Texts.KeyAt(at);
+                if ((time == 0L || time > now) && (all || Glob.Matches(pattern, key))) found.Add(Bytes.Clone(key));
+            }
         if (only == Kind.Text) return;
         foreach (var (key, item) in g.Value.Items)
         {
@@ -161,7 +166,8 @@ internal static class KeyCommands
     /// Runs alone, so taking the value from one part and putting it in the other is one step for everybody else.
     public static void Rename(Call c, bool onlyNew, mut Reply o)
     {
-        Option<Text> text = Option.None<Text>();
+        Option<byte[]> text = Option.None<byte[]>();
+        long expires = 0L;
         Option<Item> item = Option.None<Item>();
         {
             var g = c.Store.Lock(c[1]);
@@ -176,12 +182,13 @@ internal static class KeyCommands
         }
         {
             var g = c.Store.Lock(c[1]);
-            text = g.Value.Texts.Take(c[1]);
+            int at = g.Value.Texts.Find(c[1]);
+            if (at >= 0) { text = Option.Some(Bytes.Clone(g.Value.Texts.TextAt(at))); expires = g.Value.Texts.TimeAt(at); g.Value.Texts.RemoveAt(at); }
             item = g.Value.Items.Take(c[1]);
         }
         var to = c.Store.Lock(c[2]);
         to.Value.Remove(c[2]);
-        if (move text is Some(var t)) { if (t.Expires > 0L) to.Value.HasTimes = true; to.Value.Texts.Set(Bytes.Clone(c[2]), move t); }
+        if (text is Some(var t)) to.Value.SetText(c[2], t, expires);
         if (move item is Some(var i)) { if (i.Expires > 0L) to.Value.HasTimes = true; to.Value.Items.Set(Bytes.Clone(c[2]), move i); }
         if (onlyNew) o.Integer(1L); else o.Ok();
     }

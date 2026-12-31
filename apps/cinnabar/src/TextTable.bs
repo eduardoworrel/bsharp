@@ -1,0 +1,150 @@
+namespace Cinnabar;
+
+/// Keys and their texts. Key, text and end time are one block of bytes, as in the records of Garnet's store, and a place in the
+/// table holds that block next to part of the key's hash. So finding a key and reading its text touches two places in memory.
+///
+/// A record is: how many bytes the key has, in one byte or in four after `LongKey`; 8 bytes with the end time if `Timed`; key; text.
+public sealed class TextTable
+{
+    private struct Place
+    {
+        public byte[] Record;
+        public uint Tag;
+    }
+
+    private const byte Timed = 1;
+    private const byte LongKey = 2;
+
+    // Keys are at or after the place their tag points to, without gaps in between. An empty record marks a free place.
+    private Place[] _places = new Place[0];
+    private int _count;
+    public TextTable() { }
+
+    public int Count => _count;
+    /// Places to walk with `IsUsed`.
+    public int Size => _places.Length;
+    public bool IsUsed(int at) => _places[at].Record.Length > 0;
+
+    // ---- records ----
+
+    private static int KeyStart(byte[] r) => 1 + ((r[0] & LongKey) != 0 ? 4 : 1) + ((r[0] & Timed) != 0 ? 8 : 0);
+    private static int KeyLength(byte[] r) => (r[0] & LongKey) != 0 ? r[1] | r[2] << 8 | r[3] << 16 | r[4] << 24 : r[1];
+
+    private static byte[] Record(byte[] key, byte[] text, long expires)
+    {
+        bool isLong = key.Length > 255;
+        int start = 1 + (isLong ? 4 : 1) + (expires > 0L ? 8 : 0);
+        var r = new byte[start + key.Length + text.Length];
+        r[0] = (byte)((isLong ? (int)LongKey : 0) | (expires > 0L ? (int)Timed : 0));
+        if (isLong) for (int i = 0; i < 4; i++) r[1 + i] = (byte)(key.Length >> i * 8 & 255);
+        else r[1] = (byte)key.Length;
+        if (expires > 0L) SetTime(mut r, expires);
+        Bytes.Copy(key, 0, mut r, start, key.Length);
+        Bytes.Copy(text, 0, mut r, start + key.Length, text.Length);
+        return r;
+    }
+    private static void SetTime(mut byte[] r, long time)
+    {
+        int at = KeyStart(r) - 8;
+        for (int i = 0; i < 8; i++) r[at + i] = (byte)(time >> i * 8 & 255L);
+    }
+    private static long Time(byte[] r)
+    {
+        if ((r[0] & Timed) == 0) return 0L;
+        int at = KeyStart(r) - 8;
+        long time = 0L;
+        for (int i = 0; i < 8; i++) time |= (long)r[at + i] << i * 8;
+        return time;
+    }
+
+    public view byte[] KeyAt(int at) { var r = _places[at].Record; int from = KeyStart(r); return r[from..(from + KeyLength(r))]; }
+    public view byte[] TextAt(int at) { var r = _places[at].Record; return r[(KeyStart(r) + KeyLength(r))..r.Length]; }
+    /// When the key ends, or 0 if it does not.
+    public long TimeAt(int at) => Time(_places[at].Record);
+
+    // ---- places ----
+
+    private static uint TagOf(byte[] key) => (uint)(Structural.Hash(key) >> 32);
+    /// Spreads tags over any number of places, in order.
+    private static int Home(uint tag, int size) => (int)((ulong)tag * (ulong)size >> 32);
+
+    /// Where the key is, or -1. The place is good until the table changes.
+    public int Find(byte[] key) => Find(key, TagOf(key));
+    private int Find(byte[] key, uint tag)
+    {
+        int size = _places.Length;
+        if (size == 0) return -1;
+        for (int i = Home(tag, size); ; i = i + 1 == size ? 0 : i + 1)
+        {
+            if (_places[i].Record.Length == 0) return -1;
+            if (_places[i].Tag == tag && Bytes.Equal(KeyAt(i), key)) return i;
+        }
+    }
+    public bool Contains(byte[] key) => _count > 0 && Find(key) >= 0;
+
+    /// Stores a text over the old one, in its place if it has the same size.
+    public mut void Set(byte[] key, byte[] text, long expires)
+    {
+        uint tag = TagOf(key);
+        int at = Find(key, tag);
+        if (at < 0) { Insert(tag, Record(key, text, expires)); return; }
+        ref var r = ref _places[at].Record;
+        int from = KeyStart(r) + key.Length;
+        if (r.Length - from != text.Length || (r[0] & Timed) != 0 != expires > 0L) { r = Record(key, text, expires); return; }
+        if (expires > 0L) SetTime(mut r, expires);
+        Bytes.Copy(text, 0, mut r, from, text.Length);
+    }
+
+    public mut void SetTime(int at, long expires) { var r = Record(KeyAt(at), TextAt(at), expires); _places[at].Record = move r; }
+
+    private mut void Insert(uint tag, move byte[] record)
+    {
+        // At most seven eighths full. It grows by half, so that a large table wastes little.
+        if ((long)(_count + 1) * 8L > (long)_places.Length * 7L) Resize(Math.Max(4, _places.Length + _places.Length / 2));
+        Put(tag, move record);
+        _count++;
+    }
+    private mut void Put(uint tag, move byte[] record)
+    {
+        int size = _places.Length, i = Home(tag, size);
+        while (_places[i].Record.Length > 0) i = i + 1 == size ? 0 : i + 1;
+        _places[i].Record = move record;
+        _places[i].Tag = tag;
+    }
+    private mut void Resize(int size)
+    {
+        var old = System.Runtime.CompilerServices.Memory.Replace(mut _places, new Place[size]);
+        for (int i = 0; i < old.Length; i++)
+            if (old[i].Record.Length > 0) Put(old[i].Tag, System.Runtime.CompilerServices.Memory.Replace(mut old[i].Record, new byte[0]));
+    }
+
+    public mut bool Remove(byte[] key)
+    {
+        if (_count == 0) return false;
+        int at = Find(key);
+        if (at < 0) return false;
+        RemoveAt(at);
+        return true;
+    }
+    /// Frees a place and pulls back the keys that had been pushed past it.
+    public mut void RemoveAt(int at)
+    {
+        int size = _places.Length, hole = at;
+        _count--;
+        for (int i = hole; ; )
+        {
+            i = i + 1 == size ? 0 : i + 1;
+            if (_places[i].Record.Length == 0) break;
+            int home = Home(_places[i].Tag, size);
+            // It may move only if its home is not between the hole and where it is.
+            if ((i - home + size) % size < (i - hole + size) % size) continue;
+            var record = System.Runtime.CompilerServices.Memory.Replace(mut _places[i].Record, new byte[0]);
+            _places[hole].Record = move record;
+            _places[hole].Tag = _places[i].Tag;
+            hole = i;
+        }
+        _places[hole].Record = new byte[0];
+        if (_count == 0) _places = new Place[0];
+        else if (size > 64 && _count * 4 < size) Resize(size / 2);
+    }
+}

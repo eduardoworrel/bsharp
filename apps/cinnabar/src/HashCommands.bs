@@ -133,7 +133,7 @@ internal static class HashCommands
         if (!Make(mut g.Value, c, mut o)) return;
         ref var item = ref g.Value.Items[c[1]];
         if (item.Hash == null) return;
-        TextCommands.Store(mut item.Hash.GetOrAddClone(c[2], new byte[0]), value);
+        item.Hash.Set(Bytes.Clone(c[2]), Decimals.ToBytes(value));
         o.Integer(value);
     }
 
