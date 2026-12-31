@@ -73,8 +73,9 @@ public abstract class Selector
 {
     /// Starts telling when the connection has something to read. `key`, zero or more, says which one it is.
     public abstract mut void Add(Connection connection, long key) fails IoError;
-    /// Also tells when there is room to write, or stops telling. Ask only while something is waiting to go out.
-    public abstract mut void WatchWrites(Connection connection, long key, bool on) fails IoError;
+    /// Changes what to tell about: something to read, room to write, both or none.
+    /// Ask for room only while something is waiting to go out, because there almost always is.
+    public abstract mut void Watch(Connection connection, long key, bool reads, bool writes) fails IoError;
     public abstract mut void Remove(Connection connection) fails IoError;
     /// Waits until something can be done and puts it in `ready`, which is emptied first.
     /// `ready` is left empty when the time ran out or a `Waker` ended the wait.
@@ -229,15 +230,15 @@ internal sealed class HostSelector : Selector
     private long[] _found = new long[256];
     internal HostSelector(long handle) { _handle = new Shared<SelectorHandle>(new SelectorHandle(handle)); }
 
-    private void Watch(Connection connection, long key, int events) fails IoError
+    private void Set(Connection connection, long key, int events) fails IoError
     {
         if (key < 0L || key > long.MaxValue / 4L) Rt.Panic($"{key} cannot be the key of a connection");
         if (connection is HostConnection c) Sys.Check(NetNative.SelectorWatch(_handle.Value.Value, c.Socket, key, events), "watch", "")?;
         else fail new IoError(IoErrorKind.Unsupported, "watch", connection.Remote.ToString());
     }
-    public override mut void Add(Connection connection, long key) fails IoError => Watch(connection, key, 1)?;
-    public override mut void WatchWrites(Connection connection, long key, bool on) fails IoError => Watch(connection, key, on ? 3 : 1)?;
-    public override mut void Remove(Connection connection) fails IoError => Watch(connection, 0L, 0)?;
+    public override mut void Add(Connection connection, long key) fails IoError => Set(connection, key, 1)?;
+    public override mut void Watch(Connection connection, long key, bool reads, bool writes) fails IoError => Set(connection, key, (reads ? 1 : 0) | (writes ? 2 : 0))?;
+    public override mut void Remove(Connection connection) fails IoError => Set(connection, 0L, 0)?;
     public override mut void Wait(mut List<Ready> ready, TimeSpan? timeout = null) fails IoError
     {
         ready.Clear();

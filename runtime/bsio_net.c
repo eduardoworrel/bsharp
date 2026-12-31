@@ -359,7 +359,7 @@ typedef struct { int queue, wake; } selector;
 typedef struct epoll_event found_event;
 static int watch(selector* q, int fd, int64_t key, int32_t events) {
     struct epoll_event e = { .events = (events & WAIT_READ ? EPOLLIN : 0) | (events & WAIT_WRITE ? EPOLLOUT : 0), .data.u64 = (uint64_t)key };
-    if (!events) return epoll_ctl(q->queue, EPOLL_CTL_DEL, fd, &e);
+    if (!events) return epoll_ctl(q->queue, EPOLL_CTL_DEL, fd, &e) && errno != ENOENT ? -1 : 0;
     int r = epoll_ctl(q->queue, EPOLL_CTL_MOD, fd, &e);
     return r && errno == ENOENT ? epoll_ctl(q->queue, EPOLL_CTL_ADD, fd, &e) : r;
 }

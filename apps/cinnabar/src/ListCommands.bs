@@ -1,0 +1,220 @@
+namespace Cinnabar;
+
+/// Commands about lists. A list is a ring of texts, open at both ends, and a list without items does not exist.
+internal static class ListCommands
+{
+    /// True if the key holds a list. Otherwise sends the error, if it holds something else, and says so in `wrong`.
+    private static bool Has(mut Shard shard, byte[] key, long now, mut bool wrong, mut Reply o)
+    {
+        shard.Refresh(key, now);
+        var kind = shard.KindOf(key);
+        wrong = kind != Kind.List && kind != Kind.None;
+        if (wrong) o.Error(Say.WrongType);
+        return kind == Kind.List;
+    }
+
+    public static void Push(Call c, bool left, bool onlyExisting, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o))
+        {
+            if (wrong) return;
+            if (onlyExisting) { o.Integer(0L); return; }
+            g.Value.Items.Set(Bytes.Clone(c[1]), new Item(new Queue<byte[]>()));
+        }
+        ref var item = ref g.Value.Items[c[1]];
+        if (item.List == null) return;
+        for (int i = 2; i < c.Count; i++) if (left) item.List.EnqueueFirst(Bytes.Clone(c[i])); else item.List.Enqueue(Bytes.Clone(c[i]));
+        o.Integer((long)item.List.Count);
+    }
+
+    public static void Pop(Call c, bool left, mut Reply o)
+    {
+        long count = 1L;
+        if (c.Count > 3) { o.Error($"ERR wrong number of arguments for '{(left ? "lpop" : "rpop")}' command"); return; }
+        if (c.Count == 3 && (!c.Integer(2, mut count) || count < 0L)) { o.Error("ERR value is out of range, must be positive"); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) { if (c.Count == 3) o.NullArray(); else o.Null(); } return; }
+        bool empty = false;
+        {
+            ref var item = ref g.Value.Items[c[1]];
+            if (item.List == null) return;
+            int n = (int)Math.Min(count, (long)item.List.Count);
+            if (c.Count == 3) o.Array(n);
+            for (int i = 0; i < n; i++) if ((left ? item.List.Dequeue() : item.List.DequeueLast()) is Some(var value)) o.Bulk(value);
+            empty = item.List.Count == 0;
+        }
+        if (empty) g.Value.Items.Remove(c[1]);
+    }
+
+    public static void Length(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) o.Integer((long)(g.Value.Items[c[1]].List?.Count ?? 0));
+        else if (!wrong) o.Integer(0L);
+    }
+
+    /// Turns positions that may count from the end into a part of a list of `n` items: from `from` up to, not including, `end`.
+    private static void Clip(mut long from, mut long end, int n)
+    {
+        if (from < 0L) from = Math.Max(from + (long)n, 0L);
+        if (end < 0L) end = end + (long)n;
+        end = Math.Min(end, (long)n - 1L) + 1L;
+        if (from >= end) { from = 0L; end = 0L; }
+    }
+
+    public static void Range(Call c, mut Reply o)
+    {
+        long from = 0L, end = 0L;
+        if (!c.Integer(2, mut from) || !c.Integer(3, mut end)) { o.Error(Say.NotInteger); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Array(0); return; }
+        var list = g.Value.Items[c[1]].List;
+        if (list == null) return;
+        Clip(mut from, mut end, list.Count);
+        o.Array((int)(end - from));
+        for (int i = (int)from; i < (int)end; i++) o.Bulk(list[i]);
+    }
+
+    public static void Index(Call c, mut Reply o)
+    {
+        long at = 0L;
+        if (!c.Integer(2, mut at)) { o.Error(Say.NotInteger); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Null(); return; }
+        var list = g.Value.Items[c[1]].List;
+        if (list == null) return;
+        if (at < 0L) at += (long)list.Count;
+        if (at < 0L || at >= (long)list.Count) o.Null(); else o.Bulk(list[(int)at]);
+    }
+
+    public static void Set(Call c, mut Reply o)
+    {
+        long at = 0L;
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Error(Say.NoKey); return; }
+        if (!c.Integer(2, mut at)) { o.Error(Say.NotInteger); return; }
+        ref var item = ref g.Value.Items[c[1]];
+        if (item.List == null) return;
+        if (at < 0L) at += (long)item.List.Count;
+        if (at < 0L || at >= (long)item.List.Count) { o.Error("ERR index out of range"); return; }
+        item.List[(int)at] = Bytes.Clone(c[3]);
+        o.Ok();
+    }
+
+    public static void Insert(Call c, mut Reply o)
+    {
+        bool after = c.Is(2, "AFTER");
+        if (!after && !c.Is(2, "BEFORE")) { o.Error(Say.Syntax); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Integer(0L); return; }
+        ref var item = ref g.Value.Items[c[1]];
+        if (item.List == null) return;
+        int n = item.List.Count, at = 0;
+        while (at < n && !Bytes.Equal(item.List[at], c[3])) at++;
+        if (at == n) { o.Integer(-1L); return; }
+        if (after) at++;
+        // The ring has no middle to open: the items before the place are taken out and put back.
+        var before = new List<byte[]>(at);
+        for (int i = 0; i < at; i++) if (item.List.Dequeue() is Some(var x)) before.Add(move x);
+        item.List.EnqueueFirst(Bytes.Clone(c[4]));
+        while (before.Pop() is Some(var x)) item.List.EnqueueFirst(move x);
+        o.Integer((long)(n + 1));
+    }
+
+    public static void Remove(Call c, mut Reply o)
+    {
+        long count = 0L;
+        if (!c.Integer(2, mut count)) { o.Error(Say.NotInteger); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Integer(0L); return; }
+        bool empty = false;
+        {
+            ref var item = ref g.Value.Items[c[1]];
+            if (item.List == null) return;
+            long left = count == 0L ? long.MaxValue : count == long.MinValue ? long.MaxValue : Math.Abs(count);
+            long removed = 0L;
+            // Goes round the whole ring once, from the front or from the back, so the others keep their order.
+            for (int n = item.List.Count; n > 0; n--)
+            {
+                if ((count < 0L ? item.List.DequeueLast() : item.List.Dequeue()) is not Some(var x)) break;
+                if (removed < left && Bytes.Equal(x, c[3])) removed++;
+                else if (count < 0L) item.List.EnqueueFirst(move x);
+                else item.List.Enqueue(move x);
+            }
+            o.Integer(removed);
+            empty = item.List.Count == 0;
+        }
+        if (empty) g.Value.Items.Remove(c[1]);
+    }
+
+    public static void Trim(Call c, mut Reply o)
+    {
+        long from = 0L, end = 0L;
+        if (!c.Integer(2, mut from) || !c.Integer(3, mut end)) { o.Error(Say.NotInteger); return; }
+        var g = c.Store.Lock(c[1]);
+        bool wrong = false;
+        if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Ok(); return; }
+        bool empty = false;
+        {
+            ref var item = ref g.Value.Items[c[1]];
+            if (item.List == null) return;
+            Clip(mut from, mut end, item.List.Count);
+            for (int n = item.List.Count - (int)end; n > 0; n--) _ = item.List.DequeueLast();
+            for (int n = (int)from; n > 0; n--) _ = item.List.Dequeue();
+            empty = item.List.Count == 0;
+        }
+        if (empty) g.Value.Items.Remove(c[1]);
+        o.Ok();
+    }
+
+    /// Runs alone, so nobody sees the item in neither list.
+    public static void Move(Call c, mut Reply o)
+    {
+        bool fromLeft = false, toLeft = true;
+        if (c.Count == 5)
+        {
+            fromLeft = c.Is(3, "LEFT");
+            toLeft = c.Is(4, "LEFT");
+            if (!fromLeft && !c.Is(3, "RIGHT") || !toLeft && !c.Is(4, "RIGHT")) { o.Error(Say.Syntax); return; }
+        }
+        bool wrong = false, empty = false;
+        Option<byte[]> taken = Option.None<byte[]>();
+        {
+            var g = c.Store.Lock(c[1]);
+            if (!Has(mut g.Value, c[1], c.Now, mut wrong, mut o)) { if (!wrong) o.Null(); return; }
+        }
+        {
+            var g = c.Store.Lock(c[2]);
+            if (!Has(mut g.Value, c[2], c.Now, mut wrong, mut o))
+            {
+                if (wrong) return;
+                g.Value.Items.Set(Bytes.Clone(c[2]), new Item(new Queue<byte[]>()));
+            }
+        }
+        {
+            var g = c.Store.Lock(c[1]);
+            ref var item = ref g.Value.Items[c[1]];
+            if (item.List == null) return;
+            taken = fromLeft ? item.List.Dequeue() : item.List.DequeueLast();
+            empty = item.List.Count == 0;
+        }
+        if (move taken is Some(var value))
+        {
+            o.Bulk(value);
+            var g = c.Store.Lock(c[2]);
+            ref var item = ref g.Value.Items[c[2]];
+            if (item.List == null) return;
+            if (toLeft) item.List.EnqueueFirst(move value); else item.List.Enqueue(move value);
+        }
+        if (empty && !Bytes.Equal(c[1], c[2])) { var g = c.Store.Lock(c[1]); g.Value.Items.Remove(c[1]); }
+    }
+}

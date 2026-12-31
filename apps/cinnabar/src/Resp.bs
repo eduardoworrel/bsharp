@@ -1,0 +1,250 @@
+namespace Cinnabar;
+
+using System.IO;
+using System.Text;
+
+/// Where one word of a command is, inside the bytes that arrived.
+public readonly struct Word
+{
+    public readonly int At;
+    public readonly int Length;
+    public Word(int at, int length) { At = at; Length = length; }
+}
+
+/// What became of the bytes given to `Resp.Read`.
+public enum Reading { Command, Incomplete, Broken }
+
+/// The protocol of Redis, as a server reads it. Nothing is copied: a command is a list of places in the input.
+public static class Resp
+{
+    public const int LongestWord = 512 * 1024 * 1024;
+    private const int LongestLine = 65536;
+
+    // What `Number` gives besides numbers.
+    private const long Unfinished = -2L;
+    private const long Invalid = -3L;
+
+    /// The number up to the next line end; `at` goes past it.
+    private static long Number(byte[] data, mut int at, int end)
+    {
+        int i = at;
+        long value = 0L;
+        while (i < end)
+        {
+            byte c = data[i];
+            if (c >= 48 && c <= 57) { if (i - at > 9) return Invalid; value = value * 10L + (long)(c - 48); }
+            else if (c == 13)
+            {
+                if (i + 1 >= end) return Unfinished;
+                if (data[i + 1] != 10 || i == at) return Invalid;
+                at = i + 2;
+                return value;
+            }
+            // Clients send a negative count for an empty command.
+            else if (c == 45 && i == at && i + 1 < end && data[i + 1] == 49) { i += 2; value = -1L; if (i < end && data[i] != 13) return Invalid; continue; }
+            else if (c == 45 && i == at && i + 1 >= end) return Unfinished;
+            else return Invalid;
+            i++;
+        }
+        return Unfinished;
+    }
+
+    /// Reads one command from `at` on, which then goes past it, and leaves its words in `words`; an empty command has none.
+    /// When part of it is missing, `need` says how much input there must be before it is worth trying again.
+    public static Reading Read(byte[] data, mut int at, int end, mut List<Word> words, mut int need, mut string error)
+    {
+        words.Clear();
+        need = 0;
+        if (at >= end) return Reading.Incomplete;
+        if (data[at] != 42) return ReadLine(data, mut at, end, mut words, mut error);
+        int i = at + 1;
+        long count = Number(data, mut i, end);
+        if (count == Unfinished) return Reading.Incomplete;
+        if (count == Invalid || count > (long)int.MaxValue) { error = "Protocol error: invalid multibulk length"; return Reading.Broken; }
+        for (long k = 0L; k < count; k++)
+        {
+            if (i >= end) return Reading.Incomplete;
+            if (data[i] != 36) { error = $"Protocol error: expected '$', got '{(char)data[i]}'"; return Reading.Broken; }
+            i++;
+            long length = Number(data, mut i, end);
+            if (length == Unfinished) return Reading.Incomplete;
+            if (length < 0L || length > (long)LongestWord) { error = "Protocol error: invalid bulk length"; return Reading.Broken; }
+            int n = (int)length;
+            if (end - i < n + 2)
+            {
+                need = (int)Math.Min((long)i + length + 2L, (long)int.MaxValue);
+                return Reading.Incomplete;
+            }
+            words.Add(new Word(i, n));
+            i += n + 2;
+        }
+        at = i;
+        return Reading.Command;
+    }
+
+    /// A command typed by a person: words between spaces, up to the end of the line.
+    private static Reading ReadLine(byte[] data, mut int at, int end, mut List<Word> words, mut string error)
+    {
+        int stop = at;
+        while (stop < end && data[stop] != 10) stop++;
+        if (stop == end)
+        {
+            if (end - at <= LongestLine) return Reading.Incomplete;
+            error = "Protocol error: too big inline request";
+            return Reading.Broken;
+        }
+        int i = at;
+        while (true)
+        {
+            while (i < stop && data[i] <= 32) i++;
+            if (i == stop) break;
+            // Words may be in quotes, without escapes inside.
+            byte quote = data[i];
+            if (quote == 34 || quote == 39)
+            {
+                int from = i + 1;
+                i = from;
+                while (i < stop && data[i] != quote) i++;
+                if (i == stop || i + 1 < stop && data[i + 1] > 32) { error = "Protocol error: unbalanced quotes in request"; return Reading.Broken; }
+                words.Add(new Word(from, i - from));
+                i++;
+                continue;
+            }
+            int start = i;
+            while (i < stop && data[i] > 32) i++;
+            words.Add(new Word(start, i - start));
+        }
+        at = stop + 1;
+        return Reading.Command;
+    }
+}
+
+/// Answers on their way out, in version 2 or 3 of the protocol.
+public sealed class Reply
+{
+    private byte[] _data = new byte[16384];
+    private int _length;
+    /// 2 or 3, as the client chose with HELLO.
+    public int Version = 2;
+    public Reply() { }
+
+    public int Length => _length;
+    public ref byte[] Data => ref _data;
+    /// Empties it, and gives back the memory of an unusually long answer.
+    public mut void Clear() { _length = 0; if (_data.Length > 1048576) _data = new byte[16384]; }
+
+    private mut void Reserve(int count)
+    {
+        if (_data.Length - _length >= count) return;
+        long size = Math.Min(Math.Max((long)_data.Length * 2L, (long)_length + (long)count), (long)int.MaxValue - 64L);
+        var bigger = new byte[(int)size];
+        Bytes.Copy(_data, 0, mut bigger, 0, _length);
+        _data = move bigger;
+    }
+
+    /// Bytes that are protocol already.
+    public mut void Raw(byte[] bytes)
+    {
+        Reserve(bytes.Length);
+        Bytes.Copy(bytes, 0, mut _data, _length, bytes.Length);
+        _length += bytes.Length;
+    }
+
+    private mut void Line(byte kind, long value)
+    {
+        Reserve(24);
+        _data[_length] = kind;
+        int n = Decimals.Write(value, mut _data, _length + 1);
+        _length += n + 1;
+        _data[_length] = 13;
+        _data[_length + 1] = 10;
+        _length += 2;
+    }
+
+    public mut void Ok() => Raw("+OK\r\n"u8);
+    public mut void Null() => Raw(Version == 3 ? "_\r\n"u8 : "$-1\r\n"u8);
+    public mut void NullArray() => Raw(Version == 3 ? "_\r\n"u8 : "*-1\r\n"u8);
+    public mut void Integer(long value) => Line(58, value);
+    public mut void Flag(bool value) => Raw(value ? ":1\r\n"u8 : ":0\r\n"u8);
+    /// Starts an array of `count` answers.
+    public mut void Array(int count) => Line(42, (long)count);
+    /// Starts a map of `count` pairs, which version 2 sees as an array.
+    public mut void Map(int count) => Line(Version == 3 ? (byte)37 : (byte)42, Version == 3 ? (long)count : (long)count * 2L);
+    /// Starts something the client did not ask for.
+    public mut void Push(int count) => Line(Version == 3 ? (byte)62 : (byte)42, (long)count);
+
+    public mut void Bulk(byte[] value)
+    {
+        Reserve(value.Length + 32);
+        Line(36, (long)value.Length);
+        Bytes.Copy(value, 0, mut _data, _length, value.Length);
+        _length += value.Length;
+        _data[_length] = 13;
+        _data[_length + 1] = 10;
+        _length += 2;
+    }
+    public mut void Bulk(string value) => Bulk(Utf8.View(value));
+    /// A long text, which version 3 tells apart from data.
+    public mut void Verbatim(string value)
+    {
+        if (Version != 3) { Bulk(value); return; }
+        Line(61, (long)value.Length + 4L);
+        Raw("txt:"u8);
+        Raw(Utf8.View(value));
+        Raw("\r\n"u8);
+    }
+    public mut void Simple(string value) { Raw("+"u8); Raw(Utf8.View(value)); Raw("\r\n"u8); }
+    /// `message` starts with its kind, as in "ERR syntax error". Line ends inside become spaces.
+    public mut void Error(string message)
+    {
+        Raw("-"u8);
+        int from = _length;
+        Raw(Utf8.View(message));
+        for (int i = from; i < _length; i++) if (_data[i] == 13 || _data[i] == 10) _data[i] = 32;
+        Raw("\r\n"u8);
+    }
+}
+
+/// Whole numbers as text.
+public static class Decimals
+{
+    /// Writes a number from `at` on and returns how many bytes it took; there must be room for 20.
+    public static int Write(long value, mut byte[] to, int at)
+    {
+        ulong rest = value < 0L ? unchecked(0UL - (ulong)value) : (ulong)value;
+        int start = at;
+        if (value < 0L) { to[at] = 45; start++; }
+        int digits = 1;
+        for (ulong r = rest; r >= 10UL; r /= 10UL) digits++;
+        for (int i = start + digits - 1; i >= start; i--) { to[i] = (byte)(48UL + rest % 10UL); rest /= 10UL; }
+        return start + digits - at;
+    }
+
+    public static byte[] ToBytes(long value)
+    {
+        var room = new byte[20];
+        int n = Write(value, mut room, 0);
+        return Bytes.Slice(room, 0, n);
+    }
+
+    /// Reads a number written the only way `Write` writes it: no spaces, no plus, no zeros in front.
+    public static bool Read(byte[] text, mut long value)
+    {
+        int n = text.Length;
+        if (n == 0 || n > 20) return false;
+        if (n == 1 && text[0] == 48) { value = 0L; return true; }
+        bool negative = text[0] == 45;
+        int i = negative ? 1 : 0;
+        if (i == n || text[i] < 49 || text[i] > 57) return false;
+        ulong sum = 0UL;
+        for (; i < n; i++)
+        {
+            int d = (int)text[i] - 48;
+            if (d < 0 || d > 9 || sum > (18446744073709551615UL - (ulong)d) / 10UL) return false;
+            sum = sum * 10UL + (ulong)d;
+        }
+        if (sum > (negative ? 9223372036854775808UL : 9223372036854775807UL)) return false;
+        value = unchecked(negative ? (long)(0UL - sum) : (long)sum);
+        return true;
+    }
+}

@@ -1,0 +1,120 @@
+namespace Cinnabar;
+
+using System.Threading;
+
+/// Text under a key. `Expires` is when it ends, in Unix milliseconds, or 0 if it does not.
+public struct Text
+{
+    public byte[] Data;
+    public long Expires;
+    public Text(move byte[] data, long expires) { Data = move data; Expires = expires; }
+
+    /// Changes the contents in place when they have the same length, as counters and sessions often do.
+    public mut void Put(byte[] value)
+    {
+        if (Data.Length == value.Length) Bytes.Copy(value, 0, mut Data, 0, value.Length);
+        else Data = Bytes.Clone(value);
+    }
+}
+
+/// A list or a hash under a key: one of the two is there.
+public struct Item
+{
+    public Queue<byte[]>? List;
+    public Dictionary<byte[], byte[]>? Hash;
+    public long Expires;
+    public Item(move Queue<byte[]> list) { List = move list; }
+    public Item(move Dictionary<byte[], byte[]> hash) { Hash = move hash; }
+}
+
+public enum Kind { None, Text, List, Hash }
+
+/// Part of the keys. Texts are apart from lists and hashes, as in Garnet, because most keys hold text and that keeps them small.
+/// A key is in one of the two tables at most.
+public sealed class Shard
+{
+    public Dictionary<byte[], Text> Texts = new();
+    public Dictionary<byte[], Item> Items = new();
+    /// Some key may have a time to end. While none does, nobody looks at times.
+    public bool HasTimes;
+    public Shard() { }
+
+    public Kind KindOf(byte[] key)
+    {
+        if (Texts.ContainsKey(key)) return Kind.Text;
+        if (Items.Count > 0 && Items.Get(key) is Some(var item)) return item.List != null ? Kind.List : Kind.Hash;
+        return Kind.None;
+    }
+
+    /// Removes the key if its time has passed. What comes after it sees only keys that live.
+    public mut void Refresh(byte[] key, long now)
+    {
+        if (!HasTimes) return;
+        long at = Expires(key);
+        if (at > 0L && at <= now) Remove(key);
+    }
+
+    /// When the key ends; 0 if it does not, and -1 if there is no such key.
+    public long Expires(byte[] key)
+    {
+        if (Texts.Get(key) is Some(var text)) return text.Expires;
+        if (Items.Count > 0 && Items.Get(key) is Some(var item)) return item.Expires;
+        return -1L;
+    }
+
+    /// The key must exist.
+    public mut void SetExpires(byte[] key, long at)
+    {
+        if (at > 0L) HasTimes = true;
+        if (Texts.ContainsKey(key)) Texts[key].Expires = at; else Items[key].Expires = at;
+    }
+
+    public mut bool Remove(byte[] key) => Texts.Remove(key) || Items.Count > 0 && Items.Remove(key);
+
+    /// Stores text over whatever was there.
+    public mut void SetText(byte[] key, byte[] value, long expires)
+    {
+        if (Items.Count > 0) Items.Remove(key);
+        if (expires > 0L) HasTimes = true;
+        ref var text = ref Texts.GetOrAddClone(key, new Text(new byte[0], 0L));
+        text.Put(value);
+        text.Expires = expires;
+    }
+
+    /// Frees the keys whose time has passed.
+    public mut void Sweep(long now)
+    {
+        if (!HasTimes) return;
+        bool left = false;
+        Texts.RemoveAll((key, text) => { if (text.Expires == 0L) return false; if (text.Expires <= now) return true; left = true; return false; });
+        Items.RemoveAll((key, item) => { if (item.Expires == 0L) return false; if (item.Expires <= now) return true; left = true; return false; });
+        HasTimes = left;
+    }
+
+    public mut void Clear() { Texts = new(); Items = new(); HasTimes = false; }
+}
+
+/// Every key, shared by all workers. Each part has its own lock, held for one command, so that workers rarely meet.
+[Shareable]
+public sealed class Store
+{
+    public const int Parts = 1024;
+    private readonly Mutex<Shard>[] _shards;
+
+    public Store() { _shards = Enumerable.Range(0, Parts).Select(i => new Mutex<Shard>(new Shard())).ToArray(); }
+
+    /// The part a key is in. Its table uses the hash as it is, so the choice of the part mixes it first.
+    public static int PartOf(byte[] key) => (int)(unchecked(Structural.Hash(key) * 0x9E3779B97F4A7C15UL) >> 54);
+
+    public MutexGuard<Shard> Lock(byte[] key) => _shards[PartOf(key)].Lock();
+    public MutexGuard<Shard> LockPart(int part) => _shards[part].Lock();
+
+    public long Count()
+    {
+        long sum = 0L;
+        for (int i = 0; i < Parts; i++) { var g = LockPart(i); sum += (long)g.Value.Texts.Count + (long)g.Value.Items.Count; }
+        return sum;
+    }
+    public void Clear() { for (int i = 0; i < Parts; i++) { var g = LockPart(i); g.Value.Clear(); } }
+    public void Sweep(int part, long now) { var g = LockPart(part); g.Value.Sweep(now); }
+}

@@ -1,0 +1,293 @@
+namespace Cinnabar;
+
+using System.Text;
+
+/// Commands about text and numbers.
+internal static class TextCommands
+{
+    private const int Longest = Resp.LongestWord;
+
+    public static void Get(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        if (g.Value.Texts.Get(c[1]) is Some(var text) && (text.Expires == 0L || text.Expires > c.Now)) o.Bulk(text.Data);
+        else Absent(g.Value, c, mut o);
+    }
+    /// Answers for a key that holds no text.
+    private static void Absent(Shard shard, Call c, mut Reply o)
+    {
+        if (shard.Items.Count > 0 && shard.Items.Get(c[1]) is Some(var item) && (item.Expires == 0L || item.Expires > c.Now)) o.Error(Say.WrongType);
+        else o.Null();
+    }
+
+    /// The text under the key, or nothing; false, with the error sent, if the key holds something else.
+    private static bool Old(Shard shard, Call c, mut Reply o)
+    {
+        if (shard.Texts.Get(c[1]) is Some(var text)) { o.Bulk(text.Data); return true; }
+        bool other = shard.Items.Count > 0 && shard.Items.ContainsKey(c[1]);
+        if (other) o.Error(Say.WrongType); else o.Null();
+        return !other;
+    }
+
+    public static void Set(Call c, mut Reply o)
+    {
+        if (c.Count == 3)
+        {
+            var quick = c.Store.Lock(c[1]);
+            quick.Value.SetText(c[1], c[2], 0L);
+            o.Ok();
+            return;
+        }
+        bool nx = false, xx = false, keep = false, get = false;
+        long at = 0L;
+        for (int i = 3; i < c.Count; i++)
+        {
+            if (c.Is(i, "NX") && !xx) nx = true;
+            else if (c.Is(i, "XX") && !nx) xx = true;
+            else if (c.Is(i, "GET")) get = true;
+            else if (c.Is(i, "KEEPTTL") && at == 0L) keep = true;
+            else if (i + 1 < c.Count && at == 0L && !keep && IsTime(c, i)) { if (!Time(c, i, "set", mut at, mut o)) return; i++; }
+            else { o.Error(Say.Syntax); return; }
+        }
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        long old = g.Value.Expires(c[1]);
+        bool refused = nx && old >= 0L || xx && old < 0L;
+        if (get) { if (!Old(g.Value, c, mut o)) return; }
+        else if (refused) o.Null();
+        else o.Ok();
+        if (!refused) g.Value.SetText(c[1], c[2], keep ? Math.Max(old, 0L) : at);
+    }
+
+    private static bool IsTime(Call c, int i) => c.Is(i, "EX") || c.Is(i, "PX") || c.Is(i, "EXAT") || c.Is(i, "PXAT");
+    /// Reads `EX 10` and the like into a moment. False, with the error sent, if it cannot be.
+    private static bool Time(Call c, int i, string name, mut long at, mut Reply o)
+    {
+        long amount = 0L;
+        if (!c.Integer(i + 1, mut amount)) { o.Error(Say.NotInteger); return false; }
+        if (amount <= 0L || !KeyCommands.Moment(amount, c.Is(i, "EX") || c.Is(i, "EXAT"), c[i].Length == 4, c.Now, mut at))
+        {
+            o.Error($"ERR invalid expire time in '{name}' command");
+            return false;
+        }
+        return true;
+    }
+
+    public static void SetNx(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        bool free = g.Value.KindOf(c[1]) == Kind.None;
+        if (free) g.Value.SetText(c[1], c[2], 0L);
+        o.Flag(free);
+    }
+
+    public static void SetEx(Call c, string name, bool seconds, mut Reply o)
+    {
+        long amount = 0L, at = 0L;
+        if (!c.Integer(2, mut amount)) { o.Error(Say.NotInteger); return; }
+        if (amount <= 0L || !KeyCommands.Moment(amount, seconds, false, c.Now, mut at)) { o.Error($"ERR invalid expire time in '{name}' command"); return; }
+        var g = c.Store.Lock(c[1]);
+        g.Value.SetText(c[1], c[3], at);
+        o.Ok();
+    }
+
+    public static void GetSet(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        if (Old(g.Value, c, mut o)) g.Value.SetText(c[1], c[2], 0L);
+    }
+
+    public static void GetDel(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        if (Old(g.Value, c, mut o)) g.Value.Texts.Remove(c[1]);
+    }
+
+    public static void GetEx(Call c, mut Reply o)
+    {
+        long at = 0L;
+        bool persist = c.Count == 3 && c.Is(2, "PERSIST");
+        if (c.Count == 4 && IsTime(c, 2)) { if (!Time(c, 2, "getex", mut at, mut o)) return; }
+        else if (c.Count > 2 && !persist) { o.Error(Say.Syntax); return; }
+        var g = c.Store.Lock(c[1]);
+        g.Value.Refresh(c[1], c.Now);
+        if (!Old(g.Value, c, mut o) || !g.Value.Texts.ContainsKey(c[1])) return;
+        if (persist) g.Value.SetExpires(c[1], 0L);
+        else if (at > 0L) { if (at <= c.Now) g.Value.Remove(c[1]); else g.Value.SetExpires(c[1], at); }
+    }
+
+    public static void MGet(Call c, mut Reply o)
+    {
+        o.Array(c.Count - 1);
+        for (int i = 1; i < c.Count; i++)
+        {
+            var g = c.Store.Lock(c[i]);
+            if (g.Value.Texts.Get(c[i]) is Some(var text) && (text.Expires == 0L || text.Expires > c.Now)) o.Bulk(text.Data);
+            else o.Null();
+        }
+    }
+
+    /// Each pair is stored on its own, as in Garnet: another client may see some of them before the rest. MSETNX runs alone.
+    public static void MSet(Call c, bool onlyNew, mut Reply o)
+    {
+        if (c.Count % 2 == 0) { o.Error($"ERR wrong number of arguments for '{(onlyNew ? "msetnx" : "mset")}' command"); return; }
+        if (onlyNew)
+            for (int i = 1; i < c.Count; i += 2)
+            {
+                var g = c.Store.Lock(c[i]);
+                g.Value.Refresh(c[i], c.Now);
+                if (g.Value.KindOf(c[i]) != Kind.None) { o.Integer(0L); return; }
+            }
+        for (int i = 1; i < c.Count; i += 2) { var g = c.Store.Lock(c[i]); g.Value.SetText(c[i], c[i + 1], 0L); }
+        if (onlyNew) o.Integer(1L); else o.Ok();
+    }
+
+    /// Makes sure the key can hold text; false, with the error sent, if it holds something else.
+    private static bool CanChange(mut Shard shard, Call c, mut Reply o)
+    {
+        shard.Refresh(c[1], c.Now);
+        if (shard.Items.Count == 0 || !shard.Items.ContainsKey(c[1])) return true;
+        o.Error(Say.WrongType);
+        return false;
+    }
+
+    public static void Append(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        if (!CanChange(mut g.Value, c, mut o)) return;
+        ref var text = ref g.Value.Texts.GetOrAddClone(c[1], new Text(new byte[0], 0L));
+        if ((long)text.Data.Length + (long)c[2].Length > (long)Longest) { o.Error("ERR string exceeds maximum allowed size (proto-max-bulk-len)"); return; }
+        text.Data = Bytes.Concat(text.Data, c[2]);
+        o.Integer((long)text.Data.Length);
+    }
+
+    public static void StrLen(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        if (!CanChange(mut g.Value, c, mut o)) return;
+        o.Integer(g.Value.Texts.Get(c[1]) is Some(var text) ? (long)text.Data.Length : 0L);
+    }
+
+    public static void GetRange(Call c, mut Reply o)
+    {
+        long from = 0L, to = 0L;
+        if (!c.Integer(2, mut from) || !c.Integer(3, mut to)) { o.Error(Say.NotInteger); return; }
+        var g = c.Store.Lock(c[1]);
+        if (!CanChange(mut g.Value, c, mut o)) return;
+        if (g.Value.Texts.Get(c[1]) is not Some(var text)) { o.Bulk(""u8); return; }
+        long n = (long)text.Data.Length;
+        if (from < 0L && to < 0L && from > to) { o.Bulk(""u8); return; }
+        if (from < 0L) from = Math.Max(from + n, 0L);
+        if (to < 0L) to = Math.Max(to + n, 0L);
+        to = Math.Min(to, n - 1L);
+        if (from > to) o.Bulk(""u8); else o.Bulk(text.Data[(int)from..(int)(to + 1L)]);
+    }
+
+    public static void SetRange(Call c, mut Reply o)
+    {
+        long at = 0L;
+        if (!c.Integer(2, mut at)) { o.Error(Say.NotInteger); return; }
+        if (at < 0L) { o.Error("ERR offset is out of range"); return; }
+        var part = c[3];
+        var g = c.Store.Lock(c[1]);
+        if (!CanChange(mut g.Value, c, mut o)) return;
+        if (part.Length == 0) { o.Integer(g.Value.Texts.Get(c[1]) is Some(var kept) ? (long)kept.Data.Length : 0L); return; }
+        if (at > (long)Longest || at + (long)part.Length > (long)Longest) { o.Error("ERR string exceeds maximum allowed size (proto-max-bulk-len)"); return; }
+        ref var text = ref g.Value.Texts.GetOrAddClone(c[1], new Text(new byte[0], 0L));
+        int end = (int)at + part.Length;
+        if (end > text.Data.Length)
+        {
+            var bigger = new byte[end];
+            Bytes.Copy(text.Data, 0, mut bigger, 0, text.Data.Length);
+            text.Data = move bigger;
+        }
+        Bytes.Copy(part, 0, mut text.Data, (int)at, part.Length);
+        o.Integer((long)text.Data.Length);
+    }
+
+    /// The sum, or false if it does not fit.
+    internal static bool Add(long a, long b, mut long sum)
+    {
+        if (b > 0L ? a > long.MaxValue - b : a < long.MinValue - b) return false;
+        sum = a + b;
+        return true;
+    }
+
+    public static void Increment(Call c, long by, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        if (!CanChange(mut g.Value, c, mut o)) return;
+        // No text ends in the past: a key that was not there starts with that mark.
+        ref var text = ref g.Value.Texts.GetOrAddClone(c[1], new Text(new byte[0], -1L));
+        long value = 0L;
+        if (text.Expires < 0L) text.Expires = 0L;
+        else if (!Decimals.Read(text.Data, mut value)) { o.Error(Say.NotInteger); return; }
+        if (!Add(value, by, mut value)) { o.Error(Say.Overflow); return; }
+        Store(mut text.Data, value);
+        o.Integer(value);
+    }
+    /// Writes a number over text, in the same place if it has as many digits.
+    internal static void Store(mut byte[] data, long value)
+    {
+        if (data.Length == 20) { data = Decimals.ToBytes(value); return; }
+        long old = value;
+        int digits = value < 0L ? 2 : 1;
+        for (old /= 10L; old != 0L; old /= 10L) digits++;
+        if (digits != data.Length) data = new byte[digits];
+        if (digits == 20) { data = Decimals.ToBytes(value); return; }
+        Decimals.Write(value, mut data, 0);
+    }
+
+    public static void IncrementBy(Call c, bool down, mut Reply o)
+    {
+        long by = 0L;
+        if (!c.Integer(2, mut by)) { o.Error(Say.NotInteger); return; }
+        if (down && by == long.MinValue) { o.Error("ERR decrement would overflow"); return; }
+        Increment(c, down ? -by : by, mut o);
+    }
+
+    /// Adds numbers with a point. Decimal, where 0.1 + 0.2 is 0.3, if both fit in it, and binary otherwise.
+    internal static Option<string> AddFloat(byte[] a, byte[] b)
+    {
+        string x = Utf8.GetString(a), y = Utf8.GetString(b);
+        if (Plain(a) && Plain(b) && decimal.Parse(x) is { IsOk: true } p && decimal.Parse(y) is { IsOk: true } q) return Option.Some($"{decimal.Normalize(p.Value + q.Value)}");
+        double sum = (double.Parse(x) ?? 0.0) + (double.Parse(y) ?? 0.0);
+        if (double.IsNaN(sum) || double.IsInfinity(sum)) return Option.None<string>();
+        return Option.Some($"{sum}");
+    }
+    /// Few enough digits for the sum to fit in a decimal, and no exponent.
+    private static bool Plain(byte[] text)
+    {
+        if (text.Length > 18) return false;
+        for (int i = 0; i < text.Length; i++) if (text[i] != 46 && text[i] != 45 && (text[i] < 48 || text[i] > 57)) return false;
+        return true;
+    }
+    internal static bool IsFloat(byte[] text)
+    {
+        if (text.Length == 0 || text[0] <= 32 || text[text.Length - 1] <= 32 || !Utf8.IsValid(text)) return false;
+        return double.Parse(Utf8.GetString(text)) is { IsOk: true } v && !double.IsNaN(v.Value);
+    }
+
+    public static void IncrementByFloat(Call c, mut Reply o)
+    {
+        var g = c.Store.Lock(c[1]);
+        if (!CanChange(mut g.Value, c, mut o)) return;
+        if (!IsFloat(c[2])) { o.Error(Say.NotFloat); return; }
+        var zero = Utf8.GetBytes("0");
+        long expires = 0L;
+        Option<string> sum = Option.None<string>();
+        if (g.Value.Texts.Get(c[1]) is Some(var text))
+        {
+            if (!IsFloat(text.Data)) { o.Error(Say.NotFloat); return; }
+            expires = text.Expires;
+            sum = AddFloat(text.Data, c[2]);
+        }
+        else sum = AddFloat(zero, c[2]);
+        if (move sum is not Some(var value)) { o.Error("ERR increment would produce NaN or Infinity"); return; }
+        g.Value.SetText(c[1], Utf8.View(value), expires);
+        o.Bulk(value);
+    }
+}

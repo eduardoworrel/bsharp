@@ -1,0 +1,134 @@
+namespace Cinnabar;
+
+using System.Text;
+
+/// The commands that Cinnabar knows.
+public enum Op
+{
+    Unknown,
+    // Keys
+    Del, Exists, Expire, ExpireAt, ExpireTime, Keys, Persist, PExpire, PExpireAt, PExpireTime, PTtl, Rename, RenameNx, Scan, Touch, Ttl, Type,
+    // Text
+    Append, Decr, DecrBy, Get, GetDel, GetEx, GetRange, GetSet, Incr, IncrBy, IncrByFloat, MGet, MSet, MSetNx, PSetEx, Set, SetEx, SetNx, SetRange, StrLen,
+    // Lists
+    LIndex, LInsert, LLen, LMove, LPop, LPush, LPushX, LRange, LRem, LSet, LTrim, RPop, RPopLPush, RPush, RPushX,
+    // Hashes
+    HDel, HExists, HGet, HGetAll, HIncrBy, HIncrByFloat, HKeys, HLen, HMGet, HMSet, HScan, HSet, HSetNx, HStrLen, HVals,
+    // Messages
+    PSubscribe, Publish, PubSub, PUnsubscribe, Subscribe, Unsubscribe,
+    // Transactions
+    Discard, Exec, Multi,
+    // Connection and server
+    Client, Command, Config, DbSize, Echo, FlushAll, FlushDb, Hello, Info, Ping, Quit, Reset, Select, Time,
+}
+
+/// The name of a command in upper case, packed in two numbers so that finding it needs no text. Garnet does the same.
+public record struct Name(ulong First, ulong Second)
+{
+    public static Name Of(byte[] word)
+    {
+        if (word.Length > 16) return new Name(0UL, 0UL);
+        ulong a = 0UL, b = 0UL;
+        for (int i = 0; i < word.Length; i++)
+        {
+            byte c = word[i];
+            if (c >= 97 && c <= 122) c -= 32;
+            if (i < 8) a |= (ulong)c << i * 8; else b |= (ulong)c << (i - 8) * 8;
+        }
+        return new Name(a, b);
+    }
+}
+
+/// `Words` counts the name too; a negative one is the least there can be. A command that runs `Alone` touches several keys at once.
+public readonly struct Spec
+{
+    public readonly Op Op;
+    public readonly int Words;
+    public readonly bool Alone;
+    public Spec(Op op, int words, bool alone) { Op = op; Words = words; Alone = alone; }
+    public bool Accepts(int words) => Words >= 0 ? words == Words : words >= -Words;
+}
+
+/// Finds commands by name. Remembers the last one, because pipelines repeat it.
+public sealed class CommandTable
+{
+    private readonly Dictionary<Name, Spec> _all = new();
+    private Name _lastName;
+    private Spec _last;
+
+    public CommandTable()
+    {
+        Add("DEL", Op.Del, -2); Add("UNLINK", Op.Del, -2); Add("EXISTS", Op.Exists, -2); Add("TOUCH", Op.Touch, -2);
+        Add("EXPIRE", Op.Expire, -3); Add("PEXPIRE", Op.PExpire, -3); Add("EXPIREAT", Op.ExpireAt, -3); Add("PEXPIREAT", Op.PExpireAt, -3);
+        Add("TTL", Op.Ttl, 2); Add("PTTL", Op.PTtl, 2); Add("EXPIRETIME", Op.ExpireTime, 2); Add("PEXPIRETIME", Op.PExpireTime, 2);
+        Add("PERSIST", Op.Persist, 2); Add("TYPE", Op.Type, 2); Add("KEYS", Op.Keys, 2); Add("SCAN", Op.Scan, -2);
+        Add("RENAME", Op.Rename, 3, true); Add("RENAMENX", Op.RenameNx, 3, true);
+
+        Add("GET", Op.Get, 2); Add("SET", Op.Set, -3); Add("SETNX", Op.SetNx, 3); Add("SETEX", Op.SetEx, 4); Add("PSETEX", Op.PSetEx, 4);
+        Add("GETSET", Op.GetSet, 3); Add("GETDEL", Op.GetDel, 2); Add("GETEX", Op.GetEx, -2);
+        Add("MGET", Op.MGet, -2); Add("MSET", Op.MSet, -3); Add("MSETNX", Op.MSetNx, -3, true);
+        Add("APPEND", Op.Append, 3); Add("STRLEN", Op.StrLen, 2); Add("GETRANGE", Op.GetRange, 4); Add("SUBSTR", Op.GetRange, 4); Add("SETRANGE", Op.SetRange, 4);
+        Add("INCR", Op.Incr, 2); Add("DECR", Op.Decr, 2); Add("INCRBY", Op.IncrBy, 3); Add("DECRBY", Op.DecrBy, 3); Add("INCRBYFLOAT", Op.IncrByFloat, 3);
+
+        Add("LPUSH", Op.LPush, -3); Add("RPUSH", Op.RPush, -3); Add("LPUSHX", Op.LPushX, -3); Add("RPUSHX", Op.RPushX, -3);
+        Add("LPOP", Op.LPop, -2); Add("RPOP", Op.RPop, -2); Add("LLEN", Op.LLen, 2); Add("LRANGE", Op.LRange, 4); Add("LINDEX", Op.LIndex, 3);
+        Add("LSET", Op.LSet, 4); Add("LINSERT", Op.LInsert, 5); Add("LREM", Op.LRem, 4); Add("LTRIM", Op.LTrim, 4);
+        Add("LMOVE", Op.LMove, 5, true); Add("RPOPLPUSH", Op.RPopLPush, 3, true);
+
+        Add("HSET", Op.HSet, -4); Add("HMSET", Op.HMSet, -4); Add("HSETNX", Op.HSetNx, 4); Add("HGET", Op.HGet, 3); Add("HMGET", Op.HMGet, -3);
+        Add("HGETALL", Op.HGetAll, 2); Add("HKEYS", Op.HKeys, 2); Add("HVALS", Op.HVals, 2); Add("HDEL", Op.HDel, -3); Add("HLEN", Op.HLen, 2);
+        Add("HEXISTS", Op.HExists, 3); Add("HSTRLEN", Op.HStrLen, 3); Add("HINCRBY", Op.HIncrBy, 4); Add("HINCRBYFLOAT", Op.HIncrByFloat, 4); Add("HSCAN", Op.HScan, -3);
+
+        Add("SUBSCRIBE", Op.Subscribe, -2); Add("UNSUBSCRIBE", Op.Unsubscribe, -1); Add("PSUBSCRIBE", Op.PSubscribe, -2); Add("PUNSUBSCRIBE", Op.PUnsubscribe, -1);
+        Add("PUBLISH", Op.Publish, 3); Add("PUBSUB", Op.PubSub, -2);
+
+        Add("MULTI", Op.Multi, 1); Add("EXEC", Op.Exec, 1, true); Add("DISCARD", Op.Discard, 1);
+
+        Add("PING", Op.Ping, -1); Add("ECHO", Op.Echo, 2); Add("HELLO", Op.Hello, -1); Add("QUIT", Op.Quit, -1); Add("RESET", Op.Reset, 1); Add("SELECT", Op.Select, 2);
+        Add("CLIENT", Op.Client, -2); Add("COMMAND", Op.Command, -1); Add("CONFIG", Op.Config, -2); Add("INFO", Op.Info, -1); Add("TIME", Op.Time, 1);
+        Add("DBSIZE", Op.DbSize, 1); Add("FLUSHALL", Op.FlushAll, -1, true); Add("FLUSHDB", Op.FlushDb, -1, true);
+    }
+
+    private mut void Add(string name, Op op, int words, bool alone = false) => _all.Add(Name.Of(Utf8.View(name)), new Spec(op, words, alone));
+
+    public int Count => _all.Count;
+
+    public mut Spec Find(byte[] word)
+    {
+        var name = Name.Of(word);
+        if (name == _lastName) return _last;
+        if (_all.Get(name) is not Some(var spec)) return new Spec(Op.Unknown, 0, false);
+        _lastName = name;
+        _last = spec;
+        return spec;
+    }
+}
+
+/// One command with what it needs to run: its words, the keys and what time it is, in Unix milliseconds.
+public readonly struct Call
+{
+    private readonly view byte[] _data;
+    private readonly view List<Word> _words;
+    public readonly view Store Store;
+    public readonly long Now;
+    public Call(view byte[] data, view List<Word> words, view Store store, long now) { _data = data; _words = words; Store = store; Now = now; }
+
+    public int Count => _words.Count;
+    public view byte[] this[int i] { get { var w = _words[i]; return _data[w.At..(w.At + w.Length)]; } }
+
+    /// The word is this option, whatever the case of its letters. `option` is in upper case.
+    public bool Is(int i, string option)
+    {
+        var word = this[i];
+        if (word.Length != option.Length) return false;
+        for (int k = 0; k < word.Length; k++)
+        {
+            byte c = word[k];
+            if (c >= 97 && c <= 122) c -= 32;
+            if (c != option[k]) return false;
+        }
+        return true;
+    }
+    public string Text(int i) => Utf8.GetString(this[i]);
+    public bool Integer(int i, mut long value) => Decimals.Read(this[i], mut value);
+}

@@ -269,6 +269,7 @@ internal sealed class Watched
     public readonly long Key;
     public readonly Shared<Pipe> In;
     public readonly Shared<Pipe> Out;
+    public bool Reads = true;
     public bool Writes;
     public Watched(long key, move Shared<Pipe> incoming, move Shared<Pipe> outgoing) { Key = key; In = move incoming; Out = move outgoing; }
 
@@ -296,9 +297,9 @@ internal sealed class MemorySelector : Selector
         if (connection is MemoryConnection c) _all.Add(c.Watch(key));
         else fail new IoError(IoErrorKind.Unsupported, "watch", connection.Remote.ToString());
     }
-    public override mut void WatchWrites(Connection connection, long key, bool on) fails IoError
+    public override mut void Watch(Connection connection, long key, bool reads, bool writes) fails IoError
     {
-        for (int i = 0; i < _all.Count; i++) if (_all[i].Key == key) _all[i].Writes = on;
+        for (int i = 0; i < _all.Count; i++) if (_all[i].Key == key) { _all[i].Reads = reads; _all[i].Writes = writes; }
     }
     public override mut void Remove(Connection connection) fails IoError
     {
@@ -315,7 +316,7 @@ internal sealed class MemorySelector : Selector
             _all.RemoveAll(w => w.IsGone);
             foreach (var w in _all)
             {
-                bool read = w.CanRead(), write = w.Writes && w.CanWrite();
+                bool read = w.Reads && w.CanRead(), write = w.Writes && w.CanWrite();
                 if (read || write) ready.Add(new Ready(w.Key, read, write));
             }
             if (ready.Count > 0 || _woken.Value.Exchange(false) || Task.Elapsed >= limit) return;

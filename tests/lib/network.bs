@@ -196,7 +196,7 @@ static void SelectorContract() needs Network fails IoError
         Assert.Equal(-1, sender.ReadNow(mut block, 0, 4)?);
         long sent = 0;
         while (true) { int n = sender.WriteNow(block, 0, block.Length)?; if (n == 0) break; sent += n; }
-        selector.WatchWrites(sender, 7L, true)?;
+        selector.Watch(sender, 7L, true, true)?;
         selector.Wait(mut ready, TimeSpan.FromMilliseconds(5))?;
         Assert.Equal(0, ready.Count);
         long got = 0;
@@ -204,7 +204,7 @@ static void SelectorContract() needs Network fails IoError
         Assert.Equal(sent, got);
         selector.Wait(mut ready, TimeSpan.FromSeconds(5.0))?;
         Assert.True(ready.Count == 1 && ready[0].Key == 7L && ready[0].CanWrite && !ready[0].CanRead);
-        selector.WatchWrites(sender, 7L, false)?;
+        selector.Watch(sender, 7L, true, false)?;
         selector.Wait(mut ready, TimeSpan.FromMilliseconds(5))?;
         Assert.Equal(0, ready.Count);
     }
