@@ -12,33 +12,33 @@ It needs the .NET SDK, 10 or later, with ahead-of-time compilation, `clang`, and
 
 <!-- results -->
 
-Measured on 2026-12-31, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 processors, B# 4dc46cf, clang version 18.1.3 (1ubuntu1), .NET 11.0.101, Blood 0.0.28, 9 runs.
+Measured on 2026-12-31, Linux x86_64, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 processors, B# 55ca934, clang version 18.1.3 (1ubuntu1), .NET 11.0.101, Blood 0.0.28, 9 runs.
 
 Median time of a whole run, in ms:
 
 |  | B# | C# aot | C# jit | Blood | widest spread |
 |---|---:|---:|---:|---:|---:|
-| [hello](hello/): start and print a line | 1.6 | 3.2 | 28.9 | 1.4 | 54% |
-| [nbody](nbody/): floating point | 323 | 343 | 529 | 307 | 55% |
-| [matmul](matmul/): checked array loops | 92.3 | 239 | 301 | 79.9 | 74% |
-| [trees](trees/): allocation | 365 | 740 | 750 | 383 | 32% |
-| [words](words/): strings and hash table | 80.7 | 251 | 301 | 91.6 | 71% |
-| [sort](sort/): library sort | 268 | 423 | 333 | 663 | 29% |
-| [json](json/): JSON of a derived type | 108 | 439 | 976 | 90.7 | 79% |
-| [mandelbrot](mandelbrot/): every processor | 281 | 289 | 330 | 287 | 12% |
+| [hello](hello/): start and print a line | 1.2 | 2.6 | 22.8 | 1.1 | 34% |
+| [nbody](nbody/): floating point | 317 | 335 | 509 | 299 | 43% |
+| [matmul](matmul/): checked array loops | 107 | 240 | 296 | 79.9 | 46% |
+| [trees](trees/): allocation | 353 | 676 | 723 | 373 | 31% |
+| [words](words/): strings and hash table | 80.2 | 242 | 305 | 76.6 | 27% |
+| [sort](sort/): library sort | 113 | 419 | 333 | 703 | 40% |
+| [json](json/): JSON of a derived type | 101 | 425 | 1004 | 89.9 | 70% |
+| [mandelbrot](mandelbrot/): every processor | 275 | 285 | 319 | 281 | 6% |
 
 Most memory in use, in MiB:
 
 |  | B# | C# aot | C# jit | Blood |
 |---|---:|---:|---:|---:|
-| hello | 1.8 | 3.4 | 22.2 | 1.4 |
-| nbody | 1.9 | 3.4 | 23.1 | 1.7 |
-| matmul | 10.1 | 11.7 | 31.2 | 10.0 |
-| trees | 17.0 | 161.0 | 181.2 | 11.9 |
-| words | 39.2 | 168.0 | 192.4 | 51.8 |
-| sort | 47.6 | 26.3 | 47.3 | 47.6 |
-| json | 25.7 | 165.5 | 196.9 | 25.2 |
-| mandelbrot | 2.3 | 3.7 | 24.4 | 2.3 |
+| hello | 1.8 | 3.5 | 22.2 | 1.5 |
+| nbody | 1.8 | 3.4 | 23.1 | 1.8 |
+| matmul | 10.0 | 11.7 | 31.2 | 10.0 |
+| trees | 16.9 | 161.0 | 181.3 | 12.0 |
+| words | 39.1 | 168.1 | 192.4 | 51.8 |
+| sort | 24.7 | 26.3 | 47.3 | 47.7 |
+| json | 25.8 | 165.5 | 198.9 | 25.3 |
+| mandelbrot | 2.5 | 3.8 | 24.5 | 2.3 |
 
 Size of the program, in KiB (the JIT needs the .NET runtime, 70 MB or more):
 
@@ -49,8 +49,8 @@ Size of the program, in KiB (the JIT needs the .NET runtime, 70 MB or more):
 | matmul | 57 | 1173 | 127 |
 | trees | 57 | 1173 | 125 |
 | words | 78 | 1403 | 177 |
-| sort | 63 | 1177 | 137 |
-| json | 126 | 2370 | 251 |
+| sort | 64 | 1177 | 137 |
+| json | 127 | 2370 | 251 |
 | mandelbrot | 69 | 1376 | 390 |
 
 Size of the WebAssembly module, in KiB (compressed with gzip):
@@ -59,7 +59,7 @@ Size of the WebAssembly module, in KiB (compressed with gzip):
 |---|---:|---:|
 | hello | 26 (12) | 3 (2) |
 | words | 62 (26) | 79 (31) |
-| json | 106 (50) | 155 (68) |
+| json | 105 (50) | 155 (68) |
 
 <!-- end -->
 
